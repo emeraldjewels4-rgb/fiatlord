@@ -108,7 +108,7 @@ export class Mempool {
   purge(state: State): number {
     let dropped = 0;
     for (const [hash, entry] of this.entries) {
-      if (entry.tx.nonce < state.nonceOf(entry.tx.from)) {
+      if (entry.tx.nonce < state.nonce(entry.tx.from)) {
         this.entries.delete(hash);
         dropped += 1;
       }
@@ -129,8 +129,8 @@ export class Mempool {
         queue = {
           sender,
           transactions: [],
-          nextNonce: state.nonceOf(sender),
-          remaining: state.balanceOf(sender),
+          nextNonce: state.nonce(sender),
+          remaining: state.balance(sender),
         };
         queues.set(sender, queue);
       }

@@ -14,7 +14,7 @@ import type { ChainConfig } from "./config.ts";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { renderExplorer } from "./explorer.ts";
-import { createLogger } from "./log.ts";
+import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
 import type { P2P } from "./p2p.ts";
@@ -51,7 +51,7 @@ export class RpcServer {
     this.p2p = p2p;
     this.config = config;
     this.deps = deps;
-    this.log = deps.log ?? createLogger("rpc");
+    this.log = deps.log ?? loggerFor("rpc");
     this.version = deps.version ?? "0.1.0";
     this.startedAt = deps.startedAt ?? Date.now();
   }
@@ -159,7 +159,7 @@ export class RpcServer {
       }
       if (method === "GET" && path === "/api/accounts") {
         const limit = clampLimit(url.searchParams.get("limit"), 50);
-        this.sendJson(response, 200, { accounts: this.chain.stateView.top(limit) });
+        this.sendJson(response, 200, { accounts: this.chain.stateView.topAccounts(limit) });
         return;
       }
       if (method === "GET" && path === "/api/peers") {

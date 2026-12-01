@@ -2,7 +2,7 @@
   "chainId": "fiatlord-1",
   "dataDir": "./data",
   "genesis": {
-    "timestamp": 1764547200000,
+    "timestamp": "2026-12-01T00:00:00.000Z",
     "difficulty": 500000,
     "blockReward": "5000000000",
     "blockTimeMs": 15000,

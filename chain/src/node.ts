@@ -8,7 +8,7 @@ import { loadConfig } from "./config.ts";
 import type { ChainConfig } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
-import { createLogger } from "./log.ts";
+import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { Mempool } from "./mempool.ts";
 import { Miner } from "./miner.ts";
@@ -44,7 +44,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
   const config = options.config ?? loadConfig(options.configPath);
   if (options.minerKey) config.mining.minerKey = options.minerKey;
 
-  const log = options.log ?? createLogger("node");
+  const log = options.log ?? loggerFor("node");
   const store = new BlockStore(config.dataDir);
   await store.init();
 

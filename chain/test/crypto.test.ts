@@ -4,11 +4,16 @@ import {
   addressFromPublicKey,
   base58Decode,
   base58Encode,
+  decodePrivateKey,
+  doubleSha256Hex,
   EMPTY_MERKLE_ROOT,
+  encodePrivateKey,
   generateKeyPair,
   isValidAddress,
   merkleRoot,
+  parsePrivateKeyObject,
   publicKeyFromPrivate,
+  sha256,
   sha256Hex,
   sign,
   verify,
@@ -40,6 +45,20 @@ test("signatures verify only for the signed message", () => {
 
   const other = generateKeyPair();
   assert.equal(verify(other.publicKey, message, signature), false);
+});
+
+test("private keys round trip through the exported codec", () => {
+  const pair = generateKeyPair();
+  const pkcs8 = decodePrivateKey(pair.privateKey);
+
+  assert.equal(encodePrivateKey(pkcs8), pair.privateKey);
+  assert.equal(parsePrivateKeyObject(pair.privateKey).asymmetricKeyType, "ed25519");
+  assert.throws(() => decodePrivateKey(`${pair.privateKey.slice(0, -2)}11`), /checksum/);
+});
+
+test("double sha256 is sha256 applied twice", () => {
+  assert.equal(doubleSha256Hex("fiatlord"), sha256Hex(sha256("fiatlord")));
+  assert.notEqual(doubleSha256Hex("fiatlord"), sha256Hex("fiatlord"));
 });
 
 test("base58 round trips including leading zero bytes", () => {

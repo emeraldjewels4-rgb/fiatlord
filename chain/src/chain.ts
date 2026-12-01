@@ -24,7 +24,7 @@ import {
 import type { ChainConfig } from "./config.ts";
 import { EMPTY_MERKLE_ROOT, ZERO_HASH } from "./crypto.ts";
 import { ChainError, errorMessage } from "./errors.ts";
-import { createLogger } from "./log.ts";
+import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { State } from "./state.ts";
 import { BlockStore } from "./store.ts";
@@ -87,7 +87,7 @@ export class Chain {
     options: { store?: BlockStore; log?: Logger } = {},
   ): Promise<Chain> {
     const store = options.store ?? new BlockStore(config.dataDir);
-    const chain = new Chain(config, store, options.log ?? createLogger("chain"));
+    const chain = new Chain(config, store, options.log ?? loggerFor("chain"));
     await store.init();
 
     const loaded = await store.load();
@@ -244,7 +244,7 @@ export class Chain {
   }
 
   account(address: string): { address: string; balance: string; nonce: number } {
-    const account = this.state.account(address);
+    const account = this.state.get(address);
     return { address, balance: account.balance.toString(), nonce: account.nonce };
   }
 

@@ -175,7 +175,7 @@ export function validateTransaction(tx: SignedTx, state: State, options: TxValid
   const fee = parseUnits(tx.fee);
   if (amount <= 0n) throw new ChainError("transaction amount must be positive", "bad_amount");
 
-  const expectedNonce = state.nonceOf(tx.from);
+  const expectedNonce = state.nonce(tx.from);
   if (options.allowFutureNonce) {
     if (tx.nonce < expectedNonce) {
       throw new ChainError(
@@ -190,7 +190,7 @@ export function validateTransaction(tx: SignedTx, state: State, options: TxValid
     );
   }
 
-  const balance = state.balanceOf(tx.from);
+  const balance = state.balance(tx.from);
   if (balance < amount + fee) {
     throw new ChainError(
       `insufficient funds: balance ${balance} < ${amount + fee}`,
