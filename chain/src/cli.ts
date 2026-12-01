@@ -187,7 +187,7 @@ function parsePage(raw: string | undefined): number | undefined {
   return value;
 }
 
-async function runNode(flags: Map<string, string>, mine: boolean): Promise<void> {
+async function runNode(flags: Map<string, string>, mine: boolean | undefined): Promise<void> {
   const log = loggerFor("cli");
   const config = loadConfig(flags.get("config"));
 
@@ -437,7 +437,9 @@ async function main(argv: readonly string[]): Promise<void> {
   switch (command) {
     case "node":
     case "run":
-      await runNode(args.flags, args.flags.get("mine") === "true");
+      // Leave mining to the config unless --mine was given: passing false here
+      // would override `mining.enabled` for the plain `node` command.
+      await runNode(args.flags, args.flags.has("mine") ? args.flags.get("mine") === "true" : undefined);
       return;
     case "mine":
       await runNode(args.flags, true);

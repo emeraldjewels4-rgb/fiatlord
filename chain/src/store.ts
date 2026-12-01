@@ -14,11 +14,18 @@ import type { Block } from "./types.ts";
 const BLOCKS_FILE = "blocks.jsonl";
 const META_DIRECTORY = "meta";
 
+export interface StoreRepair {
+  /** Bytes dropped from the torn final line. */
+  bytes: number;
+}
+
 export class BlockStore {
   readonly directory: string;
+  private readonly onRepair?: (repair: StoreRepair) => void;
 
-  constructor(directory: string) {
+  constructor(directory: string, onRepair?: (repair: StoreRepair) => void) {
     this.directory = directory;
+    this.onRepair = onRepair;
   }
 
   get blocksPath(): string {
@@ -55,6 +62,7 @@ export class BlockStore {
         // the fragment would put it in the middle of the next append and make
         // every later load fail. Corruption anywhere else still refuses to load.
         if (index === lines.length - 1) {
+          this.onRepair?.({ bytes: Buffer.byteLength(line, "utf8") });
           await this.rewrite(blocks);
           return blocks;
         }

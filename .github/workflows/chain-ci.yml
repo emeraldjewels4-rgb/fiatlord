@@ -47,9 +47,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Self-test the Windows helpers
+      - name: Parse every Windows deployment script
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem ./chain/deploy/windows/*.ps1 | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              $errors | ForEach-Object { Write-Error "$($_.Extent.File):$($_.Extent.StartLineNumber): $($_.Message)" }
+            }
+          }
+          if ($failed) { exit 1 }
+      - name: Self-test the Windows helpers (PowerShell 7)
         shell: pwsh
         run: pwsh -NoProfile -File ./chain/deploy/windows/selftest.ps1
+      - name: Self-test the Windows helpers (Windows PowerShell 5.1)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File ./chain/deploy/windows/selftest.ps1
       - name: Smoke-test the task entry point
         shell: pwsh
         run: |

@@ -86,8 +86,13 @@ export class Chain {
     config: ChainConfig,
     options: { store?: BlockStore; log?: Logger } = {},
   ): Promise<Chain> {
-    const store = options.store ?? new BlockStore(config.dataDir);
-    const chain = new Chain(config, store, options.log ?? loggerFor("chain"));
+    const log = options.log ?? loggerFor("chain");
+    const store =
+      options.store ??
+      new BlockStore(config.dataDir, (repair) =>
+        log.warn("dropped a torn final block append", { bytes: repair.bytes }),
+      );
+    const chain = new Chain(config, store, log);
     await store.init();
 
     const loaded = await store.load();

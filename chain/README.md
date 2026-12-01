@@ -45,7 +45,7 @@ directly — so deploying it is `git clone` plus a service.
 
 ## Quickstart
 
-Requires Node.js 22.6 or newer (24 recommended).
+Requires Node.js 24 or newer.
 
 ```bash
 cd chain

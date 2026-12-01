@@ -96,6 +96,19 @@ foreach ($directory in @($DataDir, $dataPath, $logsPath, $keysPath)) {
   New-Item -ItemType Directory -Force -Path $directory | Out-Null
 }
 
+# Permissions first: the key directory must not inherit broad ProgramData access
+# while the wallet is being written.
+$serviceIdentity = Get-WindowsServiceIdentity -Account $UserId
+$administrators = "*S-1-5-32-544"
+$system = "*S-1-5-18"
+
+Set-AclRule -Path $DataDir -Rule "$($serviceIdentity):(OI)(CI)(RX)"
+Set-AclRule -Path $dataPath -Rule "$($serviceIdentity):(OI)(CI)(M)"
+Set-AclRule -Path $logsPath -Rule "$($serviceIdentity):(OI)(CI)(M)"
+
+& icacls.exe $keysPath /inheritance:r /grant:r "$($administrators):(OI)(CI)F" "$($system):(OI)(CI)F" "$($serviceIdentity):(OI)(CI)RX" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "icacls failed while securing $keysPath" }
+
 if (-not (Test-Path -LiteralPath $walletPath)) {
   Write-Host "creating a wallet at $walletPath"
   Push-Location $chainDir
@@ -109,22 +122,28 @@ if (-not (Test-Path -LiteralPath $walletPath)) {
   Write-Host "keeping the existing wallet at $walletPath"
 }
 
-if ((-not (Test-Path -LiteralPath $configPath)) -or $ForceConfig) {
-  New-NodeConfig `
-    -SourcePath (Join-Path $chainDir "chain.config.json") `
-    -DestinationPath $configPath `
-    -DataPath $dataPath `
-    -WalletPath $walletPath `
-    -Mine:$Mine `
-    -Peers $Peers `
-    -P2pPort $P2pPort `
-    -RpcPort $RpcPort
-  Write-Host "wrote $configPath"
+# Reinstall over the existing config so options passed now (ports, peers, mining)
+# take effect, while settings not passed are preserved. -ForceConfig starts again
+# from the repository default.
+$existingConfig = Test-Path -LiteralPath $configPath
+$configTemplate = if ($existingConfig -and -not $ForceConfig) {
+  $configPath
 } else {
-  Write-Host "keeping the existing config at $configPath (use -ForceConfig to rebuild it)"
-  if ($Mine) {
-    Write-Warning "-Mine only applies to a freshly written config or with -ForceConfig; the existing config was left untouched."
-  }
+  Join-Path $chainDir "chain.config.json"
+}
+New-NodeConfig `
+  -SourcePath $configTemplate `
+  -DestinationPath $configPath `
+  -DataPath $dataPath `
+  -WalletPath $walletPath `
+  -Mine:$Mine `
+  -Peers $Peers `
+  -P2pPort $P2pPort `
+  -RpcPort $RpcPort
+if ($existingConfig -and -not $ForceConfig) {
+  Write-Host "updated $configPath (settings you did not pass are kept)"
+} else {
+  Write-Host "wrote $configPath"
 }
 
 $config = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
@@ -132,15 +151,6 @@ if ($config.rpc.host -ne "127.0.0.1") {
   Write-Warning "rpc.host is $($config.rpc.host); the API should stay on 127.0.0.1 behind a reverse proxy."
 }
 
-# Permissions: the service reads its config and key, and writes only its own
-# data and logs. The wallet keeps no inherited access at all.
-$serviceIdentity = Get-WindowsServiceIdentity -Account $UserId
-$administrators = "*S-1-5-32-544"
-$system = "*S-1-5-18"
-
-Set-AclRule -Path $DataDir -Rule "$($serviceIdentity):(OI)(CI)(RX)"
-Set-AclRule -Path $dataPath -Rule "$($serviceIdentity):(OI)(CI)(M)"
-Set-AclRule -Path $logsPath -Rule "$($serviceIdentity):(OI)(CI)(M)"
 Set-AclRule -Path $configPath -Rule "$($serviceIdentity):R"
 
 & icacls.exe $walletPath /inheritance:r | Out-Null
@@ -162,8 +172,12 @@ $settings = New-ScheduledTaskSettingsSet `
   -StartWhenAvailable `
   -RestartCount 10 `
   -RestartInterval (New-TimeSpan -Minutes 1) `
-  -ExecutionTimeLimit ([TimeSpan]::Zero) `
   -MultipleInstances IgnoreNew
+
+# No execution time limit: the default is 72 hours, and TimeSpan.Zero from the
+# cmdlet can serialize back to that default on some builds. Set ISO-8601 and
+# verify it after registration.
+$settings.ExecutionTimeLimit = "PT0S"
 
 Register-ScheduledTask `
   -TaskName $TaskName `
@@ -173,6 +187,10 @@ Register-ScheduledTask `
   -Settings $settings `
   -Description "Loveriver Entangle node: P2P and HTTP API" `
   -Force | Out-Null
+$registered = Get-ScheduledTask -TaskName $TaskName
+if ($registered.Settings.ExecutionTimeLimit -ne "PT0S") {
+  throw "the task has an execution time limit ($($registered.Settings.ExecutionTimeLimit)); disable it in Task Scheduler before running a node"
+}
 Write-Host "registered scheduled task $TaskName"
 
 Start-ScheduledTask -TaskName $TaskName
@@ -231,4 +249,5 @@ if (-not $healthy) {
     Write-Host "recent log: $logPath"
     Get-Content -LiteralPath $logPath -Tail 20
   }
+  exit 1
 }
