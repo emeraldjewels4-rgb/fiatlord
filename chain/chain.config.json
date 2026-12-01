@@ -24,7 +24,11 @@
   },
   "mining": {
     "enabled": false,
-    "minerKey": null
+    "minerKey": null,
+    "shard": null
+  },
+  "shards": {
+    "count": 16
   },
   "mempool": {
     "maxTransactions": 5000,
