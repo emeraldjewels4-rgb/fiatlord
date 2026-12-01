@@ -59,7 +59,7 @@ done
 [[ "${HEIGHT:-0}" -ge 2 ]] || { echo "height stayed at ${HEIGHT:-0}"; cat "$WORK/node.log"; exit 1; }
 echo "height $HEIGHT"
 
-say "sending 1.5 FIAT"
+say "sending 1.5 LVR"
 node src/cli.ts wallet send --key "$WORK/miner.json" --to "$RECIPIENT" --amount 1.5 --fee 0.001 --rpc "$RPC"
 
 say "waiting for confirmation"

@@ -13,7 +13,7 @@ const wallet = generateKeyPair();
 
 const header: BlockHeader = {
   version: 1,
-  chainId: "fiatlord-test-1",
+  chainId: "loveriver-entangle-test-1",
   height: 12,
   prevHash: sha256Hex("parent"),
   merkleRoot: sha256Hex("merkle"),

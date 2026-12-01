@@ -1,4 +1,4 @@
-# Fiatlord chain
+# Loveriver Entangle chain
 
 A complete, self-contained proof-of-work blockchain node: consensus, peer
 network, HTTP API, block explorer, wallet CLI, and the files to run it on a VPS.
@@ -93,7 +93,7 @@ node src/cli.ts status
   work; every block in it is revalidated, state is replayed from the fork point,
   and the block file is rewritten atomically.
 
-Rewards start at 50 FIAT and halve every 2,000,000 blocks. One FIAT is
+Rewards start at 50 LVR and halve every 2,000,000 blocks. One LVR is
 100,000,000 units; the API and wallet always speak integer units.
 
 ## API
@@ -139,9 +139,9 @@ sudo REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git \
      bash chain/deploy/bootstrap-vps.sh
 ```
 
-It installs Node 24, creates the `fiatlord` service user, clones the repo to
-`/opt/fiatlord-chain`, generates a wallet in `/etc/fiatlord-chain/miner.json`,
-writes `/etc/fiatlord-chain.env`, installs and starts the systemd unit, opens
+It installs Node 24, creates the `loveriver-entangle` service user, clones the repo to
+`/opt/loveriver-entangle`, generates a wallet in `/etc/loveriver-entangle/miner.json`,
+writes `/etc/loveriver-entangle.env`, installs and starts the systemd unit, opens
 20100/tcp, and prints the node's address. Re-running it updates the code and
 keeps the wallet and chain data.
 
@@ -150,9 +150,9 @@ of `127.0.0.1:8545`; never expose the unauthenticated API directly, especially
 not with `CHAIN_RPC_MINE=1`.
 
 The install is deliberately split by ownership: the code in
-`/opt/fiatlord-chain` is read-only to the service, `/etc/fiatlord-chain` is
-`root:fiatlord 0750` with the wallet at `0640` (the service can read its key but
-not rewrite it), and only `/var/lib/fiatlord-chain` is writable. The unit
+`/opt/loveriver-entangle` is read-only to the service, `/etc/loveriver-entangle` is
+`root:loveriver-entangle 0750` with the wallet at `0640` (the service can read its key but
+not rewrite it), and only `/var/lib/loveriver-entangle` is writable. The unit
 enforces the same split with `ProtectSystem=strict` and `ReadWritePaths`. If you
 change `CHAIN_DATA_DIR`, change `ReadWritePaths` to match or the node will fail
 to start.
@@ -162,8 +162,8 @@ to start.
 ```bash
 cd chain
 mkdir -p deploy/keys
-docker build -t fiatlord-chain:local .
-docker run --rm -v "$PWD/deploy/keys:/keys" fiatlord-chain:local \
+docker build -t loveriver-entangle:local .
+docker run --rm -v "$PWD/deploy/keys:/keys" loveriver-entangle:local \
   wallet new --out /keys/node1.json
 docker compose -f deploy/docker-compose.yml up -d
 ```
@@ -172,37 +172,37 @@ That brings up three nodes on one network: `node1` mines, `node2` and `node3`
 validate and relay. The explorer is on ports 8545, 8546 and 8547.
 
 The key is bind-mounted read-only into the container, which runs as the image's
-`fiatlord` user, so the file has to be readable by that uid. Generating it with
+`loveriver-entangle` user, so the file has to be readable by that uid. Generating it with
 the `docker run` command above does that; a key written by a host `node`
 process is usually owned by your login and will fail with `wallet_unreadable`.
 In that case run `sudo chown 100:101 deploy/keys/node1.json` (check the image's
-ids with `docker run --rm fiatlord-chain:local id`).
+ids with `docker run --rm loveriver-entangle:local id`).
 
 ### Manual systemd install
 
 ```bash
-sudo useradd --system --create-home fiatlord
-sudo git clone --depth 1 https://github.com/emeraldjewels4-rgb/fiatlord.git /opt/fiatlord-chain
-sudo mkdir -p /var/lib/fiatlord-chain /etc/fiatlord-chain
-sudo node /opt/fiatlord-chain/chain/src/cli.ts wallet new --out /etc/fiatlord-chain/miner.json
-sudo install -m 0644 /opt/fiatlord-chain/chain/deploy/fiatlord-chain.service /etc/systemd/system/
-sudo cp /opt/fiatlord-chain/chain/deploy/fiatlord-chain.env.example /etc/fiatlord-chain.env
-sudo systemctl daemon-reload && sudo systemctl enable --now fiatlord-chain
+sudo useradd --system --create-home loveriver-entangle
+sudo git clone --depth 1 https://github.com/emeraldjewels4-rgb/fiatlord.git /opt/loveriver-entangle
+sudo mkdir -p /var/lib/loveriver-entangle /etc/loveriver-entangle
+sudo node /opt/loveriver-entangle/chain/src/cli.ts wallet new --out /etc/loveriver-entangle/miner.json
+sudo install -m 0644 /opt/loveriver-entangle/chain/deploy/loveriver-entangle.service /etc/systemd/system/
+sudo cp /opt/loveriver-entangle/chain/deploy/loveriver-entangle.env.example /etc/loveriver-entangle.env
+sudo systemctl daemon-reload && sudo systemctl enable --now loveriver-entangle
 ```
 
 ## Operating a node
 
 ```bash
-systemctl status fiatlord-chain
-journalctl -u fiatlord-chain -f
+systemctl status loveriver-entangle
+journalctl -u loveriver-entangle -f
 curl -s http://127.0.0.1:8545/api/status | jq
 ```
 
-- **Backups.** Copy `/var/lib/fiatlord-chain` while stopped, or at least copy
+- **Backups.** Copy `/var/lib/loveriver-entangle` while stopped, or at least copy
   `blocks.jsonl`; the chain can always be re-synced from peers, so the wallet
-  file matters most. Keep a copy of `/etc/fiatlord-chain/miner.json` off the
+  file matters most. Keep a copy of `/etc/loveriver-entangle/miner.json` off the
   server.
-- **Upgrades.** `git -C /opt/fiatlord-chain pull && systemctl restart fiatlord-chain`.
+- **Upgrades.** `git -C /opt/loveriver-entangle pull && systemctl restart loveriver-entangle`.
   Data files are plain JSON and survive restarts; the node replays every block
   through the state machine on start.
 - **Peers.** Add `CHAIN_P2P_PEERS=host:port,host:port` and restart. Inbound
