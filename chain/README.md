@@ -23,6 +23,20 @@ directly — so deploying it is `git clone` plus a service.
 | API | JSON endpoints plus a self-contained explorer page at `/` | `src/rpc.ts`, `src/explorer.ts` |
 | CLI | Run a node, mine, create wallets, send transfers, read status | `src/cli.ts` |
 
+### Module API
+
+- `encoding.ts` — `Json`, `canonicalJson`, `compactObject`
+- `crypto.ts` — `generateKeyPair`, `encodePrivateKey`, `decodePrivateKey`,
+  `parsePrivateKeyObject`, `addressFromPublicKey`, `sign`, `verify`,
+  `sha256Hex`, `doubleSha256Hex`, `merkleRoot`, base58 encode/decode
+- `block.ts` — `targetFromDifficulty`, `difficultyTargetHex`, `headerWork`,
+  `blockHash`, `headerHasher`, `computeMerkleRoot`, `nextDifficulty`,
+  `blockRewardAt`, `validateBlock`, `parseBlock`
+- `state.ts` — `State` with `accounts`, `get`, `balance`, `nonce`, `credit`,
+  `applyTx`, `applyBlock`, `root`, `topAccounts`, `totalSupply`
+- `units.ts` — `DECIMALS`, `UNIT`, `parseAmount`, `formatAmount`
+- `log.ts` — `createLogger(level, scope)`, `loggerFor(scope)`, `Logger`
+
 ## Quickstart
 
 Requires Node.js 22.6 or newer (24 recommended).
@@ -61,9 +75,10 @@ node src/cli.ts status
 
 ## Consensus rules
 
-- **Genesis.** Block 0 is derived from `chain.config.json`: chain id, timestamp,
-  difficulty, reward schedule and allocations. Every node must share it byte for
-  byte; a node refuses to start against a data directory from another genesis.
+- **Genesis.** Block 0 is derived from `chain.config.json`: chain id, timestamp
+  (ISO-8601 or epoch milliseconds), difficulty, reward schedule and allocations.
+  Every node must share it byte for byte; a node refuses to start against a data
+  directory from another genesis.
 - **Block hash.** SHA-256 over the canonical header. A block is valid when its
   hash is numerically below `2^256 / difficulty`.
 - **Difficulty.** Retargets every `genesis.retargetInterval` blocks from the

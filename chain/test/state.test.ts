@@ -36,12 +36,13 @@ test("applies a transfer and pays the miner reward plus fees", () => {
   const applied = state.applyBlock({ header: headerFor(miner.address), transactions: [tx] }, 5_000_000_000n);
 
   assert.equal(applied.fees, 10_000n);
-  assert.equal(applied.state.balanceOf(sender.address), 740_000n);
-  assert.equal(applied.state.balanceOf(recipient.address), 250_000n);
-  assert.equal(applied.state.balanceOf(miner.address), 5_000_010_000n);
-  assert.equal(applied.state.nonceOf(sender.address), 1);
+  assert.equal(applied.state.balance(sender.address), 740_000n);
+  assert.equal(applied.state.balance(recipient.address), 250_000n);
+  assert.equal(applied.state.balance(miner.address), 5_000_010_000n);
+  assert.equal(applied.state.nonce(sender.address), 1);
+  assert.deepEqual(applied.state.get(sender.address), { balance: 740_000n, nonce: 1 });
   assert.equal(applied.state.totalSupply(), 5_001_000_000n);
-  assert.equal(state.balanceOf(sender.address), 1_000_000n, "the original state is untouched");
+  assert.equal(state.balance(sender.address), 1_000_000n, "the original state is untouched");
 });
 
 test("rejects a block whose transactions overspend", () => {
@@ -89,7 +90,7 @@ test("accounts are ranked by balance and zero balances are not listed as holders
     { address: bob.address, amount: "900" },
   ]);
 
-  const top = state.top(10);
+  const top = state.topAccounts(10);
   assert.equal(top.length, 2);
   assert.equal(top[0]!.address, bob.address);
   assert.equal(top[1]!.address, alice.address);

@@ -7,19 +7,24 @@
  * different one is rejected.
  */
 
-import { sha256Hex, ZERO_HASH } from "./crypto.ts";
+import { sha256Hex } from "./crypto.ts";
 import { canonicalJson } from "./encoding.ts";
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
 import { validateTransaction } from "./tx.ts";
-import type { AccountState, Block, SignedTx } from "./types.ts";
+import type { Account, Block, SignedTx } from "./types.ts";
 
-const EMPTY_ACCOUNT: AccountState = { balance: 0n, nonce: 0 };
+const EMPTY_ACCOUNT: Account = { balance: 0n, nonce: 0 };
 
 export class State {
-  private readonly accounts: Map<string, AccountState>;
+  /**
+   * Balances and nonces by address. Read through `get`, write through `credit`
+   * and `applyTx`; the map is exposed so readers such as the API can count or
+   * iterate accounts without copying.
+   */
+  readonly accounts: Map<string, Account>;
 
-  constructor(accounts?: Map<string, AccountState>) {
+  constructor(accounts?: Map<string, Account>) {
     this.accounts = accounts ? new Map(accounts) : new Map();
   }
 
@@ -36,33 +41,39 @@ export class State {
     return new State(this.accounts);
   }
 
-  private read(address: string): AccountState {
-    return this.accounts.get(address) ?? EMPTY_ACCOUNT;
-  }
-
-  account(address: string): AccountState {
-    const found = this.read(address);
+  get(address: string): Account {
+    const found = this.accounts.get(address) ?? EMPTY_ACCOUNT;
     return { balance: found.balance, nonce: found.nonce };
   }
 
-  balanceOf(address: string): bigint {
-    return this.read(address).balance;
+  balance(address: string): bigint {
+    return (this.accounts.get(address) ?? EMPTY_ACCOUNT).balance;
   }
 
-  nonceOf(address: string): number {
-    return this.read(address).nonce;
+  nonce(address: string): number {
+    return (this.accounts.get(address) ?? EMPTY_ACCOUNT).nonce;
   }
 
   credit(address: string, amount: bigint): void {
     if (amount < 0n) throw new ChainError("cannot credit a negative amount", "bad_amount");
     if (amount === 0n && !this.accounts.has(address)) return;
-    const current = this.read(address);
+    const current = this.accounts.get(address) ?? EMPTY_ACCOUNT;
     this.accounts.set(address, { balance: current.balance + amount, nonce: current.nonce });
   }
 
-  /** Applies an already-validated transaction and returns the fee it paid. */
-  applyTransaction(tx: SignedTx): bigint {
-    const sender = this.read(tx.from);
+  /**
+   * Validates and applies one transaction against this state. Throws ChainError
+   * - bad signature, wrong nonce, insufficient funds - without changing
+   * anything it has not already applied.
+   */
+  applyTx(tx: SignedTx): void {
+    validateTransaction(tx, this);
+    this.execute(tx);
+  }
+
+  /** Applies a transaction that has already been validated; returns its fee. */
+  private execute(tx: SignedTx): bigint {
+    const sender = this.accounts.get(tx.from) ?? EMPTY_ACCOUNT;
     const amount = BigInt(tx.amount);
     const fee = BigInt(tx.fee);
     const nextBalance = sender.balance - amount - fee;
@@ -86,7 +97,7 @@ export class State {
 
     for (const tx of block.transactions) {
       validateTransaction(tx, next);
-      fees += next.applyTransaction(tx);
+      fees += next.execute(tx);
     }
 
     next.credit(block.header.miner, reward + fees);
@@ -98,18 +109,17 @@ export class State {
     const entries: JsonValue[] = this.entries()
       .filter(([, account]) => account.balance !== 0n || account.nonce !== 0)
       .map(([address, account]) => [address, account.balance.toString(), account.nonce]);
-    if (entries.length === 0) return sha256Hex(canonicalJson([]));
     return sha256Hex(canonicalJson(entries));
   }
 
   /** Sorted by address, which is also the order the root hashes them. */
-  entries(): [string, AccountState][] {
+  entries(): [string, Account][] {
     return [...this.accounts.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([address, account]) => [address, { balance: account.balance, nonce: account.nonce }]);
   }
 
-  top(limit: number): { address: string; balance: string; nonce: number }[] {
+  topAccounts(limit: number): { address: string; balance: string; nonce: number }[] {
     return [...this.accounts.entries()]
       .filter(([, account]) => account.balance > 0n)
       .sort(([, a], [, b]) => (a.balance === b.balance ? 0 : a.balance > b.balance ? -1 : 1))
@@ -129,9 +139,5 @@ export class State {
 
   isEmpty(): boolean {
     return this.accounts.size === 0;
-  }
-
-  static emptyRoot(): string {
-    return ZERO_HASH;
   }
 }

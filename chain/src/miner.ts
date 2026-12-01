@@ -19,7 +19,7 @@ import type { Chain } from "./chain.ts";
 import type { Mempool } from "./mempool.ts";
 import { errorMessage } from "./errors.ts";
 import type { Logger } from "./log.ts";
-import { createLogger } from "./log.ts";
+import { loggerFor } from "./log.ts";
 import type { State } from "./state.ts";
 import type { Block, BlockHeader, SignedTx } from "./types.ts";
 import { ZERO_HASH } from "./crypto.ts";
@@ -51,7 +51,7 @@ export class Miner {
     this.chain = chain;
     this.mempool = mempool;
     this.address = address;
-    this.log = options.log ?? createLogger("miner");
+    this.log = options.log ?? loggerFor("miner");
     this.onBlock = options.onBlock;
     this.idleMs = options.idleMs ?? 250;
   }

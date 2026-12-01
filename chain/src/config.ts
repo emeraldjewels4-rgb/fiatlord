@@ -79,7 +79,7 @@ export function defaultConfig(): ChainConfig {
     chainId: "fiatlord-1",
     dataDir: "./data",
     genesis: {
-      timestamp: 1764547200000,
+      timestamp: 1796083200000,
       difficulty: 500000,
       blockReward: "5000000000",
       blockTimeMs: 15000,
@@ -137,10 +137,36 @@ export function loadConfig(
   }
 
   const merged = mergeConfig(defaultConfig(), raw) as ChainConfig;
+  normalizeGenesisTimestamp(merged);
   applyEnvOverrides(merged, env);
   validateConfig(merged);
   merged.dataDir = resolve(merged.dataDir);
   return merged;
+}
+
+/**
+ * The genesis timestamp may be written as epoch milliseconds or as an ISO-8601
+ * string. Both become the same number, so the genesis hash does not depend on
+ * which spelling a config file used.
+ */
+function normalizeGenesisTimestamp(config: ChainConfig): void {
+  const value = config.genesis.timestamp as unknown;
+  if (typeof value === "number") return;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isNaN(parsed)) {
+      throw new ChainError(
+        `config: genesis.timestamp ${JSON.stringify(value)} is not an ISO-8601 date`,
+        "config_invalid",
+      );
+    }
+    config.genesis.timestamp = parsed;
+    return;
+  }
+  throw new ChainError(
+    "config: genesis.timestamp must be an ISO-8601 string or epoch milliseconds",
+    "config_invalid",
+  );
 }
 
 function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {

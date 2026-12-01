@@ -25,7 +25,7 @@ export function blockHash(header: BlockHeader): string {
   return sha256Hex(canonicalJson(header as unknown as JsonValue));
 }
 
-export function difficultyTarget(difficulty: number): bigint {
+export function targetFromDifficulty(difficulty: number): bigint {
   if (!Number.isInteger(difficulty) || difficulty < 1) {
     throw new ChainError(`invalid difficulty ${difficulty}`, "bad_difficulty");
   }
@@ -42,7 +42,7 @@ export function hashMeetsTarget(hashHex: string, difficulty: number): boolean {
 
 /** Expected hashes per block; cumulative work is the sum over the chain. */
 export function headerWork(difficulty: number): bigint {
-  return TWO_256 / difficultyTarget(difficulty);
+  return TWO_256 / targetFromDifficulty(difficulty);
 }
 
 /**
@@ -55,7 +55,7 @@ export function headerWork(difficulty: number): bigint {
  * on one definition.
  */
 export function difficultyTargetHex(difficulty: number): string {
-  const target = difficultyTarget(difficulty);
+  const target = targetFromDifficulty(difficulty);
   const capped = target >= TWO_256 ? TWO_256 - 1n : target;
   return capped.toString(16).padStart(64, "0");
 }

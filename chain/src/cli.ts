@@ -13,7 +13,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { loadConfig } from "./config.ts";
-import { createLogger } from "./log.ts";
+import { loggerFor } from "./log.ts";
 import { startNode } from "./node.ts";
 import { ChainError, errorMessage } from "./errors.ts";
 import { createWallet, readWallet } from "./wallet.ts";
@@ -135,7 +135,7 @@ function requireFlag(flags: Map<string, string>, name: string): string {
 }
 
 async function runNode(flags: Map<string, string>, mine: boolean): Promise<void> {
-  const log = createLogger("cli");
+  const log = loggerFor("cli");
   const config = loadConfig(flags.get("config"));
 
   if (!mine && !config.mining.enabled && !config.mining.minerKey) {

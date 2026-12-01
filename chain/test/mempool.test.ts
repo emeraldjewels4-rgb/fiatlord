@@ -101,7 +101,7 @@ test("purges transactions whose nonce the chain has passed", () => {
   mempool.add(tx, state);
 
   const advanced = state.clone();
-  advanced.applyTransaction(tx);
+  advanced.applyTx(tx);
 
   assert.equal(mempool.purge(advanced), 1);
   assert.equal(mempool.size, 0);

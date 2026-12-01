@@ -18,6 +18,9 @@ export type JsonValue =
 
 export type JsonObject = { [key: string]: JsonValue };
 
+/** The name this module's API uses for any value that can be canonicalised. */
+export type Json = JsonValue;
+
 export function canonicalJson(value: JsonValue): string {
   if (value === null) return "null";
 

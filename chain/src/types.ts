@@ -41,7 +41,7 @@ export interface Block {
   transactions: SignedTx[];
 }
 
-export interface AccountState {
+export interface Account {
   balance: bigint;
   nonce: number;
 }

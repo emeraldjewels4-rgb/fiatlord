@@ -22,8 +22,8 @@ export function isLogLevel(value: string | undefined): value is LogLevel {
   return value === "debug" || value === "info" || value === "warn" || value === "error";
 }
 
-export function createLogger(scope = "chain", level: LogLevel = defaultLevel()): Logger {
-  const threshold = LEVEL_ORDER[level];
+export function createLogger(level: LogLevel = "info", scope = "node"): Logger {
+  const threshold = LEVEL_ORDER[isLogLevel(level) ? level : defaultLevel()];
 
   const emit = (entryLevel: LogLevel, message: string, fields?: Record<string, unknown>) => {
     if (LEVEL_ORDER[entryLevel] < threshold) return;
@@ -37,8 +37,13 @@ export function createLogger(scope = "chain", level: LogLevel = defaultLevel()):
     info: (message, fields) => emit("info", message, fields),
     warn: (message, fields) => emit("warn", message, fields),
     error: (message, fields) => emit("error", message, fields),
-    child: (childScope: string) => createLogger(`${scope}:${childScope}`, level),
+    child: (childScope: string) => createLogger(level, `${scope}:${childScope}`),
   };
+}
+
+/** A logger for `scope` at the level this process was configured with. */
+export function loggerFor(scope: string): Logger {
+  return createLogger(defaultLevel(), scope);
 }
 
 export function defaultLevel(): LogLevel {

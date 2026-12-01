@@ -17,7 +17,7 @@ import type { ChainConfig } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import { errorMessage } from "./errors.ts";
 import { isJsonObject } from "./encoding.ts";
-import { createLogger } from "./log.ts";
+import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
 import { parseSignedTx, txHash } from "./tx.ts";
@@ -100,7 +100,7 @@ export class P2P {
     this.chain = options.chain;
     this.mempool = options.mempool;
     this.config = options.config;
-    this.log = options.log ?? createLogger("p2p");
+    this.log = options.log ?? loggerFor("p2p");
     this.nodeId = options.nodeId ?? randomId(8);
   }
 

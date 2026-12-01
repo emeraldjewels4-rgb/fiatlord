@@ -77,6 +77,11 @@ export function sha256Hex(input: string | Uint8Array): string {
   return bytesToHex(sha256(input));
 }
 
+/** SHA-256 applied twice, the hash some external formats expect. */
+export function doubleSha256Hex(input: string | Uint8Array): string {
+  return sha256Hex(sha256(input));
+}
+
 export function randomId(bytes = 8): string {
   return bytesToHex(new Uint8Array(randomBytes(bytes)));
 }
@@ -127,9 +132,15 @@ function checksum(payload: Uint8Array): Uint8Array {
   return sha256(payload).subarray(0, 4);
 }
 
-function base58CheckEncode(version: number, payload: Uint8Array): string {
-  const body = concatBytes(new Uint8Array([version]), payload);
+/** Encodes a PKCS#8 ed25519 private key as base58check with version byte 0x80. */
+export function encodePrivateKey(pkcs8: Uint8Array): string {
+  const body = concatBytes(new Uint8Array([PRIVATE_KEY_VERSION]), pkcs8);
   return base58Encode(concatBytes(body, checksum(body)));
+}
+
+/** Decodes a private key back to PKCS#8 DER, rejecting a bad checksum or version. */
+export function decodePrivateKey(text: string): Uint8Array {
+  return base58CheckDecode(text, PRIVATE_KEY_VERSION, "private key");
 }
 
 function base58CheckDecode(text: string, expectedVersion: number, label: string): Uint8Array {
@@ -161,18 +172,17 @@ export interface KeyPair {
 export function generateKeyPair(): KeyPair {
   const pair = generateKeyPairSync("ed25519");
   const der = pair.privateKey.export({ format: "der", type: "pkcs8" });
-  const privateKey = base58CheckEncode(PRIVATE_KEY_VERSION, new Uint8Array(der as Buffer));
+  const privateKey = encodePrivateKey(new Uint8Array(der as Buffer));
   const publicKey = publicKeyFromPrivate(privateKey);
   return { privateKey, publicKey, address: addressFromPublicKey(publicKey) };
 }
 
-export function parsePrivateKey(privateKey: string): KeyObject {
-  const der = base58CheckDecode(privateKey, PRIVATE_KEY_VERSION, "private key");
-  return createPrivateKey({ key: Buffer.from(der), format: "der", type: "pkcs8" });
+export function parsePrivateKeyObject(privateKey: string): KeyObject {
+  return createPrivateKey({ key: Buffer.from(decodePrivateKey(privateKey)), format: "der", type: "pkcs8" });
 }
 
 export function publicKeyFromPrivate(privateKey: string): string {
-  const spki = createPublicKey(parsePrivateKey(privateKey)).export({
+  const spki = createPublicKey(parsePrivateKeyObject(privateKey)).export({
     format: "der",
     type: "spki",
   });
@@ -209,7 +219,7 @@ export function isValidAddress(address: unknown): address is string {
 
 export function sign(message: string | Uint8Array, privateKey: string): string {
   const data = typeof message === "string" ? Buffer.from(message, "utf8") : message;
-  return signBytes(null, data, parsePrivateKey(privateKey)).toString("hex");
+  return signBytes(null, data, parsePrivateKeyObject(privateKey)).toString("hex");
 }
 
 export function verify(
