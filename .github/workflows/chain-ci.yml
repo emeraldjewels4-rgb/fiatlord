@@ -74,6 +74,9 @@ jobs:
           node ./chain/deploy/windows/run-node.mjs $log info help
           if (-not (Test-Path $log)) { throw "run-node.mjs wrote no log" }
           if (-not (Select-String -Path $log -Pattern "Usage:" -Quiet)) { throw "log is missing the CLI output" }
+      - name: Install, reinstall and uninstall a real task
+        shell: pwsh
+        run: pwsh -NoProfile -File ./chain/deploy/windows/integration-test.ps1
 
   image:
     name: docker image

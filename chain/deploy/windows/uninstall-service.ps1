@@ -22,12 +22,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "lib.ps1")
 
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = New-Object -TypeName Security.Principal.WindowsPrincipal -ArgumentList $identity
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  throw "run this from an elevated PowerShell (Run as Administrator)"
-}
+Assert-Administrator
 
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($task) {
@@ -51,21 +48,31 @@ if ($rule) {
 }
 
 if ($Purge) {
+  $comparison = [System.StringComparison]::OrdinalIgnoreCase
   $full = [System.IO.Path]::GetFullPath($DataDir).TrimEnd("\")
   $root = [System.IO.Path]::GetPathRoot($full).TrimEnd("\")
   $programData = [System.IO.Path]::GetFullPath($env:ProgramData).TrimEnd("\")
   $repo = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\..")).TrimEnd("\")
-  if (-not $full -or $full -eq $root) {
+  if (-not $full -or $full.Equals($root, $comparison)) {
     throw "refusing to purge a drive root: $full"
   }
-  if ($full -eq $programData -or $programData.StartsWith($full + "\")) {
-    throw "refusing to purge $full; point -DataDir at the service directory"
+  if ($full.Equals($programData, $comparison) -or $programData.StartsWith($full + "\", $comparison)) {
+    throw "refusing to purge ${full}; point -DataDir at the service directory"
   }
-  if ($full -eq $repo -or $repo.StartsWith($full + "\")) {
+  if ($full.Equals($repo, $comparison) -or $repo.StartsWith($full + "\", $comparison)) {
     throw "refusing to purge a parent of the repository: $full"
   }
-  if ($full.StartsWith($repo + "\")) {
+  if ($full.StartsWith($repo + "\", $comparison)) {
     throw "refusing to purge a directory inside the repository: $full"
+  }
+
+  $markerPath = Join-Path $full "service.json"
+  if (-not (Test-Path -LiteralPath $markerPath)) {
+    throw "refusing to purge ${full}: service.json is missing; remove it yourself if it really is the service directory"
+  }
+  $marker = Get-Content -Raw -LiteralPath $markerPath | ConvertFrom-Json
+  if ($marker.taskName -and $marker.taskName -ne $TaskName) {
+    throw "refusing to purge: $full belongs to task $($marker.taskName); pass -TaskName $($marker.taskName)"
   }
 
   if (Test-Path -LiteralPath $full) {
