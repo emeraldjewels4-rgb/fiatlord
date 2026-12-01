@@ -268,6 +268,20 @@ enforces the same split with `ProtectSystem=strict` and `ReadWritePaths`. If you
 change `CHAIN_DATA_DIR`, change `ReadWritePaths` to match or the node will fail
 to start.
 
+### Windows Server (scheduled task)
+
+No Docker or WSL: an elevated PowerShell installs the node as an at-startup
+scheduled task, generates or keeps the wallet, and keeps the API on loopback.
+
+```powershell
+git clone https://github.com/emeraldjewels4-rgb/fiatlord.git C:\loveriver-entangle
+cd C:\loveriver-entangle
+powershell -ExecutionPolicy Bypass -File .\chain\deploy\windows\install-service.ps1 -Mine -OpenFirewall
+```
+
+Full options, logs, upgrades, NSSM alternative and uninstall steps:
+[`deploy/windows/README.md`](deploy/windows/README.md).
+
 ### Docker
 
 ```bash

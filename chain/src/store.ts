@@ -50,6 +50,14 @@ export class BlockStore {
       try {
         parsed = JSON.parse(line);
       } catch {
+        // A process killed mid-append leaves one incomplete final line. It was
+        // never a committed block, so drop it - but rewrite the file: leaving
+        // the fragment would put it in the middle of the next append and make
+        // every later load fail. Corruption anywhere else still refuses to load.
+        if (index === lines.length - 1) {
+          await this.rewrite(blocks);
+          return blocks;
+        }
         throw new ChainError(`block store: line ${index + 1} is not valid JSON`, "corrupt_store");
       }
       if (!isBlockShape(parsed)) {
