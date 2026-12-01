@@ -45,11 +45,11 @@ Options:
 | `-Mine` | enable mining and point `mining.minerKey` at the generated wallet |
 | `-Peers host:port,...` | seed peers |
 | `-P2pPort` / `-RpcPort` | override the config ports |
-| `-OpenFirewall` | allow inbound TCP on the P2P port |
+| `-OpenFirewall` | allow inbound TCP on the P2P port in Windows Firewall |
 | `-NodePath` | use a specific `node.exe` |
 | `-DataDir` | use a different data directory |
 | `-TaskName` | install a second instance with a distinct name |
-| `-UserId` | run as another service account |
+| `-UserId` | run as another built-in service account |
 | `-LogLevel` | `debug`, `info` (default), `warn` or `error` |
 | `-ForceConfig` | rebuild `chain.config.json` from the repository default |
 
@@ -61,11 +61,18 @@ What the installer creates:
 | `keys\miner.json` | wallet; ACL restricted to Administrators, SYSTEM and the service account |
 | `data\` | chain data; writable by the service account |
 | `logs\node.log` | node output; rotated to `node.log.1` at 10 MiB on the next start |
+| `service.json` | installer marker; required before `-Purge` will delete the directory |
 
-Re-running is safe: the wallet, config and data are kept. Options passed on a
-re-run (ports, peers, `-Mine`, `-LogLevel`) take effect and leave settings you
-did not pass alone. `-ForceConfig` starts the config again from the
-repository default, which turns mining off unless `-Mine` is also passed.
+Re-running is safe: the wallet, config and data are kept. A running task is
+stopped first, then options passed on the re-run (ports, peers, `-Mine`,
+`-LogLevel`) take effect; settings you did not pass are left alone. Every run
+sets `dataDir`, `p2p.host` (`0.0.0.0`) and `rpc.host` (`127.0.0.1`) regardless.
+`-ForceConfig` starts the config again from the repository default, which turns
+mining off unless `-Mine` is also passed.
+
+`-OpenFirewall` only changes Windows Firewall. On a VPS, also allow inbound TCP
+on the P2P port in the provider's security group or NAT, or peers cannot reach
+the node.
 
 ## Check
 
@@ -152,12 +159,22 @@ nssm start LoveriverEntangle
 back to termination, which lets the node close its store cleanly. This path is
 documented, not exercised by this repository's tests — check it on your build.
 
+## Test the scripts
+
+On a disposable Windows host (or the CI runner), the full install → reinstall →
+uninstall cycle runs as:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\chain\deploy\windows\integration-test.ps1
+```
+
 ## Notes
 
 - One task per data directory. For a second instance, pass a different
   `-TaskName`, `-DataDir` and set distinct `-P2pPort`/`-RpcPort`.
 - `NetworkService` has no user profile and no network drive access; a local
-  path under `C:\` is what it needs.
+  path under `C:\` is what it needs. Keep `-DataDir` outside user profiles too,
+  or the service cannot traverse to it.
 - The task runs `node.exe` directly, so the installed Node major version is
   the only runtime dependency; PowerShell is only needed to install and
   uninstall.

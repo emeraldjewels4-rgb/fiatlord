@@ -35,14 +35,6 @@ param(
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "lib.ps1")
 
-function Assert-Administrator {
-  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-  $principal = New-Object -TypeName Security.Principal.WindowsPrincipal -ArgumentList $identity
-  if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw "run this from an elevated PowerShell (Run as Administrator)"
-  }
-}
-
 function Set-AclRule {
   param([string]$Path, [string]$Rule)
   & icacls.exe $Path /grant:r $Rule | Out-Null
@@ -91,6 +83,66 @@ $logsPath = Join-Path $DataDir "logs"
 $keysPath = Join-Path $DataDir "keys"
 $walletPath = Join-Path $keysPath "miner.json"
 $logPath = Join-Path $logsPath "node.log"
+
+# Refuse destinations that would apply service ACLs somewhere system-wide or
+# inside the checkout. Installing under a user profile is allowed but warned
+# about in the runbook, because NetworkService cannot read it.
+if (-not $DataDir) { throw "-DataDir must not be empty" }
+$fullDataDir = [System.IO.Path]::GetFullPath($DataDir).TrimEnd("\")
+$pathComparison = [System.StringComparison]::OrdinalIgnoreCase
+$driveRoot = [System.IO.Path]::GetPathRoot($fullDataDir).TrimEnd("\")
+$programData = [System.IO.Path]::GetFullPath($env:ProgramData).TrimEnd("\")
+$windowsDir = [System.IO.Path]::GetFullPath($env:SystemRoot).TrimEnd("\")
+$userProfile = [System.IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd("\")
+$repoFull = [System.IO.Path]::GetFullPath($RepoPath).TrimEnd("\")
+if ($fullDataDir.Equals($driveRoot, $pathComparison)) {
+  throw "refusing to use a drive root as the data directory: $fullDataDir"
+}
+if ($fullDataDir.Equals($programData, $pathComparison) -or $programData.StartsWith($fullDataDir + "\", $pathComparison)) {
+  throw "refusing to use a parent of ProgramData as the data directory: $fullDataDir"
+}
+if ($fullDataDir.Equals($windowsDir, $pathComparison) -or $windowsDir.StartsWith($fullDataDir + "\", $pathComparison)) {
+  throw "refusing to use a parent of Windows as the data directory: $fullDataDir"
+}
+if ($fullDataDir.StartsWith($windowsDir + "\", $pathComparison)) {
+  throw "refusing to install inside Windows: $fullDataDir"
+}
+if ($fullDataDir.Equals($userProfile, $pathComparison) -or $userProfile.StartsWith($fullDataDir + "\", $pathComparison)) {
+  throw "refusing to use a parent of the user profile as the data directory: $fullDataDir"
+}
+if ($fullDataDir.Equals($repoFull, $pathComparison) -or $repoFull.StartsWith($fullDataDir + "\", $pathComparison)) {
+  throw "refusing to use a parent of the repository as the data directory: $fullDataDir"
+}
+if ($fullDataDir.StartsWith($repoFull + "\", $pathComparison)) {
+  throw "refusing to install inside the repository: $fullDataDir"
+}
+$DataDir = $fullDataDir
+
+# The paths above were built before -DataDir was normalized; rebuild them so a
+# relative value cannot leave the config outside the directory being secured.
+$configPath = Join-Path $DataDir "chain.config.json"
+$dataPath = Join-Path $DataDir "data"
+$logsPath = Join-Path $DataDir "logs"
+$keysPath = Join-Path $DataDir "keys"
+$walletPath = Join-Path $keysPath "miner.json"
+$logPath = Join-Path $logsPath "node.log"
+
+# Re-registering does not stop an already running instance, and the new start is
+# a no-op while it runs. Stop it first so the rewritten config actually applies.
+$existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+if ($existingTask -and $existingTask.State -eq "Running") {
+  Write-Host "stopping the running task $TaskName before reinstalling"
+  Stop-ScheduledTask -TaskName $TaskName
+  for ($attempt = 0; $attempt -lt 30; $attempt += 1) {
+    $current = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if (-not $current -or $current.State -ne "Running") { break }
+    Start-Sleep -Seconds 1
+  }
+  $current = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  if ($current -and $current.State -eq "Running") {
+    throw "could not stop the running task $TaskName; stop it manually and retry"
+  }
+}
 
 foreach ($directory in @($DataDir, $dataPath, $logsPath, $keysPath)) {
   New-Item -ItemType Directory -Force -Path $directory | Out-Null
@@ -157,6 +209,16 @@ Set-AclRule -Path $configPath -Rule "$($serviceIdentity):R"
 if ($LASTEXITCODE -ne 0) { throw "icacls failed while removing inheritance from $walletPath" }
 & icacls.exe $walletPath /grant:r "$($administrators):F" "$($system):F" "$($serviceIdentity):R" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "icacls failed while securing $walletPath" }
+
+# Marker: the uninstaller refuses -Purge for a directory that does not contain
+# one, so a mistyped -DataDir cannot delete an unrelated tree.
+$markerPath = Join-Path $DataDir "service.json"
+$marker = [ordered]@{
+  taskName = $TaskName
+  dataDir = $DataDir
+  installedAt = (Get-Date).ToUniversalTime().ToString("o")
+} | ConvertTo-Json
+Write-Utf8NoBom -Path $markerPath -Text ($marker + "`n")
 
 # The action is node.exe itself, not a wrapper: Task Scheduler terminates only
 # the process it started, and a child node would survive Stop-ScheduledTask.

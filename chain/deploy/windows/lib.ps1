@@ -5,6 +5,14 @@
 
 Set-StrictMode -Version Latest
 
+function Assert-Administrator {
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = New-Object -TypeName Security.Principal.WindowsPrincipal -ArgumentList $identity
+  if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw "run this from an elevated PowerShell (Run as Administrator)"
+  }
+}
+
 # Windows PowerShell 5.1 writes a UTF-8 BOM with Out-File/Set-Content, and a BOM
 # makes JSON.parse throw. Always write the bytes Node expects.
 function Write-Utf8NoBom {
