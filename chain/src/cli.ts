@@ -13,7 +13,9 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { loadConfig } from "./config.ts";
+import type { JsonValue } from "./encoding.ts";
 import { loggerFor } from "./log.ts";
+import { createOrdiscanClient } from "./ordiscan.ts";
 import { startNode } from "./node.ts";
 import { ChainError, errorMessage } from "./errors.ts";
 import { createWallet, readWallet } from "./wallet.ts";
@@ -36,24 +38,32 @@ Commands:
   wallet show          Print the address of a wallet file.
   wallet balance       Print the balance of a wallet file.
   wallet send          Sign and broadcast a transfer.
+  ordiscan inscription <id>   Read one inscription from Ordiscan.
+  ordiscan address <btc>      Inscriptions held by a Bitcoin address.
+  ordiscan runes <btc>        Rune balances of a Bitcoin address.
+  ordiscan rune <name>        One rune by name.
+  ordiscan tx <txid>          One Bitcoin transaction.
   help                 Show this help.
 
 Options:
   --config <path>      Chain config (default: ./chain.config.json).
   --key <path>         Wallet file, for mine/wallet/send.
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
-  --out <path>         Where to write a new wallet.
+  --out <path>         Where to write output (wallet new, ordiscan).
   --to <address>       Recipient address for wallet send.
   --amount <decimal>   Amount in LVR, e.g. 1.5.
   --fee <decimal>      Fee in LVR (default: 0.001).
   --memo <text>        Optional memo, at most 256 bytes.
   --print-key          Also print a new wallet's private key.
   --mine               Force mining on for the node command.
+  --shard <n>          Attach the miner to one shard, or "off" for every shard.
+  --page <n>           Page number for ordiscan address.
   --help               Show this help.
 
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
-  CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_LOG_LEVEL
+  CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_SHARD,
+  CHAIN_SHARD_COUNT, CHAIN_LOG_LEVEL, ORDISCAN_API_KEY
 `;
 
 interface ParsedArgs {
@@ -134,6 +144,37 @@ function requireFlag(flags: Map<string, string>, name: string): string {
   return value;
 }
 
+/** `--shard 3` attaches the miner; `--shard off` mines every shard. */
+function shardFlag(flags: Map<string, string>): number | null | undefined {
+  const raw = flags.get("shard");
+  if (raw === undefined) return undefined;
+
+  const text = raw.trim().toLowerCase();
+  if (text === "off" || text === "all" || text === "none") return null;
+
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0) {
+    throw new ChainError(`--shard must be a non-negative integer or "off", got ${JSON.stringify(raw)}`, "bad_flag");
+  }
+  return value;
+}
+
+function requirePositional(value: string | undefined, label: string): string {
+  if (!value || value.trim().length === 0) {
+    throw new ChainError(`an ${label} is required`, "missing_argument");
+  }
+  return value.trim();
+}
+
+function parsePage(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1) {
+    throw new ChainError(`--page must be a positive integer, got ${JSON.stringify(raw)}`, "bad_flag");
+  }
+  return value;
+}
+
 async function runNode(flags: Map<string, string>, mine: boolean): Promise<void> {
   const log = loggerFor("cli");
   const config = loadConfig(flags.get("config"));
@@ -142,7 +183,13 @@ async function runNode(flags: Map<string, string>, mine: boolean): Promise<void>
     log.warn("starting without a miner key; this node will follow the chain but never produce a block");
   }
 
-  const node = await startNode({ config, mine, minerKey: flags.get("key"), version: VERSION });
+  const node = await startNode({
+    config,
+    mine,
+    minerKey: flags.get("key"),
+    shard: shardFlag(flags),
+    version: VERSION,
+  });
 
   process.stdout.write(
     [
@@ -153,6 +200,7 @@ async function runNode(flags: Map<string, string>, mine: boolean): Promise<void>
       `rpc          http://${node.config.rpc.host === "0.0.0.0" ? "127.0.0.1" : node.config.rpc.host}:${node.ports.rpc}`,
       `explorer     http://127.0.0.1:${node.ports.rpc}/`,
       `mining       ${node.miner ? `yes (${node.miner.minerAddress})` : "no"}`,
+      `shard        ${node.miner?.stats().shard ?? "all"}`,
       "",
     ].join("\n"),
   );
@@ -257,6 +305,48 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   );
 }
 
+async function ordiscan(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  const subject = positional[1];
+  const client = createOrdiscanClient();
+  const page = parsePage(flags.get("page"));
+
+  let result: JsonValue;
+  switch (action) {
+    case "inscription":
+      result = await client.inscription(requirePositional(subject, "inscription id"));
+      break;
+    case "address":
+      result = await client.addressInscriptions(requirePositional(subject, "Bitcoin address"), page);
+      break;
+    case "runes":
+      result = await client.addressRunes(requirePositional(subject, "Bitcoin address"));
+      break;
+    case "rune":
+      result = await client.rune(requirePositional(subject, "rune name"));
+      break;
+    case "tx":
+      result = await client.transaction(requirePositional(subject, "transaction id"));
+      break;
+    default:
+      throw new ChainError(
+        "usage: ordiscan inscription|address|runes|rune|tx <subject>",
+        "bad_command",
+      );
+  }
+
+  const text = `${JSON.stringify(result, null, 2)}\n`;
+  const out = flags.get("out");
+  if (out && out !== "true") {
+    const target = resolve(out);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, text);
+    process.stdout.write(`${target}\n`);
+    return;
+  }
+  process.stdout.write(text);
+}
+
 async function status(flags: Map<string, string>): Promise<void> {
   const body = await rpcGet<Record<string, unknown>>(rpcBase(flags), "/api/status");
   process.stdout.write(`${JSON.stringify(body, null, 2)}\n`);
@@ -284,6 +374,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "peers":
       await peers(args.flags);
+      return;
+    case "ordiscan":
+      await ordiscan(args.flags, args.positional);
       return;
     case "wallet": {
       const action = args.positional[0] ?? "show";

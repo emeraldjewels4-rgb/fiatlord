@@ -18,6 +18,7 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
 import type { P2P } from "./p2p.ts";
+import { addressShards } from "./shards.ts";
 import { parseSignedTx, txHash } from "./tx.ts";
 import type { Block, SignedTx } from "./types.ts";
 
@@ -27,6 +28,8 @@ const MAX_LIMIT = 200;
 export interface RpcDeps {
   onTransaction?: (tx: SignedTx) => void;
   mineOnce?: () => Promise<Block | null>;
+  /** wallet shard counts, mining power and per-shard mempool depth */
+  shards?: () => Record<string, unknown>;
   log?: Logger;
   version?: string;
   startedAt?: number;
@@ -166,6 +169,10 @@ export class RpcServer {
         this.sendJson(response, 200, { nodeId: this.p2p.nodeId, peers: this.p2p.peers() });
         return;
       }
+      if (method === "GET" && path === "/api/shards") {
+        this.sendJson(response, 200, this.deps.shards?.() ?? { count: this.config.shards.count });
+        return;
+      }
 
       const blockMatch = /^\/api\/block\/([^/]+)$/.exec(path);
       if (method === "GET" && blockMatch) {
@@ -183,7 +190,11 @@ export class RpcServer {
       if (method === "GET" && accountMatch) {
         const address = decodeURIComponent(accountMatch[1]!);
         if (!isValidAddress(address)) throw new ChainError("invalid address", "bad_address");
-        this.sendJson(response, 200, { ...this.chain.account(address), chainId: this.config.chainId });
+        this.sendJson(response, 200, {
+          ...this.chain.account(address),
+          chainId: this.config.chainId,
+          shards: addressShards(address, this.config.shards.count),
+        });
         return;
       }
 

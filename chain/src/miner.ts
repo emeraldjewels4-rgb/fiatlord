@@ -20,6 +20,7 @@ import type { Mempool } from "./mempool.ts";
 import { errorMessage } from "./errors.ts";
 import type { Logger } from "./log.ts";
 import { loggerFor } from "./log.ts";
+import { transactionBelongsToShard, validateShard, validateShardCount } from "./shards.ts";
 import type { State } from "./state.ts";
 import type { Block, BlockHeader, SignedTx } from "./types.ts";
 import { ZERO_HASH } from "./crypto.ts";
@@ -33,6 +34,20 @@ export interface MinerOptions {
   onBlock?: (block: Block) => void;
   /** delay between attempts when the previous attempt was interrupted */
   idleMs?: number;
+  /**
+   * Attach this miner to one shard. Only transactions from wallets in that
+   * shard are included; blocks are otherwise ordinary and validated by every
+   * node. `null` or omitted mines every shard.
+   */
+  shard?: number | null;
+}
+
+export interface MinerStats {
+  shard: number | null;
+  shardCount: number;
+  /** proof-of-work attempts ("particles") spent by this miner */
+  hashes: number;
+  blocksMined: number;
 }
 
 export class Miner {
@@ -42,7 +57,11 @@ export class Miner {
   private readonly log: Logger;
   private readonly onBlock: ((block: Block) => void) | undefined;
   private readonly idleMs: number;
+  private readonly shard: number | null;
+  private readonly shardCount: number;
 
+  private hashes = 0;
+  private blocksMined = 0;
   private running = false;
   private stopped = false;
   private loopPromise: Promise<void> | null = null;
@@ -54,6 +73,11 @@ export class Miner {
     this.log = options.log ?? loggerFor("miner");
     this.onBlock = options.onBlock;
     this.idleMs = options.idleMs ?? 250;
+    this.shard = options.shard ?? chain.config.mining.shard;
+    this.shardCount = chain.config.shards.count;
+
+    validateShardCount(this.shardCount);
+    if (this.shard !== null) validateShard(this.shard, this.shardCount);
   }
 
   get mining(): boolean {
@@ -64,6 +88,16 @@ export class Miner {
     return this.address;
   }
 
+  /** Mining power so far, for /api/shards. */
+  stats(): MinerStats {
+    return {
+      shard: this.shard,
+      shardCount: this.shardCount,
+      hashes: this.hashes,
+      blocksMined: this.blocksMined,
+    };
+  }
+
   /** Mines exactly one block and submits it. Returns null if pre-empted. */
   async mineOnce(): Promise<Block | null> {
     const height = this.chain.height + 1;
@@ -71,9 +105,11 @@ export class Miner {
     const difficulty = this.chain.expectedDifficulty();
     const reward = blockRewardAt(this.chain.config, height);
 
+    const shard = this.shard;
     const transactions = this.mempool.selectForBlock(
       this.chain.stateView,
       this.chain.config.mempool.maxBlockTransactions,
+      shard === null ? undefined : (tx) => transactionBelongsToShard(tx, shard, this.shardCount),
     );
 
     const timestamp = Math.max(Date.now(), parent.header.timestamp + 1);
@@ -106,6 +142,7 @@ export class Miner {
     const targetHex = difficultyTargetHex(difficulty);
     const hash = headerHasher(header);
     for (let nonce = 0; nonce <= NONCE_LIMIT; nonce += 1) {
+      this.hashes += 1;
       if (hash(nonce) < targetHex) {
         header.nonce = nonce;
         const block: Block = { header, transactions: included };
@@ -115,11 +152,13 @@ export class Miner {
           return null;
         }
         this.mempool.removeIncluded(included);
+        this.blocksMined += 1;
         this.log.info("block mined", {
           height,
           hash: blockHash(header),
           transactions: included.length,
           difficulty,
+          shard: this.shard,
         });
         this.onBlock?.(block);
         return block;
@@ -148,7 +187,7 @@ export class Miner {
     if (this.running) return;
     this.running = true;
     this.stopped = false;
-    this.log.info("mining started", { address: this.address });
+    this.log.info("mining started", { address: this.address, shard: this.shard });
 
     this.loopPromise = (async () => {
       while (!this.stopped) {

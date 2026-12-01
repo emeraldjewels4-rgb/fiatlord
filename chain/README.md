@@ -19,9 +19,11 @@ directly — so deploying it is `git clone` plus a service.
 | Chain | Genesis bootstrap, append-only store, heaviest-work reorg with full validation, restart replay | `src/chain.ts`, `src/store.ts` |
 | Mempool | Fee ordering, nonce sequencing, replacement by higher fee | `src/mempool.ts` |
 | Miner | Builds from the mempool, searches nonces, submits and broadcasts | `src/miner.ts` |
+| Mining shards | Each wallet maps to one or two shards; a miner can attach to one and its proof-of-work is counted per shard | `src/shards.ts` |
 | P2P | TCP, newline-delimited JSON, handshake on chain id + genesis, locator sync, relay | `src/p2p.ts` |
 | API | JSON endpoints plus a self-contained explorer page at `/` | `src/rpc.ts`, `src/explorer.ts` |
 | CLI | Run a node, mine, create wallets, send transfers, read status | `src/cli.ts` |
+| Ordinals CLI | Read-only Ordiscan lookups from the command line; outside the chain entirely | `src/ordiscan.ts` |
 
 ### Module API
 
@@ -36,6 +38,9 @@ directly — so deploying it is `git clone` plus a service.
   `applyTx`, `applyBlock`, `root`, `topAccounts`, `totalSupply`
 - `units.ts` — `DECIMALS`, `UNIT`, `parseAmount`, `formatAmount`
 - `log.ts` — `createLogger(level, scope)`, `loggerFor(scope)`, `Logger`
+- `shards.ts` — `addressShards`, `shardOfAddress`, `transactionBelongsToShard`,
+  `mempoolShardCounts`, `validateShard`, `validateShardCount`
+- `ordiscan.ts` — `OrdiscanClient`, `createOrdiscanClient` (CLI only, never the node)
 
 ## Quickstart
 
@@ -96,6 +101,51 @@ node src/cli.ts status
 Rewards start at 50 LVR and halve every 2,000,000 blocks. One LVR is
 100,000,000 units; the API and wallet always speak integer units.
 
+## Mining by shard
+
+A shard is a slice of the **wallet space**, not of the ledger. Each address is
+hashed and mapped to one or two shard indices, so every node derives the same
+assignment with no coordination and no extra state. Nothing about a shard is
+written into a block, so sharding cannot fork the chain.
+
+A miner may attach to one shard:
+
+```bash
+node src/cli.ts mine --key keys/node1.json --shard 3
+CHAIN_SHARD=3 node src/cli.ts mine --key keys/node1.json   # same thing
+```
+
+That miner only includes transactions whose sender is in shard 3. The block it
+finds is an ordinary block: every other node validates and accepts it exactly
+as it does any other block. **Particles** are proof-of-work attempts — a
+miner's power — and `/api/shards` reports them together with the shard the
+miner is working for:
+
+```json
+{
+  "count": 16,
+  "miningShard": 3,
+  "particles": 12486521,
+  "blocksMined": 2,
+  "mempool": [0, 0, 1, 4, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+}
+```
+
+`GET /api/account/:address` also lists the wallet's shards, for example
+`"shards": [3, 11]`.
+
+What this buys and costs:
+
+- It splits **mempool coverage**, not consensus. Several miners can cover
+  different shards without agreeing on any new rule.
+- More miners means better coverage. A transaction only confirms while some
+  miner is attached to one of its sender's shards, so with few miners most
+  shards go unserved. Leave `shard` off (the default) and the miner serves
+  every shard.
+- It is not a scaling design. State is not partitioned, there is no cross-shard
+  protocol and no shard-specific difficulty. A 16-shard network still has one
+  chain, one mempool and one block per height.
+
 ## API
 
 Read endpoints are public and `no-store`. Writes are a signed transaction and,
@@ -110,10 +160,11 @@ when the operator allows it, one mining round.
 | GET | `/api/block/:heightOrHash` | One block with its transactions |
 | GET | `/api/tx/:hash` | A confirmed or pending transaction |
 | GET | `/api/transactions?limit=20` | Latest transactions |
-| GET | `/api/account/:address` | Balance and nonce |
+| GET | `/api/account/:address` | Balance, nonce and the wallet's shards |
 | GET | `/api/accounts?limit=50` | Richest accounts |
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/peers` | Connected peers |
+| GET | `/api/shards` | Shard count, mining shard, proof-of-work attempts, per-shard mempool |
 | POST | `/api/tx` | Submit a signed transaction |
 | POST | `/api/mine` | Mine one block (requires `rpc.mineEnabled`) |
 
@@ -127,6 +178,30 @@ when the operator allows it, one mining round.
   "publicKey": "…", "signature": "…"
 }
 ```
+
+## Bitcoin Ordinals (Ordiscan CLI)
+
+Ordinals data lives on Bitcoin and is unrelated to this chain. The CLI can read
+it from [Ordiscan](https://ordiscan.com/docs/api) without involving the node,
+the ledger or a wallet:
+
+```bash
+export ORDISCAN_API_KEY=...            # https://ordiscan.com/docs/api
+node src/cli.ts ordiscan inscription b61b0172…i0
+node src/cli.ts ordiscan address bc1p… --page 1
+node src/cli.ts ordiscan runes bc1p…
+node src/cli.ts ordiscan rune UNCOMMON•GOODS
+node src/cli.ts ordiscan tx <bitcoin-txid> --out ordinals/tx.json
+```
+
+Each command makes one `GET https://api.ordiscan.com/v1/…` request with the key
+in a bearer header and prints the `data` payload as JSON. The free tier allows
+1,000 requests a month at 100 a minute; the client does not retry, poll or
+cache. The key is read from `ORDISCAN_API_KEY`, never printed and never written
+to disk. `ORDISCAN_API_BASE` exists for testing against a local stub.
+
+The node itself never calls Ordiscan: an API key belongs to an operator, not to
+a server that also answers public traffic.
 
 ## Running on a VPS
 
