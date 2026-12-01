@@ -33,6 +33,11 @@ const HANDSHAKE_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const PING_INTERVAL_MS = 30_000;
 const RECONNECT_MS = 15_000;
+/**
+ * Minimum gap between block requests to one peer. Status messages are tiny and
+ * can claim any height, so without this a peer could open a sync per message.
+ */
+const SYNC_COOLDOWN_MS = 1_000;
 
 type Message =
   | {
@@ -69,6 +74,10 @@ interface Peer {
   buffer: string;
   pendingBlocks: ((blocks: Block[]) => void) | null;
   handshakeTimer: NodeJS.Timeout | null;
+  /** when the last sync with this peer started, for the cooldown */
+  lastSyncAt: number;
+  /** a sync waiting out the cooldown, so the trigger is not lost */
+  syncTimer: NodeJS.Timeout | null;
 }
 
 export interface P2POptions {
@@ -268,6 +277,8 @@ export class P2P {
       buffer: "",
       pendingBlocks: null,
       handshakeTimer: null,
+      lastSyncAt: 0,
+      syncTimer: null,
     };
   }
 
@@ -299,6 +310,8 @@ export class P2P {
     }
     if (peer.handshakeTimer) clearTimeout(peer.handshakeTimer);
     peer.handshakeTimer = null;
+    if (peer.syncTimer) clearTimeout(peer.syncTimer);
+    peer.syncTimer = null;
     peer.pendingBlocks = null;
     this.syncing.delete(peer.id);
   }
@@ -454,7 +467,7 @@ export class P2P {
       direction: peer.direction,
     });
 
-    void this.syncFrom(peer);
+    this.requestSync(peer);
   }
 
   // -------------------------------------------------------------------------
@@ -507,7 +520,7 @@ export class P2P {
     const result = await this.chain.addBlock(block);
     if (!result.accepted) {
       if (result.orphan) {
-        void this.syncFrom(peer);
+        this.requestSync(peer);
       }
       return;
     }
@@ -572,6 +585,7 @@ export class P2P {
     if (this.stopped || this.syncing.has(peer.id)) return;
     if (peer.height <= this.chain.height && peer.work <= this.chain.totalWork) return;
 
+    peer.lastSyncAt = Date.now();
     this.syncing.add(peer.id);
     try {
       for (let round = 0; round < MAX_SYNC_ROUNDS; round += 1) {
@@ -626,8 +640,33 @@ export class P2P {
     if (typeof work === "string") peer.work = safeBigInt(work);
 
     if (peer.height > this.chain.height || peer.work > this.chain.totalWork) {
-      void this.syncFrom(peer);
+      this.requestSync(peer);
     }
+  }
+
+  /**
+   * Schedules one sync per peer, at most once per cooldown. A peer controls how
+   * often it sends status, so syncing directly from that message would let it
+   * drive a block request per message. A trigger inside the cooldown is queued
+   * rather than dropped, so a peer that is genuinely ahead still gets followed
+   * instead of stalling until it happens to send another announcement.
+   */
+  private requestSync(peer: Peer): void {
+    if (this.stopped || peer.socket.destroyed || this.syncing.has(peer.id)) return;
+    if (peer.syncTimer) return;
+
+    const wait = Math.max(0, SYNC_COOLDOWN_MS - (Date.now() - peer.lastSyncAt));
+    if (wait === 0) {
+      void this.syncFrom(peer);
+      return;
+    }
+
+    peer.syncTimer = setTimeout(() => {
+      peer.syncTimer = null;
+      if (this.stopped || peer.socket.destroyed) return;
+      void this.syncFrom(peer);
+    }, wait);
+    peer.syncTimer.unref();
   }
 
   /**

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { connect } from "node:net";
 import { test } from "node:test";
 import { startNode } from "../src/node.ts";
 import { createTransaction } from "../src/tx.ts";
@@ -125,5 +126,73 @@ test("a node on a different genesis is disconnected instead of followed", async 
   } finally {
     await nodeC.stop();
     await nodeA.stop();
+  }
+});
+
+test("a status flood cannot drive more than one block request per cooldown", async () => {
+  const config = await testConfig();
+  const node = await startNode({ config, mine: false, nodeId: "9999999999999999", log: silentLogger });
+  const socket = connect(node.ports.p2p, "127.0.0.1");
+  socket.setEncoding("utf8");
+
+  let buffer = "";
+  let blockRequests = 0;
+  const send = (message: unknown): void => {
+    socket.write(`${JSON.stringify(message)}\n`);
+  };
+
+  try {
+    socket.on("connect", () => {
+      send({
+        t: "hello",
+        protocol: 1,
+        chainId: node.chain.chainId,
+        genesisHash: node.chain.genesisHash,
+        height: 0,
+        work: "0",
+        nodeId: "aaaabbbbccccdddd",
+        listenPort: 0,
+        agent: "flood-test",
+      });
+    });
+
+    socket.on("data", (chunk: string) => {
+      buffer += chunk;
+      let newline = buffer.indexOf("\n");
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        newline = buffer.indexOf("\n");
+        if (line.trim().length === 0) continue;
+
+        const message = JSON.parse(line) as { t?: string };
+        if (message.t === "getblocks") {
+          blockRequests += 1;
+          // An empty batch ends the sync without moving the chain: exactly what
+          // a peer that lies about its height sends back.
+          send({ t: "blocks", blocks: [] });
+        }
+      }
+    });
+
+    await waitFor(() => node.p2p.peerCount === 1, "the fake peer to handshake");
+
+    // One status every few milliseconds, each claiming a chain far ahead of us.
+    const claim = { t: "status", height: 1_000_000, work: "9".repeat(60) };
+    for (let index = 0; index < 50; index += 1) send(claim);
+
+    await waitFor(() => blockRequests >= 1, "the first sync request");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(blockRequests, 1, "50 statuses inside the cooldown must not add requests");
+    assert.equal(node.chain.height, 0, "the empty batch left the chain alone");
+    assert.equal(node.p2p.peers()[0]!.height, 1_000_000, "the peer's claim is still recorded");
+
+    // A cooldown, not a ban: once it passes, a new status is followed again.
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    send(claim);
+    await waitFor(() => blockRequests >= 2, "a second request after the cooldown");
+  } finally {
+    socket.destroy();
+    await node.stop();
   }
 });
