@@ -9,6 +9,11 @@ Type=simple
 User=fiatlord
 Group=fiatlord
 WorkingDirectory=/opt/fiatlord-chain/chain
+# Safe defaults for a unit installed without the env file; anything in
+# /etc/fiatlord-chain.env is read afterwards and wins. If you move the data
+# directory, ReadWritePaths below has to move with it.
+Environment=NODE_ENV=production
+Environment=CHAIN_DATA_DIR=/var/lib/fiatlord-chain
 EnvironmentFile=-/etc/fiatlord-chain.env
 ExecStart=/usr/bin/node src/cli.ts node
 Restart=always

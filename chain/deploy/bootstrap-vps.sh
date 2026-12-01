@@ -61,7 +61,11 @@ fi
 log "fetching ${REPO_URL} (${BRANCH})"
 mkdir -p "$(dirname "${INSTALL_DIR}")"
 if [[ -d "${INSTALL_DIR}/.git" ]]; then
-  git config --global --add safe.directory "${INSTALL_DIR}"
+  # `--add` appends on every run, so only add the path the first time.
+  SAFE_DIRECTORIES="$(git config --global --get-all safe.directory || true)"
+  if ! grep -Fxq "${INSTALL_DIR}" <<<"${SAFE_DIRECTORIES}"; then
+    git config --global --add safe.directory "${INSTALL_DIR}"
+  fi
   git -C "${INSTALL_DIR}" fetch --depth 1 origin "${BRANCH}"
   git -C "${INSTALL_DIR}" checkout "${BRANCH}"
   git -C "${INSTALL_DIR}" reset --hard "origin/${BRANCH}"
@@ -73,16 +77,25 @@ chown -R "${NODE_USER}:${NODE_USER}" "${INSTALL_DIR}"
 log "preparing data and config directories"
 mkdir -p "${DATA_DIR}" "${CONF_DIR}"
 chown -R "${NODE_USER}:${NODE_USER}" "${DATA_DIR}"
-chmod 750 "${DATA_DIR}" "${CONF_DIR}"
+chmod 750 "${DATA_DIR}"
+
+# The service user has to traverse the config directory and read its key, so
+# the directory is root-owned but group-readable by the service group. Without
+# the group bit the unit starts as the service user and cannot reach miner.json.
+chown "root:${NODE_USER}" "${CONF_DIR}"
+chmod 750 "${CONF_DIR}"
 
 if [[ ! -f "${CONF_DIR}/miner.json" ]]; then
   log "generating a wallet for this node"
   ( cd "${INSTALL_DIR}/chain" && node src/cli.ts wallet new --out "${CONF_DIR}/miner.json" )
-  chown "${NODE_USER}:${NODE_USER}" "${CONF_DIR}/miner.json"
-  chmod 600 "${CONF_DIR}/miner.json"
 else
   log "keeping the existing wallet at ${CONF_DIR}/miner.json"
 fi
+
+# Also repairs an install made by an older version of this script, where the
+# wallet was 0600 inside a directory the service user could not enter.
+chown "root:${NODE_USER}" "${CONF_DIR}/miner.json"
+chmod 640 "${CONF_DIR}/miner.json"
 
 ADDRESS="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).address)' "${CONF_DIR}/miner.json")"
 
@@ -137,7 +150,7 @@ Fiatlord node is running.
   p2p          ********:${P2P_PORT} (open in ufw)
   api          http://127.0.0.1:${RPC_PORT}/api/status (loopback only)
   data         ${DATA_DIR}
-  wallet       ${CONF_DIR}/miner.json (root-owned directory, 0600)
+  wallet       ${CONF_DIR}/miner.json (root:${NODE_USER}, 0640)
   mining       ${MINER}
 
   systemctl status fiatlord-chain

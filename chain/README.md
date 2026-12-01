@@ -149,6 +149,14 @@ The API stays on loopback. To publish the explorer, put nginx or Caddy in front
 of `127.0.0.1:8545`; never expose the unauthenticated API directly, especially
 not with `CHAIN_RPC_MINE=1`.
 
+The install is deliberately split by ownership: the code in
+`/opt/fiatlord-chain` is read-only to the service, `/etc/fiatlord-chain` is
+`root:fiatlord 0750` with the wallet at `0640` (the service can read its key but
+not rewrite it), and only `/var/lib/fiatlord-chain` is writable. The unit
+enforces the same split with `ProtectSystem=strict` and `ReadWritePaths`. If you
+change `CHAIN_DATA_DIR`, change `ReadWritePaths` to match or the node will fail
+to start.
+
 ### Docker
 
 ```bash
@@ -162,6 +170,13 @@ docker compose -f deploy/docker-compose.yml up -d
 
 That brings up three nodes on one network: `node1` mines, `node2` and `node3`
 validate and relay. The explorer is on ports 8545, 8546 and 8547.
+
+The key is bind-mounted read-only into the container, which runs as the image's
+`fiatlord` user, so the file has to be readable by that uid. Generating it with
+the `docker run` command above does that; a key written by a host `node`
+process is usually owned by your login and will fail with `wallet_unreadable`.
+In that case run `sudo chown 100:101 deploy/keys/node1.json` (check the image's
+ids with `docker run --rm fiatlord-chain:local id`).
 
 ### Manual systemd install
 
