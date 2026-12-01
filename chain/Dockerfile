@@ -11,7 +11,10 @@ COPY package.json ./
 COPY chain.config.json ./
 COPY src ./src
 
-RUN mkdir -p /data && chown -R fiatlord:fiatlord /app /data
+# Only the data directory belongs to the service user. /app stays root-owned and
+# read-only, so a bug in the node cannot rewrite its own code - the same posture
+# the systemd unit gets from ProtectSystem=strict.
+RUN mkdir -p /data && chown fiatlord:fiatlord /data
 USER fiatlord
 
 ENV NODE_ENV=production \
