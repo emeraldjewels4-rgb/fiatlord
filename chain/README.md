@@ -41,6 +41,7 @@ directly — so deploying it is `git clone` plus a service.
 - `shards.ts` — `addressShards`, `shardOfAddress`, `transactionBelongsToShard`,
   `mempoolShardCounts`, `validateShard`, `validateShardCount`
 - `ordiscan.ts` — `OrdiscanClient`, `createOrdiscanClient` (CLI only, never the node)
+- `electrs.ts` — `ElectrsClient`, `createElectrsClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
 
 ## Quickstart
 
@@ -202,6 +203,41 @@ to disk. `ORDISCAN_API_BASE` exists for testing against a local stub.
 
 The node itself never calls Ordiscan: an API key belongs to an operator, not to
 a server that also answers public traffic.
+
+## Bitcoin RPC (read-only)
+
+`https://bitcoin-mainnet-electrs.gateway.tatum.io` is **Electrum JSON-RPC over
+POST**, not Esplora REST: a GET is refused with 405, and `server.version`
+answers `electrs/0.12.1`. The CLI is a thin read-only client for it:
+
+```bash
+export BITCOIN_RPC_URL=https://bitcoin-mainnet-electrs.gateway.tatum.io
+export TATUM_API_KEY=...              # optional; raises the request limit
+
+node src/cli.ts bitcoin tip
+node src/cli.ts bitcoin header 978274
+node src/cli.ts bitcoin tx <bitcoin-txid>
+node src/cli.ts bitcoin tx <bitcoin-txid> --hex
+node src/cli.ts bitcoin fees --blocks 6
+node src/cli.ts bitcoin balance <scripthash>
+node src/cli.ts bitcoin utxos <scripthash>
+node src/cli.ts bitcoin history <scripthash>
+```
+
+Addresses are not accepted on purpose. Electrum indexes by **scripthash**
+(`sha256(scriptPubKey)`, byte-reversed, hex); turning an address into one means
+decoding bech32 or base58 and building the script for each address type, so the
+commands take the scripthash directly instead of pretending every address is
+supported.
+
+Without a key the gateway allows **5 requests a minute**, so each command makes
+one request and a 429 is reported, never retried. `TATUM_API_KEY` or
+`BITCOIN_API_KEY` is sent as `x-api-key`; `--rpc-url` overrides the host for one
+command. `bitcoin tip` computes the display hash from the raw header
+(double SHA-256, byte-reversed), so it needs no extra request.
+
+These are **lookups only**. Nothing signs or broadcasts, and the node never
+calls this endpoint: Bitcoin data cannot affect this chain's consensus.
 
 ## Running on a VPS
 
