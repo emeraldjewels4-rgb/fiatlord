@@ -46,6 +46,7 @@ type Message =
       listenPort: number;
       agent: string;
     }
+  | { t: "status"; height: number; work: string }
   | { t: "getblocks"; locators: string[]; limit: number }
   | { t: "blocks"; blocks: Block[] }
   | { t: "block"; block: Block }
@@ -119,9 +120,9 @@ export class P2P {
         id: peer.nodeId,
         host: peer.host,
         port: peer.port,
-        direction: peer.direction,
         height: peer.height,
         work: peer.work.toString(),
+        direction: peer.direction,
         connectedAt: peer.connectedAt,
       }));
   }
@@ -184,6 +185,19 @@ export class P2P {
   broadcastBlock(block: Block): void {
     for (const peer of this.connections) {
       if (peer.handshakeDone) this.send(peer, { t: "block", block });
+    }
+    this.broadcastStatus();
+  }
+
+  /**
+   * Announces our tip: height and cumulative work. Peers refresh the numbers
+   * they report in PeerInfo from it and use it to decide whether they are
+   * behind, so /api/peers stays live instead of showing handshake-time values.
+   */
+  broadcastStatus(): void {
+    const message: Message = { t: "status", height: this.chain.height, work: this.chain.totalWork.toString() };
+    for (const peer of this.connections) {
+      if (peer.handshakeDone) this.send(peer, message);
     }
   }
 
@@ -378,6 +392,9 @@ export class P2P {
       case "tx":
         this.handleTransaction(peer, message.tx, true);
         return;
+      case "status":
+        this.noteStatus(peer, message.height, message.work);
+        return;
       case "ping":
         this.send(peer, { t: "pong", at: message.at });
         return;
@@ -420,7 +437,7 @@ export class P2P {
     }
 
     peer.nodeId = hello.nodeId;
-    peer.height = typeof hello.height === "number" ? hello.height : 0;
+    peer.height = Number.isInteger(hello.height) && hello.height >= 0 ? hello.height : 0;
     peer.work = typeof hello.work === "string" ? safeBigInt(hello.work) : 0n;
     peer.port = typeof hello.listenPort === "number" && hello.listenPort > 0 ? hello.listenPort : peer.port;
     peer.handshakeDone = true;
@@ -497,6 +514,8 @@ export class P2P {
 
     this.mempool.removeIncluded(block.transactions);
     this.log.info("block accepted", { height: block.header.height, hash: blockHash(block.header), from: peer.nodeId });
+    this.notePeerTip(peer, block.header.height);
+    this.broadcastStatus();
 
     if (relay) {
       for (const other of this.connections) {
@@ -541,6 +560,8 @@ export class P2P {
           added: result.added,
           removed: result.removed,
         });
+        this.notePeerTip(peer, result.height);
+        this.broadcastStatus();
       }
     } catch (error) {
       this.log.warn("rejected a branch", { from: peer.nodeId, reason: errorMessage(error) });
@@ -583,6 +604,8 @@ export class P2P {
           added: result.added,
           removed: result.removed,
         });
+        this.notePeerTip(peer, blocks[blocks.length - 1]!.header.height);
+        this.broadcastStatus();
 
         for (const other of this.connections) {
           if (other !== peer && other.handshakeDone && blocks.length > 0) {
@@ -595,6 +618,25 @@ export class P2P {
     } finally {
       this.syncing.delete(peer.id);
     }
+  }
+
+  /** Applies an announced tip exactly: it describes the peer's chain, not ours. */
+  private noteStatus(peer: Peer, height: unknown, work: unknown): void {
+    if (Number.isInteger(height) && (height as number) >= 0) peer.height = height as number;
+    if (typeof work === "string") peer.work = safeBigInt(work);
+
+    if (peer.height > this.chain.height || peer.work > this.chain.totalWork) {
+      void this.syncFrom(peer);
+    }
+  }
+
+  /**
+   * The lowest tip a peer is known to have: they handed us a block at this
+   * height, so their chain is at least as heavy as ours now.
+   */
+  private notePeerTip(peer: Peer, height: number): void {
+    if (height > peer.height) peer.height = height;
+    if (this.chain.totalWork > peer.work) peer.work = this.chain.totalWork;
   }
 
   private requestBlocks(peer: Peer, locators: string[], limit: number): Promise<Block[]> {
@@ -628,6 +670,9 @@ function remoteHost(socket: Socket): string {
 }
 
 function safeBigInt(value: string): bigint {
+  // Bound the length before parsing: 2^256 is 78 decimal digits, and these
+  // strings arrive straight off the wire.
+  if (value.length === 0 || value.length > 78 || !/^\d+$/.test(value)) return 0n;
   try {
     return BigInt(value);
   } catch {

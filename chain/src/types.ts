@@ -57,8 +57,8 @@ export interface PeerInfo {
   id: string;
   host: string;
   port: number;
-  direction: "in" | "out";
   height: number;
   work: string;
+  direction: "in" | "out";
   connectedAt: number;
 }
