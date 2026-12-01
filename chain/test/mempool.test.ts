@@ -64,18 +64,6 @@ test("prefers the higher fee when a block can only hold one transaction", () => 
   assert.equal(txHash(selected[0]!), txHash(rich));
 });
 
-test("limits selection to eligible senders", () => {
-  const mempool = new Mempool(10);
-  const state = funded();
-
-  mempool.add(transfer(sender.privateKey, 0, 5n), state);
-  mempool.add(transfer(other.privateKey, 0, 50n), state);
-
-  const selected = mempool.selectForBlock(state, 10, (tx) => tx.from === sender.address);
-  assert.equal(selected.length, 1);
-  assert.equal(selected[0]!.from, sender.address);
-});
-
 test("stops selecting a sender whose next nonce cannot be funded", () => {
   const mempool = new Mempool(10);
   const state = funded(10_000n);

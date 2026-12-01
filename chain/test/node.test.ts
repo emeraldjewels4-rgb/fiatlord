@@ -6,7 +6,7 @@ import { newWallet, silentLogger, testConfig, waitFor } from "./helpers.ts";
 test("the node mines when the config enables it and no override is passed", async () => {
   const wallet = newWallet();
   const config = await testConfig({
-    mining: { enabled: true, minerKey: wallet.privateKey, shard: null },
+    mining: { enabled: true, minerKey: wallet.privateKey },
   });
 
   const node = await startNode({ config, nodeId: "abababababababab", log: silentLogger });

@@ -15,7 +15,8 @@
     "host": "0.0.0.0",
     "port": 20100,
     "peers": [],
-    "maxPeers": 32
+    "maxPeers": 32,
+    "deny": []
   },
   "rpc": {
     "host": "0.0.0.0",
@@ -24,11 +25,7 @@
   },
   "mining": {
     "enabled": false,
-    "minerKey": null,
-    "shard": null
-  },
-  "shards": {
-    "count": 16
+    "minerKey": null
   },
   "mempool": {
     "maxTransactions": 5000,

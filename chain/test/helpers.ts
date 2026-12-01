@@ -38,8 +38,7 @@ export async function testConfig(overrides: Partial<ChainConfig> = {}): Promise<
     },
     p2p: { ...base.p2p, host: "127.0.0.1", port: 0, peers: [], maxPeers: 8, ...(overrides.p2p ?? {}) },
     rpc: { ...base.rpc, host: "127.0.0.1", port: 0, mineEnabled: true, ...(overrides.rpc ?? {}) },
-    mining: { ...base.mining, enabled: false, minerKey: null, shard: null, ...(overrides.mining ?? {}) },
-    shards: { ...base.shards, ...(overrides.shards ?? {}) },
+    mining: { ...base.mining, enabled: false, minerKey: null, ...(overrides.mining ?? {}) },
     mempool: {
       ...base.mempool,
       maxTransactions: 100,

@@ -3,8 +3,9 @@
  *
  * The target is 2^256 / difficulty and a header is valid when its SHA-256 is
  * numerically below it. Difficulty retargets every `retargetInterval` blocks
- * from the wall-clock time the window actually took, clamped to 4x in either
- * direction so one slow or fast window cannot swing the chain.
+ * from the wall-clock time the window actually took, with no proportional
+ * clamp: a fast window raises difficulty as far as the timing implies, down to
+ * `genesis.minDifficulty`.
  */
 
 import type { ChainConfig } from "./config.ts";
@@ -115,10 +116,8 @@ export function nextDifficulty(history: readonly Block[], config: ChainConfig): 
     ? (previous * BigInt(expected)) / BigInt(actual)
     : previous * 4n;
 
-  const floor = previous / 4n;
-  const ceiling = previous * 4n;
-  if (next < floor) next = floor;
-  if (next > ceiling) next = ceiling;
+  // No proportional clamp: only the minimum a target needs and the integer
+  // range are bounded, so a window 40x too fast raises difficulty 40x.
   if (next < 1n) next = 1n;
 
   const minDifficulty = BigInt(config.genesis.minDifficulty);

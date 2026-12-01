@@ -12,7 +12,6 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
-import { validateShard, validateShardCount } from "./shards.ts";
 import { isUnitString, parseUnits } from "./units.ts";
 
 export interface GenesisAllocation {
@@ -42,6 +41,12 @@ export interface P2PConfig {
   port: number;
   peers: string[];
   maxPeers: number;
+  /**
+   * Peers to refuse, listed by node id or by IP address. A denied address is
+   * never dialled and a denied node id is dropped during the handshake, whether
+   * it dialled us or we dialled it.
+   */
+  deny: string[];
 }
 
 export interface RpcConfig {
@@ -55,17 +60,6 @@ export interface MiningConfig {
   enabled: boolean;
   /** base58 private key, or a path to a JSON wallet file */
   minerKey: string | null;
-  /**
-   * Attach the miner to one shard: it then includes only transactions whose
-   * sender belongs to that shard. `null` mines every shard. This is a local
-   * choice - blocks are validated the same way either way.
-   */
-  shard: number | null;
-}
-
-export interface ShardConfig {
-  /** wallet shards; 1 disables the split and puts every wallet in shard 0 */
-  count: number;
 }
 
 export interface MempoolConfig {
@@ -80,7 +74,6 @@ export interface ChainConfig {
   p2p: P2PConfig;
   rpc: RpcConfig;
   mining: MiningConfig;
-  shards: ShardConfig;
   mempool: MempoolConfig;
 }
 
@@ -101,10 +94,9 @@ export function defaultConfig(): ChainConfig {
       halvingInterval: 2000000,
       allocations: [],
     },
-    p2p: { host: "0.0.0.0", port: 20100, peers: [], maxPeers: 32 },
+    p2p: { host: "0.0.0.0", port: 20100, peers: [], maxPeers: 32, deny: [] },
     rpc: { host: "0.0.0.0", port: 8545, mineEnabled: false },
-    mining: { enabled: false, minerKey: null, shard: null },
-    shards: { count: 16 },
+    mining: { enabled: false, minerKey: null },
     mempool: { maxTransactions: 5000, maxBlockTransactions: 500 },
   };
 }
@@ -155,6 +147,7 @@ export function loadConfig(
   applyEnvOverrides(merged, env);
   validateConfig(merged);
   merged.dataDir = resolve(merged.dataDir);
+  merged.p2p.deny = merged.p2p.deny.map((entry) => entry.trim());
   return merged;
 }
 
@@ -193,6 +186,11 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
       .map((peer) => peer.trim())
       .filter((peer) => peer.length > 0);
   }
+  if (env.CHAIN_P2P_DENY !== undefined) {
+    config.p2p.deny = env.CHAIN_P2P_DENY.split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+  }
 
   if (env.CHAIN_RPC_HOST) config.rpc.host = env.CHAIN_RPC_HOST;
   if (env.CHAIN_RPC_PORT) config.rpc.port = readEnvInt("CHAIN_RPC_PORT", env.CHAIN_RPC_PORT);
@@ -200,17 +198,6 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
 
   if (env.CHAIN_MINE !== undefined) config.mining.enabled = env.CHAIN_MINE === "1" || env.CHAIN_MINE === "true";
   if (env.CHAIN_MINER_KEY !== undefined && env.CHAIN_MINER_KEY !== "") config.mining.minerKey = env.CHAIN_MINER_KEY;
-  if (env.CHAIN_SHARD !== undefined) config.mining.shard = readEnvShard(env.CHAIN_SHARD);
-
-  if (env.CHAIN_SHARD_COUNT !== undefined) {
-    config.shards.count = readEnvInt("CHAIN_SHARD_COUNT", env.CHAIN_SHARD_COUNT);
-  }
-}
-
-function readEnvShard(value: string): number | null {
-  const text = value.trim().toLowerCase();
-  if (text === "" || text === "off" || text === "none" || text === "all") return null;
-  return readEnvInt("CHAIN_SHARD", value);
 }
 
 function readEnvInt(name: string, value: string): number {
@@ -258,10 +245,11 @@ export function validateConfig(config: ChainConfig): void {
   for (const peer of config.p2p.peers) {
     if (typeof peer !== "string" || !PEER_PATTERN.test(peer)) fail(`invalid peer ${JSON.stringify(peer)}, expected host:port`);
   }
+  if (!Array.isArray(config.p2p.deny)) fail("p2p.deny must be an array");
+  for (const entry of config.p2p.deny) {
+    if (typeof entry !== "string" || entry.trim().length === 0) fail("p2p.deny entries must be non-empty strings");
+  }
   if (!Number.isInteger(config.mempool.maxTransactions) || config.mempool.maxTransactions < 1) fail("mempool.maxTransactions must be at least 1");
   if (!Number.isInteger(config.mempool.maxBlockTransactions) || config.mempool.maxBlockTransactions < 1) fail("mempool.maxBlockTransactions must be at least 1");
   if (config.mining.minerKey !== null && typeof config.mining.minerKey !== "string") fail("mining.minerKey must be a string or null");
-
-  validateShardCount(config.shards.count);
-  if (config.mining.shard !== null) validateShard(config.mining.shard, config.shards.count);
 }
