@@ -1,10 +1,12 @@
 # Whitelist only: this repo is public and sits inside a workspace that also
 # holds key material, payout ledgers and build output. Nothing is added unless
 # it is listed below. `*` ignores every file and directory; the `!` lines are
-# the complete set of dashboard sources and nothing else.
+# the complete set of tracked sources — dashboard, chain, database and the
+# root docs — and nothing else.
 *
 !/.gitignore
 !/.gitattributes
+!/README.md
 !/RUNBOOK.md
 !/wrangler.jsonc
 !/check_sources.py
@@ -71,3 +73,9 @@
 /chain/deploy/keys/
 /chain/.env
 /chain/*.log
+
+# The database pipeline: the MariaDB/Kafka sync and reconciliation scaffold.
+# It is source-only; its own .gitignore keeps deploy/secrets.env and local
+# build state out of the repository.
+!/database/
+!/database/**
