@@ -62,8 +62,10 @@ What the installer creates:
 | `data\` | chain data; writable by the service account |
 | `logs\node.log` | node output; rotated to `node.log.1` at 10 MiB on the next start |
 
-Re-running is safe: the wallet, config and data are kept. Use `-ForceConfig` to
-regenerate the config after changing ports or peers on the command line.
+Re-running is safe: the wallet, config and data are kept. Options passed on a
+re-run (ports, peers, `-Mine`, `-LogLevel`) take effect and leave settings you
+did not pass alone. `-ForceConfig` starts the config again from the
+repository default, which turns mining off unless `-Mine` is also passed.
 
 ## Check
 
@@ -114,7 +116,9 @@ powershell -ExecutionPolicy Bypass -File .\chain\deploy\windows\uninstall-servic
 The task and its firewall rule are removed; config, wallet and data are kept.
 Add `-Purge` to delete `C:\ProgramData\loveriver-entangle` as well — that
 includes the wallet, so back it up first. Pass the same `-TaskName` and
-`-DataDir` you installed with, or the uninstaller cannot find them.
+`-DataDir` you installed with, or the uninstaller cannot find them. `-Purge`
+refuses drive roots, `ProgramData` itself and anything containing the
+repository.
 
 ## Stopping
 
@@ -130,8 +134,12 @@ refuses to load.
 ## NSSM alternative
 
 If you want a true Windows service, NSSM can run the same entry point. It is
-not bundled here; download it yourself and verify the binary. Stop the
-scheduled task first if you installed it, so both do not run at once.
+not bundled here; download it yourself and verify the binary. If you installed
+the scheduled task, uninstall it first: stopping the task leaves its AtStartup
+trigger in place, so after a reboot the task and the NSSM service would both
+start a node. NSSM runs services as `LocalSystem` unless you set the logon
+account in `services.msc`; use `NT AUTHORITY\NetworkService` to match the task
+setup.
 
 ```cmd
 nssm install LoveriverEntangle "C:\Program Files\nodejs\node.exe" "C:\loveriver-entangle\chain\deploy\windows\run-node.mjs" "C:\ProgramData\loveriver-entangle\logs\node.log" info node --config "C:\ProgramData\loveriver-entangle\chain.config.json"

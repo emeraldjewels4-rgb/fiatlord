@@ -21,7 +21,7 @@ import { resolveMinerKey } from "./wallet.ts";
 export interface NodeOptions {
   config?: ChainConfig;
   configPath?: string;
-  /** force mining on/off regardless of the config */
+  /** force mining on/off; leave undefined to follow config.mining.enabled */
   mine?: boolean;
   /** override config.mining.minerKey */
   minerKey?: string;

@@ -44,6 +44,17 @@ try {
     throw "config was written with a UTF-8 BOM"
   }
 
+  # A reinstall renders from the existing config: settings not passed survive,
+  # and passed options still win.
+  $edited = Get-Content -Raw -LiteralPath $destination | ConvertFrom-Json
+  $edited.mempool.maxTransactions = 123
+  Write-Utf8NoBom -Path $destination -Text (($edited | ConvertTo-Json -Depth 10) + "`n")
+  New-NodeConfig -SourcePath $destination -DestinationPath $destination -DataPath $dataPath -WalletPath $walletPath -P2pPort 21001
+  $merged = Get-Content -Raw -LiteralPath $destination | ConvertFrom-Json
+  if ($merged.mempool.maxTransactions -ne 123) { throw "a reinstall dropped an unrelated setting" }
+  if ($merged.p2p.port -ne 21001) { throw "a reinstall ignored the new p2p port" }
+  if (-not $merged.mining.enabled) { throw "a reinstall turned existing mining off" }
+
   if (-not (Test-NodeVersion -VersionText "v24.22.1")) { throw "Node 24 should be accepted" }
   if (-not (Test-NodeVersion -VersionText "24.0.0")) { throw "Node 24.0 should be accepted" }
   if (-not (Test-NodeVersion -VersionText "25.1")) { throw "a newer major should be accepted" }
