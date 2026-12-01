@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Turn a fresh Ubuntu 22.04/24.04 or Debian 12 VPS into a Fiatlord node.
+# Turn a fresh Ubuntu 22.04/24.04 or Debian 12 VPS into a Loveriver Entangle node.
 #
 #   sudo REPO_URL=https://github.com/you/fiatlord.git \
 #        PEERS=203.0.113.10:20100 \
@@ -11,9 +11,9 @@
 #
 #   REPO_URL   git remote to clone            (default: this repository)
 #   BRANCH     branch to run                  (default: main)
-#   NODE_USER  unprivileged service account   (default: fiatlord)
-#   INSTALL_DIR checkout                      (default: /opt/fiatlord-chain)
-#   DATA_DIR   chain data                     (default: /var/lib/fiatlord-chain)
+#   NODE_USER  unprivileged service account   (default: loveriver-entangle)
+#   INSTALL_DIR checkout                      (default: /opt/loveriver-entangle)
+#   DATA_DIR   chain data                     (default: /var/lib/loveriver-entangle)
 #   P2P_PORT   peer port                      (default: 20100)
 #   RPC_PORT   API port                       (default: 8545)
 #   MINER      1 to mine, 0 to follow only    (default: 1)
@@ -24,11 +24,11 @@ set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/emeraldjewels4-rgb/fiatlord.git}"
 BRANCH="${BRANCH:-main}"
-NODE_USER="${NODE_USER:-fiatlord}"
-INSTALL_DIR="${INSTALL_DIR:-/opt/fiatlord-chain}"
-DATA_DIR="${DATA_DIR:-/var/lib/fiatlord-chain}"
-CONF_DIR="${CONF_DIR:-/etc/fiatlord-chain}"
-ENV_FILE="${ENV_FILE:-/etc/fiatlord-chain.env}"
+NODE_USER="${NODE_USER:-loveriver-entangle}"
+INSTALL_DIR="${INSTALL_DIR:-/opt/loveriver-entangle}"
+DATA_DIR="${DATA_DIR:-/var/lib/loveriver-entangle}"
+CONF_DIR="${CONF_DIR:-/etc/loveriver-entangle}"
+ENV_FILE="${ENV_FILE:-/etc/loveriver-entangle.env}"
 P2P_PORT="${P2P_PORT:-20100}"
 RPC_PORT="${RPC_PORT:-8545}"
 MINER="${MINER:-1}"
@@ -117,10 +117,10 @@ chmod 600 "${ENV_FILE}"
 chown root:root "${ENV_FILE}"
 
 log "installing systemd unit"
-install -m 0644 "${INSTALL_DIR}/chain/deploy/fiatlord-chain.service" /etc/systemd/system/fiatlord-chain.service
+install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle.service" /etc/systemd/system/loveriver-entangle.service
 systemctl daemon-reload
-systemctl enable fiatlord-chain >/dev/null
-systemctl restart fiatlord-chain
+systemctl enable loveriver-entangle >/dev/null
+systemctl restart loveriver-entangle
 
 log "configuring the firewall"
 ufw allow 22/tcp >/dev/null 2>&1 || true
@@ -137,14 +137,14 @@ for _ in $(seq 1 30); do
 done
 
 if ! curl -fsS "http://127.0.0.1:${RPC_PORT}/health" >/dev/null 2>&1; then
-  printf '\nThe service did not answer yet. Check:\n  journalctl -u fiatlord-chain -n 80 --no-pager\n'
+  printf '\nThe service did not answer yet. Check:\n  journalctl -u loveriver-entangle -n 80 --no-pager\n'
   exit 1
 fi
 
 cat <<EOF
 
 ============================================================
-Fiatlord node is running.
+Loveriver Entangle node is running.
 
   address      ${ADDRESS}
   p2p          ********:${P2P_PORT} (open in ufw)
@@ -153,8 +153,8 @@ Fiatlord node is running.
   wallet       ${CONF_DIR}/miner.json (root:${NODE_USER}, 0640)
   mining       ${MINER}
 
-  systemctl status fiatlord-chain
-  journalctl -u fiatlord-chain -f
+  systemctl status loveriver-entangle
+  journalctl -u loveriver-entangle -f
   curl -s http://127.0.0.1:${RPC_PORT}/api/status
 
 Fund the address above, or let it mine its own block rewards.

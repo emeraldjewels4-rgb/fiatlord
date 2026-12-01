@@ -24,7 +24,7 @@ import { parseSignedTx, txHash } from "./tx.ts";
 import type { Block, PeerInfo, SignedTx } from "./types.ts";
 
 const PROTOCOL_VERSION = 1;
-const PROTOCOL_NAME = "fiatlord/1";
+const PROTOCOL_NAME = "loveriver-entangle/1";
 const MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 const MAX_BLOCKS_PER_REQUEST = 200;
 const SYNC_BATCH = 100;

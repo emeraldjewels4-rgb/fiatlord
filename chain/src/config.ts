@@ -76,7 +76,7 @@ const PEER_PATTERN = /^[A-Za-z0-9._-]+:\d{1,5}$/;
 
 export function defaultConfig(): ChainConfig {
   return {
-    chainId: "fiatlord-1",
+    chainId: "loveriver-entangle-1",
     dataDir: "./data",
     genesis: {
       timestamp: 1796083200000,

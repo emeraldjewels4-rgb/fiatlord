@@ -15,7 +15,7 @@ async function writeConfig(body: unknown): Promise<string> {
 test("reads an ISO-8601 genesis timestamp as epoch milliseconds", async () => {
   const directory = await tempDir();
   const path = await writeConfig({
-    chainId: "fiatlord-test-1",
+    chainId: "loveriver-entangle-test-1",
     dataDir: directory,
     genesis: { timestamp: "2026-12-01T00:00:00.000Z" },
   });
@@ -26,7 +26,7 @@ test("reads an ISO-8601 genesis timestamp as epoch milliseconds", async () => {
 
 test("rejects a genesis timestamp that is not a date", async () => {
   const path = await writeConfig({
-    chainId: "fiatlord-test-1",
+    chainId: "loveriver-entangle-test-1",
     genesis: { timestamp: "someday" },
   });
 
@@ -36,7 +36,7 @@ test("rejects a genesis timestamp that is not a date", async () => {
 test("the shipped config loads and pins the documented genesis instant", () => {
   const config = loadConfig("chain.config.json", {});
 
-  assert.equal(config.chainId, "fiatlord-1");
+  assert.equal(config.chainId, "loveriver-entangle-1");
   assert.equal(config.genesis.timestamp, 1796083200000);
   assert.equal(config.p2p.port, 20100);
   assert.equal(config.rpc.port, 8545);
@@ -44,7 +44,7 @@ test("the shipped config loads and pins the documented genesis instant", () => {
 });
 
 test("environment overrides win over the file", async () => {
-  const path = await writeConfig({ chainId: "fiatlord-test-1" });
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1" });
   const config = loadConfig(path, {
     CHAIN_P2P_PORT: "21000",
     CHAIN_RPC_PORT: "8600",

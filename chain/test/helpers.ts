@@ -11,7 +11,7 @@ import { Mempool } from "../src/mempool.ts";
 import { Miner } from "../src/miner.ts";
 
 export async function tempDir(): Promise<string> {
-  return mkdtemp(join(tmpdir(), "fiatlord-chain-"));
+  return mkdtemp(join(tmpdir(), "loveriver-entangle-"));
 }
 
 /**
@@ -23,7 +23,7 @@ export async function testConfig(overrides: Partial<ChainConfig> = {}): Promise<
   const dataDir = overrides.dataDir ?? (await tempDir());
 
   return {
-    chainId: overrides.chainId ?? "fiatlord-test-1",
+    chainId: overrides.chainId ?? "loveriver-entangle-test-1",
     dataDir,
     genesis: {
       ...base.genesis,

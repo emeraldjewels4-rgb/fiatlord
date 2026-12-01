@@ -4,7 +4,7 @@
 
 FROM node:24-alpine AS runtime
 
-RUN addgroup -S fiatlord && adduser -S fiatlord -G fiatlord
+RUN addgroup -S loveriver-entangle && adduser -S loveriver-entangle -G loveriver-entangle
 
 WORKDIR /app
 COPY package.json ./
@@ -14,8 +14,8 @@ COPY src ./src
 # Only the data directory belongs to the service user. /app stays root-owned and
 # read-only, so a bug in the node cannot rewrite its own code - the same posture
 # the systemd unit gets from ProtectSystem=strict.
-RUN mkdir -p /data && chown fiatlord:fiatlord /data
-USER fiatlord
+RUN mkdir -p /data && chown loveriver-entangle:loveriver-entangle /data
+USER loveriver-entangle
 
 ENV NODE_ENV=production \
     CHAIN_CONFIG=/app/chain.config.json \

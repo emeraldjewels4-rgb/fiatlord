@@ -22,7 +22,7 @@ import { formatAmount, parseAmount } from "./units.ts";
 
 const VERSION = "0.1.0";
 
-const HELP = `fiatlord-chain ${VERSION}
+const HELP = `loveriver-entangle ${VERSION}
 
 Usage:
   node src/cli.ts <command> [options]
@@ -44,8 +44,8 @@ Options:
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
   --out <path>         Where to write a new wallet.
   --to <address>       Recipient address for wallet send.
-  --amount <decimal>   Amount in FIAT, e.g. 1.5.
-  --fee <decimal>      Fee in FIAT (default: 0.001).
+  --amount <decimal>   Amount in LVR, e.g. 1.5.
+  --fee <decimal>      Fee in LVR (default: 0.001).
   --memo <text>        Optional memo, at most 256 bytes.
   --print-key          Also print a new wallet's private key.
   --mine               Force mining on for the node command.
@@ -212,7 +212,7 @@ async function walletBalance(flags: Map<string, string>): Promise<void> {
     `/api/account/${encodeURIComponent(wallet.address)}`,
   );
   process.stdout.write(
-    `address      ${account.address}\nbalance      ${formatAmount(BigInt(account.balance))} FIAT\nnonce        ${account.nonce}\n`,
+    `address      ${account.address}\nbalance      ${formatAmount(BigInt(account.balance))} LVR\nnonce        ${account.nonce}\n`,
   );
 }
 
@@ -232,7 +232,7 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   const balance = BigInt(account.balance);
   if (balance < amount + fee) {
     throw new ChainError(
-      `insufficient funds: balance ${formatAmount(balance)} FIAT, need ${formatAmount(amount + fee)} FIAT`,
+      `insufficient funds: balance ${formatAmount(balance)} LVR, need ${formatAmount(amount + fee)} LVR`,
       "insufficient_funds",
     );
   }
@@ -247,8 +247,8 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
     [
       `from         ${wallet.address}`,
       `to           ${to}`,
-      `amount       ${formatAmount(amount)} FIAT`,
-      `fee          ${formatAmount(fee)} FIAT`,
+      `amount       ${formatAmount(amount)} LVR`,
+      `fee          ${formatAmount(fee)} LVR`,
       `nonce        ${account.nonce}`,
       `tx           ${accepted.hash}`,
       "status       accepted into the mempool; it confirms when a miner includes it",

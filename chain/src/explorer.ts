@@ -180,7 +180,7 @@ export function renderExplorer(options: ExplorerOptions): string {
     var items = [
       ["Height", status.height.toLocaleString()],
       ["Difficulty", Number(status.difficulty).toLocaleString()],
-      ["Supply", amount(status.supply) + " FIAT"],
+      ["Supply", amount(status.supply) + " LVR"],
       ["Mempool", status.mempool],
       ["Accounts", status.accounts.toLocaleString()],
       ["Block time", Math.round(status.blockTimeMs / 1000) + "s"]

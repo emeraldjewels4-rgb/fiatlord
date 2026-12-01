@@ -36,7 +36,7 @@ test("addresses reject a flipped checksum character", () => {
 
 test("signatures verify only for the signed message", () => {
   const pair = generateKeyPair();
-  const message = "transfer 10 FIAT to someone";
+  const message = "transfer 10 LVR to someone";
   const signature = sign(message, pair.privateKey);
 
   assert.equal(verify(pair.publicKey, message, signature), true);
@@ -57,8 +57,8 @@ test("private keys round trip through the exported codec", () => {
 });
 
 test("double sha256 is sha256 applied twice", () => {
-  assert.equal(doubleSha256Hex("fiatlord"), sha256Hex(sha256("fiatlord")));
-  assert.notEqual(doubleSha256Hex("fiatlord"), sha256Hex("fiatlord"));
+  assert.equal(doubleSha256Hex("loveriver-entangle"), sha256Hex(sha256("loveriver-entangle")));
+  assert.notEqual(doubleSha256Hex("loveriver-entangle"), sha256Hex("loveriver-entangle"));
 });
 
 test("base58 round trips including leading zero bytes", () => {

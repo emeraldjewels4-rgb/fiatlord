@@ -45,4 +45,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build runtime image
-        run: docker build -t fiatlord-chain:ci ./chain
+        run: docker build -t loveriver-entangle:ci ./chain
