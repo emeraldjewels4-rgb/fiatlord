@@ -41,7 +41,10 @@ test("signatures verify only for the signed message", () => {
 
   assert.equal(verify(pair.publicKey, message, signature), true);
   assert.equal(verify(pair.publicKey, `${message} `, signature), false);
-  assert.equal(verify(pair.publicKey, message, signature.replace(/^./, "0")), false);
+  // Flip the first hex digit to a different one: replacing it with a fixed
+  // character made this test pass by accident whenever it already matched.
+  const flipped = `${signature[0] === "0" ? "1" : "0"}${signature.slice(1)}`;
+  assert.equal(verify(pair.publicKey, message, flipped), false);
 
   const other = generateKeyPair();
   assert.equal(verify(other.publicKey, message, signature), false);
