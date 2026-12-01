@@ -39,6 +39,25 @@ jobs:
       - name: Test
         run: npm test
 
+  windows-scripts:
+    name: windows deployment scripts
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Self-test the Windows helpers
+        shell: pwsh
+        run: pwsh -NoProfile -File ./chain/deploy/windows/selftest.ps1
+      - name: Smoke-test the task entry point
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "node.log"
+          node ./chain/deploy/windows/run-node.mjs $log info help
+          if (-not (Test-Path $log)) { throw "run-node.mjs wrote no log" }
+          if (-not (Select-String -Path $log -Pattern "Usage:" -Quiet)) { throw "log is missing the CLI output" }
+
   image:
     name: docker image
     runs-on: ubuntu-latest
