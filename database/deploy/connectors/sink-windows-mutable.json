@@ -1,0 +1,23 @@
+{
+  "name": "sink-windows-mutable",
+  "config": {
+    "connector.class": "io.confluent.connect.jdbc.JdbcSinkConnector",
+    "tasks.max": "1",
+    "topics.regex": "fiatgodx\\..*\\.(accounts|settings)",
+    "connection.url": "jdbc:mysql://WINDOWS_DB_HOST:3306/fiatgodx_scan",
+    "connection.user": "scan",
+    "connection.password": "WINDOWS_DB_PASSWORD",
+    "insert.mode": "upsert",
+    "pk.mode": "record_key",
+    "pk.fields": "id",
+    "table.name.format": "${topic}",
+    "auto.create": "false",
+    "auto.evolve": "false",
+    "delete.enabled": "false",
+    "errors.tolerance": "none",
+    "transforms": "route",
+    "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
+    "transforms.route.regex": "fiatgodx\\..*\\.(accounts|settings)",
+    "transforms.route.replacement": "$1"
+  }
+}
