@@ -1,0 +1,64 @@
+/** Wire and storage types. Everything here is JSON-safe so it can be hashed or sent over P2P. */
+
+export interface Tx {
+  version: number;
+  from: string;
+  to: string;
+  /** integer units, decimal string */
+  amount: string;
+  /** integer units, decimal string */
+  fee: string;
+  nonce: number;
+  /** ms since epoch */
+  timestamp: number;
+  memo?: string;
+}
+
+export interface SignedTx extends Tx {
+  /** raw ed25519 public key, hex; must hash to `from` */
+  publicKey: string;
+  /** ed25519 signature over the canonical unsigned transaction, hex */
+  signature: string;
+}
+
+export interface BlockHeader {
+  version: number;
+  chainId: string;
+  height: number;
+  prevHash: string;
+  merkleRoot: string;
+  stateRoot: string;
+  timestamp: number;
+  /** integer work factor; the hash must be below 2^256 / difficulty */
+  difficulty: number;
+  nonce: number;
+  /** address credited with the block reward and fees */
+  miner: string;
+}
+
+export interface Block {
+  header: BlockHeader;
+  transactions: SignedTx[];
+}
+
+export interface AccountState {
+  balance: bigint;
+  nonce: number;
+}
+
+export interface TxLocation {
+  hash: string;
+  blockHash: string;
+  height: number;
+  index: number;
+}
+
+export interface PeerInfo {
+  id: string;
+  host: string;
+  port: number;
+  direction: "in" | "out";
+  height: number;
+  work: string;
+  connectedAt: number;
+}
