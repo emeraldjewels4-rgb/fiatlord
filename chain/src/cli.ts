@@ -13,6 +13,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { loadConfig } from "./config.ts";
+import { createElectrsClient } from "./electrs.ts";
 import type { JsonValue } from "./encoding.ts";
 import { loggerFor } from "./log.ts";
 import { createOrdiscanClient } from "./ordiscan.ts";
@@ -43,6 +44,13 @@ Commands:
   ordiscan runes <btc>        Rune balances of a Bitcoin address.
   ordiscan rune <name>        One rune by name.
   ordiscan tx <txid>          One Bitcoin transaction.
+  bitcoin tip                 Bitcoin tip height and block hash (read-only).
+  bitcoin header <height>     One block header, hex.
+  bitcoin tx <txid>           One transaction; add --hex for the raw bytes.
+  bitcoin fees [--blocks n]   Fee estimate in sat/vB for a confirmation target.
+  bitcoin balance <hash>      Balance of an Electrum scripthash.
+  bitcoin utxos <hash>        Unspent outputs of a scripthash.
+  bitcoin history <hash>      Confirmed history of a scripthash.
   help                 Show this help.
 
 Options:
@@ -58,12 +66,16 @@ Options:
   --mine               Force mining on for the node command.
   --shard <n>          Attach the miner to one shard, or "off" for every shard.
   --page <n>           Page number for ordiscan address.
+  --rpc-url <url>      Bitcoin Electrum JSON-RPC URL (default: Tatum mainnet).
+  --blocks <n>         Confirmation target for bitcoin fees (default: 2).
+  --hex                Print a bitcoin transaction as raw hex.
   --help               Show this help.
 
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
   CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_SHARD,
-  CHAIN_SHARD_COUNT, CHAIN_LOG_LEVEL, ORDISCAN_API_KEY
+  CHAIN_SHARD_COUNT, CHAIN_LOG_LEVEL, ORDISCAN_API_KEY,
+  BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY
 `;
 
 interface ParsedArgs {
@@ -335,7 +347,11 @@ async function ordiscan(flags: Map<string, string>, positional: string[]): Promi
       );
   }
 
-  const text = `${JSON.stringify(result, null, 2)}\n`;
+  await writeJsonOutput(result, flags);
+}
+
+async function writeJsonOutput(value: JsonValue, flags: Map<string, string>): Promise<void> {
+  const text = `${JSON.stringify(value, null, 2)}\n`;
   const out = flags.get("out");
   if (out && out !== "true") {
     const target = resolve(out);
@@ -345,6 +361,63 @@ async function ordiscan(flags: Map<string, string>, positional: string[]): Promi
     return;
   }
   process.stdout.write(text);
+}
+
+async function bitcoin(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  const subject = positional[1];
+  const rpcUrl = flags.get("rpc-url");
+  const client = createElectrsClient(process.env, {
+    baseUrl: rpcUrl && rpcUrl !== "true" ? rpcUrl : undefined,
+  });
+
+  let result: JsonValue;
+  switch (action) {
+    case "tip": {
+      const tip = await client.tip();
+      result = { height: tip.height, header: tip.header, hash: tip.hash };
+      break;
+    }
+    case "header": {
+      const height = Number(requirePositional(subject, "block height"));
+      result = { height, header: await client.blockHeader(height) };
+      break;
+    }
+    case "tx": {
+      const txid = requirePositional(subject, "transaction id");
+      result =
+        flags.get("hex") === "true"
+          ? { txid, hex: await client.transaction(txid, false) }
+          : await client.transaction(txid);
+      break;
+    }
+    case "fees": {
+      const blocks = flags.get("blocks") ? Number(flags.get("blocks")) : 2;
+      const estimate = await client.fees(blocks);
+      result = {
+        blocks: estimate.blocks,
+        btcPerKB: estimate.btcPerKB,
+        satPerVByte: estimate.satPerVByte,
+      };
+      break;
+    }
+    case "balance":
+      result = await client.scripthashBalance(requirePositional(subject, "scripthash"));
+      break;
+    case "utxos":
+      result = await client.scripthashUtxos(requirePositional(subject, "scripthash"));
+      break;
+    case "history":
+      result = await client.scripthashHistory(requirePositional(subject, "scripthash"));
+      break;
+    default:
+      throw new ChainError(
+        "usage: bitcoin tip|header|tx|fees|balance|utxos|history [subject]",
+        "bad_command",
+      );
+  }
+
+  await writeJsonOutput(result, flags);
 }
 
 async function status(flags: Map<string, string>): Promise<void> {
@@ -374,6 +447,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "peers":
       await peers(args.flags);
+      return;
+    case "bitcoin":
+      await bitcoin(args.flags, args.positional);
       return;
     case "ordiscan":
       await ordiscan(args.flags, args.positional);
