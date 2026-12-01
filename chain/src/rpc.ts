@@ -18,18 +18,14 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
 import type { P2P } from "./p2p.ts";
-import { addressShards } from "./shards.ts";
 import { parseSignedTx, txHash } from "./tx.ts";
 import type { Block, SignedTx } from "./types.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
-const MAX_LIMIT = 200;
 
 export interface RpcDeps {
   onTransaction?: (tx: SignedTx) => void;
   mineOnce?: () => Promise<Block | null>;
-  /** wallet shard counts, mining power and per-shard mempool depth */
-  shards?: () => Record<string, unknown>;
   log?: Logger;
   version?: string;
   startedAt?: number;
@@ -139,7 +135,7 @@ export class RpcServer {
         return;
       }
       if (method === "GET" && path === "/api/transactions") {
-        const limit = clampLimit(url.searchParams.get("limit"), 20);
+        const limit = readLimit(url.searchParams.get("limit"), 20);
         this.sendJson(response, 200, {
           transactions: this.chain.recentTransactions(limit).map((entry) => ({
             ...entry,
@@ -149,7 +145,7 @@ export class RpcServer {
         return;
       }
       if (method === "GET" && path === "/api/mempool") {
-        const limit = clampLimit(url.searchParams.get("limit"), 50);
+        const limit = readLimit(url.searchParams.get("limit"), 50);
         this.sendJson(response, 200, {
           size: this.mempool.size,
           transactions: this.mempool.all().slice(0, limit).map((entry) => ({
@@ -161,7 +157,7 @@ export class RpcServer {
         return;
       }
       if (method === "GET" && path === "/api/accounts") {
-        const limit = clampLimit(url.searchParams.get("limit"), 50);
+        const limit = readLimit(url.searchParams.get("limit"), 50);
         this.sendJson(response, 200, { accounts: this.chain.stateView.topAccounts(limit) });
         return;
       }
@@ -169,11 +165,6 @@ export class RpcServer {
         this.sendJson(response, 200, { nodeId: this.p2p.nodeId, peers: this.p2p.peers() });
         return;
       }
-      if (method === "GET" && path === "/api/shards") {
-        this.sendJson(response, 200, this.deps.shards?.() ?? { count: this.config.shards.count });
-        return;
-      }
-
       const blockMatch = /^\/api\/block\/([^/]+)$/.exec(path);
       if (method === "GET" && blockMatch) {
         this.sendJson(response, 200, this.block(decodeURIComponent(blockMatch[1]!)));
@@ -193,7 +184,6 @@ export class RpcServer {
         this.sendJson(response, 200, {
           ...this.chain.account(address),
           chainId: this.config.chainId,
-          shards: addressShards(address, this.config.shards.count),
         });
         return;
       }
@@ -247,7 +237,7 @@ export class RpcServer {
   }
 
   private blocks(url: URL): { blocks: BlockSummary[] } {
-    const limit = clampLimit(url.searchParams.get("limit"), 20);
+    const limit = readLimit(url.searchParams.get("limit"), 20);
     const from = url.searchParams.get("from");
     if (from === null) return { blocks: this.chain.recentBlocks(limit) };
 
@@ -339,13 +329,13 @@ function serializeTx(tx: SignedTx): Record<string, unknown> {
   return { ...tx };
 }
 
-function clampLimit(raw: string | null, fallback: number): number {
+function readLimit(raw: string | null, fallback: number): number {
   if (raw === null) return fallback;
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 1) {
     throw new ChainError("limit must be a positive integer", "bad_request");
   }
-  return Math.min(value, MAX_LIMIT);
+  return value;
 }
 
 function errorStatus(error: unknown): number {

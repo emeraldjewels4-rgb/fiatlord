@@ -14,7 +14,6 @@ import { Mempool } from "./mempool.ts";
 import { Miner } from "./miner.ts";
 import { P2P } from "./p2p.ts";
 import { RpcServer } from "./rpc.ts";
-import { mempoolShardCounts } from "./shards.ts";
 import { BlockStore } from "./store.ts";
 import { resolveMinerKey } from "./wallet.ts";
 
@@ -25,8 +24,6 @@ export interface NodeOptions {
   mine?: boolean;
   /** override config.mining.minerKey */
   minerKey?: string;
-  /** override config.mining.shard; null mines every shard */
-  shard?: number | null;
   nodeId?: string;
   log?: Logger;
   version?: string;
@@ -46,7 +43,6 @@ export interface RunningNode {
 export async function startNode(options: NodeOptions = {}): Promise<RunningNode> {
   const config = options.config ?? loadConfig(options.configPath);
   if (options.minerKey) config.mining.minerKey = options.minerKey;
-  if (options.shard !== undefined) config.mining.shard = options.shard;
 
   const log = options.log ?? loggerFor("node");
   const store = new BlockStore(config.dataDir);
@@ -74,7 +70,6 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     miner = new Miner(chain, mempool, identity.address, {
       log: log.child("miner"),
       onBlock: (block) => p2p.broadcastBlock(block),
-      shard: config.mining.shard,
     });
   }
 
@@ -85,19 +80,6 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     mineOnce: async () => {
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");
       return miner.mineOnce();
-    },
-    shards: () => {
-      const stats = miner?.stats();
-      return {
-        count: config.shards.count,
-        miningShard: stats?.shard ?? null,
-        particles: stats?.hashes ?? 0,
-        blocksMined: stats?.blocksMined ?? 0,
-        mempool: mempoolShardCounts(
-          mempool.all().map((entry) => entry.tx),
-          config.shards.count,
-        ),
-      };
     },
   });
 
@@ -122,7 +104,6 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     p2pPort: p2p.port,
     rpcPort: rpc.port,
     mining: miningEnabled,
-    shard: config.mining.shard,
     explorer: `http://127.0.0.1:${rpc.port}/`,
   });
 

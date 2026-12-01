@@ -50,10 +50,18 @@ test("environment overrides win over the file", async () => {
     CHAIN_RPC_PORT: "8600",
     CHAIN_MINE: "1",
     CHAIN_P2P_PEERS: "10.0.0.1:20100, 10.0.0.2:20100",
+    CHAIN_P2P_DENY: "127.0.0.1, aaaabbbbccccdddd",
   });
 
   assert.equal(config.p2p.port, 21000);
   assert.equal(config.rpc.port, 8600);
   assert.equal(config.mining.enabled, true);
   assert.deepEqual(config.p2p.peers, ["10.0.0.1:20100", "10.0.0.2:20100"]);
+  assert.deepEqual(config.p2p.deny, ["127.0.0.1", "aaaabbbbccccdddd"]);
+});
+
+test("rejects an empty peer deny entry", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1", p2p: { deny: [""] } });
+
+  assert.throws(() => loadConfig(path, {}), /p2p\.deny/);
 });

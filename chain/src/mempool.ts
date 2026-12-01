@@ -118,18 +118,11 @@ export class Mempool {
 
   /**
    * Picks the highest-fee transactions that can execute in order on `state`.
-   * Returns at most `limit` transactions. `eligible` is a local policy filter
-   * (a shard miner uses it); it must depend on the sender only, never on the
-   * position in the queue, or nonce ordering could select the wrong head.
+   * Returns at most `limit` transactions.
    */
-  selectForBlock(
-    state: State,
-    limit: number,
-    eligible?: (tx: SignedTx) => boolean,
-  ): SignedTx[] {
+  selectForBlock(state: State, limit: number): SignedTx[] {
     const queues = new Map<string, SenderQueue>();
     for (const entry of this.entries.values()) {
-      if (eligible && !eligible(entry.tx)) continue;
       const sender = entry.tx.from;
       let queue = queues.get(sender);
       if (!queue) {

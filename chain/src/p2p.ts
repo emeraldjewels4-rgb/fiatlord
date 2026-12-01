@@ -38,6 +38,23 @@ const RECONNECT_MS = 15_000;
  * can claim any height, so without this a peer could open a sync per message.
  */
 const SYNC_COOLDOWN_MS = 1_000;
+/**
+ * Inbound block requests. One `getblocks` can cost up to
+ * MAX_BLOCKS_PER_REQUEST blocks to collect and send, so a peer that repeats it
+ * can make us walk the chain over and over. A peer is answered at most
+ * GETBLOCKS_PER_WINDOW times per window. A request over that is held until the
+ * window resets, and a burst collapses into one held request, so a syncing peer
+ * keeps moving instead of timing out while a spammer still gets at most one
+ * answer per window. The budget leaves room for catch-up: a syncing peer asks
+ * for 100 blocks at a time, so 16 answers cover 1,600 blocks a second. A peer
+ * can receive up to two windows' worth across a boundary (32 answers); that
+ * bounds the work without punishing one that has been idle. The budget belongs
+ * to the connection, so a reconnect starts a fresh one; counting by node id or
+ * address would let a peer rotate identities and would merge peers behind one
+ * NAT.
+ */
+const GETBLOCKS_PER_WINDOW = 16;
+const GETBLOCKS_WINDOW_MS = 1_000;
 
 type Message =
   | {
@@ -78,6 +95,14 @@ interface Peer {
   lastSyncAt: number;
   /** a sync waiting out the cooldown, so the trigger is not lost */
   syncTimer: NodeJS.Timeout | null;
+  /** answered getblocks requests in the current rate-limit window */
+  getBlocksAnswered: number;
+  /** start of that window; 0 until the first request */
+  getBlocksWindowAt: number;
+  /** request held for the next window instead of dropped */
+  pendingGetBlocks: Extract<Message, { t: "getblocks" }> | null;
+  /** answers pendingGetBlocks once the window resets */
+  getBlocksTimer: NodeJS.Timeout | null;
 }
 
 export interface P2POptions {
@@ -219,12 +244,27 @@ export class P2P {
   // -------------------------------------------------------------------------
   // connections
 
+  /** Whether the deny list names this host or node id. */
+  private isDenied(host: string, nodeId?: string): boolean {
+    for (const entry of this.config.p2p.deny) {
+      if (entry === host) return true;
+      if (nodeId !== undefined && entry === nodeId) return true;
+    }
+    return false;
+  }
+
   private handleInbound(socket: Socket): void {
     if (this.stopped || this.connections.size >= this.config.p2p.maxPeers) {
       socket.destroy();
       return;
     }
-    const peer = this.createPeer(socket, remoteHost(socket), socket.remotePort ?? 0, "in");
+    const host = remoteHost(socket);
+    if (this.isDenied(host)) {
+      this.log.debug("refused a denied peer", { host });
+      socket.destroy();
+      return;
+    }
+    const peer = this.createPeer(socket, host, socket.remotePort ?? 0, "in");
     this.attach(peer);
   }
 
@@ -235,6 +275,10 @@ export class P2P {
     const parsed = parsePeer(seed);
     if (!parsed) {
       this.log.warn("ignoring malformed peer address", { seed });
+      return;
+    }
+    if (this.isDenied(parsed.host)) {
+      this.log.debug("skipping a denied peer", { host: parsed.host });
       return;
     }
     const key = `${parsed.host}:${parsed.port}`;
@@ -279,6 +323,10 @@ export class P2P {
       handshakeTimer: null,
       lastSyncAt: 0,
       syncTimer: null,
+      getBlocksAnswered: 0,
+      getBlocksWindowAt: 0,
+      pendingGetBlocks: null,
+      getBlocksTimer: null,
     };
   }
 
@@ -312,6 +360,9 @@ export class P2P {
     peer.handshakeTimer = null;
     if (peer.syncTimer) clearTimeout(peer.syncTimer);
     peer.syncTimer = null;
+    if (peer.getBlocksTimer) clearTimeout(peer.getBlocksTimer);
+    peer.getBlocksTimer = null;
+    peer.pendingGetBlocks = null;
     peer.pendingBlocks = null;
     this.syncing.delete(peer.id);
   }
@@ -444,6 +495,11 @@ export class P2P {
       peer.socket.destroy();
       return;
     }
+    if (this.isDenied(peer.host, hello.nodeId)) {
+      this.log.warn("refused a denied peer", { host: peer.host, id: hello.nodeId });
+      peer.socket.destroy();
+      return;
+    }
     if (this.byNodeId.has(hello.nodeId)) {
       peer.socket.destroy();
       return;
@@ -474,6 +530,11 @@ export class P2P {
   // protocol
 
   private handleGetBlocks(peer: Peer, message: Extract<Message, { t: "getblocks" }>): void {
+    if (!this.allowGetBlocks(peer)) {
+      this.deferGetBlocks(peer, message);
+      return;
+    }
+
     const locators = Array.isArray(message.locators)
       ? message.locators.filter((value): value is string => typeof value === "string")
       : [];
@@ -484,6 +545,51 @@ export class P2P {
     const common = this.chain.commonHeight(locators);
     const blocks = this.chain.blocksAfter(common ?? -1, limit);
     this.send(peer, { t: "blocks", blocks });
+  }
+
+  /**
+   * Holds one request until the peer's window resets. Deferring rather than
+   * dropping keeps a syncing peer moving: its request is answered up to one
+   * window later instead of leaving its 20s block-request timeout to expire. A
+   * burst collapses into a single pending request, so a spammer still gets at
+   * most one extra answer per window.
+   */
+  private deferGetBlocks(peer: Peer, message: Extract<Message, { t: "getblocks" }>): void {
+    peer.pendingGetBlocks = message;
+    if (peer.getBlocksTimer) return;
+
+    const wait = Math.max(1, GETBLOCKS_WINDOW_MS - (Date.now() - peer.getBlocksWindowAt));
+    peer.getBlocksTimer = setTimeout(() => {
+      peer.getBlocksTimer = null;
+      const pending = peer.pendingGetBlocks;
+      peer.pendingGetBlocks = null;
+      if (!pending || this.stopped || peer.socket.destroyed) return;
+      // Same boundary as a message arriving on the socket: a throw here would
+      // otherwise escape the timer and take the process down.
+      try {
+        this.handleGetBlocks(peer, pending);
+      } catch (error) {
+        this.log.warn("deferred block request failed", { host: peer.host, reason: errorMessage(error) });
+      }
+    }, wait);
+    peer.getBlocksTimer.unref();
+    this.log.debug("deferring a block request", { host: peer.host, nodeId: peer.nodeId, wait });
+  }
+
+  /**
+   * Spends one answer from the peer's window. The window opens on the first
+   * answer and resets GETBLOCKS_WINDOW_MS later, so a peer that has been idle
+   * gets one full budget rather than an accumulating one.
+   */
+  private allowGetBlocks(peer: Peer): boolean {
+    const now = Date.now();
+    if (now - peer.getBlocksWindowAt >= GETBLOCKS_WINDOW_MS) {
+      peer.getBlocksWindowAt = now;
+      peer.getBlocksAnswered = 0;
+    }
+    if (peer.getBlocksAnswered >= GETBLOCKS_PER_WINDOW) return false;
+    peer.getBlocksAnswered += 1;
+    return true;
   }
 
   private async handleBlocks(peer: Peer, message: Extract<Message, { t: "blocks" }>): Promise<void> {

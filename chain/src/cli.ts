@@ -64,7 +64,6 @@ Options:
   --memo <text>        Optional memo, at most 256 bytes.
   --print-key          Also print a new wallet's private key.
   --mine               Force mining on for the node command.
-  --shard <n>          Attach the miner to one shard, or "off" for every shard.
   --page <n>           Page number for ordiscan address.
   --rpc-url <url>      Bitcoin Electrum JSON-RPC URL (default: Tatum mainnet).
   --blocks <n>         Confirmation target for bitcoin fees (default: 2).
@@ -73,8 +72,8 @@ Options:
 
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
-  CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_SHARD,
-  CHAIN_SHARD_COUNT, CHAIN_LOG_LEVEL, ORDISCAN_API_KEY,
+  CHAIN_P2P_DENY, CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_LOG_LEVEL,
+  ORDISCAN_API_KEY,
   BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY
 `;
 
@@ -156,21 +155,6 @@ function requireFlag(flags: Map<string, string>, name: string): string {
   return value;
 }
 
-/** `--shard 3` attaches the miner; `--shard off` mines every shard. */
-function shardFlag(flags: Map<string, string>): number | null | undefined {
-  const raw = flags.get("shard");
-  if (raw === undefined) return undefined;
-
-  const text = raw.trim().toLowerCase();
-  if (text === "off" || text === "all" || text === "none") return null;
-
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 0) {
-    throw new ChainError(`--shard must be a non-negative integer or "off", got ${JSON.stringify(raw)}`, "bad_flag");
-  }
-  return value;
-}
-
 function requirePositional(value: string | undefined, label: string): string {
   if (!value || value.trim().length === 0) {
     throw new ChainError(`an ${label} is required`, "missing_argument");
@@ -199,7 +183,6 @@ async function runNode(flags: Map<string, string>, mine: boolean | undefined): P
     config,
     mine,
     minerKey: flags.get("key"),
-    shard: shardFlag(flags),
     version: VERSION,
   });
 
@@ -212,7 +195,6 @@ async function runNode(flags: Map<string, string>, mine: boolean | undefined): P
       `rpc          http://${node.config.rpc.host === "0.0.0.0" ? "127.0.0.1" : node.config.rpc.host}:${node.ports.rpc}`,
       `explorer     http://127.0.0.1:${node.ports.rpc}/`,
       `mining       ${node.miner ? `yes (${node.miner.minerAddress})` : "no"}`,
-      `shard        ${node.miner?.stats().shard ?? "all"}`,
       "",
     ].join("\n"),
   );
