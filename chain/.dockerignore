@@ -1,0 +1,10 @@
+node_modules
+data
+test
+deploy
+.git
+.gitignore
+.dockerignore
+Dockerfile
+README.md
+package-lock.json

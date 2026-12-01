@@ -1,0 +1,500 @@
+/**
+ * The chain.
+ *
+ * Blocks are accepted only when they extend the tip or belong to a candidate
+ * branch with strictly more cumulative work than ours; the heavier branch wins
+ * and the state is replayed from the fork point. Proof of work makes that rule
+ * expensive to abuse: rewriting history costs the same energy as mining it.
+ *
+ * The whole chain is kept in memory and on disk. Startup replays every block
+ * through the state machine, so a corrupted file or a config mismatch stops the
+ * node instead of serving a chain nobody else has.
+ */
+
+import {
+  blockHash,
+  blockRewardAt,
+  createGenesisBlock,
+  hashMeetsTarget,
+  headerWork,
+  MEDIAN_TIME_BLOCKS,
+  nextDifficulty,
+  validateBlock,
+} from "./block.ts";
+import type { ChainConfig } from "./config.ts";
+import { EMPTY_MERKLE_ROOT, ZERO_HASH } from "./crypto.ts";
+import { ChainError, errorMessage } from "./errors.ts";
+import { createLogger } from "./log.ts";
+import type { Logger } from "./log.ts";
+import { State } from "./state.ts";
+import { BlockStore } from "./store.ts";
+import { txHash } from "./tx.ts";
+import type { Block, SignedTx, TxLocation } from "./types.ts";
+
+export interface AddBlockResult {
+  accepted: boolean;
+  height?: number;
+  reason?: string;
+  /** the parent is unknown, so the block may belong to a branch we have not seen */
+  orphan?: boolean;
+}
+
+export interface AdoptResult {
+  adopted: boolean;
+  height: number;
+  added: number;
+  removed: number;
+  reason?: string;
+}
+
+export interface BlockSummary {
+  height: number;
+  hash: string;
+  prevHash: string;
+  timestamp: number;
+  difficulty: number;
+  nonce: number;
+  miner: string;
+  transactions: number;
+  stateRoot: string;
+  reward: string;
+}
+
+export class Chain {
+  readonly config: ChainConfig;
+  private readonly store: BlockStore;
+  private readonly log: Logger;
+  private readonly historySize: number;
+
+  private blocks: Block[] = [];
+  private cumulativeWork: bigint[] = [];
+  private blockIndex = new Map<string, number>();
+  private txLocations = new Map<string, TxLocation>();
+  private state: State = new State();
+  private genesisHashValue = ZERO_HASH;
+  private closed = false;
+
+  private constructor(config: ChainConfig, store: BlockStore, log: Logger) {
+    this.config = config;
+    this.store = store;
+    this.log = log;
+    this.historySize = Math.max(32, config.genesis.retargetInterval + 2, MEDIAN_TIME_BLOCKS + 1);
+  }
+
+  /** Loads the chain from disk, or mines and stores the genesis block on first start. */
+  static async open(
+    config: ChainConfig,
+    options: { store?: BlockStore; log?: Logger } = {},
+  ): Promise<Chain> {
+    const store = options.store ?? new BlockStore(config.dataDir);
+    const chain = new Chain(config, store, options.log ?? createLogger("chain"));
+    await store.init();
+
+    const loaded = await store.load();
+    if (loaded.length === 0) {
+      await chain.bootstrapGenesis();
+      return chain;
+    }
+    chain.loadBlocks(loaded);
+    chain.log.info("chain loaded", {
+      height: chain.height,
+      hash: chain.bestHash,
+      work: chain.totalWork.toString(),
+    });
+    return chain;
+  }
+
+  // -------------------------------------------------------------------------
+  // bootstrapping
+
+  private async bootstrapGenesis(): Promise<void> {
+    const state = State.fromAllocations(this.config.genesis.allocations);
+    const genesis = createGenesisBlock(this.config, state);
+
+    this.blocks = [genesis];
+    this.cumulativeWork = [headerWork(genesis.header.difficulty)];
+    this.state = state;
+    this.genesisHashValue = blockHash(genesis.header);
+
+    await this.store.rewrite(this.blocks);
+    this.rebuildIndex();
+    this.log.info("genesis block created", {
+      hash: this.genesisHashValue,
+      difficulty: genesis.header.difficulty,
+      allocations: this.config.genesis.allocations.length,
+    });
+  }
+
+  private loadBlocks(blocks: Block[]): void {
+    const genesis = blocks[0]!;
+    if (genesis.header.height !== 0 || genesis.header.prevHash !== ZERO_HASH) {
+      throw new ChainError("block store: first block is not a genesis block", "corrupt_store");
+    }
+    if (genesis.header.chainId !== this.config.chainId) {
+      throw new ChainError(
+        `data directory holds chain ${genesis.header.chainId}, config says ${this.config.chainId}`,
+        "wrong_chain",
+      );
+    }
+
+    const expectedRoot = State.fromAllocations(this.config.genesis.allocations).root();
+    const expectedHeader =
+      genesis.header.timestamp === this.config.genesis.timestamp &&
+      genesis.header.difficulty === this.config.genesis.difficulty &&
+      genesis.header.merkleRoot === EMPTY_MERKLE_ROOT &&
+      genesis.header.stateRoot === expectedRoot;
+
+    if (!expectedHeader) {
+      throw new ChainError(
+        "genesis block does not match this config: every node on a chain must share its genesis parameters",
+        "genesis_mismatch",
+      );
+    }
+    if (!hashMeetsTarget(blockHash(genesis.header), genesis.header.difficulty)) {
+      throw new ChainError("block store: genesis block fails its own proof of work", "corrupt_store");
+    }
+
+    let state = State.fromAllocations(this.config.genesis.allocations);
+    const history: Block[] = [];
+    let work = 0n;
+
+    this.blocks = [];
+    this.cumulativeWork = [];
+
+    for (let height = 0; height < blocks.length; height += 1) {
+      const block = blocks[height]!;
+      if (block.header.height !== height) {
+        throw new ChainError(`block store: expected height ${height}, found ${block.header.height}`, "corrupt_store");
+      }
+
+      if (height > 0) {
+        validateBlock(block, history, this.config);
+        const applied = state.applyBlock(block, blockRewardAt(this.config, height));
+        if (applied.state.root() !== block.header.stateRoot) {
+          throw new ChainError(`block store: state root mismatch at height ${height}`, "corrupt_store");
+        }
+        state = applied.state;
+      }
+
+      this.blocks.push(block);
+      work += headerWork(block.header.difficulty);
+      this.cumulativeWork.push(work);
+
+      history.push(block);
+      if (history.length > this.historySize) history.shift();
+    }
+
+    this.state = state;
+    this.genesisHashValue = blockHash(genesis.header);
+    this.rebuildIndex();
+  }
+
+  // -------------------------------------------------------------------------
+  // reads
+
+  get height(): number {
+    return this.blocks.length - 1;
+  }
+
+  get tip(): Block {
+    return this.blocks[this.blocks.length - 1]!;
+  }
+
+  get bestHash(): string {
+    return blockHash(this.tip.header);
+  }
+
+  get genesisHash(): string {
+    return this.genesisHashValue;
+  }
+
+  get totalWork(): bigint {
+    return this.cumulativeWork[this.cumulativeWork.length - 1] ?? 0n;
+  }
+
+  get stateView(): State {
+    return this.state;
+  }
+
+  get chainId(): string {
+    return this.config.chainId;
+  }
+
+  blockAt(height: number): Block | undefined {
+    if (!Number.isInteger(height) || height < 0) return undefined;
+    return this.blocks[height];
+  }
+
+  blockByHash(hash: string): Block | undefined {
+    const height = this.blockIndex.get(hash);
+    return height === undefined ? undefined : this.blocks[height];
+  }
+
+  heightOf(hash: string): number | undefined {
+    return this.blockIndex.get(hash);
+  }
+
+  transaction(hash: string): { tx: SignedTx; block: Block; location: TxLocation } | undefined {
+    const location = this.txLocations.get(hash);
+    if (!location) return undefined;
+    const block = this.blocks[location.height];
+    const tx = block?.transactions[location.index];
+    if (!block || !tx) return undefined;
+    return { tx, block, location };
+  }
+
+  account(address: string): { address: string; balance: string; nonce: number } {
+    const account = this.state.account(address);
+    return { address, balance: account.balance.toString(), nonce: account.nonce };
+  }
+
+  expectedDifficulty(): number {
+    return nextDifficulty(this.historyWindow(), this.config);
+  }
+
+  summary(block: Block): BlockSummary {
+    return {
+      height: block.header.height,
+      hash: blockHash(block.header),
+      prevHash: block.header.prevHash,
+      timestamp: block.header.timestamp,
+      difficulty: block.header.difficulty,
+      nonce: block.header.nonce,
+      miner: block.header.miner,
+      transactions: block.transactions.length,
+      stateRoot: block.header.stateRoot,
+      reward: blockRewardAt(this.config, block.header.height).toString(),
+    };
+  }
+
+  recentBlocks(limit: number): BlockSummary[] {
+    const out: BlockSummary[] = [];
+    for (let height = this.height; height >= 0 && out.length < limit; height -= 1) {
+      out.push(this.summary(this.blocks[height]!));
+    }
+    return out;
+  }
+
+  recentTransactions(limit: number): { hash: string; height: number; blockHash: string; tx: SignedTx }[] {
+    const out: { hash: string; height: number; blockHash: string; tx: SignedTx }[] = [];
+    for (let height = this.height; height >= 1 && out.length < limit; height -= 1) {
+      const block = this.blocks[height]!;
+      for (let index = block.transactions.length - 1; index >= 0 && out.length < limit; index -= 1) {
+        const tx = block.transactions[index]!;
+        out.push({ hash: txHash(tx), height, blockHash: blockHash(block.header), tx });
+      }
+    }
+    return out;
+  }
+
+  /** Hashes from the tip backwards at exponentially growing steps, ending at genesis. */
+  locators(limit = 24): string[] {
+    const hashes: string[] = [];
+    let height = this.height;
+    let step = 1;
+    while (height > 0 && hashes.length < limit) {
+      hashes.push(blockHash(this.blocks[height]!.header));
+      height -= step;
+      step *= 2;
+    }
+    hashes.push(this.genesisHashValue);
+    return hashes;
+  }
+
+  /** Highest height this chain shares with the given locators. */
+  commonHeight(locators: readonly string[]): number | undefined {
+    for (const locator of locators) {
+      const height = this.blockIndex.get(locator);
+      if (height !== undefined) return height;
+    }
+    return undefined;
+  }
+
+  blocksAfter(height: number, limit: number): Block[] {
+    const start = Math.max(0, height + 1);
+    return this.blocks.slice(start, start + Math.max(0, limit));
+  }
+
+  stateAt(height: number): State {
+    if (height < 0 || height > this.height) {
+      throw new ChainError(`no state at height ${height}`, "bad_height");
+    }
+    let state = State.fromAllocations(this.config.genesis.allocations);
+    for (let index = 1; index <= height; index += 1) {
+      state = state.applyBlock(this.blocks[index]!, blockRewardAt(this.config, index)).state;
+    }
+    return state;
+  }
+
+  status(): Record<string, unknown> {
+    const tip = this.tip;
+    return {
+      chainId: this.config.chainId,
+      height: this.height,
+      bestHash: this.bestHash,
+      genesisHash: this.genesisHashValue,
+      totalWork: this.totalWork.toString(),
+      difficulty: tip.header.difficulty,
+      blockTimeMs: this.config.genesis.blockTimeMs,
+      timestamp: tip.header.timestamp,
+      supply: this.state.totalSupply().toString(),
+      accounts: this.state.entries().length,
+      pendingReward: blockRewardAt(this.config, this.height + 1).toString(),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // writes
+
+  /** Accepts a block from the network or the local miner. */
+  async addBlock(block: Block): Promise<AddBlockResult> {
+    if (this.closed) throw new ChainError("chain is closed", "closed");
+
+    const hash = blockHash(block.header);
+    if (this.blockIndex.has(hash)) return { accepted: false, reason: "block already known" };
+
+    const parentHeight = this.blockIndex.get(block.header.prevHash);
+    if (parentHeight === undefined) {
+      return { accepted: false, orphan: true, reason: "unknown parent" };
+    }
+
+    if (parentHeight === this.height) return this.appendTip(block);
+
+    try {
+      const result = await this.adoptCandidate(block.header.prevHash, [block]);
+      return { accepted: result.adopted, height: result.height, reason: result.reason };
+    } catch (error) {
+      return { accepted: false, reason: errorMessage(error) };
+    }
+  }
+
+  /**
+   * Replaces the chain above `prevHash` with `candidate`. Validated in full
+   * before anything is written, so a bad branch leaves the node untouched.
+   */
+  async adoptCandidate(prevHash: string, candidate: readonly Block[]): Promise<AdoptResult> {
+    if (this.closed) throw new ChainError("chain is closed", "closed");
+    if (candidate.length === 0) {
+      return { adopted: false, height: this.height, added: 0, removed: 0, reason: "empty candidate" };
+    }
+
+    const forkHeight = this.blockIndex.get(prevHash);
+    if (forkHeight === undefined) {
+      throw new ChainError("candidate branch starts at an unknown block", "unknown_parent");
+    }
+
+    let expectedPrev = prevHash;
+    for (const block of candidate) {
+      if (block.header.prevHash !== expectedPrev) {
+        throw new ChainError("candidate branch is not contiguous", "bad_candidate");
+      }
+      expectedPrev = blockHash(block.header);
+    }
+
+    let candidateWork = this.cumulativeWork[forkHeight]!;
+    for (const block of candidate) candidateWork += headerWork(block.header.difficulty);
+
+    if (candidateWork <= this.totalWork) {
+      return {
+        adopted: false,
+        height: this.height,
+        added: 0,
+        removed: 0,
+        reason: `candidate work ${candidateWork} does not exceed ${this.totalWork}`,
+      };
+    }
+
+    const history = this.blocks.slice(Math.max(0, forkHeight + 1 - this.historySize), forkHeight + 1);
+    let state = this.stateAt(forkHeight);
+
+    for (const block of candidate) {
+      validateBlock(block, history, this.config);
+      const applied = state.applyBlock(block, blockRewardAt(this.config, block.header.height));
+      if (applied.state.root() !== block.header.stateRoot) {
+        throw new ChainError(`block ${block.header.height} has a state root that does not match its transactions`, "bad_state_root");
+      }
+      state = applied.state;
+      history.push(block);
+      if (history.length > this.historySize) history.shift();
+    }
+
+    const removed = this.blocks.length - (forkHeight + 1);
+    const combined = [...this.blocks.slice(0, forkHeight + 1), ...candidate];
+
+    await this.store.rewrite(combined);
+
+    this.blocks = combined;
+    this.state = state;
+    this.recomputeWork();
+    this.rebuildIndex();
+
+    if (removed > 0) {
+      this.log.warn("reorg", {
+        forkHeight,
+        removed,
+        added: candidate.length,
+        height: this.height,
+        hash: this.bestHash,
+      });
+    }
+    return { adopted: true, height: this.height, added: candidate.length, removed };
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+  }
+
+  // -------------------------------------------------------------------------
+  // internals
+
+  private async appendTip(block: Block): Promise<AddBlockResult> {
+    try {
+      validateBlock(block, this.historyWindow(), this.config);
+      const applied = this.state.applyBlock(block, blockRewardAt(this.config, block.header.height));
+      if (applied.state.root() !== block.header.stateRoot) {
+        throw new ChainError("block state root does not match the state it produces", "bad_state_root");
+      }
+
+      await this.store.append(block);
+      this.commit(block, applied.state);
+      return { accepted: true, height: block.header.height };
+    } catch (error) {
+      return { accepted: false, reason: errorMessage(error) };
+    }
+  }
+
+  private commit(block: Block, state: State): void {
+    const height = this.blocks.length;
+    this.blocks.push(block);
+    this.cumulativeWork.push(this.totalWork + headerWork(block.header.difficulty));
+    this.state = state;
+    this.indexBlock(block, height);
+  }
+
+  private historyWindow(): Block[] {
+    return this.blocks.slice(-this.historySize);
+  }
+
+  private recomputeWork(): void {
+    let work = 0n;
+    this.cumulativeWork = this.blocks.map((block) => {
+      work += headerWork(block.header.difficulty);
+      return work;
+    });
+  }
+
+  private rebuildIndex(): void {
+    this.blockIndex.clear();
+    this.txLocations.clear();
+    this.blocks.forEach((block, height) => this.indexBlock(block, height));
+  }
+
+  private indexBlock(block: Block, height: number): void {
+    const hash = blockHash(block.header);
+    this.blockIndex.set(hash, height);
+    block.transactions.forEach((tx, index) => {
+      const hash = txHash(tx);
+      this.txLocations.set(hash, { hash, blockHash: blockHash(block.header), height, index });
+    });
+  }
+}

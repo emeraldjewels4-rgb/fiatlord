@@ -1,0 +1,33 @@
+{
+  "chainId": "fiatlord-1",
+  "dataDir": "./data",
+  "genesis": {
+    "timestamp": 1764547200000,
+    "difficulty": 500000,
+    "blockReward": "5000000000",
+    "blockTimeMs": 15000,
+    "retargetInterval": 20,
+    "minDifficulty": 1000,
+    "halvingInterval": 2000000,
+    "allocations": []
+  },
+  "p2p": {
+    "host": "0.0.0.0",
+    "port": 20100,
+    "peers": [],
+    "maxPeers": 32
+  },
+  "rpc": {
+    "host": "0.0.0.0",
+    "port": 8545,
+    "mineEnabled": false
+  },
+  "mining": {
+    "enabled": false,
+    "minerKey": null
+  },
+  "mempool": {
+    "maxTransactions": 5000,
+    "maxBlockTransactions": 500
+  }
+}

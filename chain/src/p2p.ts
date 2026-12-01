@@ -1,0 +1,636 @@
+/**
+ * Peer network.
+ *
+ * Newline-delimited JSON over TCP. Two nodes shake hands on protocol version,
+ * chain id and genesis hash before anything else; a mismatch closes the socket,
+ * so a node can never be tricked into following a different chain. Sync uses
+ * locators: the dialler sends the block hashes it knows, the peer answers with
+ * the blocks after the highest one they share, and the dialler adopts them only
+ * if the branch carries more cumulative work.
+ */
+
+import { connect, createServer } from "node:net";
+import type { Server, Socket } from "node:net";
+import { blockHash, parseBlock } from "./block.ts";
+import type { Chain } from "./chain.ts";
+import type { ChainConfig } from "./config.ts";
+import { randomId } from "./crypto.ts";
+import { errorMessage } from "./errors.ts";
+import { isJsonObject } from "./encoding.ts";
+import { createLogger } from "./log.ts";
+import type { Logger } from "./log.ts";
+import type { Mempool } from "./mempool.ts";
+import { parseSignedTx, txHash } from "./tx.ts";
+import type { Block, PeerInfo, SignedTx } from "./types.ts";
+
+const PROTOCOL_VERSION = 1;
+const PROTOCOL_NAME = "fiatlord/1";
+const MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+const MAX_BLOCKS_PER_REQUEST = 200;
+const SYNC_BATCH = 100;
+const MAX_SYNC_ROUNDS = 500;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 20_000;
+const PING_INTERVAL_MS = 30_000;
+const RECONNECT_MS = 15_000;
+
+type Message =
+  | {
+      t: "hello";
+      protocol: number;
+      chainId: string;
+      genesisHash: string;
+      height: number;
+      work: string;
+      nodeId: string;
+      listenPort: number;
+      agent: string;
+    }
+  | { t: "getblocks"; locators: string[]; limit: number }
+  | { t: "blocks"; blocks: Block[] }
+  | { t: "block"; block: Block }
+  | { t: "tx"; tx: SignedTx }
+  | { t: "ping"; at: number }
+  | { t: "pong"; at: number }
+  | { t: "reject"; reason: string };
+
+interface Peer {
+  id: string;
+  nodeId: string;
+  socket: Socket;
+  host: string;
+  port: number;
+  direction: "in" | "out";
+  height: number;
+  work: bigint;
+  connectedAt: number;
+  handshakeDone: boolean;
+  buffer: string;
+  pendingBlocks: ((blocks: Block[]) => void) | null;
+  handshakeTimer: NodeJS.Timeout | null;
+}
+
+export interface P2POptions {
+  chain: Chain;
+  mempool: Mempool;
+  config: ChainConfig;
+  nodeId?: string;
+  log?: Logger;
+}
+
+export class P2P {
+  private readonly chain: Chain;
+  private readonly mempool: Mempool;
+  private readonly config: ChainConfig;
+  private readonly log: Logger;
+  readonly nodeId: string;
+
+  private server: Server | null = null;
+  private readonly connections = new Set<Peer>();
+  private readonly byNodeId = new Map<string, Peer>();
+  private readonly dialing = new Set<string>();
+  private readonly syncing = new Set<string>();
+
+  private pingTimer: NodeJS.Timeout | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private listeningPort = 0;
+  private stopped = false;
+
+  constructor(options: P2POptions) {
+    this.chain = options.chain;
+    this.mempool = options.mempool;
+    this.config = options.config;
+    this.log = options.log ?? createLogger("p2p");
+    this.nodeId = options.nodeId ?? randomId(8);
+  }
+
+  get port(): number {
+    return this.listeningPort;
+  }
+
+  get peerCount(): number {
+    return [...this.connections].filter((peer) => peer.handshakeDone).length;
+  }
+
+  peers(): PeerInfo[] {
+    return [...this.connections]
+      .filter((peer) => peer.handshakeDone)
+      .map((peer) => ({
+        id: peer.nodeId,
+        host: peer.host,
+        port: peer.port,
+        direction: peer.direction,
+        height: peer.height,
+        work: peer.work.toString(),
+        connectedAt: peer.connectedAt,
+      }));
+  }
+
+  async start(): Promise<number> {
+    if (this.server) return this.listeningPort;
+
+    const server = createServer((socket) => this.handleInbound(socket));
+    this.server = server;
+
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => {
+        server.off("listening", onListening);
+        reject(error);
+      };
+      const onListening = () => {
+        server.off("error", onError);
+        resolve();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(this.config.p2p.port, this.config.p2p.host);
+    });
+
+    const address = server.address();
+    this.listeningPort = typeof address === "object" && address ? address.port : this.config.p2p.port;
+    this.log.info("p2p listening", { host: this.config.p2p.host, port: this.listeningPort, nodeId: this.nodeId });
+
+    for (const seed of this.config.p2p.peers) this.dial(seed);
+
+    this.pingTimer = setInterval(() => this.pingAll(), PING_INTERVAL_MS);
+    this.pingTimer.unref();
+    this.reconnectTimer = setInterval(() => this.reconnectSeeds(), RECONNECT_MS);
+    this.reconnectTimer.unref();
+
+    return this.listeningPort;
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    if (this.reconnectTimer) clearInterval(this.reconnectTimer);
+    this.pingTimer = null;
+    this.reconnectTimer = null;
+
+    for (const peer of this.connections) {
+      peer.socket.destroy();
+      if (peer.handshakeTimer) clearTimeout(peer.handshakeTimer);
+    }
+    this.connections.clear();
+    this.byNodeId.clear();
+
+    if (this.server) {
+      const server = this.server;
+      this.server = null;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  broadcastBlock(block: Block): void {
+    for (const peer of this.connections) {
+      if (peer.handshakeDone) this.send(peer, { t: "block", block });
+    }
+  }
+
+  broadcastTransaction(tx: SignedTx): void {
+    for (const peer of this.connections) {
+      if (peer.handshakeDone) this.send(peer, { t: "tx", tx });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // connections
+
+  private handleInbound(socket: Socket): void {
+    if (this.stopped || this.connections.size >= this.config.p2p.maxPeers) {
+      socket.destroy();
+      return;
+    }
+    const peer = this.createPeer(socket, remoteHost(socket), socket.remotePort ?? 0, "in");
+    this.attach(peer);
+  }
+
+  private dial(seed: string): void {
+    if (this.stopped) return;
+    if (this.connections.size >= this.config.p2p.maxPeers) return;
+
+    const parsed = parsePeer(seed);
+    if (!parsed) {
+      this.log.warn("ignoring malformed peer address", { seed });
+      return;
+    }
+    const key = `${parsed.host}:${parsed.port}`;
+    if (this.dialing.has(key) || this.isConnected(key)) return;
+
+    this.dialing.add(key);
+    const socket = connect({ host: parsed.host, port: parsed.port });
+    const peer = this.createPeer(socket, parsed.host, parsed.port, "out");
+    this.attach(peer);
+    socket.once("close", () => this.dialing.delete(key));
+    socket.once("error", () => this.dialing.delete(key));
+  }
+
+  private isConnected(key: string): boolean {
+    for (const peer of this.connections) {
+      if (peer.handshakeDone && `${peer.host}:${peer.port}` === key) return true;
+    }
+    return false;
+  }
+
+  private reconnectSeeds(): void {
+    for (const seed of this.config.p2p.peers) this.dial(seed);
+  }
+
+  private createPeer(socket: Socket, host: string, port: number, direction: "in" | "out"): Peer {
+    socket.setEncoding("utf8");
+    socket.setNoDelay(true);
+    socket.setKeepAlive(true, PING_INTERVAL_MS);
+    return {
+      id: randomId(4),
+      nodeId: "",
+      socket,
+      host,
+      port,
+      direction,
+      height: 0,
+      work: 0n,
+      connectedAt: Date.now(),
+      handshakeDone: false,
+      buffer: "",
+      pendingBlocks: null,
+      handshakeTimer: null,
+    };
+  }
+
+  private attach(peer: Peer): void {
+    this.connections.add(peer);
+
+    peer.handshakeTimer = setTimeout(() => {
+      if (!peer.handshakeDone) {
+        this.log.debug("handshake timeout", { host: peer.host });
+        peer.socket.destroy();
+      }
+    }, HANDSHAKE_TIMEOUT_MS);
+    peer.handshakeTimer.unref();
+
+    peer.socket.on("data", (chunk: string) => this.onData(peer, chunk));
+    peer.socket.on("error", (error: Error) => {
+      this.log.debug("socket error", { host: peer.host, reason: error.message });
+    });
+    peer.socket.on("close", () => this.drop(peer));
+
+    if (peer.direction === "out") this.sendHello(peer);
+  }
+
+  private drop(peer: Peer): void {
+    this.connections.delete(peer);
+    if (peer.nodeId && this.byNodeId.get(peer.nodeId) === peer) {
+      this.byNodeId.delete(peer.nodeId);
+      this.log.info("peer disconnected", { id: peer.nodeId, host: peer.host });
+    }
+    if (peer.handshakeTimer) clearTimeout(peer.handshakeTimer);
+    peer.handshakeTimer = null;
+    peer.pendingBlocks = null;
+    this.syncing.delete(peer.id);
+  }
+
+  private sendHello(peer: Peer): void {
+    this.send(peer, {
+      t: "hello",
+      protocol: PROTOCOL_VERSION,
+      chainId: this.chain.chainId,
+      genesisHash: this.chain.genesisHash,
+      height: this.chain.height,
+      work: this.chain.totalWork.toString(),
+      nodeId: this.nodeId,
+      listenPort: this.listeningPort || this.config.p2p.port,
+      agent: `${PROTOCOL_NAME} node`,
+    });
+  }
+
+  private send(peer: Peer, message: Message): void {
+    if (peer.socket.destroyed) return;
+    peer.socket.write(`${JSON.stringify(message)}\n`);
+  }
+
+  private pingAll(): void {
+    for (const peer of this.connections) {
+      if (peer.handshakeDone) this.send(peer, { t: "ping", at: Date.now() });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // framing
+
+  private onData(peer: Peer, chunk: string): void {
+    peer.buffer += chunk;
+    if (peer.buffer.length > MAX_BUFFER_BYTES) {
+      this.log.warn("peer sent an oversized message", { host: peer.host });
+      peer.socket.destroy();
+      return;
+    }
+
+    let newline = peer.buffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = peer.buffer.slice(0, newline);
+      peer.buffer = peer.buffer.slice(newline + 1);
+      if (line.trim().length > 0) this.onLine(peer, line);
+      newline = peer.buffer.indexOf("\n");
+    }
+  }
+
+  private onLine(peer: Peer, line: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      this.log.warn("peer sent invalid JSON", { host: peer.host });
+      peer.socket.destroy();
+      return;
+    }
+    if (!isJsonObject(parsed) || typeof parsed.t !== "string") {
+      peer.socket.destroy();
+      return;
+    }
+
+    void this.handleMessage(peer, parsed as unknown as Message).catch((error: unknown) => {
+      this.log.warn("message handling failed", { type: (parsed as { t: string }).t, reason: errorMessage(error) });
+    });
+  }
+
+  private async handleMessage(peer: Peer, message: Message): Promise<void> {
+    if (!peer.handshakeDone) {
+      if (message.t !== "hello") {
+        peer.socket.destroy();
+        return;
+      }
+      this.handshake(peer, message);
+      return;
+    }
+
+    switch (message.t) {
+      case "hello":
+        return;
+      case "getblocks":
+        this.handleGetBlocks(peer, message);
+        return;
+      case "blocks":
+        await this.handleBlocks(peer, message);
+        return;
+      case "block":
+        await this.handleBlock(peer, message.block, true);
+        return;
+      case "tx":
+        this.handleTransaction(peer, message.tx, true);
+        return;
+      case "ping":
+        this.send(peer, { t: "pong", at: message.at });
+        return;
+      case "pong":
+        return;
+      case "reject":
+        this.log.debug("peer rejected a message", { host: peer.host, reason: message.reason });
+        return;
+      default:
+        return;
+    }
+  }
+
+  private handshake(peer: Peer, hello: Extract<Message, { t: "hello" }>): void {
+    if (hello.protocol !== PROTOCOL_VERSION) {
+      this.log.warn("peer runs an incompatible protocol", { host: peer.host, protocol: hello.protocol });
+      peer.socket.destroy();
+      return;
+    }
+    if (hello.chainId !== this.chain.chainId) {
+      this.log.warn("peer is on a different chain", { host: peer.host, chainId: hello.chainId });
+      peer.socket.destroy();
+      return;
+    }
+    if (hello.genesisHash !== this.chain.genesisHash) {
+      this.log.warn("peer shares the chain id but not the genesis block", {
+        host: peer.host,
+        genesis: hello.genesisHash,
+      });
+      peer.socket.destroy();
+      return;
+    }
+    if (hello.nodeId === this.nodeId) {
+      peer.socket.destroy();
+      return;
+    }
+    if (this.byNodeId.has(hello.nodeId)) {
+      peer.socket.destroy();
+      return;
+    }
+
+    peer.nodeId = hello.nodeId;
+    peer.height = typeof hello.height === "number" ? hello.height : 0;
+    peer.work = typeof hello.work === "string" ? safeBigInt(hello.work) : 0n;
+    peer.port = typeof hello.listenPort === "number" && hello.listenPort > 0 ? hello.listenPort : peer.port;
+    peer.handshakeDone = true;
+    this.byNodeId.set(peer.nodeId, peer);
+    if (peer.handshakeTimer) clearTimeout(peer.handshakeTimer);
+    peer.handshakeTimer = null;
+
+    if (peer.direction === "in") this.sendHello(peer);
+
+    this.log.info("peer connected", {
+      id: peer.nodeId,
+      host: peer.host,
+      height: peer.height,
+      direction: peer.direction,
+    });
+
+    void this.syncFrom(peer);
+  }
+
+  // -------------------------------------------------------------------------
+  // protocol
+
+  private handleGetBlocks(peer: Peer, message: Extract<Message, { t: "getblocks" }>): void {
+    const locators = Array.isArray(message.locators)
+      ? message.locators.filter((value): value is string => typeof value === "string")
+      : [];
+    const limit = Number.isInteger(message.limit)
+      ? Math.min(Math.max(message.limit, 1), MAX_BLOCKS_PER_REQUEST)
+      : SYNC_BATCH;
+
+    const common = this.chain.commonHeight(locators);
+    const blocks = this.chain.blocksAfter(common ?? -1, limit);
+    this.send(peer, { t: "blocks", blocks });
+  }
+
+  private async handleBlocks(peer: Peer, message: Extract<Message, { t: "blocks" }>): Promise<void> {
+    if (!Array.isArray(message.blocks)) return;
+
+    let blocks: Block[];
+    try {
+      blocks = message.blocks.map((block) => parseBlock(block));
+    } catch (error) {
+      this.log.warn("peer sent an unparsable block batch", { host: peer.host, reason: errorMessage(error) });
+      this.send(peer, { t: "reject", reason: "invalid blocks" });
+      return;
+    }
+
+    const waiter = peer.pendingBlocks;
+    if (waiter) {
+      peer.pendingBlocks = null;
+      waiter(blocks);
+      return;
+    }
+
+    if (blocks.length > 0) await this.acceptBranch(blocks, peer);
+  }
+
+  private async handleBlock(peer: Peer, raw: Block, relay: boolean): Promise<void> {
+    let block: Block;
+    try {
+      block = parseBlock(raw);
+    } catch (error) {
+      this.log.debug("peer sent an invalid block", { host: peer.host, reason: errorMessage(error) });
+      return;
+    }
+
+    const result = await this.chain.addBlock(block);
+    if (!result.accepted) {
+      if (result.orphan) {
+        void this.syncFrom(peer);
+      }
+      return;
+    }
+
+    this.mempool.removeIncluded(block.transactions);
+    this.log.info("block accepted", { height: block.header.height, hash: blockHash(block.header), from: peer.nodeId });
+
+    if (relay) {
+      for (const other of this.connections) {
+        if (other !== peer && other.handshakeDone) this.send(other, { t: "block", block });
+      }
+    }
+  }
+
+  private handleTransaction(peer: Peer, raw: SignedTx, relay: boolean): void {
+    let tx: SignedTx;
+    try {
+      tx = parseSignedTx(raw);
+    } catch (error) {
+      this.log.debug("peer sent an invalid transaction", { host: peer.host, reason: errorMessage(error) });
+      return;
+    }
+
+    try {
+      this.mempool.add(tx, this.chain.stateView);
+    } catch {
+      return;
+    }
+
+    if (relay) {
+      for (const other of this.connections) {
+        if (other !== peer && other.handshakeDone) this.send(other, { t: "tx", tx });
+      }
+    }
+  }
+
+  private async acceptBranch(blocks: Block[], peer: Peer): Promise<void> {
+    const prevHash = blocks[0]!.header.prevHash;
+    if (this.chain.heightOf(prevHash) === undefined) return;
+
+    try {
+      const result = await this.chain.adoptCandidate(prevHash, blocks);
+      if (result.adopted) {
+        this.mempool.purge(this.chain.stateView);
+        this.log.info("branch adopted", {
+          from: peer.nodeId,
+          height: result.height,
+          added: result.added,
+          removed: result.removed,
+        });
+      }
+    } catch (error) {
+      this.log.warn("rejected a branch", { from: peer.nodeId, reason: errorMessage(error) });
+    }
+  }
+
+  private async syncFrom(peer: Peer): Promise<void> {
+    if (this.stopped || this.syncing.has(peer.id)) return;
+    if (peer.height <= this.chain.height && peer.work <= this.chain.totalWork) return;
+
+    this.syncing.add(peer.id);
+    try {
+      for (let round = 0; round < MAX_SYNC_ROUNDS; round += 1) {
+        if (this.stopped || peer.socket.destroyed) return;
+        if (peer.height <= this.chain.height) return;
+
+        const blocks = await this.requestBlocks(peer, this.chain.locators(), SYNC_BATCH);
+        if (blocks.length === 0) return;
+
+        const prevHash = blocks[0]!.header.prevHash;
+        if (this.chain.heightOf(prevHash) === undefined) {
+          this.log.debug("sync batch does not connect to our chain", {
+            from: peer.nodeId,
+            height: blocks[0]!.header.height,
+          });
+          return;
+        }
+
+        const result = await this.chain.adoptCandidate(prevHash, blocks);
+        this.mempool.purge(this.chain.stateView);
+
+        if (!result.adopted) {
+          this.log.debug("sync branch not adopted", { from: peer.nodeId, reason: result.reason });
+          return;
+        }
+
+        this.log.info("synced blocks", {
+          from: peer.nodeId,
+          height: this.chain.height,
+          added: result.added,
+          removed: result.removed,
+        });
+
+        for (const other of this.connections) {
+          if (other !== peer && other.handshakeDone && blocks.length > 0) {
+            this.send(other, { t: "block", block: blocks[blocks.length - 1]! });
+          }
+        }
+      }
+    } catch (error) {
+      this.log.warn("sync failed", { from: peer.nodeId, reason: errorMessage(error) });
+    } finally {
+      this.syncing.delete(peer.id);
+    }
+  }
+
+  private requestBlocks(peer: Peer, locators: string[], limit: number): Promise<Block[]> {
+    return new Promise<Block[]>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        peer.pendingBlocks = null;
+        reject(new Error("block request timed out"));
+      }, REQUEST_TIMEOUT_MS);
+      timer.unref();
+
+      peer.pendingBlocks = (blocks) => {
+        clearTimeout(timer);
+        resolve(blocks);
+      };
+      this.send(peer, { t: "getblocks", locators, limit });
+    });
+  }
+}
+
+export function parsePeer(text: string): { host: string; port: number } | null {
+  const separator = text.lastIndexOf(":");
+  if (separator <= 0) return null;
+  const host = text.slice(0, separator).trim();
+  const port = Number(text.slice(separator + 1));
+  if (host.length === 0 || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { host, port };
+}
+
+function remoteHost(socket: Socket): string {
+  return (socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+}
+
+function safeBigInt(value: string): bigint {
+  try {
+    return BigInt(value);
+  } catch {
+    return 0n;
+  }
+}

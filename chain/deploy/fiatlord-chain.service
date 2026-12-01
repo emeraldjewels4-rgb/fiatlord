@@ -1,0 +1,27 @@
+[Unit]
+Description=Fiatlord blockchain node
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fiatlord
+Group=fiatlord
+WorkingDirectory=/opt/fiatlord-chain/chain
+EnvironmentFile=-/etc/fiatlord-chain.env
+ExecStart=/usr/bin/node src/cli.ts node
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+LimitNOFILE=65535
+
+# The node only needs its data directory; everything else stays read-only.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fiatlord-chain
+
+[Install]
+WantedBy=multi-user.target
