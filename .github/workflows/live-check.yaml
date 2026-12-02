@@ -10,7 +10,9 @@ name: live-check
 # This runs the same three questions a person would ask by hand: which worker is
 # deployed, does it have a database, and does a cold read still carry the row.
 # A stale deploy shows up here as a worker id mismatch, which is also how a
-# half-committed deploy state becomes visible instead of remembered.
+# half-committed deploy state becomes visible instead of remembered. The one
+# documented exception is the 30 November hub build, recognised by its exact
+# worker and asset ids; it is a warning, and the storage checks still run.
 #
 # Three ways to get a run:
 #   - every 30 minutes, from the default branch only (a schedule is ignored on
@@ -73,9 +75,11 @@ jobs:
 
       # tee, not a bare run: the summary step needs the output even when the
       # check exits non-zero, and pipefail keeps that exit status. Exit 3 is the
-      # one deliberately non-red outcome: the host is healthy but runs an older
-      # commit, so it becomes a warning annotation that names that commit instead
-      # of a failure indistinguishable from a broken deployment.
+      # one deliberately non-red outcome: the host is healthy but does not run
+      # this checkout's build - an older commit, or the documented 30 November
+      # hub build after its binding, prices and cold-read checks pass - so it
+      # becomes a warning annotation instead of a failure indistinguishable from
+      # a broken deployment.
       - name: Deployed worker matches this checkout, and a cold read carries the row
         run: |
           set -o pipefail
@@ -84,8 +88,12 @@ jobs:
           rc=${PIPESTATUS[0]}
           set -e
           if [ "$rc" -eq 3 ]; then
-            echo "::warning title=Undeployed worker commits::$(grep -m1 '^warning  the host' live-check.log | sed 's/^warning  //')"
-            echo "deployed host is behind this checkout; see the summary below"
+            reason=$(grep -m1 '^warning  ' live-check.log | sed 's/^warning  //' || true)
+            if [ -z "$reason" ]; then
+              reason="The host is healthy but does not run this checkout's build."
+            fi
+            echo "::warning title=Production live check::${reason}"
+            echo "host is healthy but does not run this checkout's build; see the summary below"
             exit 0
           fi
           exit "$rc"
@@ -102,7 +110,13 @@ jobs:
             echo '```'
             tail -n 40 live-check.log 2>/dev/null || echo "(the check produced no output)"
             echo '```'
-            if grep -q '^warning  the host is not broken' live-check.log 2>/dev/null; then
+            if grep -q '^warning  known production exception' live-check.log 2>/dev/null; then
+              echo
+              echo "> Production runs the documented 30 November 2026 hub build.
+              > Its exact worker and asset pair is a known production exception;
+              > it skips only the build-identity assertion, and the binding,
+              > prices and cold read were still checked."
+            elif grep -q '^warning  the host is not broken' live-check.log 2>/dev/null; then
               echo
               echo "> The host is healthy and runs an older commit of this
               > checkout; the commit named above has not been deployed yet.
