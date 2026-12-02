@@ -381,11 +381,21 @@ node src/cli.ts bisq offers btc_aud
 node src/cli.ts bisq trades btc_aud --limit 20
 node src/cli.ts bisq hloc btc_aud
 node src/cli.ts bisq stats
+node src/cli.ts bisq overview
+node src/cli.ts bisq overview --currency usd --limit 10
 ```
 
 Market identifiers are `base_quote` pairs such as `btc_aud`; `BTC_AUD` is
 accepted and normalized. `--bisq-url` overrides the API root for one command.
 `trades` accepts `--limit` from 1 to 1000.
+
+`bisq overview` joins `/markets?basecurrency=BTC`, `/currencies` and `/ticker`
+into one cross-currency snapshot. Each row carries the base and quote currency
+metadata, last/bid/ask, high/low, both volumes and a `spreadBps` value. It
+defaults to fiat-quoted BTC markets, sorts by quote volume, and accepts
+`--currency <code>` to keep one quote currency. `--limit` defaults to 50 and is
+capped at 500. Markets with only one side remain listed with `twoSided: false`
+and a null spread; the join never invents the missing side.
 
 This is market data only: it does not create or take offers, sign a trade, or
 touch a wallet. Bisq tickers can legitimately have `null` buy/sell sides, so
