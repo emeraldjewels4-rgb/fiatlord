@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1";
 import { bytesToHex, hexToBytes, sha256 } from "../src/crypto.ts";
@@ -54,6 +55,15 @@ function readU64(bytes: Uint8Array, offset: number): bigint {
   let value = 0n;
   for (let index = 7; index >= 0; index -= 1) value = (value << 8n) | BigInt(bytes[offset + index]!);
   return value;
+}
+
+function parsePrevout(hex: string): { amount: bigint; script: Uint8Array } {
+  const bytes = hexToBytes(hex);
+  const amount = readU64(bytes, 0);
+  const scriptLength = readVarInt(bytes, 8);
+  const scriptEnd = scriptLength.next + scriptLength.value;
+  if (scriptEnd !== bytes.length) throw new Error("malformed prevout fixture");
+  return { amount, script: bytes.subarray(scriptLength.next, scriptEnd) };
 }
 
 function parseTransaction(hex: string): ParsedTransaction {
@@ -140,6 +150,84 @@ function concatTest(...parts: Uint8Array[]): Uint8Array {
 
 function txidOf(stripped: Uint8Array): string {
   return bytesToHex(sha256(sha256(stripped)).reverse());
+}
+
+function writeU32(value: number): Uint8Array {
+  const bytes = new Uint8Array(4);
+  bytes[0] = value & 0xff;
+  bytes[1] = (value >>> 8) & 0xff;
+  bytes[2] = (value >>> 16) & 0xff;
+  bytes[3] = (value >>> 24) & 0xff;
+  return bytes;
+}
+
+function writeU64(value: bigint): Uint8Array {
+  const bytes = new Uint8Array(8);
+  let rest = value;
+  for (let index = 0; index < bytes.length; index += 1) {
+    bytes[index] = Number(rest & 0xffn);
+    rest >>= 8n;
+  }
+  if (rest !== 0n) throw new Error("value does not fit in uint64");
+  return bytes;
+}
+
+function writeCompactSize(value: number): Uint8Array {
+  if (value < 0xfd) return Uint8Array.of(value);
+  if (value <= 0xffff) return Uint8Array.of(0xfd, value & 0xff, value >>> 8);
+  if (value <= 0xffffffff) return concatTest(Uint8Array.of(0xfe), writeU32(value));
+  throw new Error("compact size is too large for this test helper");
+}
+
+function hash160Test(value: Uint8Array): Uint8Array {
+  return new Uint8Array(createHash("ripemd160").update(sha256(value)).digest());
+}
+
+/** Rebuild the P2WPKH BIP143 digest from the parsed transaction itself. */
+function bip143P2wpkhSighash(
+  transaction: ParsedTransaction,
+  prevout: { txid: string; vout: number; amount: bigint },
+  publicKey: Uint8Array,
+): Uint8Array {
+  const input = transaction.inputs[0];
+  if (!input) throw new Error("missing commit input");
+  const doubleSha256 = (value: Uint8Array) => sha256(sha256(value));
+  const hashPrevouts = doubleSha256(
+    concatTest(
+      ...transaction.inputs.map((item) =>
+        concatTest(hexToBytes(item.txid).reverse(), writeU32(item.vout)),
+      ),
+    ),
+  );
+  const hashSequence = doubleSha256(
+    concatTest(...transaction.inputs.map((item) => writeU32(item.sequence))),
+  );
+  const hashOutputs = doubleSha256(
+    concatTest(
+      ...transaction.outputs.map((output) =>
+        concatTest(writeU64(output.value), writeCompactSize(output.script.length), output.script),
+      ),
+    ),
+  );
+  const scriptCode = concatTest(
+    Uint8Array.of(0x19, 0x76, 0xa9, 0x14),
+    hash160Test(publicKey),
+    Uint8Array.of(0x88, 0xac),
+  );
+  const preimage = concatTest(
+    writeU32(transaction.version),
+    hashPrevouts,
+    hashSequence,
+    hexToBytes(prevout.txid).reverse(),
+    writeU32(prevout.vout),
+    scriptCode,
+    writeU64(prevout.amount),
+    writeU32(input.sequence),
+    hashOutputs,
+    writeU32(transaction.locktime),
+    writeU32(0x01), // SIGHASH_ALL
+  );
+  return doubleSha256(preimage);
 }
 
 test("rune names use ord's modified base-26 encoding", () => {
@@ -371,6 +459,29 @@ test("the signed commit's txid is the outpoint the reveal spends", () => {
   assert.equal(plan.commit.fee, BigInt(Math.ceil(actualVsize * feeRate)));
   assert.equal(plan.commit.change, fundingAmount - plan.commit.amount - plan.commit.fee);
 
+  // Recompute the commit's BIP143 digest from the parsed transaction and
+  // witness, then verify the funding signature independently of the planner's
+  // signatureValid flag.
+  const fundingPublicKey = secp256k1.getPublicKey(hexToBytes(FUNDING_KEY), true);
+  const commitWitness = commit.witnesses[0]!;
+  assert.equal(bytesToHex(commitWitness[1]!), bytesToHex(fundingPublicKey));
+  const signatureWithType = commitWitness[0]!;
+  assert.equal(signatureWithType[signatureWithType.length - 1], 0x01); // SIGHASH_ALL
+  const fundingSighash = bip143P2wpkhSighash(
+    commit,
+    { txid: "22".repeat(32), vout: 3, amount: fundingAmount },
+    commitWitness[1]!,
+  );
+  const fundingSignature = secp256k1.Signature.fromDER(signatureWithType.subarray(0, -1));
+  assert.equal(fundingSignature.hasHighS(), false);
+  assert.equal(secp256k1.verify(fundingSignature, fundingSighash, commitWitness[1]!), true);
+  const wrongAmountSighash = bip143P2wpkhSighash(
+    commit,
+    { txid: "22".repeat(32), vout: 3, amount: fundingAmount + 1n },
+    commitWitness[1]!,
+  );
+  assert.equal(secp256k1.verify(fundingSignature, wrongAmountSighash, commitWitness[1]!), false);
+
   const reveal = parseTransaction(plan.reveal.hex);
   assert.equal(reveal.inputs.length, 1);
   assert.equal(reveal.inputs[0]!.txid, plan.commit.txid);
@@ -446,6 +557,100 @@ test("the reveal sighash verifies a published BIP341 script-path signature", () 
   const tampered = signature.slice();
   tampered[0] = tampered[0]! ^ 1;
   assert.equal(schnorr.verify(tampered, sighash, leafScript.subarray(1, 33)), false);
+});
+
+test("the BIP341 script-path sighash commits to every input and output", () => {
+  // Bitcoin Core qa-assets/unit_test_data/script_assets_test.json, row
+  // "applic/scriptpath" (`final: true`, input index 1). Unlike the single-input
+  // vector above, this transaction has two inputs with different prevout
+  // scripts, amounts and sequences, so every BIP341 commitment is populated.
+  const tx = parseTransaction(
+    "1b2000c4029ee319c82ad45d01ab90620462738ad8304675876a9c8126fec553c9e7e4279a7500000000c363d6829ee319c82ad45d01ab90620462738ad8304675876a9c8126fec553c9e7e4279a0e0100000000b6e6db0263b3a8020000000017a9141329a3b01356aed05bf8a52565f72707ec7008588758020000000000001600146d06f7da680e74be6f76765b98675b1b015e001898000000",
+  );
+  const spent = [
+    "cd872e0100000000434104e13a530d38dbb6ab2fe41e8e3d872084cab6c83b943da9952af473f823bf6d87b115ab115b2944e0839eb11b6fb497f075966696e3d29d56401e5eab1afac6a2ac",
+    "b6377d01000000002251208db2c6791772b1854275c750331e7e3df2ebee62e172b1108fa87e5903b9b536",
+  ].map(parsePrevout);
+  const witness = [
+    "07cb3f938fa55a60d6b1635dfe02a7e91315b32d43ebc9f6cab6ed6cddd9c878347bbd11c45c45e48e8b30530930a9cb294f99aa77346f900cc7d40d2c7fd6c0",
+    "2050087d5167a4477a4db4864e5c21423ba6e760cacec419cbbfa4fe4588edf6f1ac",
+    "c076dbd6b779f60b5205ff15973a8a65d1f778d57d5dae04364a2a309258a4a20146c7eccffefd2d573ec014130e508f0c9963ccebd7830409f7b1b1301725e9fa",
+  ].map(hexToBytes);
+  const [signature, leafScript, controlBlock] = witness;
+  assert.ok(signature && leafScript && controlBlock);
+  assert.equal(tx.inputs.length, 2);
+  assert.equal(spent.length, 2);
+  assert.equal(signature.length, 64);
+  assert.equal(leafScript.length, 34);
+  assert.equal(leafScript[0], 0x20);
+  assert.equal(leafScript[33], 0xac);
+  assert.equal(controlBlock[0]! & 0xfe, 0xc0);
+  assert.equal(controlBlock.length, 65);
+
+  // The two inputs must actually differ, or this would not exercise the
+  // per-input commitments it claims to cover.
+  assert.notEqual(spent[0]!.amount, spent[1]!.amount);
+  assert.notEqual(bytesToHex(spent[0]!.script), bytesToHex(spent[1]!.script));
+  assert.notEqual(tx.inputs[0]!.sequence, tx.inputs[1]!.sequence);
+  assert.ok(tx.outputs.length >= 2);
+
+  const prevouts = tx.inputs.map((input, index) => ({
+    txid: input.txid,
+    vout: input.vout,
+    ...spent[index]!,
+  }));
+  const leafHash = tapLeafHash(leafScript, controlBlock[0]! & 0xfe);
+  const sighashFor = (
+    inputs = tx.inputs,
+    outputs = tx.outputs,
+    spentOutputs = prevouts,
+  ): Uint8Array =>
+    taprootScriptPathSighash(inputs, outputs, spentOutputs, 1, leafHash, {
+      version: tx.version,
+      lockTime: tx.locktime,
+    });
+  const sighash = sighashFor();
+  const publicKey = leafScript.subarray(1, 33);
+
+  assert.equal(schnorr.verify(signature, sighash, publicKey), true);
+
+  const changedSequence = tx.inputs.map((input, index) =>
+    index === 0 ? { ...input, sequence: input.sequence ^ 1 } : input,
+  );
+  const changedPrevout = prevouts.map((prevout, index) =>
+    index === 0 ? { ...prevout, txid: "00".repeat(32) } : prevout,
+  );
+  const changedAmount = prevouts.map((prevout, index) =>
+    index === 0 ? { ...prevout, amount: prevout.amount + 1n } : prevout,
+  );
+  const changedScript = prevouts.map((prevout, index) => {
+    if (index !== 0) return prevout;
+    const script = prevout.script.slice();
+    script[script.length - 1] = script[script.length - 1]! ^ 1;
+    return { ...prevout, script };
+  });
+  const changedOutputValue = tx.outputs.map((output, index) =>
+    index === 0 ? { ...output, value: output.value + 1n } : output,
+  );
+  const changedOutputScript = tx.outputs.map((output, index) => {
+    if (index !== 0) return output;
+    const script = output.script.slice();
+    script[script.length - 1] = script[script.length - 1]! ^ 1;
+    return { ...output, script };
+  });
+
+  const tampered = [
+    ["prevout", sighashFor(tx.inputs, tx.outputs, changedPrevout)],
+    ["amount", sighashFor(tx.inputs, tx.outputs, changedAmount)],
+    ["scriptPubKey", sighashFor(tx.inputs, tx.outputs, changedScript)],
+    ["sequence", sighashFor(changedSequence)],
+    ["output value", sighashFor(tx.inputs, changedOutputValue)],
+    ["output script", sighashFor(tx.inputs, changedOutputScript)],
+  ] as const;
+  for (const [field, changed] of tampered) {
+    assert.notEqual(bytesToHex(changed), bytesToHex(sighash), `${field} must change the sighash`);
+    assert.equal(schnorr.verify(signature, changed, publicKey), false, `${field} must break the signature`);
+  }
 });
 
 test("invalid etch parameters fail closed", () => {
