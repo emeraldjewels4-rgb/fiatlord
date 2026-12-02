@@ -390,13 +390,14 @@ Market identifiers are `base_quote` pairs such as `btc_aud`; `BTC_AUD` is
 accepted and normalized. `--bisq-url` overrides the API root for one command.
 `trades` accepts `--limit` from 1 to 1000.
 
-`bisq overview` joins `/markets?basecurrency=BTC`, `/currencies` and `/ticker`
-into one cross-currency snapshot. Each row carries the base and quote currency
-metadata, last/bid/ask, high/low, both volumes and a `spreadBps` value. It
-defaults to fiat-quoted BTC markets, sorts by quote volume, and accepts
-`--currency <code>` to keep one quote currency. `--limit` defaults to 50 and is
-capped at 500. Markets with only one side remain listed with `twoSided: false`
-and a null spread; the join never invents the missing side.
+`bisq overview` joins `/markets` and `/ticker` into one cross-currency snapshot.
+`/markets` already carries the base and quote currency metadata, so the overview
+makes no separate `/currencies` request. Each row carries that metadata,
+last/bid/ask, high/low, both volumes and a `spreadBps` value. It defaults to
+fiat-quoted BTC markets, sorts by quote volume, and accepts `--currency <code>`
+to keep one quote currency. `--limit` defaults to 50 and is capped at 500.
+Markets with only one side remain listed with `twoSided: false` and a null
+spread; the join never invents the missing side.
 
 This is market data only: it does not create or take offers, sign a trade, or
 touch a wallet. Bisq tickers can legitimately have `null` buy/sell sides, so

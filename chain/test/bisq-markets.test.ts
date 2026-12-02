@@ -29,13 +29,13 @@ test("Bisq Markets client uses the documented REST paths", async () => {
 
     const body = new Map<string, unknown>([
       [
-        "/api/markets?basecurrency=BTC",
-        { [MARKET]: { pair: MARKET, name: "Bitcoin/Australian Dollar" } },
+        "/api/markets",
+        {
+          [MARKET]: { pair: MARKET, name: "Bitcoin/Australian Dollar" },
+          eth_btc: { pair: "eth_btc", name: "Ether/Bitcoin" },
+        },
       ],
-      [
-        "/api/currencies?type=all",
-        { BTC: { code: "BTC", precision: 8, _type: "crypto" } },
-      ],
+      ["/api/currencies", { BTC: { code: "BTC", precision: 8, _type: "crypto" } }],
       [`/api/ticker?market=${MARKET}`, { last: "90000.00", buy: null, sell: null }],
       ["/api/ticker", { [MARKET]: { last: "90000.00", buy: null, sell: null } }],
       [`/api/depth?market=${MARKET}`, { [MARKET]: { buys: [], sells: ["90000.00"] } }],
@@ -58,6 +58,7 @@ test("Bisq Markets client uses the documented REST paths", async () => {
 
     assert.deepEqual(await client.markets(), {
       [MARKET]: { pair: MARKET, name: "Bitcoin/Australian Dollar" },
+      eth_btc: { pair: "eth_btc", name: "Ether/Bitcoin" },
     });
     assert.deepEqual(await client.currencies(), {
       BTC: { code: "BTC", precision: 8, _type: "crypto" },
@@ -79,8 +80,8 @@ test("Bisq Markets client uses the documented REST paths", async () => {
     assert.deepEqual(await client.stats(), { addresses: 1, minted: 2 });
 
     assert.deepEqual(requests, [
-      "/api/markets?basecurrency=BTC",
-      "/api/currencies?type=all",
+      "/api/markets",
+      "/api/currencies",
       `/api/ticker?market=${MARKET}`,
       "/api/ticker",
       `/api/depth?market=${MARKET}`,
@@ -105,7 +106,7 @@ test("Bisq Markets client uses the documented REST paths", async () => {
   }
 });
 
-test("Bisq overview joins markets, currencies and tickers across quotes", async () => {
+test("Bisq overview joins BTC/fiat markets and tickers across quotes", async () => {
   const requests: string[] = [];
   const markets = {
     btc_aud: {
@@ -156,12 +157,18 @@ test("Bisq overview joins markets, currencies and tickers across quotes", async 
       rprecision: 8,
       rtype: "crypto",
     },
-  };
-  const currencies = {
-      AUD: { code: "AUD", name: "Australian Dollar", precision: 8, _type: "fiat" },
-      USD: { code: "USD", name: "US Dollar", precision: 8, _type: "fiat" },
-      NZD: { code: "NZD", name: "New Zealand Dollar", precision: 8, _type: "fiat" },
-      BTC: { code: "BTC", name: "Bitcoin", precision: 8, _type: "crypto" },
+    eth_usd: {
+      pair: "eth_usd",
+      name: "Ether/US Dollar",
+      lsymbol: "ETH",
+      lname: "Ether",
+      lprecision: 8,
+      ltype: "crypto",
+      rsymbol: "USD",
+      rname: "US Dollar",
+      rprecision: 2,
+      rtype: "fiat",
+    },
   };
   const tickers = {
     btc_aud: {
@@ -206,12 +213,8 @@ test("Bisq overview joins markets, currencies and tickers across quotes", async 
     const url = request.url ?? "";
     requests.push(url);
     response.setHeader("content-type", "application/json");
-    if (url === "/api/markets?basecurrency=BTC") {
+    if (url === "/api/markets") {
       response.end(JSON.stringify(markets));
-    } else if (url === "/api/currencies?type=fiat") {
-      response.end(JSON.stringify(currencies));
-    } else if (url === "/api/currencies?type=all") {
-      response.end(JSON.stringify(currencies));
     } else if (url === "/api/ticker") {
       response.end(JSON.stringify(tickers));
     } else {
@@ -253,15 +256,14 @@ test("Bisq overview joins markets, currencies and tickers across quotes", async 
     const usd = await client.overview({ currency: "usd" });
     assert.deepEqual(usd.map((row) => row.market), ["btc_usd"]);
 
-    const all = await client.overview({ type: "all", limit: 1 });
-    assert.deepEqual(all.map((row) => row.market), ["btc_aud"]);
+    const limited = await client.overview({ limit: 1 });
+    assert.deepEqual(limited.map((row) => row.market), ["btc_aud"]);
 
-    const laterRequests = requests.slice(3).sort();
-    assert.deepEqual(laterRequests, [
-      "/api/currencies?type=all",
-      "/api/currencies?type=fiat",
-      "/api/markets?basecurrency=BTC",
-      "/api/markets?basecurrency=BTC",
+    assert.deepEqual(requests.slice().sort(), [
+      "/api/markets",
+      "/api/markets",
+      "/api/markets",
+      "/api/ticker",
       "/api/ticker",
       "/api/ticker",
     ]);
@@ -290,12 +292,10 @@ test("Bisq Markets configuration and arguments fail closed", async () => {
   const client = new BisqMarketsClient({ baseUrl: "https://markets.example" });
   await assert.rejects(() => client.ticker("btc"), /must look like btc_aud/);
   await assert.rejects(() => client.trades("btc_aud", 0), /from 1 to 1000/);
-  await assert.rejects(() => client.markets("BTC$"), /base currency/);
-  await assert.rejects(() => client.currencies("bonds" as "fiat"), /currency type/);
   await assert.rejects(() => client.overview({ limit: 0 }), /overview limit/);
   await assert.rejects(() => client.overview({ currency: "US$" }), /quote currency/);
   assert.throws(
-    () => summarizeBisqMarkets(undefined as never, {}, {}, {}),
+    () => summarizeBisqMarkets(undefined as never, {}, {}),
     /invalid market list/,
   );
 });

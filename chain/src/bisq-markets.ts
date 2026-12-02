@@ -21,8 +21,6 @@ export const MAX_BISQ_OVERVIEW_LIMIT = 500;
 const MARKET_PATTERN = /^[a-z0-9]{1,16}_[a-z0-9]{1,16}$/;
 const CURRENCY_PATTERN = /^[A-Za-z0-9]{2,16}$/;
 
-export type BisqCurrencyType = "fiat" | "crypto" | "all";
-
 export interface BisqCurrencyRef {
   symbol: string;
   name: string;
@@ -49,8 +47,6 @@ export interface BisqMarketSummary {
 export interface BisqOverviewOptions {
   /** Quote currency code, e.g. USD. */
   currency?: string;
-  /** Defaults to fiat; use all to include crypto-quoted markets. */
-  type?: BisqCurrencyType;
   limit?: number;
 }
 
@@ -90,15 +86,14 @@ export class BisqMarketsClient {
     this.baseUrl = this.reader.baseUrl;
   }
 
-  /** Markets for a base currency, keyed by `btc_aud`-style pair. */
-  async markets(baseCurrency = "BTC"): Promise<JsonValue> {
-    const base = requireCurrency(baseCurrency, "base currency");
-    return this.get<JsonValue>(`/markets?basecurrency=${encodeURIComponent(base)}`);
+  /** All available markets keyed by `btc_aud`-style pair. */
+  async markets(): Promise<JsonValue> {
+    return this.get<JsonValue>("/markets");
   }
 
-  /** Currency metadata; the live API needs an explicit type. */
-  async currencies(type: BisqCurrencyType = "all"): Promise<JsonValue> {
-    return this.get<JsonValue>(`/currencies?type=${requireCurrencyType(type)}`);
+  /** Currency metadata keyed by currency code. */
+  async currencies(): Promise<JsonValue> {
+    return this.get<JsonValue>("/currencies");
   }
 
   /** 24-hour ticker for one market. */
@@ -111,17 +106,12 @@ export class BisqMarketsClient {
     return this.get<JsonValue>("/ticker");
   }
 
-  /** Join markets, currency metadata and tickers into one cross-currency snapshot. */
+  /** Join BTC/fiat markets and tickers into one cross-currency snapshot. */
   async overview(options: BisqOverviewOptions = {}): Promise<BisqMarketSummary[]> {
-    const type = requireCurrencyType(options.type ?? "fiat");
     if (options.currency !== undefined) requireCurrency(options.currency, "quote currency");
     if (options.limit !== undefined) requireOverviewLimit(options.limit);
-    const [markets, currencies, tickers] = await Promise.all([
-      this.markets(),
-      this.currencies(type),
-      this.tickers(),
-    ]);
-    return summarizeBisqMarkets(markets, tickers, currencies, options);
+    const [markets, tickers] = await Promise.all([this.markets(), this.tickers()]);
+    return summarizeBisqMarkets(markets, tickers, options);
   }
 
   /** Open-offer price levels for one market. */
@@ -191,16 +181,6 @@ function requireCurrency(value: string, label: string): string {
   return currency;
 }
 
-function requireCurrencyType(type: string): BisqCurrencyType {
-  if (type !== "fiat" && type !== "crypto" && type !== "all") {
-    throw new ChainError(
-      `Bisq currency type must be fiat, crypto or all, got ${JSON.stringify(type)}`,
-      "bad_request",
-    );
-  }
-  return type;
-}
-
 function requireLimit(value: number): number {
   if (!Number.isInteger(value) || value < 1 || value > 1_000) {
     throw new ChainError("Bisq trade limit must be an integer from 1 to 1000", "bad_request");
@@ -219,21 +199,18 @@ function requireOverviewLimit(value: number): number {
 }
 
 /**
- * Join the three public Bisq responses without inventing a side. A market
- * without both a bid and an ask is still listed, but its spread is null and
- * `twoSided` is false. Numbers are parsed from Bisq's decimal strings for
- * display, not for signing or settlement.
+ * Join BTC/fiat markets and tickers without inventing a side. A market without
+ * both a bid and an ask is still listed, but its spread is null and `twoSided`
+ * is false. Numbers are parsed from Bisq's decimal strings for display, not for
+ * signing or settlement.
  */
 export function summarizeBisqMarkets(
   marketsValue: JsonValue,
   tickersValue: JsonValue,
-  currenciesValue: JsonValue,
   options: BisqOverviewOptions = {},
 ): BisqMarketSummary[] {
   const markets = requireObject(marketsValue, "market list");
   const tickers = requireObject(tickersValue, "ticker list");
-  const currencies = requireObject(currenciesValue, "currency list");
-  const type = requireCurrencyType(options.type ?? "fiat");
   const currency = options.currency === undefined
     ? null
     : requireCurrency(options.currency, "quote currency");
@@ -245,8 +222,9 @@ export function summarizeBisqMarkets(
     if (!market) continue;
     const pair = optionalString(market.pair) ?? key;
     if (!MARKET_PATTERN.test(pair)) continue;
-    const quote = currencyRef(market, currencies, "r");
-    if (type !== "all" && quote.type !== type) continue;
+    const base = currencyRef(market, "l");
+    const quote = currencyRef(market, "r");
+    if (base.symbol.toUpperCase() !== "BTC" || quote.type !== "fiat") continue;
     if (currency !== null && quote.symbol.toUpperCase() !== currency) continue;
 
     const ticker = optionalObject(tickers[pair]) ?? {};
@@ -257,7 +235,7 @@ export function summarizeBisqMarkets(
     rows.push({
       market: pair,
       name: optionalString(market.name) ?? `${pair.replace("_", "/")}`,
-      base: currencyRef(market, currencies, "l"),
+      base,
       quote,
       last: decimal(ticker.last),
       bid,
@@ -280,23 +258,14 @@ export function summarizeBisqMarkets(
 
 function currencyRef(
   market: Record<string, unknown>,
-  currencies: Record<string, unknown>,
   side: "l" | "r",
 ): BisqCurrencyRef {
   const symbol = optionalString(market[`${side}symbol`]) ?? "?";
-  const metadata = optionalObject(currencies[symbol.toUpperCase()]) ?? {};
   return {
     symbol,
-    name: optionalString(market[`${side}name`]) ?? optionalString(metadata.name) ?? symbol,
-    type:
-      optionalString(market[`${side}type`]) ??
-      optionalString(metadata._type) ??
-      optionalString(metadata.type) ??
-      "unknown",
-    precision:
-      optionalNumber(market[`${side}precision`]) ??
-      optionalNumber(metadata.precision) ??
-      0,
+    name: optionalString(market[`${side}name`]) ?? symbol,
+    type: optionalString(market[`${side}type`]) ?? "unknown",
+    precision: optionalNumber(market[`${side}precision`]) ?? 0,
   };
 }
 

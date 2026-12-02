@@ -823,7 +823,7 @@ async function bisq(flags: Map<string, string>, positional: string[]): Promise<v
       break;
     default:
       throw new ChainError(
-        "usage: bisq markets|currencies|ticker|depth|offers|trades|hloc|stats|overview [market]",
+        "usage: bisq markets|currencies|stats|overview [--currency c] [--limit n]|ticker|depth|offers|trades|hloc <market>",
         "bad_command",
       );
   }
