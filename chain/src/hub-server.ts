@@ -22,6 +22,18 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 
 const DEFAULT_SNAPSHOT_CACHE_MS = 5_000;
+const DEFAULT_SNAPSHOT_STALE_MS = 30_000;
+
+interface SnapshotRead {
+  value: HubSnapshot;
+  ageMs: number;
+  stale: boolean;
+}
+
+interface SnapshotMetadata {
+  ageMs: number;
+  stale: boolean;
+}
 
 export type HubSourceHealth =
   | { ok: true; latencyMs: number }
@@ -41,6 +53,8 @@ export interface HubServerOptions {
   hub?: Pick<DataHub, "snapshot" | "captureSource">;
   /** Reuse one full snapshot for this many milliseconds; 0 disables cached reuse. */
   snapshotCacheMs?: number;
+  /** After expiry, serve the last snapshot for at most this long if refresh fails. */
+  snapshotStaleMs?: number;
   host?: string;
   port?: number;
   env?: NodeJS.ProcessEnv;
@@ -54,17 +68,30 @@ export interface RunningHubServer {
   stop(): Promise<void>;
 }
 
-function json(response: ServerResponse, status: number, payload: unknown): void {
+function json(
+  response: ServerResponse,
+  status: number,
+  payload: unknown,
+  headers: Readonly<Record<string, string>> = {},
+): void {
   const body = Buffer.from(`${JSON.stringify(payload)}\n`, "utf8");
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": String(body.length),
     "cache-control": "no-store",
     "access-control-allow-origin": "*",
-    "access-control-expose-headers": "x-request-id",
+    "access-control-expose-headers": "x-request-id, x-hub-snapshot-age-ms, x-hub-snapshot-stale",
     "x-content-type-options": "nosniff",
+    ...headers,
   });
   response.end(body);
+}
+
+function snapshotHeaders(metadata: SnapshotMetadata): Record<string, string> {
+  return {
+    "x-hub-snapshot-age-ms": String(metadata.ageMs),
+    "x-hub-snapshot-stale": metadata.stale ? "true" : "false",
+  };
 }
 
 function isHubSourceName(value: string): value is HubSourceName {
@@ -104,24 +131,51 @@ export async function startHubServer(
   const port = options.port ?? 8700;
   const log = options.log ?? loggerFor("hub-server");
   const snapshotCacheMs = options.snapshotCacheMs ?? DEFAULT_SNAPSHOT_CACHE_MS;
+  const snapshotStaleMs = Math.max(0, options.snapshotStaleMs ?? DEFAULT_SNAPSHOT_STALE_MS);
   const hub =
     options.hub ??
     createDataHub(options.env ?? process.env, {
       feeBlocks: options.feeBlocks,
       bisqLimit: options.bisqLimit,
     });
-  let cachedSnapshot: { expiresAt: number; value: HubSnapshot } | undefined;
-  let pendingSnapshot: Promise<HubSnapshot> | undefined;
+  let cachedSnapshot: { capturedAt: number; expiresAt: number; value: HubSnapshot } | undefined;
+  let pendingSnapshot: Promise<SnapshotRead> | undefined;
 
-  const readSnapshot = (): Promise<HubSnapshot> => {
-    if (cachedSnapshot && cachedSnapshot.expiresAt > Date.now()) {
-      return Promise.resolve(cachedSnapshot.value);
+  const staleRead = (now: number): SnapshotRead | undefined => {
+    if (!cachedSnapshot || snapshotCacheMs <= 0 || snapshotStaleMs <= 0) return undefined;
+    const ageMs = now - cachedSnapshot.capturedAt;
+    if (ageMs > snapshotCacheMs + snapshotStaleMs) return undefined;
+    return { value: cachedSnapshot.value, ageMs, stale: true };
+  };
+
+  const readSnapshot = (): Promise<SnapshotRead> => {
+    const now = Date.now();
+    if (cachedSnapshot && cachedSnapshot.expiresAt > now) {
+      return Promise.resolve({
+        value: cachedSnapshot.value,
+        ageMs: now - cachedSnapshot.capturedAt,
+        stale: false,
+      });
     }
-    pendingSnapshot ??= hub
-      .snapshot()
+    const capture = Promise.resolve()
+      .then(() => hub.snapshot())
       .then((value) => {
-        cachedSnapshot = { expiresAt: Date.now() + snapshotCacheMs, value };
-        return value;
+        const capturedAt = Date.now();
+        cachedSnapshot = { capturedAt, expiresAt: capturedAt + snapshotCacheMs, value };
+        return { value, ageMs: 0, stale: false };
+      });
+    pendingSnapshot = capture
+      .catch((error: unknown) => {
+        const failedAt = Date.now();
+        const stale = staleRead(failedAt);
+        if (stale) {
+          log.warn("hub snapshot refresh failed; serving stale snapshot", {
+            ageMs: stale.ageMs,
+            reason: errorMessage(error),
+          });
+          return stale;
+        }
+        throw error;
       })
       .finally(() => {
         pendingSnapshot = undefined;
@@ -132,10 +186,18 @@ export async function startHubServer(
   const readSource = async <T extends HubSourceName>(
     source: T,
     fresh: boolean,
-  ): Promise<{ asOf: string; result: HubSourceResults[T] }> => {
-    if (fresh) return hub.captureSource(source);
-    const snapshot = await readSnapshot();
-    return { asOf: snapshot.asOf, result: snapshot.sources[source] };
+  ): Promise<{ asOf: string; result: HubSourceResults[T]; ageMs: number; stale: boolean }> => {
+    if (fresh) {
+      const captured = await hub.captureSource(source);
+      return { ...captured, ageMs: 0, stale: false };
+    }
+    const read = await readSnapshot();
+    return {
+      asOf: read.value.asOf,
+      result: read.value.sources[source],
+      ageMs: read.ageMs,
+      stale: read.stale,
+    };
   };
 
   const handle = async (
@@ -200,12 +262,14 @@ export async function startHubServer(
       }
 
       if (path === "/api/hub") {
-        json(response, 200, await readSnapshot());
+        const read = await readSnapshot();
+        json(response, 200, read.value, snapshotHeaders(read));
         return;
       }
 
       if (path === "/api/hub/health") {
-        json(response, 200, healthSnapshot(await readSnapshot()));
+        const read = await readSnapshot();
+        json(response, 200, healthSnapshot(read.value), snapshotHeaders(read));
         return;
       }
 
@@ -227,12 +291,17 @@ export async function startHubServer(
           });
           return;
         }
-        const { asOf, result } = await readSource(source, fresh);
-        json(response, 200, {
-          asOf,
-          source,
-          ...healthOf(result),
-        });
+        const read = await readSource(source, fresh);
+        json(
+          response,
+          200,
+          {
+            asOf: read.asOf,
+            source,
+            ...healthOf(read.result),
+          },
+          snapshotHeaders(read),
+        );
         return;
       }
 
@@ -254,8 +323,8 @@ export async function startHubServer(
           });
           return;
         }
-        const { result } = await readSource(source, fresh);
-        json(response, 200, result);
+        const read = await readSource(source, fresh);
+        json(response, 200, read.result, snapshotHeaders(read));
         return;
       }
 

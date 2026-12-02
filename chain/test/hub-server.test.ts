@@ -65,6 +65,8 @@ test("hub HTTP adapter exposes snapshot, source and health routes", async () => 
     const hub = await fetch(`${base}/api/hub`);
     assert.equal(hub.status, 200);
     assert.equal(hub.headers.get("cache-control"), "no-store");
+    assert.equal(hub.headers.get("x-hub-snapshot-stale"), "false");
+    assert.equal(Number(hub.headers.get("x-hub-snapshot-age-ms")) >= 0, true);
     assert.match(hub.headers.get("content-type") ?? "", /application\/json/);
     assert.deepEqual(await hub.json(), SNAPSHOT);
 
@@ -234,6 +236,49 @@ test("hub HTTP adapter coalesces full and health snapshots and expires the cache
     const refreshed = await fetch(`${base}/api/hub/health`);
     assert.equal(refreshed.status, 200);
     assert.equal(snapshots, 2);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("hub HTTP adapter serves a bounded stale snapshot after a failed refresh", async () => {
+  let snapshots = 0;
+  let fail = false;
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        if (fail) throw new Error("snapshot failed");
+        return SNAPSHOT;
+      },
+      captureSource: async () => {
+        throw new Error("captureSource should not be called");
+      },
+    },
+    snapshotCacheMs: 20,
+    snapshotStaleMs: 200,
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    const fresh = await fetch(`${base}/api/hub`);
+    assert.equal(fresh.status, 200);
+    assert.equal(fresh.headers.get("x-hub-snapshot-stale"), "false");
+
+    fail = true;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const stale = await fetch(`${base}/api/hub/health`);
+    assert.equal(stale.status, 200);
+    assert.equal(stale.headers.get("x-hub-snapshot-stale"), "true");
+    assert.equal(Number(stale.headers.get("x-hub-snapshot-age-ms")) >= 20, true);
+    assert.equal(((await stale.json()) as HubHealthSnapshot).asOf, SNAPSHOT.asOf);
+
+    await new Promise((resolve) => setTimeout(resolve, 230));
+    const expired = await fetch(`${base}/api/hub`);
+    assert.equal(expired.status, 500);
+    assert.equal(snapshots, 3);
   } finally {
     await server.stop();
   }

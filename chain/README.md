@@ -560,6 +560,12 @@ node src/cli.ts hub-server --host 127.0.0.1 --port 8700
 - `GET /api/hub/sources/:source` returns one source result from the cached
   snapshot; add `?fresh=1` to capture that source live.
 
+Cached responses include `x-hub-snapshot-age-ms` and
+`x-hub-snapshot-stale`. If a refresh fails after the five-second cache expires,
+the last successful snapshot is served for up to another 30 seconds with
+`x-hub-snapshot-stale: true`; after that the request returns 500. The extra
+window is configurable as `snapshotStaleMs` on the server options.
+
 Successful aggregations return 200 even when individual sources fail; the
 per-source error stays in the payload. Responses use `Cache-Control: no-store`
 and never expose request headers or credentials. Unknown sources return 404 and
