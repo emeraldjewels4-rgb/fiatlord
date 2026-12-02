@@ -65,7 +65,7 @@ export interface SourceQuote {
   asOf: number;
   /** ready-to-sign transaction for an on-chain route; null for a reference */
   transactionRequest: Record<string, unknown> | null;
-  /** The source token LI.FI routed (zero address for a native coin) */
+  /** The source token the aggregator routed (zero address for a native coin) */
   fromTokenAddress?: string | null;
   fromTokenSymbol?: string | null;
   fromChainId?: number | null;
@@ -288,8 +288,14 @@ export class QuoteService {
             .quote({
               fromChain: request.from.chain,
               toChain: request.to.chain,
+              fromChainId: chainIdOf(request.from.chain, this.chainKeys) ?? undefined,
+              toChainId: chainIdOf(request.to.chain, this.chainKeys) ?? undefined,
               fromToken: request.from.token,
               toToken: request.to.token,
+              fromSymbol: request.from.symbol,
+              toSymbol: request.to.symbol,
+              fromDecimals: request.from.decimals,
+              toDecimals: request.to.decimals,
               fromAmount: request.amount,
               fromAddress: request.fromAddress,
               toAddress: request.toAddress,
@@ -314,7 +320,7 @@ export class QuoteService {
     }
     if (aggregatorResult.error) {
       this.metrics?.record("aggregator_failure");
-      reasons.push(`lifi: ${aggregatorResult.error}`);
+      reasons.push(`aggregator: ${aggregatorResult.error}`);
     }
     // A success still has to disclose what failed: a LiFi outage or a dead
     // price feed changes how much of the answer could be checked.
@@ -327,7 +333,7 @@ export class QuoteService {
       }
     }
     if (priceResult.error) warnings.push(`prices: ${priceResult.error}`);
-    if (aggregatorResult.error) warnings.push(`lifi: ${aggregatorResult.error}`);
+    if (aggregatorResult.error) warnings.push(`aggregator: ${aggregatorResult.error}`);
     if (wantsAggregator && !request.fromAddress) {
       warnings.push("fromAddress is required for an aggregator quote");
     }
@@ -347,7 +353,7 @@ export class QuoteService {
 
       if (net <= 0n) {
         reasons.push(
-          `lifi: ${quote.toToken.symbol} output is zero after the ${this.rules.spreadBps} bps spread`,
+          `${quote.source}: ${quote.toToken.symbol} output is zero after the ${this.rules.spreadBps} bps spread`,
         );
       } else {
         const noValue: Valuation = { value: null, basis: null };
@@ -411,7 +417,7 @@ export class QuoteService {
           approvalAddress: quote.approvalAddress,
           ...(isSendableTransaction(quote.transactionRequest)
             ? {}
-            : { note: "LI.FI returned no usable transaction to send; this quote cannot be executed as-is." }),
+            : { note: `${quote.tool} returned no usable transaction to send; this quote cannot be executed as-is.` }),
         });
       }
     }

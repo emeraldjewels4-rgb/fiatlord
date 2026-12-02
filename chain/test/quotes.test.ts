@@ -341,7 +341,7 @@ test("when every venue fails the desk reports no quote and the reasons", async (
   if (outcome.ok) return;
   assert.equal(outcome.error, "no reliable quote is available");
   assert.equal(outcome.reasons.length, 2);
-  assert.match(outcome.reasons.join(" "), /lifi: no route/);
+  assert.match(outcome.reasons.join(" "), /aggregator: .*no route/);
   assert.match(outcome.reasons.join(" "), /prices: feed down/);
 });
 
@@ -912,7 +912,7 @@ test("a failed aggregator is disclosed on a fiat success", async () => {
   assert.equal(outcome.ok, true);
   if (!outcome.ok) return;
   assert.equal(outcome.best.source, "fiat");
-  assert.match(outcome.warnings.join(" "), /lifi: lifi timeout/);
+  assert.match(outcome.warnings.join(" "), /aggregator: .*lifi timeout/);
 });
 
 test("all fiat feeds failing is disclosed on an aggregator success", async () => {

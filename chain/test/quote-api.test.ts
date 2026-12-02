@@ -140,7 +140,7 @@ test("no quote is a 502 with the reasons", async () => {
   const failure: QuoteOutcome = {
     ok: false,
     error: "no reliable quote is available",
-    reasons: ["lifi: no route", "prices: feed down"],
+    reasons: ["aggregator: no route", "prices: feed down"],
     warnings: [],
     rules: { base: "AUD", spreadBps: 50, maxAgeMs: 120_000 },
     asOf: 1,
@@ -159,7 +159,7 @@ test("no quote is a 502 with the reasons", async () => {
     assert.equal(response.status, 502);
     const body = (await response.json()) as { code?: string; reasons?: string[] };
     assert.equal(body.code, "no_quote");
-    assert.deepEqual(body.reasons, ["lifi: no route", "prices: feed down"]);
+    assert.deepEqual(body.reasons, ["aggregator: no route", "prices: feed down"]);
   } finally {
     await node.stop();
   }
