@@ -137,7 +137,8 @@ test("hub HTTP adapter exposes snapshot, source and health routes", async () => 
       code: "bad_request",
     });
 
-    assert.equal(snapshots, 2);
+    // The full snapshot and health routes share the default cached capture.
+    assert.equal(snapshots, 1);
     assert.deepEqual(captures, ["bitcoin", "p2pool", "bitcoin", "p2pool"]);
   } finally {
     await server.stop();
@@ -172,10 +173,48 @@ test("per-source routes never call the full snapshot", async () => {
   }
 });
 
-test("hub HTTP adapter reports a failed snapshot capture", async () => {
+test("hub HTTP adapter coalesces full and health snapshots and expires the cache", async () => {
+  let snapshots = 0;
   const server = await startHubServer({
     hub: {
       snapshot: async () => {
+        snapshots += 1;
+        return SNAPSHOT;
+      },
+      captureSource: async () => {
+        throw new Error("captureSource should not be called");
+      },
+    },
+    snapshotCacheMs: 40,
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    const [hub, health] = await Promise.all([
+      fetch(`${base}/api/hub`),
+      fetch(`${base}/api/hub/health`),
+    ]);
+    assert.equal(hub.status, 200);
+    assert.equal(health.status, 200);
+    assert.equal(snapshots, 1);
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const refreshed = await fetch(`${base}/api/hub/health`);
+    assert.equal(refreshed.status, 200);
+    assert.equal(snapshots, 2);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("hub HTTP adapter reports failed snapshots without caching them", async () => {
+  let snapshots = 0;
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
         throw new Error("snapshot failed");
       },
       captureSource: async () => {
@@ -185,14 +224,18 @@ test("hub HTTP adapter reports a failed snapshot capture", async () => {
     host: "127.0.0.1",
     port: 0,
   });
+  const base = `http://127.0.0.1:${server.port}`;
 
   try {
-    const response = await fetch(`http://127.0.0.1:${server.port}/api/hub`);
-    assert.equal(response.status, 500);
-    assert.deepEqual(await response.json(), {
-      error: "internal error",
-      code: "internal_error",
-    });
+    for (const path of ["/api/hub", "/api/hub/health"]) {
+      const response = await fetch(`${base}${path}`);
+      assert.equal(response.status, 500);
+      assert.deepEqual(await response.json(), {
+        error: "internal error",
+        code: "internal_error",
+      });
+    }
+    assert.equal(snapshots, 2);
   } finally {
     await server.stop();
   }
