@@ -303,6 +303,91 @@ test("Blink transactionsAll enforces its page cap", async () => {
   assert.equal(calls, 2);
 });
 
+test("Blink transactionsAll retries transient page failures", async () => {
+  let calls = 0;
+  const delays: number[] = [];
+  const client = new BlinkClient({
+    baseUrl: "https://api.blink.sv/graphql",
+    apiKey: API_KEY,
+    retrySleep: async (ms) => {
+      delays.push(ms);
+    },
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response("rate limited", { status: 429, headers: { "retry-after": "1" } });
+      }
+      if (calls === 2) return new Response("unavailable", { status: 503 });
+      return new Response(
+        JSON.stringify({
+          data: {
+            me: {
+              defaultAccount: {
+                transactions: {
+                  edges: [{ node: { id: "tx-1" } }],
+                  pageInfo: { hasNextPage: false, endCursor: "cursor-1" },
+                },
+              },
+            },
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  const history = await client.transactionsAll(1);
+  assert.equal(history.pages, 1);
+  assert.equal(calls, 3);
+  assert.deepEqual(delays, [1_000, 500]);
+});
+
+test("Blink does not retry before a Retry-After longer than its cap", async () => {
+  let calls = 0;
+  const delays: number[] = [];
+  const client = new BlinkClient({
+    baseUrl: "https://api.blink.sv/graphql",
+    apiKey: API_KEY,
+    retrySleep: async (ms) => {
+      delays.push(ms);
+    },
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response("rate limited", {
+        status: 429,
+        headers: { "retry-after": "3" },
+      });
+    },
+  });
+
+  await assert.rejects(() => client.transactionsAll(1), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "blink_rate_limited");
+    assert.equal((error as { retryAfterMs?: number }).retryAfterMs, 3_000);
+    return true;
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(delays, []);
+});
+
+test("Blink stops retrying transient page failures at the retry budget", async () => {
+  let calls = 0;
+  const client = new BlinkClient({
+    baseUrl: "https://api.blink.sv/graphql",
+    apiKey: API_KEY,
+    retrySleep: async () => undefined,
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response("unavailable", { status: 500 });
+    },
+  });
+
+  await assert.rejects(() => client.transactionsAll(1), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "blink_error");
+    return true;
+  });
+  assert.equal(calls, 3);
+});
+
 test("Blink transactionsAll refuses a cursor that does not advance", async () => {
   let calls = 0;
   const client = new BlinkClient({
