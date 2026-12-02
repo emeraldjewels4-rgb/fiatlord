@@ -2,8 +2,10 @@
 
 A complete, self-contained proof-of-work blockchain node: consensus, peer
 network, HTTP API, block explorer, wallet CLI, and the files to run it on a VPS.
-It has **no runtime dependencies** — Node.js 24 runs the TypeScript sources
-directly — so deploying it is `git clone` plus a service.
+It needs **no runtime dependencies for the chain itself** — Node.js 24 runs
+the TypeScript sources directly — so deploying a node is `git clone` plus a
+service. The optional `swap` command loads [ethers](https://ethers.org/) for
+EVM signing; `npm install` provides it, and the node runs without it.
 
 > **Status: experimental.** This is a working chain, not an audited one. It has
 > no economic security budget, no light clients and no exchange trading or
@@ -41,6 +43,7 @@ directly — so deploying it is `git clone` plus a service.
 - `ordiscan.ts` — `OrdiscanClient`, `createOrdiscanClient` (CLI only, never the node)
 - `bitcoin-address.ts` — `electrumScripthash` (mainnet base58check and bech32 address decoding)
 - `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
+- `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
 - `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask and spread helpers
 - `prices.ts` — `fiatPriceSource`, per-venue sources and `mergePriceBooks`
 - `generic-venue.ts` — `fetchGenericPrices` (config-mapped JSON AUD ticker)
@@ -57,7 +60,7 @@ Requires Node.js 24 or newer.
 
 ```bash
 cd chain
-npm install                    # only needed for typecheck/tests
+npm install                    # typecheck/tests and the swap command; a node runs without it
 
 node src/cli.ts wallet new --out keys/node1.json
 node src/cli.ts mine --key keys/node1.json
@@ -371,6 +374,59 @@ Coverage and limits:
   Bitcoin-capable bridge, which this desk does not pretend to be.
 - Best-of-venues means best of the answers available now, not a promise that a
   token always has one. A quote is never invented to fill a gap.
+- The `swap` command executes EVM routes with a local key. A fiat reference
+  still needs an account on each venue named in `venues` and is gross of their
+  trading fees; native Bitcoin is still a quote, not a fill.
+
+## Executing a swap
+
+`swap` takes the same quote flags plus an EVM JSON-RPC endpoint and a key file.
+It fetches a fresh quote, checks the best executable route, signs it, and stops
+there. `--broadcast` is the only way it sends anything.
+
+```bash
+# Sign only; prints the raw transaction and hash.
+node src/cli.ts swap --from USDC --to ETH \
+  --from-chain 137 --to-chain 1 --from-decimals 6 --to-decimals 18 \
+  --amount 10000000 --slippage 0.005 \
+  --evm-rpc https://polygon-rpc.example \
+  --evm-key ./keys/evm.json
+
+# The same, sent and confirmed.
+node src/cli.ts swap --from USDC --to ETH \
+  --from-chain 137 --to-chain 1 --from-decimals 6 --to-decimals 18 \
+  --amount 10000000 --slippage 0.005 \
+  --evm-rpc https://polygon-rpc.example \
+  --evm-key ./keys/evm.json --broadcast
+```
+
+`--evm-key` points at a file containing a 32-byte hex key, or JSON with a
+`privateKey` field. The key is never accepted as a command-line argument; a
+key-shaped value is refused and redacted from errors. The file must be
+owner-only (`chmod 600`); group- or world-readable files are refused.
+`--from-address` defaults to the key's address. `--wait`
+(seconds, default 120) and `--poll` (ms, default 1500) control receipt waiting;
+`--no-approve` refuses an ERC-20 approval instead of preparing one. The result
+includes a `quote` summary (source, venue, symbols, recipient, amount in/out/min
+and AUD valuations), so the signed transaction can be checked against its terms.
+
+Before signing, the executor requires an executable route and checks the source
+and destination chain ids, sender, recipient, input amount, both tokens, native
+value, quote age (120 s), token balance and allowance. Both chain ids must be
+numeric. The recipient must match `--to-address` or the key's address; the
+router calldata itself cannot be generically verified. It verifies the hash the
+RPC reports and the receipt against the locally signed transaction. Nonce, gas
+and fees come from the RPC (EIP-1559 with a legacy fallback); the gas limit
+includes a 20% buffer. An ERC-20 input is approved for
+the exact amount first, with a reset-to-zero step for tokens that require it.
+With `--broadcast`, the approval is confirmed before the swap is sent. A
+reverted transaction is an error that includes its hash; an unconfirmed one is
+returned as pending.
+
+This is a real transaction: you pay gas and the route can revert. Start with a
+small amount, use a dedicated key, and verify the router and recipient. It only
+executes EVM routes; fiat references and native Bitcoin remain quotes, not
+fills.
 
 ## Running on a VPS
 
