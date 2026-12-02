@@ -472,6 +472,8 @@ export BLINK_API_KEY=blink_...          # READ scope is enough
 node src/cli.ts blink account
 node src/cli.ts blink transactions --limit 20
 node src/cli.ts blink transactions --limit 20 --cursor <pageInfo.endCursor>
+node src/cli.ts blink transactions --limit 20 --all
+node src/cli.ts blink transactions --limit 20 --all --pages 5
 node src/cli.ts blink auth
 node src/cli.ts blink price USD
 ```
@@ -483,10 +485,15 @@ The production default is `https://api.blink.sv/graphql`; `BLINK_API_URL` or
 
 The account query returns wallet IDs, currencies and balances. The transaction
 query returns up to 100 signed settlement entries; pass its `pageInfo.endCursor`
-back through `--cursor` to read the next page. `auth` shows the scopes on the
-key. The client has no `mutation` operation at all: it cannot send,
-receive, create an invoice, convert or change account settings. Use a READ-only
-key so the credential cannot do those things either.
+back through `--cursor` to read the next page. `--all` follows that cursor until
+`hasNextPage` is false and returns one merged `edges` array with the final
+`pageInfo` and a `pages` count. Its safety cap defaults to 20 pages; `--pages n`
+changes it up to 100, and reaching the cap with more pages left is an explicit
+error rather than a silent truncation. A starting `--cursor` is honored.
+
+`auth` shows the scopes on the key. The client has no `mutation` operation at
+all: it cannot send, receive, create an invoice, convert or change account
+settings. Use a READ-only key so the credential cannot do those things either.
 
 ## Monero daemon (read-only)
 

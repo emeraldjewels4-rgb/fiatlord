@@ -72,7 +72,7 @@ Commands:
   ord inscription <id>          One inscription by ID.
   ord output <txid:vout>        One output and its inscriptions and runes.
   blink account                 Blink wallet balances and account info.
-  blink transactions            Recent Blink transactions; use --limit n or --cursor c.
+  blink transactions            Recent Blink transactions; --limit n, --cursor c or --all.
   blink auth                    Scopes allowed by the Blink API key.
   blink price [currency]        Public Blink BTC price (default: USD).
   monero info                   Monero daemon height, sync state and peers.
@@ -148,6 +148,8 @@ Options:
   --monero-url <url>   Monero daemon root (default: http://127.0.0.1:18081).
   --limit <n>          Row limit for bisq, blink, db queries or blk scans.
   --cursor <cursor>    Continue blink transactions after pageInfo.endCursor.
+  --all                 Follow blink transactions until pageInfo.hasNextPage is false.
+  --pages <n>          Maximum pages for blink transactions --all (default: 20).
   --datadir <path>     Bitcoin Core data directory for blk*.dat scans.
   --db-server <name>   SQL Server host for db commands.
   --db-database <name> SQL Server database for db commands.
@@ -948,7 +950,17 @@ async function blink(flags: Map<string, string>, positional: string[]): Promise<
       if (cursor === "true") {
         throw new ChainError("--cursor requires a value for blink transactions", "bad_flag");
       }
-      result = await client.transactions(limit, cursor);
+      const all = flags.get("all") === "true";
+      const rawPages = flags.get("pages");
+      if (rawPages === "true") {
+        throw new ChainError("--pages requires a value for blink transactions", "bad_flag");
+      }
+      if (rawPages !== undefined && !all) {
+        throw new ChainError("--pages requires --all for blink transactions", "bad_flag");
+      }
+      result = all
+        ? await client.transactionsAll(limit, rawPages === undefined ? undefined : Number(rawPages), cursor)
+        : await client.transactions(limit, cursor);
       break;
     }
     case "auth":
@@ -959,7 +971,7 @@ async function blink(flags: Map<string, string>, positional: string[]): Promise<
       break;
     default:
       throw new ChainError(
-        "usage: blink account|transactions [--limit n] [--cursor c]|auth|price [currency]",
+        "usage: blink account|transactions [--limit n] [--cursor c] [--all [--pages n]]|auth|price [currency]",
         "bad_command",
       );
   }

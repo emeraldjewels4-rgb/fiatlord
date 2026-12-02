@@ -225,6 +225,117 @@ test("Blink transaction cursor continues from pageInfo.endCursor", async () => {
   assert.deepEqual(variables, [{ first: 2 }, { first: 2, after: "cursor-1" }]);
 });
 
+test("Blink transactionsAll follows pageInfo.endCursor", async () => {
+  const variables: Record<string, unknown>[] = [];
+  const pages = {
+    "": {
+      edges: [{ cursor: "cursor-1", node: { id: "tx-1" } }],
+      pageInfo: { hasNextPage: true, endCursor: "cursor-1" },
+    },
+    "cursor-1": {
+      edges: [{ cursor: "cursor-2", node: { id: "tx-2" } }],
+      pageInfo: { hasNextPage: true, endCursor: "cursor-2" },
+    },
+    "cursor-2": {
+      edges: [{ cursor: "cursor-3", node: { id: "tx-3" } }],
+      pageInfo: { hasNextPage: false, endCursor: "cursor-3" },
+    },
+  } as const;
+  const client = new BlinkClient({
+    baseUrl: "https://api.blink.sv/graphql",
+    apiKey: API_KEY,
+    fetchImpl: async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { variables: Record<string, unknown> };
+      variables.push(body.variables);
+      const after = typeof body.variables.after === "string" ? body.variables.after : "";
+      const transactions = pages[after as keyof typeof pages];
+      return new Response(
+        JSON.stringify({ data: { me: { defaultAccount: { transactions } } } }),
+        { headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  const history = await client.transactionsAll(2);
+  assert.deepEqual(
+    history.edges.map((edge) => (edge as { node: { id: string } }).node.id),
+    ["tx-1", "tx-2", "tx-3"],
+  );
+  assert.equal(history.pages, 3);
+  assert.deepEqual(history.pageInfo, { hasNextPage: false, endCursor: "cursor-3" });
+  assert.deepEqual(variables, [
+    { first: 2 },
+    { first: 2, after: "cursor-1" },
+    { first: 2, after: "cursor-2" },
+  ]);
+});
+
+test("Blink transactionsAll enforces its page cap", async () => {
+  let calls = 0;
+  const client = new BlinkClient({
+    baseUrl: "https://api.blink.sv/graphql",
+    apiKey: API_KEY,
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          data: {
+            me: {
+              defaultAccount: {
+                transactions: {
+                  edges: [{ node: { id: `tx-${calls}` } }],
+                  pageInfo: { hasNextPage: true, endCursor: `cursor-${calls}` },
+                },
+              },
+            },
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  await assert.rejects(() => client.transactionsAll(1, 2), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "blink_page_limit");
+    assert.match((error as Error).message, /stopped after 2 page/);
+    return true;
+  });
+  assert.equal(calls, 2);
+});
+
+test("Blink transactionsAll refuses a cursor that does not advance", async () => {
+  let calls = 0;
+  const client = new BlinkClient({
+    baseUrl: "https://api.blink.sv/graphql",
+    apiKey: API_KEY,
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          data: {
+            me: {
+              defaultAccount: {
+                transactions: {
+                  edges: [],
+                  pageInfo: { hasNextPage: true, endCursor: "same-cursor" },
+                },
+              },
+            },
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  await assert.rejects(() => client.transactionsAll(1, 5), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "blink_bad_response");
+    assert.match((error as Error).message, /cursor did not advance/);
+    return true;
+  });
+  assert.equal(calls, 2);
+});
+
 test("Blink client requires a key only for account data", async () => {
   let calls = 0;
   const client = new BlinkClient({
@@ -277,6 +388,24 @@ test("Blink client maps GraphQL and HTTP failures", async () => {
   });
 });
 
+test("Blink suppresses upstream error bodies when the API key is sent", async () => {
+  const client = new BlinkClient({
+    baseUrl: "https://api.blink.sv/graphql",
+    apiKey: API_KEY,
+    fetchImpl: async (_input, init) => {
+      assert.equal(new Headers(init?.headers).get("x-api-key"), API_KEY);
+      return new Response(`upstream echoed ${API_KEY}`, { status: 500 });
+    },
+  });
+
+  await assert.rejects(() => client.account(), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "blink_error");
+    assert.match((error as Error).message, /Blink request failed with HTTP 500/);
+    assert.doesNotMatch((error as Error).message, /blink_test_read_key|upstream echoed/);
+    return true;
+  });
+});
+
 test("Blink configuration and arguments fail closed", async () => {
   assert.throws(() => new BlinkClient({ baseUrl: "ftp://blink.example" }), /must use http or https/);
   assert.throws(
@@ -292,6 +421,8 @@ test("Blink configuration and arguments fail closed", async () => {
   await assert.rejects(() => client.transactions(0), /integer from 1 to 100/);
   await assert.rejects(() => client.transactions(101), /integer from 1 to 100/);
   await assert.rejects(() => client.transactions(2, "  "), /cursor must not be empty/);
+  await assert.rejects(() => client.transactionsAll(2, 0), /auto-page limit/);
+  await assert.rejects(() => client.transactionsAll(2, 101), /auto-page limit/);
   await assert.rejects(() => client.price("US"), /3-5 letter code/);
   await assert.rejects(() => client.price("US/D"), /3-5 letter code/);
 });
