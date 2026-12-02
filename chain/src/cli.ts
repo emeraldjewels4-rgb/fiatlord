@@ -21,6 +21,7 @@ import { startNode } from "./node.ts";
 import { ChainError, errorMessage } from "./errors.ts";
 import { createQuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
+import type { RuneEtchSpec, RuneNetwork } from "./rune-etch.ts";
 import { startQuoteServer } from "./quote-server.ts";
 import { createWallet, readWallet } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
@@ -58,6 +59,7 @@ Commands:
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
+  rune preflight       Check a Rune etch offline (no signing, funding or broadcast).
   help                 Show this help.
 
 Options:
@@ -66,7 +68,7 @@ Options:
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
   --out <path>         Where to write output (wallet new, ordiscan).
   --to <address>       Recipient address for wallet send.
-  --amount <decimal>   Amount in LVR, e.g. 1.5.
+  --amount <n>         LVR for wallet send; integer units for quote/rune.
   --fee <decimal>      Fee in LVR (default: 0.001).
   --memo <text>        Optional memo, at most 256 bytes.
   --print-key          Also print a new wallet's private key.
@@ -88,6 +90,14 @@ Options:
   --slippage <n>       Slippage tolerance, e.g. 0.005.
   --evm-key <path>     EVM key file for swap (raw hex or JSON privateKey).
   --evm-rpc <url>      EVM JSON-RPC endpoint for swap.
+  --rune <name>        Rune name for rune preflight.
+  --network <name>     mainnet, testnet, signet or regtest (default: mainnet).
+  --height <n>         Expected reveal block height for rune preflight.
+  --premine <n>        Premine units for rune preflight.
+  --cap <n>            Mint cap for rune preflight.
+  --divisibility <n>   Divisibility for rune preflight (0-38).
+  --symbol <char>      Symbol for rune preflight.
+  --turbo              Turbo etching for rune preflight.
   --broadcast          Send the swap; without it the transactions are only signed.
   --no-approve         Refuse an ERC-20 approval instead of preparing it.
   --wait <seconds>     Receipt wait for swap (default: 120).
@@ -104,6 +114,10 @@ decimal LVR.
 Quote usage:
   quote --from BTC --to AUD --amount 100000000 --from-decimals 8
   quote-server --host 127.0.0.1 --port 8600
+
+Rune usage:
+  rune preflight --rune BUFFRUNE --network mainnet --height 1050000 \
+    --premine 1000 --cap 100 --amount 1
 
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
@@ -489,6 +503,71 @@ function quoteParams(flags: Map<string, string>): URLSearchParams {
   return params;
 }
 
+function unsignedFlag(flags: Map<string, string>, name: string): bigint | undefined {
+  const raw = flags.get(name);
+  if (raw === undefined) return undefined;
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) {
+    throw new ChainError(`--${name} must be a non-negative integer`, "bad_flag");
+  }
+  return BigInt(value);
+}
+
+async function rune(flags: Map<string, string>, positional: string[]): Promise<void> {
+  if (positional[0] !== "preflight") {
+    throw new ChainError("usage: rune preflight [options]", "bad_command");
+  }
+
+  const runeName = requireFlag(flags, "rune");
+  const rawNetwork = flags.get("network") ?? "mainnet";
+  const networks: readonly RuneNetwork[] = ["mainnet", "testnet", "signet", "regtest"];
+  if (!networks.includes(rawNetwork as RuneNetwork)) {
+    throw new ChainError(
+      `--network must be one of ${networks.join(", ")}`,
+      "bad_flag",
+    );
+  }
+  const height = Number(requireFlag(flags, "height"));
+  if (!Number.isInteger(height) || height < 0 || height > 0xffffffff) {
+    throw new ChainError("--height must be a uint32", "bad_flag");
+  }
+
+  const premine = unsignedFlag(flags, "premine");
+  const cap = unsignedFlag(flags, "cap");
+  const amount = unsignedFlag(flags, "amount");
+  const divisibilityRaw = flags.get("divisibility");
+  const divisibility = divisibilityRaw === undefined ? undefined : Number(divisibilityRaw);
+  const spec: RuneEtchSpec = {
+    rune: runeName,
+    ...(divisibility !== undefined ? { divisibility } : {}),
+    ...(flags.get("symbol") ? { symbol: flags.get("symbol")! } : {}),
+    ...(premine !== undefined ? { premine } : {}),
+    ...(cap !== undefined || amount !== undefined
+      ? {
+          terms: {
+            ...(amount !== undefined ? { amount } : {}),
+            ...(cap !== undefined ? { cap } : {}),
+          },
+        }
+      : {}),
+    ...(flags.get("turbo") === "true" ? { turbo: true } : {}),
+  };
+
+  // The Rune module loads the curve library for the reference commit/reveal
+  // planner; keep that dependency out of every other CLI command.
+  let preflight: typeof import("./rune-etch.ts").preflightRuneEtch;
+  try {
+    ({ preflightRuneEtch: preflight } = await import("./rune-etch.ts"));
+  } catch (error) {
+    throw new ChainError(
+      `rune preflight needs @noble/curves: run npm install (${errorMessage(error)})`,
+      "rune_unavailable",
+    );
+  }
+  const result = preflight({ spec, network: rawNetwork as RuneNetwork, height });
+  await writeJsonOutput(result, flags);
+}
+
 async function quote(flags: Map<string, string>): Promise<void> {
   const config = loadConfig(flags.get("config"));
   const service = createQuoteService(config.fiat);
@@ -640,6 +719,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "quote":
       await quote(args.flags);
+      return;
+    case "rune":
+      await rune(args.flags, args.positional);
       return;
     case "swap":
       await swap(args.flags);
