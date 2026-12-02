@@ -106,6 +106,7 @@ Commands:
   bisq trades <market>          Completed Bisq trades; use --limit n.
   bisq hloc <market>            Bisq hi/low/open/close history.
   bisq stats                    Bisq transaction statistics.
+  bisq overview [--currency c]  Joined BTC/fiat market snapshot; use --limit n.
   p2pool global-stats            Pool/share-chain statistics from a p2pool node.
   p2pool local-stats             This p2pool node's miners and uptime.
   p2pool rate                    Current p2pool hash rates.
@@ -136,6 +137,7 @@ Options:
   --rpc-url <url>      Bitcoin Electrum JSON-RPC URL (default: Tatum mainnet).
   --explorer-url <url> btc-rpc-explorer UI root (default: http://127.0.0.1:3002).
   --bisq-url <url>     Bisq Markets API root (default: https://markets.bisq.network/api).
+  --currency <code>    Quote currency for bisq overview (default: all fiat).
   --p2pool-url <url>   p2pool web root (default: http://127.0.0.1:9332).
   --ord-url <url>      ord server root (default: http://127.0.0.1:80).
   --blink-url <url>    Blink GraphQL endpoint (default: https://api.blink.sv/graphql).
@@ -794,9 +796,15 @@ async function bisq(flags: Map<string, string>, positional: string[]): Promise<v
     case "stats":
       result = await client.stats();
       break;
+    case "overview":
+      result = await client.overview({
+        currency: optionalFlagValue(flags, "currency"),
+        limit: optionalLimit(flags),
+      });
+      break;
     default:
       throw new ChainError(
-        "usage: bisq markets|currencies|ticker|depth|offers|trades|hloc|stats [market]",
+        "usage: bisq markets|currencies|ticker|depth|offers|trades|hloc|stats|overview [market]",
         "bad_command",
       );
   }
