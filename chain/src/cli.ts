@@ -55,8 +55,9 @@ Commands:
   bitcoin balance <scripthash>  Balance of an Electrum scripthash.
   bitcoin utxos <scripthash>    Unspent outputs of an Electrum scripthash.
   bitcoin history <scripthash>  Confirmed history of an Electrum scripthash.
-  quote                       Quote a trade in AUD across LI.FI and the configured venues.
-  quote-server                Run the standalone quote service (no chain node).
+  quote                Quote a swap in AUD across LI.FI and the configured venues.
+  swap                 Sign the best executable quote; --broadcast sends it.
+  quote-server         Run the standalone quote service (no chain node).
   help                 Show this help.
 
 Options:
@@ -85,6 +86,12 @@ Options:
   --from-address <a>   Sender wallet; required for an on-chain route.
   --to-address <a>     Recipient (default: the sender).
   --slippage <n>       Slippage tolerance, e.g. 0.005.
+  --evm-key <path>     EVM key file for swap (raw hex or JSON privateKey).
+  --evm-rpc <url>      EVM JSON-RPC endpoint for swap.
+  --broadcast          Send the swap; without it the transactions are only signed.
+  --no-approve         Refuse an ERC-20 approval instead of preparing it.
+  --wait <seconds>     Receipt wait for swap (default: 120).
+  --poll <ms>          Receipt poll interval for swap (default: 1500).
   --host <host>        Bind address for quote-server (default: 127.0.0.1).
   --port <n>           Port for quote-server (default: 8600).
   --help               Show this help.
@@ -489,6 +496,71 @@ async function quote(flags: Map<string, string>): Promise<void> {
   await writeJsonOutput(outcome, flags);
 }
 
+async function swap(flags: Map<string, string>): Promise<void> {
+  const config = loadConfig(flags.get("config"));
+  const keyPath = requireFlag(flags, "evm-key");
+  if (/^(0[xX])?[0-9a-fA-F]{64}$/.test(keyPath.trim())) {
+    throw new ChainError(
+      "--evm-key takes a file path, not the key itself; put the key in a file",
+      "bad_flag",
+    );
+  }
+  // Loaded only for swap: the chain node itself must keep running without
+  // ethers installed (npm install is only needed for signing).
+  let swapApi: typeof import("./swap.ts");
+  try {
+    swapApi = await import("./swap.ts");
+  } catch (error) {
+    throw new ChainError(
+      `swap needs the ethers dependency: run npm install (${errorMessage(error)})`,
+      "swap_unavailable",
+    );
+  }
+  const wallet = swapApi.readEvmKeyFile(keyPath);
+  const rpcUrl = requireFlag(flags, "evm-rpc");
+
+  const params = quoteParams(flags);
+  if (!params.get("fromAddress")) params.set("fromAddress", wallet.address);
+  const request = parseQuoteQuery(params);
+
+  const service = createQuoteService(config.fiat);
+  const outcome = await service.quote(request);
+  if (!outcome.ok) {
+    throw new ChainError(
+      `no quote is available: ${outcome.reasons.join("; ")}`,
+      "swap_unavailable",
+    );
+  }
+  const quote = outcome.bestExecutable;
+  if (!quote) {
+    throw new ChainError(
+      "no executable route is available; fiat references cannot be swapped on-chain",
+      "swap_unavailable",
+    );
+  }
+
+  const waitSeconds = flags.get("wait") ? Number(flags.get("wait")) : 120;
+  if (!Number.isFinite(waitSeconds) || waitSeconds <= 0) {
+    throw new ChainError("--wait must be a positive number of seconds", "bad_flag");
+  }
+  const pollMs = flags.get("poll") ? Number(flags.get("poll")) : 1_500;
+  if (!Number.isInteger(pollMs) || pollMs < 10) {
+    throw new ChainError("--poll must be an integer of at least 10 ms", "bad_flag");
+  }
+
+  const result = await swapApi.executeSwap({
+    request,
+    quote,
+    rpcUrl,
+    privateKey: wallet.privateKey,
+    broadcast: flags.get("broadcast") === "true",
+    approve: flags.get("no-approve") !== "true",
+    waitTimeoutMs: Math.round(waitSeconds * 1_000),
+    pollIntervalMs: pollMs,
+  });
+  await writeJsonOutput(result, flags);
+}
+
 async function runQuoteServer(flags: Map<string, string>): Promise<void> {
   const config = loadConfig(flags.get("config"));
   const port = flags.get("port") ? Number(flags.get("port")) : 8600;
@@ -568,6 +640,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "quote":
       await quote(args.flags);
+      return;
+    case "swap":
+      await swap(args.flags);
       return;
     case "quote-server":
       await runQuoteServer(args.flags);
