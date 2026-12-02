@@ -15,6 +15,7 @@ import type {
   HubResult,
   HubSnapshot,
   HubSourceName,
+  HubSourceResults,
 } from "./data-hub.ts";
 import { errorMessage } from "./errors.ts";
 import { loggerFor } from "./log.ts";
@@ -128,6 +129,15 @@ export async function startHubServer(
     return pendingSnapshot;
   };
 
+  const readSource = async <T extends HubSourceName>(
+    source: T,
+    fresh: boolean,
+  ): Promise<{ asOf: string; result: HubSourceResults[T] }> => {
+    if (fresh) return hub.captureSource(source);
+    const snapshot = await readSnapshot();
+    return { asOf: snapshot.asOf, result: snapshot.sources[source] };
+  };
+
   const handle = async (
     request: IncomingMessage,
     response: ServerResponse,
@@ -147,6 +157,7 @@ export async function startHubServer(
     }
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const method = request.method ?? "GET";
+    const fresh = url.searchParams.get("fresh") === "1";
 
     if (method === "OPTIONS") {
       response.writeHead(204, {
@@ -178,8 +189,10 @@ export async function startHubServer(
           endpoints: {
             "GET /api/hub": "Full read-only HubSnapshot.",
             "GET /api/hub/health": "Per-source health without source data.",
-            "GET /api/hub/health/:source": "Health for one source.",
-            "GET /api/hub/sources/:source": "One source result.",
+            "GET /api/hub/health/:source":
+              "Health for one source from the cached snapshot; ?fresh=1 captures it live.",
+            "GET /api/hub/sources/:source":
+              "One source result from the cached snapshot; ?fresh=1 captures it live.",
             "GET /health": "Liveness.",
           },
         });
@@ -214,7 +227,7 @@ export async function startHubServer(
           });
           return;
         }
-        const { asOf, result } = await hub.captureSource(source);
+        const { asOf, result } = await readSource(source, fresh);
         json(response, 200, {
           asOf,
           source,
@@ -241,7 +254,7 @@ export async function startHubServer(
           });
           return;
         }
-        const { result } = await hub.captureSource(source);
+        const { result } = await readSource(source, fresh);
         json(response, 200, result);
         return;
       }

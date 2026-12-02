@@ -555,8 +555,10 @@ node src/cli.ts hub-server --host 127.0.0.1 --port 8700
 - `GET /api/hub` returns the full `HubSnapshot`.
 - `GET /api/hub/health` returns only `asOf`, `ok`, `latencyMs` and any source
   error, without source payload data.
-- `GET /api/hub/health/:source` returns one source's health.
-- `GET /api/hub/sources/:source` returns one source result.
+- `GET /api/hub/health/:source` returns one source's health from the cached
+  snapshot; add `?fresh=1` to capture that source live.
+- `GET /api/hub/sources/:source` returns one source result from the cached
+  snapshot; add `?fresh=1` to capture that source live.
 
 Successful aggregations return 200 even when individual sources fail; the
 per-source error stays in the payload. Responses use `Cache-Control: no-store`
