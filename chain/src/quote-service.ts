@@ -439,6 +439,10 @@ export class QuoteService {
         if (fiat) {
           const outUnits = toSmallestUnits(fiat.amountOut, request.to.decimals);
           if (outUnits > 0n) {
+            // The fiat rule floors the output in the destination's smallest
+            // unit. Report that same amount everywhere, so a display field or
+            // rate never claims a fraction the quote cannot pay.
+            const amountOutHuman = fromSmallestUnits(outUnits, request.to.decimals);
             const inputAud = fromCode === AUD
               ? null
               : audValue(book, fromCode, request.amount, request.from.decimals, "bid", this.rules, now);
@@ -452,7 +456,7 @@ export class QuoteService {
                   basis: inputAud?.source ?? null,
                 };
             const fiatOutput: Valuation = toCode === AUD
-              ? { value: fiat.amountOut, basis: "aud" }
+              ? { value: amountOutHuman, basis: "aud" }
               : {
                   value: outputAud?.value ?? null,
                   basis: outputAud?.source ?? null,
@@ -474,13 +478,13 @@ export class QuoteService {
               amountOut: outUnits.toString(),
               amountOutMin: outUnits.toString(),
               amountInHuman: inHuman,
-              amountOutHuman: fiat.amountOut,
+              amountOutHuman,
               valueInAud: fiatInput.value,
               valueOutAud: fiatOutput.value,
               valueInBasis: fiatInput.basis,
               valueOutBasis: fiatOutput.basis,
               expiresAt: quoteExpiresAt,
-              rate: inHuman > 0 ? fiat.amountOut / inHuman : null,
+              rate: inHuman > 0 ? amountOutHuman / inHuman : null,
               feeUsd: 0,
               feesIncluded: false,
               durationSec: 0,
