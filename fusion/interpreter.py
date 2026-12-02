@@ -343,7 +343,10 @@ class Interpreter:
     def _binary(self, op: str, left: Any, right: Any) -> Any:
         if op == "+":
             if is_number(left) and is_number(right):
-                return left + right
+                try:
+                    return left + right
+                except OverflowError as exc:
+                    raise FusionRuntimeError(f"numeric overflow: {exc}") from exc
             if isinstance(left, str) and isinstance(right, str):
                 return left + right
             if isinstance(left, list) and isinstance(right, list):
@@ -357,21 +360,23 @@ class Interpreter:
                 raise FusionRuntimeError(
                     f"operator {op!r} needs numbers, got {type_name(left)} and {type_name(right)}"
                 )
-            if op == "-":
-                return left - right
-            if op == "*":
-                return left * right
-            if op == "/":
-                if right == 0:
-                    raise FusionRuntimeError("division by zero")
-                return left / right
-            if op == "%":
-                if right == 0:
-                    raise FusionRuntimeError("modulo by zero")
-                return left % right
             try:
+                if op == "-":
+                    return left - right
+                if op == "*":
+                    return left * right
+                if op == "/":
+                    if right == 0:
+                        raise FusionRuntimeError("division by zero")
+                    return left / right
+                if op == "%":
+                    if right == 0:
+                        raise FusionRuntimeError("modulo by zero")
+                    return left % right
                 result = left**right
-            except (OverflowError, ValueError, ZeroDivisionError) as exc:
+            except OverflowError as exc:
+                raise FusionRuntimeError(f"numeric overflow: {exc}") from exc
+            except (ValueError, ZeroDivisionError) as exc:
                 raise FusionRuntimeError(f"invalid exponentiation: {exc}") from exc
             if isinstance(result, complex):
                 raise FusionRuntimeError("exponentiation produced a complex number")
@@ -582,7 +587,10 @@ class Interpreter:
                 start, stop, step = values
             if step == 0:
                 raise FusionRuntimeError("range() step cannot be zero")
-            return list(range(start, stop, step))
+            try:
+                return list(range(start, stop, step))
+            except OverflowError as exc:
+                raise FusionRuntimeError(f"range() is too large: {exc}") from exc
 
         def do_str(args: list[Any]) -> str:
             need("str", args, 1)
@@ -612,7 +620,7 @@ class Interpreter:
                     return float(value)
                 if isinstance(value, str):
                     return float(value.strip())
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
             raise FusionRuntimeError(f"cannot convert {type_name(value)} to a number")
 
@@ -665,7 +673,7 @@ class Interpreter:
             need("has", args, 2)
             container, key = args
             if isinstance(container, dict):
-                return key in container
+                return self._dict_key(key) in container
             if isinstance(container, list):
                 return any(equals(item, key) for item in container)
             if isinstance(container, str):
@@ -747,7 +755,10 @@ class Interpreter:
                 raise FusionRuntimeError("sum() needs a list")
             if not all(is_number(value) for value in values):
                 raise FusionRuntimeError("sum() needs a list of numbers")
-            return sum(values)
+            try:
+                return sum(values)
+            except OverflowError as exc:
+                raise FusionRuntimeError(f"numeric overflow: {exc}") from exc
 
         return {
             "print": builtin("print", do_print),

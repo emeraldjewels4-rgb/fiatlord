@@ -137,6 +137,21 @@ class FusionTest(unittest.TestCase):
             run_source("print(int(1e309))\n")
         self.assertIn("cannot convert", str(context.exception))
 
+    def test_float_rejects_overflow(self) -> None:
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source("print(float(10 ** 400))\n")
+        self.assertIn("cannot convert", str(context.exception))
+
+    def test_numeric_overflow_is_a_runtime_error(self) -> None:
+        for source in (
+            "print(1.5 + 10 ** 400)\n",
+            "print(range(10 ** 400))\n",
+            "print(sum([1.5, 10 ** 400]))\n",
+        ):
+            with self.subTest(source=source):
+                with self.assertRaises(FusionRuntimeError):
+                    run_source(source)
+
     def test_has_uses_fusion_equality_and_rejects_bad_string_members(self) -> None:
         source = 'print(has([1], 1), has([1], true), has("abc", 1))\n'
         self.assertEqual(self.run_code(source), "true false false\n")
@@ -226,6 +241,7 @@ class FusionTest(unittest.TestCase):
         for source in (
             "let obj = {a: 1}\nprint(obj[[1]])\n",
             "let obj = {a: 1}\nobj[[1]] = 2\n",
+            "print(has({a: 1}, [1]))\n",
         ):
             with self.subTest(source=source):
                 with self.assertRaises(FusionRuntimeError) as context:
