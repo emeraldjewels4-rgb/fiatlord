@@ -564,7 +564,15 @@ Cached responses include `x-hub-snapshot-age-ms` and
 `x-hub-snapshot-stale`. If a refresh fails after the five-second cache expires,
 the last successful snapshot is served for up to another 30 seconds with
 `x-hub-snapshot-stale: true`; after that the request returns 500. The extra
-window is configurable as `snapshotStaleMs` on the server options.
+window is configurable as `snapshotStaleMs` on the server options. After a failed
+refresh, stale reads continue for a short cooldown (one second by default,
+configurable as `snapshotRetryCooldownMs`) without retrying the upstream
+capture for every request.
+
+A full capture is abandoned after 20 seconds by default, so one hung source
+cannot hold both `/api/hub` and `/api/hub/health` indefinitely. A timed-out
+capture is never cached, even if it resolves later. The limit is configurable
+as `snapshotTimeoutMs`.
 
 Successful aggregations return 200 even when individual sources fail; the
 per-source error stays in the payload. Responses use `Cache-Control: no-store`

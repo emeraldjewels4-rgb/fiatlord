@@ -284,6 +284,99 @@ test("hub HTTP adapter serves a bounded stale snapshot after a failed refresh", 
   }
 });
 
+test("hub HTTP adapter reuses stale data during the refresh cooldown", async () => {
+  let snapshots = 0;
+  let fail = false;
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        if (fail) throw new Error("snapshot failed");
+        return SNAPSHOT;
+      },
+      captureSource: async () => {
+        throw new Error("captureSource should not be called");
+      },
+    },
+    snapshotCacheMs: 20,
+    snapshotStaleMs: 2_000,
+    snapshotRetryCooldownMs: 300,
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    assert.equal((await fetch(`${base}/api/hub`)).status, 200);
+    fail = true;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const firstStale = await fetch(`${base}/api/hub/health`);
+    assert.equal(firstStale.status, 200);
+    assert.equal(firstStale.headers.get("x-hub-snapshot-stale"), "true");
+    assert.equal(snapshots, 2);
+
+    for (const path of ["/api/hub", "/api/hub/health", "/api/hub/sources/bitcoin"]) {
+      const response = await fetch(`${base}${path}`);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("x-hub-snapshot-stale"), "true");
+    }
+    assert.equal(snapshots, 2);
+
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const afterCooldown = await fetch(`${base}/api/hub/health`);
+    assert.equal(afterCooldown.status, 200);
+    assert.equal(afterCooldown.headers.get("x-hub-snapshot-stale"), "true");
+    assert.equal(snapshots, 3);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("hub HTTP adapter times out one hung capture for both routes without caching it", async () => {
+  let snapshots = 0;
+  let resolveFirst!: (value: HubSnapshot) => void;
+  const first = new Promise<HubSnapshot>((resolve) => {
+    resolveFirst = resolve;
+  });
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        return snapshots <= 2 ? first : SNAPSHOT;
+      },
+      captureSource: async () => {
+        throw new Error("captureSource should not be called");
+      },
+    },
+    snapshotCacheMs: 1_000,
+    snapshotStaleMs: 0,
+    snapshotTimeoutMs: 20,
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    const requests = ["/api/hub", "/api/hub/health"].map((path) =>
+      fetch(`${base}${path}`, { signal: AbortSignal.timeout(1_000) }),
+    );
+    const responses = await Promise.all(requests);
+    assert.deepEqual(responses.map((response) => response.status), [500, 500]);
+    assert.ok(snapshots <= 2);
+
+    // The abandoned capture resolving later must not populate the cache.
+    resolveFirst(SNAPSHOT);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const retry = await fetch(`${base}/api/hub`);
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), SNAPSHOT);
+    assert.equal(snapshots, 3);
+  } finally {
+    await server.stop();
+  }
+});
+
 test("hub HTTP adapter reports failed snapshots without caching them", async () => {
   let snapshots = 0;
   const server = await startHubServer({
