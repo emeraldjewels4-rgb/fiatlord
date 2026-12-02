@@ -12,7 +12,14 @@
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { createBisqMarketsClient } from "./bisq-markets.ts";
+import { createBitcoinDbClient } from "./bitcoin-db.ts";
+import { createBlinkClient } from "./blink.ts";
 import { createBtcRpcExplorerClient } from "./btc-rpc-explorer.ts";
+import { listBlkBlocks, listBlkTransactions } from "./blk-dat.ts";
+import { createMoneroDaemonClient } from "./monero.ts";
+import { createOrdClient } from "./ord.ts";
+import { createP2PoolClient } from "./p2pool.ts";
 import { loadConfig } from "./config.ts";
 import { createElectrumClient } from "./electrs.ts";
 import type { JsonValue } from "./encoding.ts";
@@ -49,9 +56,33 @@ Commands:
   ordiscan runes <btc>        Rune balances of a Bitcoin address.
   ordiscan rune <name>        One rune by name.
   ordiscan tx <txid>          One Bitcoin transaction.
+  ord status                    ord server index status.
+  ord blockcount                Latest block height indexed by ord.
+  ord blocks                    Latest 100 blocks and featured inscriptions.
+  ord block <id>                Block by height or hash from ord.
+  ord tx <txid>                 Transaction and its ord data.
+  ord decode <txid>             Decoded transaction and Runestone data.
+  ord address <btc>             Assets held by an address (needs --index-addresses).
+  ord rune <name>               One rune by name or ID (needs --index-runes).
+  ord runes [page]              Latest runes, or one page of 100.
+  ord inscription <id>          One inscription by ID.
+  ord output <txid:vout>        One output and its inscriptions and runes.
+  blink account                 Blink wallet balances and account info.
+  blink transactions            Recent Blink transactions; use --limit n or --cursor c.
+  blink auth                    Scopes allowed by the Blink API key.
+  blink price [currency]        Public Blink BTC price (default: USD).
+  monero info                   Monero daemon height, sync state and peers.
+  monero height                 Monero daemon block count.
+  monero header <height>        Monero block header by height.
+  monero block <id>             Monero block by height or hash.
+  monero fees                   Monero per-byte fee estimate.
+  monero mempool                Monero mempool statistics.
+  monero peers                  Monero known peers.
   bitcoin tip                 Bitcoin tip height and block hash (read-only).
   bitcoin header <height>     One block header, hex.
   bitcoin tx <txid>           One transaction; add --hex for the raw bytes.
+  bitcoin blocks              List blocks from a local blk*.dat datadir.
+  bitcoin transactions        List transactions from a local blk*.dat datadir.
   bitcoin fees [--blocks n]   Fee estimate in sat/vB for a confirmation target.
   bitcoin scripthash <hex>    Balance plus UTXO and history counts.
   bitcoin balance <scripthash>  Balance of an Electrum scripthash.
@@ -63,6 +94,27 @@ Commands:
   bitcoin explorer tx <txid>    Transaction with explorer input/fee details.
   bitcoin explorer address <a>  Address details from btc-rpc-explorer.
   bitcoin explorer fees         Mempool fee estimates from btc-rpc-explorer.
+  db blocks [--limit n]         Latest blocks in a BitcoinDatabaseGenerator DB.
+  db block <id|hash>            One block and its aggregate view row.
+  db transactions <block-id>    Transactions in one block.
+  db transaction <txid>         One transaction with inputs, outputs and aggregate row.
+  bisq markets                  List public Bisq Markets pairs.
+  bisq currencies               Currency metadata from Bisq Markets.
+  bisq ticker <market>          24-hour Bisq market ticker.
+  bisq depth <market>           Open-offer price levels for a Bisq market.
+  bisq offers <market>          Open Bisq offers with prices and methods.
+  bisq trades <market>          Completed Bisq trades; use --limit n.
+  bisq hloc <market>            Bisq hi/low/open/close history.
+  bisq stats                    Bisq transaction statistics.
+  p2pool global-stats            Pool/share-chain statistics from a p2pool node.
+  p2pool local-stats             This p2pool node's miners and uptime.
+  p2pool rate                    Current p2pool hash rates.
+  p2pool users                   Miner hash rates known to p2pool.
+  p2pool peer-addresses          Connected p2pool peers.
+  p2pool recent-blocks           Bitcoin blocks recently found by p2pool.
+  p2pool fee                     The p2pool node's pool fee.
+  p2pool current-payouts         Current per-miner p2pool payouts.
+  p2pool uptime                  p2pool node uptime.
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
@@ -83,6 +135,16 @@ Options:
   --page <n>           Page number for ordiscan address.
   --rpc-url <url>      Bitcoin Electrum JSON-RPC URL (default: Tatum mainnet).
   --explorer-url <url> btc-rpc-explorer UI root (default: http://127.0.0.1:3002).
+  --bisq-url <url>     Bisq Markets API root (default: https://markets.bisq.network/api).
+  --p2pool-url <url>   p2pool web root (default: http://127.0.0.1:9332).
+  --ord-url <url>      ord server root (default: http://127.0.0.1:80).
+  --blink-url <url>    Blink GraphQL endpoint (default: https://api.blink.sv/graphql).
+  --monero-url <url>   Monero daemon root (default: http://127.0.0.1:18081).
+  --limit <n>          Row limit for bisq, blink, db queries or blk scans.
+  --cursor <cursor>    Continue blink transactions after pageInfo.endCursor.
+  --datadir <path>     Bitcoin Core data directory for blk*.dat scans.
+  --db-server <name>   SQL Server host for db commands.
+  --db-database <name> SQL Server database for db commands.
   --blocks <n>         Confirmation target for bitcoin fees (default: 2).
   --hex                Print a bitcoin transaction as raw hex.
   --from <code>        Asset to sell, e.g. BTC, USDC or AUD.
@@ -132,9 +194,11 @@ Environment:
   CHAIN_P2P_DENY, CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_LOG_LEVEL,
   CHAIN_FIAT_ENABLED, CHAIN_FIAT_SPREAD_BPS, CHAIN_FIAT_MAX_AGE_MS,
   CHAIN_FIAT_AGGREGATOR_URL, CHAIN_FIAT_VENUES (JSON list),
-  ORDISCAN_API_KEY,
+  ORDISCAN_API_KEY, ORD_SERVER_URL, BLINK_API_KEY, BLINK_API_URL,
+  MONERO_RPC_URL,
   BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY,
-  BITCOIN_EXPLORER_URL, BITCOIN_EXPLORER_USERNAME, BITCOIN_EXPLORER_PASSWORD
+  BITCOIN_EXPLORER_URL, BITCOIN_EXPLORER_USERNAME, BITCOIN_EXPLORER_PASSWORD,
+  BISQ_MARKETS_URL, P2POOL_URL
 `;
 
 interface ParsedArgs {
@@ -450,11 +514,85 @@ async function bitcoinExplorer(flags: Map<string, string>, positional: string[])
   await writeJsonOutput(result, flags);
 }
 
+async function bitcoinBlk(flags: Map<string, string>, action: string): Promise<void> {
+  const datadir = requireFlag(flags, "datadir");
+  const rawLimit = flags.get("limit");
+  const limit = rawLimit === undefined ? undefined : Number(rawLimit);
+  const result =
+    action === "blocks"
+      ? await listBlkBlocks(datadir, limit)
+      : await listBlkTransactions(datadir, limit);
+  await writeJsonOutput(result, flags);
+}
+
+async function bitcoinDb(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  const subject = positional[1];
+  const server = optionalFlagValue(flags, "db-server");
+  const database = optionalFlagValue(flags, "db-database");
+  const client = createBitcoinDbClient(process.env, {
+    server,
+    database,
+  });
+
+  try {
+    let result: unknown;
+    switch (action) {
+      case "blocks":
+        result = await client.blocks(optionalLimit(flags));
+        break;
+      case "block":
+        result = await client.block(requirePositional(subject, "block id or hash"));
+        break;
+      case "transactions":
+        result = await client.transactions(
+          requirePositional(subject, "block id"),
+          optionalLimit(flags),
+        );
+        break;
+      case "transaction":
+        result = await client.transaction(
+          requirePositional(subject, "Bitcoin transaction id"),
+        );
+        break;
+      default:
+        throw new ChainError(
+          "usage: db blocks [--limit n]|block <id|hash>|transactions <block-id> [--limit n]|transaction <txid>",
+          "bad_command",
+        );
+    }
+    await writeJsonOutput(result, flags);
+  } finally {
+    await client.close();
+  }
+}
+
+function optionalFlagValue(flags: Map<string, string>, name: string): string | undefined {
+  const value = flags.get(name);
+  if (value === "true") {
+    throw new ChainError(`--${name} requires a value`, "bad_flag");
+  }
+  return value;
+}
+
+function optionalLimit(flags: Map<string, string>): number | undefined {
+  const raw = flags.get("limit");
+  if (raw === undefined) return undefined;
+  if (raw === "true") {
+    throw new ChainError("--limit requires a value", "bad_flag");
+  }
+  return Number(raw);
+}
+
 async function bitcoin(flags: Map<string, string>, positional: string[]): Promise<void> {
   const action = positional[0];
   const subject = positional[1];
   if (action === "explorer") {
     await bitcoinExplorer(flags, positional.slice(1));
+    return;
+  }
+  if (action === "blocks" || action === "transactions") {
+    await bitcoinBlk(flags, action);
     return;
   }
   const rpcUrl = flags.get("rpc-url");
@@ -523,7 +661,7 @@ async function bitcoin(flags: Map<string, string>, positional: string[]): Promis
       break;
     default:
       throw new ChainError(
-        "usage: bitcoin tip|header|tx|fees|scripthash|balance|utxos|history|explorer [subject]",
+        "usage: bitcoin tip|header|tx|fees|scripthash|balance|utxos|history|blocks|transactions|explorer [subject]",
         "bad_command",
       );
   }
@@ -616,6 +754,236 @@ async function rune(flags: Map<string, string>, positional: string[]): Promise<v
     );
   }
   const result = preflight({ spec, network: rawNetwork as RuneNetwork, height });
+  await writeJsonOutput(result, flags);
+}
+
+async function bisq(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  const subject = positional[1];
+  const bisqUrl = flags.get("bisq-url");
+  const client = createBisqMarketsClient(process.env, {
+    baseUrl: bisqUrl && bisqUrl !== "true" ? bisqUrl : undefined,
+  });
+
+  let result: unknown;
+  switch (action) {
+    case "markets":
+      result = await client.markets();
+      break;
+    case "currencies":
+      result = await client.currencies();
+      break;
+    case "ticker":
+      result = await client.ticker(requirePositional(subject, "Bisq market"));
+      break;
+    case "depth":
+      result = await client.depth(requirePositional(subject, "Bisq market"));
+      break;
+    case "offers":
+      result = await client.offers(requirePositional(subject, "Bisq market"));
+      break;
+    case "trades": {
+      const rawLimit = flags.get("limit");
+      const limit = rawLimit === undefined ? undefined : Number(rawLimit);
+      result = await client.trades(requirePositional(subject, "Bisq market"), limit);
+      break;
+    }
+    case "hloc":
+      result = await client.hloc(requirePositional(subject, "Bisq market"));
+      break;
+    case "stats":
+      result = await client.stats();
+      break;
+    default:
+      throw new ChainError(
+        "usage: bisq markets|currencies|ticker|depth|offers|trades|hloc|stats [market]",
+        "bad_command",
+      );
+  }
+
+  await writeJsonOutput(result, flags);
+}
+
+async function p2pool(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  const p2poolUrl = flags.get("p2pool-url");
+  const client = createP2PoolClient(process.env, {
+    baseUrl: p2poolUrl && p2poolUrl !== "true" ? p2poolUrl : undefined,
+  });
+
+  let result: unknown;
+  switch (action) {
+    case "global-stats":
+      result = await client.globalStats();
+      break;
+    case "local-stats":
+      result = await client.localStats();
+      break;
+    case "rate":
+      result = await client.rate();
+      break;
+    case "users":
+      result = await client.users();
+      break;
+    case "peer-addresses":
+      result = await client.peerAddresses();
+      break;
+    case "recent-blocks":
+      result = await client.recentBlocks();
+      break;
+    case "fee":
+      result = await client.fee();
+      break;
+    case "current-payouts":
+      result = await client.currentPayouts();
+      break;
+    case "uptime":
+      result = await client.uptime();
+      break;
+    default:
+      throw new ChainError(
+        "usage: p2pool global-stats|local-stats|rate|users|peer-addresses|recent-blocks|fee|current-payouts|uptime",
+        "bad_command",
+      );
+  }
+
+  await writeJsonOutput(result, flags);
+}
+
+async function ord(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  const subject = positional[1];
+  const ordUrl = flags.get("ord-url");
+  const client = createOrdClient(process.env, {
+    baseUrl: ordUrl && ordUrl !== "true" ? ordUrl : undefined,
+  });
+
+  let result: unknown;
+  switch (action) {
+    case "status":
+      result = await client.status();
+      break;
+    case "blockcount":
+      result = await client.blockCount();
+      break;
+    case "blocks":
+      result = await client.blocks();
+      break;
+    case "block":
+      result = await client.block(requirePositional(subject, "block height or hash"));
+      break;
+    case "tx":
+      result = await client.transaction(requirePositional(subject, "Bitcoin transaction id"));
+      break;
+    case "decode":
+      result = await client.decode(requirePositional(subject, "Bitcoin transaction id"));
+      break;
+    case "address":
+      result = await client.address(requirePositional(subject, "Bitcoin address"));
+      break;
+    case "rune":
+      result = await client.rune(requirePositional(subject, "rune"));
+      break;
+    case "runes": {
+      const page = subject === undefined ? undefined : Number(subject);
+      result = await client.runes(page);
+      break;
+    }
+    case "inscription":
+      result = await client.inscription(requirePositional(subject, "inscription id"));
+      break;
+    case "output":
+      result = await client.output(requirePositional(subject, "outpoint"));
+      break;
+    default:
+      throw new ChainError(
+        "usage: ord status|blockcount|blocks|block <id>|tx <txid>|decode <txid>|address <btc>|rune <name>|runes [page]|inscription <id>|output <txid:vout>",
+        "bad_command",
+      );
+  }
+
+  await writeJsonOutput(result, flags);
+}
+
+async function blink(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  const subject = positional[1];
+  const blinkUrl = flags.get("blink-url");
+  const client = createBlinkClient(process.env, {
+    baseUrl: blinkUrl && blinkUrl !== "true" ? blinkUrl : undefined,
+  });
+
+  let result: unknown;
+  switch (action) {
+    case "account":
+      result = await client.account();
+      break;
+    case "transactions": {
+      const rawLimit = flags.get("limit");
+      const limit = rawLimit === undefined ? undefined : Number(rawLimit);
+      const cursor = flags.get("cursor");
+      if (cursor === "true") {
+        throw new ChainError("--cursor requires a value for blink transactions", "bad_flag");
+      }
+      result = await client.transactions(limit, cursor);
+      break;
+    }
+    case "auth":
+      result = await client.authorization();
+      break;
+    case "price":
+      result = await client.price(subject);
+      break;
+    default:
+      throw new ChainError(
+        "usage: blink account|transactions [--limit n] [--cursor c]|auth|price [currency]",
+        "bad_command",
+      );
+  }
+
+  await writeJsonOutput(result, flags);
+}
+
+async function monero(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  const subject = positional[1];
+  const moneroUrl = flags.get("monero-url");
+  const client = createMoneroDaemonClient(process.env, {
+    baseUrl: moneroUrl && moneroUrl !== "true" ? moneroUrl : undefined,
+  });
+
+  let result: unknown;
+  switch (action) {
+    case "info":
+      result = await client.info();
+      break;
+    case "height":
+      result = await client.blockCount();
+      break;
+    case "header":
+      result = await client.header(
+        Number(requirePositional(subject, "Monero block height")),
+      );
+      break;
+    case "block":
+      result = await client.block(requirePositional(subject, "Monero block height or hash"));
+      break;
+    case "fees":
+      result = await client.fees();
+      break;
+    case "mempool":
+      result = await client.mempool();
+      break;
+    case "peers":
+      result = await client.peers();
+      break;
+    default:
+      throw new ChainError(
+        "usage: monero info|height|header <height>|block <height|hash>|fees|mempool|peers",
+        "bad_command",
+      );
+  }
+
   await writeJsonOutput(result, flags);
 }
 
@@ -765,8 +1133,26 @@ async function main(argv: readonly string[]): Promise<void> {
     case "bitcoin":
       await bitcoin(args.flags, args.positional);
       return;
+    case "db":
+      await bitcoinDb(args.flags, args.positional);
+      return;
     case "ordiscan":
       await ordiscan(args.flags, args.positional);
+      return;
+    case "bisq":
+      await bisq(args.flags, args.positional);
+      return;
+    case "p2pool":
+      await p2pool(args.flags, args.positional);
+      return;
+    case "ord":
+      await ord(args.flags, args.positional);
+      return;
+    case "blink":
+      await blink(args.flags, args.positional);
+      return;
+    case "monero":
+      await monero(args.flags, args.positional);
       return;
     case "quote":
       await quote(args.flags);
