@@ -1,0 +1,29 @@
+[Unit]
+Description=Loveriver Entangle monthly fee-wallet burn
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
+After=network-online.target loveriver-entangle.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=loveriver-entangle
+Group=loveriver-entangle
+WorkingDirectory=/opt/loveriver-entangle/chain
+# The env file supplies the custom RPC port and optional EVM endpoint. The
+# defaults keep this unit usable if it is installed without that file.
+Environment=NODE_ENV=production
+Environment=CHAIN_RPC_PORT=8545
+Environment=CHAIN_FEE_BURN_EVM_RPC=
+EnvironmentFile=-/etc/loveriver-entangle.env
+ExecStart=/usr/bin/node src/cli.ts fee-wallet burn-all --rpc=http://127.0.0.1:${CHAIN_RPC_PORT} --evm-rpc=${CHAIN_FEE_BURN_EVM_RPC}
+TimeoutStartSec=30min
+
+# The burn reads the fee-wallet keys and deletes each key after a confirmed
+# burn, so the fee-wallet directory must be writable. The default bootstrap
+# places it under /var/lib/loveriver-entangle.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=-/var/lib/loveriver-entangle
+UMask=0077
