@@ -678,6 +678,14 @@ indicative route. Velora's Market API is same-chain only, so a LI.FI outage
 removes cross-chain executable quotes; the independent fallback preserves the
 common same-chain case only.
 
+Velora uses its own mixed-case native-asset sentinel,
+`0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`. The adapter translates the
+zero-address native token to that value in both directions and restores the
+original sentinel in normalized quotes. When the output recipient differs from
+the sender, the swap request uses `includeContractMethods` set to
+`simpleSwap,multiSwap,megaSwap`, because the receiver needs a method that
+carries a beneficiary.
+
 That is the full guarantee: there is no second bridge provider. A cross-chain
 request with LI.FI down returns `ok: false` with both provider failures, not an
 indicative or fabricated executable route.

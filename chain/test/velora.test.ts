@@ -143,6 +143,41 @@ test("Velora translates the native-token sentinel", async () => {
   assert.equal(quote.toToken.address, USDC);
 });
 
+test("Velora translates the native destination-token sentinel", async () => {
+  let swapUrl: URL | null = null;
+  const nativeRoute = {
+    ...PRICE_ROUTE,
+    srcToken: USDC,
+    srcDecimals: 6,
+    srcAmount: "10000000",
+    destToken: VELORA_NATIVE,
+    destDecimals: 18,
+    destAmount: "2500000000000000",
+  };
+  const client = new VeloraClient({
+    fetchImpl: async (input) => {
+      swapUrl = new URL(String(input));
+      return new Response(JSON.stringify(swapResponse(nativeRoute)), { status: 200 });
+    },
+  });
+
+  const quote = await client.quote({
+    ...REQUEST,
+    fromToken: USDC,
+    fromSymbol: "USDC",
+    fromDecimals: 6,
+    fromAmount: 10_000_000n,
+    toToken: NATIVE_TOKEN_ADDRESS,
+    toSymbol: "ETH",
+    toDecimals: 18,
+  });
+
+  assert.equal(swapUrl!.searchParams.get("srcToken"), USDC);
+  assert.equal(swapUrl!.searchParams.get("destToken"), VELORA_NATIVE);
+  assert.equal(quote.fromToken.address, USDC);
+  assert.equal(quote.toToken.address, NATIVE_TOKEN_ADDRESS);
+});
+
 test("Velora omits receiver when the sender is the recipient", async () => {
   let swapUrl: URL | null = null;
   const client = new VeloraClient({
