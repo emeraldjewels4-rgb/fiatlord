@@ -135,6 +135,34 @@ class FusionTest(unittest.TestCase):
             run_source("def add(a, b) { return a + b }\nprint(add(1))\n")
         self.assertIn("expects 2", str(context.exception))
 
+    def test_array_read_below_negative_length_raises(self) -> None:
+        source = "let items = [1, 2, 3]\nprint(items[-4])\n"
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source(source)
+        self.assertIn("outside a list", str(context.exception))
+
+    def test_array_write_below_negative_length_raises(self) -> None:
+        source = "let items = [1, 2, 3]\nitems[-4] = 0\n"
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source(source)
+        self.assertIn("outside a list", str(context.exception))
+
+    def test_string_read_below_negative_length_raises(self) -> None:
+        source = 'print("abc"[-4])\n'
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source(source)
+        self.assertIn("outside a string", str(context.exception))
+
+    def test_string_write_below_negative_length_raises(self) -> None:
+        source = 'let text = "abc"\ntext[-4] = "x"\n'
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source(source)
+        self.assertIn("outside a string", str(context.exception))
+
+    def test_negative_index_at_length_still_reads(self) -> None:
+        source = 'let items = [1, 2, 3]\nprint(items[-3], items[-1], "abc"[-3])\n'
+        self.assertEqual(self.run_code(source), "1 3 a\n")
+
     def test_break_cannot_escape_a_function_into_the_callers_loop(self) -> None:
         source = """
         def stop() { break }

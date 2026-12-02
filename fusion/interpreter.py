@@ -432,21 +432,11 @@ class Interpreter:
 
     def _get_index(self, obj: Any, index: Any) -> Any:
         if isinstance(obj, list):
-            position = self._integer_index(index, len(obj))
-            try:
-                return obj[position]
-            except IndexError:
-                raise FusionRuntimeError(
-                    f"index {position} is outside a list of length {len(obj)}"
-                ) from None
+            position = self._integer_index(index, len(obj), "list")
+            return obj[position]
         if isinstance(obj, str):
-            position = self._integer_index(index, len(obj))
-            try:
-                return obj[position]
-            except IndexError:
-                raise FusionRuntimeError(
-                    f"index {position} is outside a string of length {len(obj)}"
-                ) from None
+            position = self._integer_index(index, len(obj), "string")
+            return obj[position]
         if isinstance(obj, dict):
             if index not in obj:
                 raise FusionRuntimeError(f"object has no key {index!r}")
@@ -455,28 +445,29 @@ class Interpreter:
 
     def _set_index(self, obj: Any, index: Any, value: Any) -> None:
         if isinstance(obj, list):
-            position = self._integer_index(index, len(obj))
-            try:
-                obj[position] = value
-            except IndexError:
-                raise FusionRuntimeError(
-                    f"index {position} is outside a list of length {len(obj)}"
-                ) from None
+            position = self._integer_index(index, len(obj), "list")
+            obj[position] = value
             return
         if isinstance(obj, dict):
             obj[index] = value
             return
         if isinstance(obj, str):
+            # Check the bound first, so a write below -length is reported as an
+            # index error rather than as the separate immutability rule.
+            self._integer_index(index, len(obj), "string")
             raise FusionRuntimeError("strings are immutable")
         raise FusionRuntimeError(f"cannot assign into {type_name(obj)}")
 
-    def _integer_index(self, index: Any, length: int) -> int:
+    def _integer_index(self, index: Any, length: int, kind: str) -> int:
         if not isinstance(index, int) or isinstance(index, bool):
             raise FusionRuntimeError(
                 f"index must be an integer, got {type_name(index)}"
             )
-        position = index + length if index < 0 else index
-        return position
+        if index < -length or index >= length:
+            raise FusionRuntimeError(
+                f"index {index} is outside a {kind} of length {length}"
+            )
+        return index + length if index < 0 else index
 
     def _get_member(self, obj: Any, name: str) -> Any:
         if isinstance(obj, dict):
