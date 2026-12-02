@@ -29,8 +29,16 @@ export interface TokenRef {
 export interface AggregatorRequest {
   fromChain: number | string;
   toChain: number | string;
+  /** Numeric chain ids resolved by the caller, when available. */
+  fromChainId?: number;
+  toChainId?: number;
   fromToken: string;
   toToken: string;
+  /** Display symbols, when the caller has them. */
+  fromSymbol?: string;
+  toSymbol?: string;
+  fromDecimals?: number;
+  toDecimals?: number;
   /** smallest units of the source token */
   fromAmount: bigint;
   fromAddress: string;
