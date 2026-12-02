@@ -7,6 +7,7 @@
  * outbound calls can leave `fiat.enabled` off and still host nothing.
  */
 
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { configuredFiatVenues } from "./config.ts";
@@ -14,6 +15,8 @@ import type { FiatConfig } from "./config.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
+import { QuoteGuard } from "./quote-guard.ts";
+import { QuoteMetrics } from "./quote-metrics.ts";
 import { quoteHttpResponse } from "./quote-http.ts";
 import { createQuoteService } from "./quote-service.ts";
 import type { QuoteService } from "./quote-service.ts";
@@ -24,6 +27,8 @@ export interface QuoteServerOptions {
   host?: string;
   port?: number;
   service?: QuoteService;
+  guard?: QuoteGuard;
+  metrics?: QuoteMetrics;
   log?: Logger;
 }
 
@@ -39,23 +44,61 @@ function json(response: ServerResponse, status: number, payload: unknown): void 
     "content-length": String(body.length),
     "cache-control": "no-store",
     "access-control-allow-origin": "*",
+    "access-control-expose-headers": "x-request-id",
     "x-content-type-options": "nosniff",
   });
   response.end(body);
 }
 
 function statusFor(error: unknown): number {
-  return errorCode(error) === "bad_request" ? 400 : 500;
+  const code = errorCode(error);
+  if (code === "bad_request") return 400;
+  if (code === "rate_limited") return 429;
+  if (code === "timeout") return 504;
+  return 500;
+}
+
+function clientKey(request: IncomingMessage): string {
+  return request.socket.remoteAddress ?? "unknown";
 }
 
 export async function startQuoteServer(options: QuoteServerOptions): Promise<RunningQuoteServer> {
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 8600;
   const log = options.log ?? loggerFor("quote");
-  const service = options.service ?? createQuoteService(options.fiat);
+  const metrics = options.metrics ?? new QuoteMetrics();
+  const service = options.service ?? createQuoteService(options.fiat, { log, metrics });
+  const guard = options.guard ?? new QuoteGuard({
+    maxRequestsPerWindow: options.fiat.rateLimitPerMinute,
+    maxConcurrent: options.fiat.maxConcurrentQuotes,
+    requestTimeoutMs: options.fiat.requestTimeoutMs,
+    maxUrlLength: options.fiat.maxUrlLength,
+  });
 
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
-    const url = new URL(request.url ?? "/", "http://quote.local");
+    const requestId = randomUUID();
+    response.setHeader("x-request-id", requestId);
+    try {
+      guard.checkUrlLength(request.url);
+    } catch (error) {
+      json(response, statusFor(error), {
+        ok: false,
+        error: errorMessage(error),
+        code: errorCode(error),
+      });
+      return;
+    }
+    let url: URL;
+    try {
+      url = new URL(request.url ?? "/", "http://quote.local");
+    } catch {
+      json(response, 400, {
+        ok: false,
+        error: "request target is not a valid URL",
+        code: "bad_request",
+      });
+      return;
+    }
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const method = request.method ?? "GET";
 
@@ -80,10 +123,38 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
         return;
       }
 
+      if (path === "/metrics") {
+        json(response, 200, metrics.snapshot());
+        return;
+      }
+
       if (path === "/quote") {
-        const parsed = parseQuoteQuery(url.searchParams);
-        const outcome = await service.quote(parsed);
+        const started = Date.now();
+        const controller = new AbortController();
+        response.on("close", () => {
+          if (!response.writableEnded) controller.abort();
+        });
+        // Parse inside the guard so a malformed request still spends a rate
+        // slot and cannot bypass the public admission limits.
+        const outcome = await guard.run(
+          clientKey(request),
+          (signal) => service.quote(parseQuoteQuery(url.searchParams), { signal }),
+          controller.signal,
+        );
         const mapped = quoteHttpResponse(outcome);
+        metrics.record(outcome.ok ? "http_quote_ok" : "http_quote_failure");
+        metrics.observe("http_quote_ms", Date.now() - started);
+        log.info("quote answered", {
+          requestId,
+          status: mapped.status,
+          durationMs: Date.now() - started,
+          ok: outcome.ok,
+          quotes: outcome.ok ? outcome.quotes.length : 0,
+          source: outcome.ok ? outcome.best.source : null,
+          fxBridge: outcome.ok ? outcome.best.fxBridge ?? null : null,
+          warnings: outcome.warnings,
+          reasons: outcome.ok ? [] : outcome.reasons,
+        });
         json(response, mapped.status, mapped.body);
         return;
       }
@@ -98,6 +169,7 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
           endpoints: {
             "GET /quote": "from, to, amount, fromChain, toChain, fromToken, toToken, fromDecimals, toDecimals, fromAddress, toAddress, slippage",
             "GET /health": "liveness",
+            "GET /metrics": "process-lifetime quote, cache and feed counters",
           },
         });
         return;
@@ -105,8 +177,10 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
 
       json(response, 404, { ok: false, error: "not found", path, code: "not_found" });
     } catch (error) {
+      if (response.writableEnded || response.destroyed) return;
+      metrics.record("http_error");
       if (!(error instanceof ChainError) || error.code !== "bad_request") {
-        log.warn("quote request failed", { reason: errorMessage(error), path });
+        log.warn("quote request failed", { requestId, reason: errorMessage(error), path });
       }
       json(response, statusFor(error), { ok: false, error: errorMessage(error), code: errorCode(error) });
     }
@@ -144,8 +218,10 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
   return {
     port: actualPort,
     async stop(): Promise<void> {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      // Terminate idle and in-flight sockets before waiting for close; the
+      // other order can leave a keep-alive client holding shutdown open.
       server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
 }
