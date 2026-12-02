@@ -2,7 +2,7 @@
 
 A concrete, signable etching plan for one Bitcoin Rune: exact parameters, the name-length check that decides whether the etch is even valid, fee estimates at several fee rates, and the logo path. Everything here is a plan — nothing was deployed, signed, or broadcast.
 
-This is part 1 of 4: parameters and name rules. Continue with [part 2](RUNE-etch-plan-BUFFRUNE-part2.md) (supply designs, fees), [part 3](RUNE-etch-plan-BUFFRUNE-part3.md) (logo, runbook), [part 4](RUNE-etch-plan-BUFFRUNE-part4.md) (failure modes, verification).
+This is part 1 of 6: parameters and name rules. Continue with [part 2](RUNE-etch-plan-BUFFRUNE-part2.md) (supply designs, fee derivation), [part 3](RUNE-etch-plan-BUFFRUNE-part3.md) (wallet variance, fee table, logo), [part 4](RUNE-etch-plan-BUFFRUNE-part4.md) (runbook, steps 0–4), [part 5](RUNE-etch-plan-BUFFRUNE-part5.md) (runbook, steps 5–8), [part 6](RUNE-etch-plan-BUFFRUNE-part6.md) (failure modes, verification).
 
 **Check date:** 28 November 2026 · **Chain height:** 977,971 · **BTC:** ~$59,500
 
