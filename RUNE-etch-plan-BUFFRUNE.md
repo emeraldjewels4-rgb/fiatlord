@@ -4,6 +4,8 @@ A concrete, signable etching plan for one Bitcoin Rune: exact parameters, the na
 
 This is part 1 of 6: parameters and name rules. Continue with [part 2](RUNE-etch-plan-BUFFRUNE-part2.md) (supply designs, fee derivation), [part 3](RUNE-etch-plan-BUFFRUNE-part3.md) (wallet variance, fee table, logo), [part 4](RUNE-etch-plan-BUFFRUNE-part4.md) (runbook, steps 0–4), [part 5](RUNE-etch-plan-BUFFRUNE-part5.md) (runbook, steps 5–8), [part 6](RUNE-etch-plan-BUFFRUNE-part6.md) (failure modes, verification).
 
+**Rehearse first:** the [BUFFTEST rehearsal runbook](RUNE-rehearsal-runbook-BUFFTEST.md) walks the signet/testnet etch end to end — the `ord wallet etch` command, the commitment tapscript `05b5b8914405`, and the 154 / 203 vB gates — before any mainnet sats move.
+
 **Check date:** 28 November 2026 · **Chain height:** 977,971 · **BTC:** ~$59,500
 
 ## 1. The parameters
