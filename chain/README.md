@@ -65,6 +65,7 @@ as untrusted data.
 - `ord.ts` — `OrdClient`, `createOrdClient` (read-only ord JSON API, CLI only)
 - `blink.ts` — `BlinkClient`, `createBlinkClient` (read-only Blink GraphQL API, CLI only)
 - `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
+- `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bitcoin, Bisq, p2pool, ord, Monero and Blink; CLI only)
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
 - `abort.ts` — `raceWithSignal` (one waiter's cancellation does not cancel a shared fetch)
 - `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask, outlier and spread helpers
@@ -520,6 +521,28 @@ node src/cli.ts monero peers
 `get_block_header_by_height`, `get_block`, `get_fee_estimate`,
 `/get_transaction_pool_stats` and `/get_peer_list`. It never calls the Monero
 wallet RPC and cannot spend, transfer, mine or change daemon settings.
+
+## Unified data hub (read-only)
+
+`hub` joins the optional read-only sources into one normalized snapshot. Each
+source is captured independently, so a missing p2pool node or ord index does
+not suppress Bitcoin, Bisq, Monero or Blink data:
+
+```bash
+node src/cli.ts hub
+node src/cli.ts hub --limit 10 --blocks 6
+```
+
+Bitcoin uses the Tatum Electrum gateway by default (`TATUM_API_KEY` raises its
+rate limit); `BITCOIN_RPC_URL` points it at another Electrum server. The
+snapshot includes the tip and fee estimate, the joined Bisq market overview,
+p2pool global statistics, ord status, Monero daemon info and the public Blink
+BTC price. Every source reports `ok`, `data` and `latencyMs`, or an isolated
+error code and message.
+
+This is a read-only aggregation. It does not place offers, submit shares, sign,
+broadcast or mutate a wallet. The later dashboard can serve the same shape from
+D1 or web9999 without duplicating the source clients.
 
 ## Fiat quotes (AUD)
 

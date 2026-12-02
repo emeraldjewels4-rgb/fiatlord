@@ -16,6 +16,7 @@ import { createBisqMarketsClient } from "./bisq-markets.ts";
 import { createBitcoinDbClient } from "./bitcoin-db.ts";
 import { createBlinkClient } from "./blink.ts";
 import { createBtcRpcExplorerClient } from "./btc-rpc-explorer.ts";
+import { createDataHub } from "./data-hub.ts";
 import { listBlkBlocks, listBlkTransactions } from "./blk-dat.ts";
 import { createMoneroDaemonClient } from "./monero.ts";
 import { createOrdClient } from "./ord.ts";
@@ -120,6 +121,7 @@ Commands:
   p2pool fee                     The p2pool node's pool fee.
   p2pool current-payouts         Current per-miner p2pool payouts.
   p2pool uptime                  p2pool node uptime.
+  hub                          Combined read-only Bitcoin, market, mining and indexer snapshot.
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
@@ -1022,6 +1024,16 @@ async function monero(flags: Map<string, string>, positional: string[]): Promise
   await writeJsonOutput(result, flags);
 }
 
+async function hub(flags: Map<string, string>): Promise<void> {
+  const rawBlocks = flags.get("blocks");
+  const blocks = rawBlocks === undefined ? 2 : Number(rawBlocks);
+  const result = await createDataHub(process.env, {
+    feeBlocks: blocks,
+    bisqLimit: optionalLimit(flags),
+  }).snapshot();
+  await writeJsonOutput(result, flags);
+}
+
 async function quote(flags: Map<string, string>): Promise<void> {
   const config = loadConfig(flags.get("config"));
   const service = createQuoteService(config.fiat);
@@ -1188,6 +1200,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "monero":
       await monero(args.flags, args.positional);
+      return;
+    case "hub":
+      await hub(args.flags);
       return;
     case "quote":
       await quote(args.flags);
