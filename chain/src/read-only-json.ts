@@ -1,14 +1,16 @@
 /**
  * Shared transport for read-only JSON APIs.
  *
- * The clients that use this module only perform GET requests and decode JSON.
- * Keeping URL validation, timeouts, body parsing and HTTP error mapping here
- * means each service only describes its endpoints and its error profile.
+ * The clients that use this module only perform read-only GET or query POST
+ * requests and decode JSON. Keeping URL validation, timeouts, body parsing and
+ * HTTP error mapping here means each service only describes its endpoints,
+ * authentication headers and its error profile.
  */
 
 import { ChainError } from "./errors.ts";
 
 export const DEFAULT_READ_ONLY_TIMEOUT_MS = 10_000;
+export const DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 export interface ReadOnlyJsonCodes {
   timeout: string;
@@ -30,6 +32,8 @@ export interface ReadOnlyJsonProfile {
   unauthorizedHint?: string;
   /** Extra text appended when a URL contains credentials. */
   credentialsHint?: string;
+  /** Optional service-specific message for a status the shared mapping does not cover. */
+  failureMessage?: (status: number, body: string) => string | undefined;
 }
 
 export interface ReadOnlyJsonClientOptions extends ReadOnlyJsonProfile {
@@ -37,6 +41,19 @@ export interface ReadOnlyJsonClientOptions extends ReadOnlyJsonProfile {
   /** Injectable for tests; defaults to the global fetch. */
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  headers?: Readonly<Record<string, string>>;
+  /** Include an upstream error body in messages; disable for credential-bearing requests. */
+  includeResponseBody?: boolean;
+  /** Maximum bytes read from one response; defaults to 4 MiB. */
+  maxResponseBytes?: number;
+}
+
+export interface ReadOnlyJsonRequestOptions {
+  /** The transport is read-only; only GET and read-query POST are allowed. */
+  method?: "GET" | "POST";
+  /** Pre-serialized JSON body for a POST request. */
+  body?: string;
+  /** Per-request headers, merged over the client defaults. */
   headers?: Readonly<Record<string, string>>;
 }
 
@@ -46,9 +63,12 @@ export class ReadOnlyJsonClient {
   private readonly codes: ReadOnlyJsonCodes;
   private readonly notFoundMessage: string;
   private readonly unauthorizedHint: string;
+  private readonly failureMessage: ((status: number, body: string) => string | undefined) | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly headers: Readonly<Record<string, string>>;
+  private readonly includeResponseBody: boolean;
+  private readonly maxResponseBytes: number;
 
   constructor(options: ReadOnlyJsonClientOptions) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl, options.service, options.credentialsHint);
@@ -56,17 +76,30 @@ export class ReadOnlyJsonClient {
     this.codes = options.codes;
     this.notFoundMessage = options.notFoundMessage;
     this.unauthorizedHint = options.unauthorizedHint ?? "";
+    this.failureMessage = options.failureMessage;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_READ_ONLY_TIMEOUT_MS;
     this.headers = { accept: "application/json", ...options.headers };
+    this.includeResponseBody = options.includeResponseBody ?? true;
+    this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES;
+    if (!Number.isSafeInteger(this.maxResponseBytes) || this.maxResponseBytes < 1) {
+      throw new ChainError(`${this.service} response limit must be a positive integer`, "bad_flag");
+    }
   }
 
   async get<T>(path: string): Promise<T> {
+    return this.request<T>(path);
+  }
+
+  async request<T>(path: string, options: ReadOnlyJsonRequestOptions = {}): Promise<T> {
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        method: "GET",
-        headers: this.headers,
+        method: options.method ?? "GET",
+        headers: options.headers === undefined
+          ? this.headers
+          : { ...this.headers, ...options.headers },
+        ...(options.body === undefined ? {} : { body: options.body }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {
@@ -83,7 +116,7 @@ export class ReadOnlyJsonClient {
       );
     }
 
-    const text = await response.text();
+    const text = await this.readText(response);
     if (!response.ok) {
       throw new ChainError(
         this.describeFailure(response.status, text),
@@ -103,13 +136,62 @@ export class ReadOnlyJsonClient {
     return body as T;
   }
 
+  private async readText(response: Response): Promise<string> {
+    const declared = response.headers.get("content-length");
+    if (declared !== null) {
+      const length = Number(declared);
+      if (Number.isSafeInteger(length) && length >= 0 && length > this.maxResponseBytes) {
+        await response.body?.cancel().catch(() => undefined);
+        throw this.responseTooLarge();
+      }
+    }
+
+    if (response.body === null) return "";
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > this.maxResponseBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw this.responseTooLarge();
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(bytes);
+  }
+
+  private responseTooLarge(): ChainError {
+    return new ChainError(
+      `${this.service} response exceeded ${this.maxResponseBytes} bytes`,
+      this.codes.badResponse,
+    );
+  }
+
   private describeFailure(status: number, body: string): string {
+    const safeBody = this.includeResponseBody ? body : "";
+    const custom = this.failureMessage?.(status, safeBody);
+    if (custom !== undefined) return custom;
     if (status === 401 || status === 403) {
       return `${this.service} rejected the request (HTTP ${status})${this.unauthorizedHint}`;
     }
     if (status === 404) return this.notFoundMessage;
     if (status === 429) return `${this.service} rate limit reached (HTTP ${status})`;
-    const detail = body.trim().slice(0, 200);
+    const detail = safeBody.trim().slice(0, 200);
     return detail.length > 0
       ? `${this.service} request failed with HTTP ${status}: ${detail}`
       : `${this.service} request failed with HTTP ${status}`;
