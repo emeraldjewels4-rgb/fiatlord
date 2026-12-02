@@ -20,6 +20,8 @@ import { errorMessage } from "./errors.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 
+const DEFAULT_SNAPSHOT_CACHE_MS = 5_000;
+
 export type HubSourceHealth =
   | { ok: true; latencyMs: number }
   | {
@@ -36,6 +38,8 @@ export interface HubHealthSnapshot {
 export interface HubServerOptions {
   /** Injectable for tests or a deployment with its own hub instance. */
   hub?: Pick<DataHub, "snapshot" | "captureSource">;
+  /** Reuse one full snapshot for this many milliseconds; 0 disables cached reuse. */
+  snapshotCacheMs?: number;
   host?: string;
   port?: number;
   env?: NodeJS.ProcessEnv;
@@ -98,12 +102,31 @@ export async function startHubServer(
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 8700;
   const log = options.log ?? loggerFor("hub-server");
+  const snapshotCacheMs = options.snapshotCacheMs ?? DEFAULT_SNAPSHOT_CACHE_MS;
   const hub =
     options.hub ??
     createDataHub(options.env ?? process.env, {
       feeBlocks: options.feeBlocks,
       bisqLimit: options.bisqLimit,
     });
+  let cachedSnapshot: { expiresAt: number; value: HubSnapshot } | undefined;
+  let pendingSnapshot: Promise<HubSnapshot> | undefined;
+
+  const readSnapshot = (): Promise<HubSnapshot> => {
+    if (cachedSnapshot && cachedSnapshot.expiresAt > Date.now()) {
+      return Promise.resolve(cachedSnapshot.value);
+    }
+    pendingSnapshot ??= hub
+      .snapshot()
+      .then((value) => {
+        cachedSnapshot = { expiresAt: Date.now() + snapshotCacheMs, value };
+        return value;
+      })
+      .finally(() => {
+        pendingSnapshot = undefined;
+      });
+    return pendingSnapshot;
+  };
 
   const handle = async (
     request: IncomingMessage,
@@ -164,12 +187,12 @@ export async function startHubServer(
       }
 
       if (path === "/api/hub") {
-        json(response, 200, await hub.snapshot());
+        json(response, 200, await readSnapshot());
         return;
       }
 
       if (path === "/api/hub/health") {
-        json(response, 200, healthSnapshot(await hub.snapshot()));
+        json(response, 200, healthSnapshot(await readSnapshot()));
         return;
       }
 
