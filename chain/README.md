@@ -50,8 +50,12 @@ EVM signing; `npm install` provides it, and the node runs without it.
 - `btcmarkets.ts` — `fetchBtcMarketsPrices` (BTC Markets AUD market list and bulk tickers)
 - `independentreserve.ts` — `fetchIndependentReservePrices` (targeted Independent Reserve AUD summaries)
 - `lifi.ts` — `LifiClient` and aggregator request/quote types
-- `quote-service.ts` — `QuoteService`, `createQuoteService` and quote request/outcome types
-- `quote-request.ts` — `parseQuoteQuery`
+- `quote-service.ts` — `QuoteService`, `createQuoteService` and quote outcome types
+- `quote-request.ts` — `AssetRef`, `QuoteRequest`, `parseQuoteQuery` and `validateQuoteRequest`
+- `quote-valuation.ts` — `audValue`, `valued`, `usdBridge`, `ValueBasis` and `Valuation`
+- `quote-ranking.ts` — `rankQuotes` and `RankableQuote`/`RankedQuotes` types
+- `quote-provenance.ts` — `quotePriceSources`
+- `quote-http.ts` — `quoteHttpResponse` (shared 200/502 outcome mapping)
 - `quote-server.ts` — `startQuoteServer`
 
 ## Quickstart
