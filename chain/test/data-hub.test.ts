@@ -64,6 +64,63 @@ test("DataHub captures every source in one snapshot", async () => {
   assert.equal(snapshot.sources.blink.ok, true);
 });
 
+test("captureSource contacts only the requested source", async () => {
+  const called: string[] = [];
+  const hub = new DataHub({
+    clients: {
+      bitcoin: {
+        tip: async () => {
+          called.push("bitcoin.tip");
+          return { height: 840_000, header: "00", hash: HASH };
+        },
+        feeEstimate: async () => {
+          called.push("bitcoin.feeEstimate");
+          return 0.0001;
+        },
+      },
+      bisq: {
+        overview: async () => {
+          called.push("bisq");
+          return [];
+        },
+      },
+      p2pool: {
+        globalStats: async () => {
+          called.push("p2pool");
+          return { pool: 1 };
+        },
+      },
+      ord: {
+        status: async () => {
+          called.push("ord");
+          return { chain: "mainnet" };
+        },
+      },
+      monero: {
+        info: async () => {
+          called.push("monero");
+          return { height: 3_000_000 };
+        },
+      },
+      blink: {
+        price: async () => {
+          called.push("blink");
+          return { price: 1 };
+        },
+      },
+    },
+    now: () => new Date("2026-12-02T12:00:00.000Z"),
+  });
+
+  const captured = await hub.captureSource("p2pool");
+  assert.equal(captured.asOf, "2026-12-02T12:00:00.000Z");
+  assert.equal(captured.result.ok, true);
+  if (captured.result.ok) {
+    assert.deepEqual(captured.result.data, { pool: 1 });
+  }
+  assert.deepEqual(called, ["p2pool"]);
+});
+
 test("one failed source does not hide the others", async () => {
   const hub = new DataHub({
     clients: clients({

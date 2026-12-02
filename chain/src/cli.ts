@@ -17,6 +17,7 @@ import { createBitcoinDbClient } from "./bitcoin-db.ts";
 import { createBlinkClient } from "./blink.ts";
 import { createBtcRpcExplorerClient } from "./btc-rpc-explorer.ts";
 import { createDataHub } from "./data-hub.ts";
+import { startHubServer } from "./hub-server.ts";
 import { listBlkBlocks, listBlkTransactions } from "./blk-dat.ts";
 import { createMoneroDaemonClient } from "./monero.ts";
 import { createOrdClient } from "./ord.ts";
@@ -122,6 +123,7 @@ Commands:
   p2pool current-payouts         Current per-miner p2pool payouts.
   p2pool uptime                  p2pool node uptime.
   hub                          Combined read-only Bitcoin, market, mining and indexer snapshot.
+  hub-server                   Run the standalone read-only hub HTTP service.
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
@@ -182,8 +184,8 @@ Options:
   --no-approve         Refuse an ERC-20 approval instead of preparing it.
   --wait <seconds>     Receipt wait for swap (default: 120).
   --poll <ms>          Receipt poll interval for swap (default: 1500).
-  --host <host>        Bind address for quote-server (default: 127.0.0.1).
-  --port <n>           Port for quote-server (default: 8600).
+  --host <host>        Bind address for quote-server or hub-server (default: 127.0.0.1).
+  --port <n>           Port for quote-server (8600) or hub-server (8700).
   --help               Show this help.
 
 For quote, --from and --to are asset codes, not wallet addresses, and --amount
@@ -194,6 +196,9 @@ decimal LVR.
 Quote usage:
   quote --from BTC --to AUD --amount 100000000 --from-decimals 8
   quote-server --host 127.0.0.1 --port 8600
+
+Hub usage:
+  hub-server --host 127.0.0.1 --port 8700
 
 Rune usage:
   rune preflight --rune BUFFRUNE --network mainnet --height 1050000 \
@@ -1147,6 +1152,51 @@ async function runQuoteServer(flags: Map<string, string>): Promise<void> {
   });
 }
 
+async function runHubServer(flags: Map<string, string>): Promise<void> {
+  const port = flags.get("port") ? Number(flags.get("port")) : 8700;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new ChainError("--port must be 0-65535", "bad_flag");
+  }
+  const host = flags.get("host") && flags.get("host") !== "true" ? flags.get("host")! : "127.0.0.1";
+  const rawBlocks = flags.get("blocks");
+  const blocks = rawBlocks === undefined ? 2 : Number(rawBlocks);
+  const server = await startHubServer({
+    host,
+    port,
+    feeBlocks: blocks,
+    bisqLimit: optionalLimit(flags),
+  });
+  const log = loggerFor("cli");
+
+  process.stdout.write(
+    [
+      `hub server    http://${host}:${server.port}`,
+      "endpoints     /api/hub, /api/hub/health, /api/hub/sources/:name",
+      "",
+    ].join("\n"),
+  );
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info("shutting down", { signal });
+    void server.stop().then(
+      () => process.exit(0),
+      (error: unknown) => {
+        log.error("shutdown failed", { reason: errorMessage(error) });
+        process.exit(1);
+      },
+    );
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+  await new Promise<void>(() => {
+    // the server keeps the process alive until a signal arrives
+  });
+}
+
 async function status(flags: Map<string, string>): Promise<void> {
   const body = await rpcGet<Record<string, unknown>>(rpcBase(flags), "/api/status");
   process.stdout.write(`${JSON.stringify(body, null, 2)}\n`);
@@ -1203,6 +1253,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "hub":
       await hub(args.flags);
+      return;
+    case "hub-server":
+      await runHubServer(args.flags);
       return;
     case "quote":
       await quote(args.flags);

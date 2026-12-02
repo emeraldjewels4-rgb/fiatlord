@@ -54,6 +54,17 @@ export interface HubSnapshot {
   };
 }
 
+export type HubSourceName = keyof HubSnapshot["sources"];
+
+export const HUB_SOURCE_NAMES: readonly HubSourceName[] = [
+  "bitcoin",
+  "bisq",
+  "p2pool",
+  "ord",
+  "monero",
+  "blink",
+];
+
 export interface DataHubOptions {
   /** Replace any source for tests or a different deployment. */
   clients?: Partial<HubClients>;
@@ -91,40 +102,63 @@ export class DataHub {
     this.now = options.now ?? (() => new Date());
   }
 
-  /** Capture every source in parallel, preserving success and failure separately. */
-  async snapshot(): Promise<HubSnapshot> {
-    const [bitcoin, bisq, p2pool, ord, monero, blink] = await Promise.all([
-      capture(async () => {
-        const [tip, btcPerKB] = await Promise.all([
-          this.clients.bitcoin.tip(),
-          this.clients.bitcoin.feeEstimate(this.feeBlocks),
-        ]);
-        if (!(btcPerKB > 0)) {
-          throw new ChainError(
-            `Bitcoin RPC has no fee estimate for ${this.feeBlocks} block(s)`,
-            "bitcoin_no_estimate",
-          );
-        }
-        return {
-          tip: { height: tip.height, hash: tip.hash },
-          fees: {
-            blocks: this.feeBlocks,
-            btcPerKB,
-            satPerVByte: Math.round((btcPerKB * 100_000_000) / 1000 * 100) / 100,
-          },
-        };
-      }),
-      capture(() => this.clients.bisq.overview({ limit: this.bisqLimit })),
-      capture(() => this.clients.p2pool.globalStats()),
-      capture(() => this.clients.ord.status()),
-      capture(() => this.clients.monero.info()),
-      capture(() => this.clients.blink.price("USD")),
-    ]);
-
+  /** Capture one source without touching any of the others. */
+  async captureSource<T extends HubSourceName>(
+    name: T,
+  ): Promise<{ asOf: string; result: HubSnapshot["sources"][T] }> {
+    const result = await this.captureOne(name);
     return {
       asOf: this.now().toISOString(),
-      sources: { bitcoin, bisq, p2pool, ord, monero, blink },
+      result: result as HubSnapshot["sources"][T],
     };
+  }
+
+  /** Capture every source in parallel, preserving success and failure separately. */
+  async snapshot(): Promise<HubSnapshot> {
+    const entries = await Promise.all(
+      HUB_SOURCE_NAMES.map(async (name) => [name, await this.captureOne(name)] as const),
+    );
+    return {
+      asOf: this.now().toISOString(),
+      sources: Object.fromEntries(entries) as HubSnapshot["sources"],
+    };
+  }
+
+  private async captureOne(name: HubSourceName): Promise<HubResult<unknown>> {
+    switch (name) {
+      case "bitcoin":
+        return capture(async () => {
+          const [tip, btcPerKB] = await Promise.all([
+            this.clients.bitcoin.tip(),
+            this.clients.bitcoin.feeEstimate(this.feeBlocks),
+          ]);
+          if (!(btcPerKB > 0)) {
+            throw new ChainError(
+              `Bitcoin RPC has no fee estimate for ${this.feeBlocks} block(s)`,
+              "bitcoin_no_estimate",
+            );
+          }
+          return {
+            tip: { height: tip.height, hash: tip.hash },
+            fees: {
+              blocks: this.feeBlocks,
+              btcPerKB,
+              satPerVByte: Math.round((btcPerKB * 100_000_000) / 1000 * 100) / 100,
+            },
+          };
+        });
+      case "bisq":
+        return capture(() => this.clients.bisq.overview({ limit: this.bisqLimit }));
+      case "p2pool":
+        return capture(() => this.clients.p2pool.globalStats());
+      case "ord":
+        return capture(() => this.clients.ord.status());
+      case "monero":
+        return capture(() => this.clients.monero.info());
+      case "blink":
+        return capture(() => this.clients.blink.price("USD"));
+    }
+    throw new ChainError(`unknown hub source: ${name}`, "bad_request");
   }
 }
 

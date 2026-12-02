@@ -66,6 +66,7 @@ as untrusted data.
 - `blink.ts` — `BlinkClient`, `createBlinkClient` (read-only Blink GraphQL API, CLI only)
 - `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bitcoin, Bisq, p2pool, ord, Monero and Blink; CLI only)
+- `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
 - `abort.ts` — `raceWithSignal` (one waiter's cancellation does not cancel a shared fetch)
 - `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask, outlier and spread helpers
@@ -544,6 +545,23 @@ error code and message.
 This is a read-only aggregation. It does not place offers, submit shares, sign,
 broadcast or mutate a wallet. The later dashboard can serve the same shape from
 D1 or web9999 without duplicating the source clients.
+
+`hub-server` exposes the same snapshot over HTTP without running a chain node:
+
+```bash
+node src/cli.ts hub-server --host 127.0.0.1 --port 8700
+```
+
+- `GET /api/hub` returns the full `HubSnapshot`.
+- `GET /api/hub/health` returns only `asOf`, `ok`, `latencyMs` and any source
+  error, without source payload data.
+- `GET /api/hub/health/:source` returns one source's health.
+- `GET /api/hub/sources/:source` returns one source result.
+
+Successful aggregations return 200 even when individual sources fail; the
+per-source error stays in the payload. Responses use `Cache-Control: no-store`
+and never expose request headers or credentials. Unknown sources return 404 and
+non-GET requests return 405.
 
 ## Fiat quotes (AUD)
 
