@@ -42,28 +42,37 @@ export type HubResult<T> =
   | { ok: true; data: T; latencyMs: number }
   | { ok: false; error: { code: string; message: string }; latencyMs: number };
 
-export interface HubSnapshot {
-  asOf: string;
-  sources: {
-    bitcoin: HubResult<HubBitcoinSummary>;
-    bisq: HubResult<BisqMarketSummary[]>;
-    p2pool: HubResult<JsonValue>;
-    ord: HubResult<JsonValue>;
-    monero: HubResult<JsonValue>;
-    blink: HubResult<JsonValue>;
-  };
+export interface HubSourceResults {
+  bitcoin: HubResult<HubBitcoinSummary>;
+  bisq: HubResult<BisqMarketSummary[]>;
+  p2pool: HubResult<JsonValue>;
+  ord: HubResult<JsonValue>;
+  monero: HubResult<JsonValue>;
+  blink: HubResult<JsonValue>;
 }
 
-export type HubSourceName = keyof HubSnapshot["sources"];
+export interface HubSnapshot {
+  asOf: string;
+  sources: HubSourceResults;
+}
 
-export const HUB_SOURCE_NAMES: readonly HubSourceName[] = [
-  "bitcoin",
-  "bisq",
-  "p2pool",
-  "ord",
-  "monero",
-  "blink",
-];
+export type HubSourceName = keyof HubSourceResults;
+
+type HubSourceCaptures = {
+  [K in HubSourceName]: () => Promise<HubSourceResults[K]>;
+};
+
+// A mapped Record makes a new source a compile error until it is listed here.
+const HUB_SOURCE_KEYS: Record<HubSourceName, true> = {
+  bitcoin: true,
+  bisq: true,
+  p2pool: true,
+  ord: true,
+  monero: true,
+  blink: true,
+};
+
+export const HUB_SOURCE_NAMES = Object.keys(HUB_SOURCE_KEYS) as readonly HubSourceName[];
 
 export interface DataHubOptions {
   /** Replace any source for tests or a different deployment. */
@@ -77,6 +86,7 @@ export interface DataHubOptions {
 
 export class DataHub {
   private readonly clients: HubClients;
+  private readonly captures: HubSourceCaptures;
   private readonly feeBlocks: number;
   private readonly bisqLimit: number | undefined;
   private readonly now: () => Date;
@@ -100,34 +110,9 @@ export class DataHub {
     this.feeBlocks = feeBlocks;
     this.bisqLimit = options.bisqLimit;
     this.now = options.now ?? (() => new Date());
-  }
-
-  /** Capture one source without touching any of the others. */
-  async captureSource<T extends HubSourceName>(
-    name: T,
-  ): Promise<{ asOf: string; result: HubSnapshot["sources"][T] }> {
-    const result = await this.captureOne(name);
-    return {
-      asOf: this.now().toISOString(),
-      result: result as HubSnapshot["sources"][T],
-    };
-  }
-
-  /** Capture every source in parallel, preserving success and failure separately. */
-  async snapshot(): Promise<HubSnapshot> {
-    const entries = await Promise.all(
-      HUB_SOURCE_NAMES.map(async (name) => [name, await this.captureOne(name)] as const),
-    );
-    return {
-      asOf: this.now().toISOString(),
-      sources: Object.fromEntries(entries) as HubSnapshot["sources"],
-    };
-  }
-
-  private async captureOne(name: HubSourceName): Promise<HubResult<unknown>> {
-    switch (name) {
-      case "bitcoin":
-        return capture(async () => {
+    this.captures = {
+      bitcoin: async () =>
+        capture(async () => {
           const [tip, btcPerKB] = await Promise.all([
             this.clients.bitcoin.tip(),
             this.clients.bitcoin.feeEstimate(this.feeBlocks),
@@ -146,19 +131,40 @@ export class DataHub {
               satPerVByte: Math.round((btcPerKB * 100_000_000) / 1000 * 100) / 100,
             },
           };
-        });
-      case "bisq":
-        return capture(() => this.clients.bisq.overview({ limit: this.bisqLimit }));
-      case "p2pool":
-        return capture(() => this.clients.p2pool.globalStats());
-      case "ord":
-        return capture(() => this.clients.ord.status());
-      case "monero":
-        return capture(() => this.clients.monero.info());
-      case "blink":
-        return capture(() => this.clients.blink.price("USD"));
-    }
-    throw new ChainError(`unknown hub source: ${name}`, "bad_request");
+        }),
+      bisq: () => capture(() => this.clients.bisq.overview({ limit: this.bisqLimit })),
+      p2pool: () => capture(() => this.clients.p2pool.globalStats()),
+      ord: () => capture(() => this.clients.ord.status()),
+      monero: () => capture(() => this.clients.monero.info()),
+      blink: () => capture(() => this.clients.blink.price("USD")),
+    };
+  }
+
+  /** Capture one source without touching any of the others. */
+  async captureSource<T extends HubSourceName>(
+    name: T,
+  ): Promise<{ asOf: string; result: HubSourceResults[T] }> {
+    const result = await this.captures[name]();
+    return {
+      asOf: this.now().toISOString(),
+      result,
+    };
+  }
+
+  /** Capture every source in parallel, preserving success and failure separately. */
+  async snapshot(): Promise<HubSnapshot> {
+    const [bitcoin, bisq, p2pool, ord, monero, blink] = await Promise.all([
+      this.captures.bitcoin(),
+      this.captures.bisq(),
+      this.captures.p2pool(),
+      this.captures.ord(),
+      this.captures.monero(),
+      this.captures.blink(),
+    ]);
+    return {
+      asOf: this.now().toISOString(),
+      sources: { bitcoin, bisq, p2pool, ord, monero, blink },
+    };
   }
 }
 
