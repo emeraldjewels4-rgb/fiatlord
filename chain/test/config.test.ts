@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { configuredFiatVenues, loadConfig } from "../src/config.ts";
+import { generateKeyPair } from "../src/crypto.ts";
 import { fiatPriceSource } from "../src/prices.ts";
 import { tempDir } from "./helpers.ts";
 
@@ -46,6 +47,110 @@ test("the shipped config loads and pins the documented genesis instant", () => {
     config.fiat.venues.map((venue) => venue.kind),
     ["coinspot", "kraken", "btcmarkets", "independentreserve"],
   );
+});
+
+test("accepts valid LVR fee and burn addresses", async () => {
+  const address = generateKeyPair().address;
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: {
+      enabled: true,
+      wallets: { lvr: address },
+      burnAddresses: { lvr: address },
+    },
+  });
+
+  const config = loadConfig(path, {});
+  assert.equal(config.fees.wallets.lvr, address);
+  assert.equal(config.fees.burnAddresses.lvr, address);
+});
+
+test("rejects an invalid LVR fee wallet even when fees are disabled", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: { wallets: { lvr: `fl${"1".repeat(28)}` } },
+  });
+
+  assert.throws(
+    () => loadConfig(path, {}),
+    /fees\.wallets\.lvr must be a valid LVR address/,
+  );
+});
+
+test("rejects an invalid LVR burn address", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: {
+      wallets: { lvr: generateKeyPair().address },
+      burnAddresses: { lvr: `fl${"1".repeat(28)}` },
+    },
+  });
+
+  assert.throws(
+    () => loadConfig(path, {}),
+    /fees\.burnAddresses\.lvr must be a valid LVR address/,
+  );
+});
+
+test("accepts valid EVM fee and burn addresses", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: {
+      wallets: {
+        eth: "0x00000000000000000000000000000000000000aa",
+        usdc: "0x00000000000000000000000000000000000000bb",
+      },
+      burnAddresses: {
+        eth: "0x00000000000000000000000000000000000000cc",
+        usdc: "0x00000000000000000000000000000000000000dd",
+      },
+    },
+  });
+
+  const config = loadConfig(path, {});
+  assert.equal(config.fees.wallets.usdc, "0x00000000000000000000000000000000000000bb");
+  assert.equal(
+    config.fees.burnAddresses.usdc,
+    "0x00000000000000000000000000000000000000dd",
+  );
+});
+
+test("rejects an invalid EVM fee wallet", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: { wallets: { usdc: "0x1234" } },
+  });
+
+  assert.throws(
+    () => loadConfig(path, {}),
+    /fees\.wallets\.usdc must be a valid EVM address/,
+  );
+});
+
+test("rejects an invalid EVM burn address", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: { burnAddresses: { usdc: "not-an-evm-address" } },
+  });
+
+  assert.throws(
+    () => loadConfig(path, {}),
+    /fees\.burnAddresses\.usdc must be a valid EVM address/,
+  );
+});
+
+test("allows BTC and AUD disclosure fee addresses", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: {
+      wallets: { btc: "bc1qexample", aud: "AU00-0000" },
+      burnAddresses: { btc: "bc1qburn", aud: "AU00-BURN" },
+    },
+  });
+
+  const config = loadConfig(path, {});
+  assert.equal(config.fees.wallets.btc, "bc1qexample");
+  assert.equal(config.fees.burnAddresses.aud, "AU00-BURN");
 });
 
 test("environment overrides win over the file", async () => {

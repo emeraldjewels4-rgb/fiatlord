@@ -10,6 +10,7 @@
 import { existsSync } from "node:fs";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { isAddress } from "ethers";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
 import { isUnitString, parseUnits } from "./units.ts";
@@ -607,12 +608,30 @@ export function validateConfig(config: ChainConfig): void {
       if (typeof address !== "string" || address.trim().length === 0) {
         fail(`fees.${field}.${asset} must be a non-empty address`);
       }
+      // LVR uses the chain's own address format; BTC and AUD are disclosure-only
+      // here. Every other configured fee asset is an EVM asset, so an EVM typo
+      // must fail at load time rather than when a swap tries to use it.
+      const normalizedAsset = asset.toLowerCase();
+      if (
+        normalizedAsset !== "lvr" &&
+        normalizedAsset !== "btc" &&
+        normalizedAsset !== "aud" &&
+        !isAddress(address)
+      ) {
+        fail(`fees.${field}.${asset} must be a valid EVM address`);
+      }
     }
   }
-  if (config.fees.enabled) {
-    const lvrWallet = config.fees.wallets.lvr ?? config.fees.wallets.LVR;
-    if (lvrWallet === undefined) fail("fees.wallets.lvr is required when fees.enabled is true");
-    if (!isValidAddress(lvrWallet)) fail("fees.wallets.lvr must be a valid LVR address");
+  const lvrWallet = config.fees.wallets.lvr ?? config.fees.wallets.LVR;
+  if (lvrWallet !== undefined && !isValidAddress(lvrWallet)) {
+    fail("fees.wallets.lvr must be a valid LVR address");
+  }
+  if (config.fees.enabled && lvrWallet === undefined) {
+    fail("fees.wallets.lvr is required when fees.enabled is true");
+  }
+  const lvrBurnAddress = config.fees.burnAddresses.lvr ?? config.fees.burnAddresses.LVR;
+  if (lvrBurnAddress !== undefined && !isValidAddress(lvrBurnAddress)) {
+    fail("fees.burnAddresses.lvr must be a valid LVR address");
   }
 
   if (config.fiat.base !== "AUD") fail("fiat.base must be AUD");

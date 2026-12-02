@@ -48,6 +48,7 @@ import {
   feeWalletPath,
   listFeeWallets,
   readFeeWallet,
+  setFeeWalletToken,
 } from "./fee-wallet.ts";
 import { feeUnits, feeWalletFor } from "./fees.ts";
 
@@ -70,8 +71,9 @@ Commands:
   fee-wallet new       Create a fee wallet for one asset.
   fee-wallet list      List fee wallets without private keys.
   fee-wallet show      Show one fee wallet address.
+  fee-wallet set-token Record or update an EVM wallet's ERC-20 contract.
   fee-wallet burn      Burn a fee wallet and delete its key.
-  fee-wallet burn-all  Burn every fee wallet (use as the monthly cron job).
+  fee-wallet burn-all  Burn every fee wallet (used by the monthly systemd timer).
   ordiscan inscription <id>   Read one inscription from Ordiscan.
   ordiscan address <btc>      Inscriptions held by a Bitcoin address.
   ordiscan runes <btc>        Rune balances of a Bitcoin address.
@@ -154,10 +156,10 @@ Options:
   --to <address>       Recipient address for wallet send.
   --amount <n>         LVR for wallet send; integer units for quote/rune.
   --fee <decimal>      Fee in LVR (default: 0.001).
-  --asset <code>       Asset for fee-wallet new/show/burn.
+  --asset <code>       Asset for fee-wallet new/show/set-token/burn.
   --burn-address <a>   Override fees.burnAddresses for a fee-wallet burn.
   --keep-key           Keep the fee wallet key after a successful burn.
-  --token <addr>       ERC-20 contract for an EVM fee-wallet burn.
+  --token <addr>       ERC-20 contract for an EVM fee wallet (new/set-token/burn).
   --memo <text>        Optional memo, at most 256 bytes.
   --print-key          Also print a new wallet's private key.
   --mine               Force mining on for the node command.
@@ -453,15 +455,37 @@ async function feeWallet(
 
   if (action === "new") {
     const asset = requireFlag(flags, "asset");
-    const summary = await createFeeWallet(config, asset);
+    const summary = await createFeeWallet(config, asset, { token: flags.get("token") });
     process.stdout.write(
       [
         `asset        ${summary.asset.toUpperCase()}`,
         `kind         ${summary.kind}`,
         `address      ${summary.address}`,
+        ...(summary.token === undefined ? [] : [`token        ${summary.token}`]),
         `key          ${summary.path}`,
         "",
         "Keep this key backed up. The monthly burn deletes it after a confirmed burn.",
+        "",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  if (action === "set-token") {
+    const summary = await setFeeWalletToken(
+      config,
+      requireFlag(flags, "asset"),
+      requireFlag(flags, "token"),
+    );
+    process.stdout.write(
+      [
+        `asset        ${summary.asset.toUpperCase()}`,
+        `kind         ${summary.kind}`,
+        `address      ${summary.address}`,
+        `token        ${summary.token}`,
+        `key          ${summary.path}`,
+        "",
+        "Token metadata updated; the private key and address are unchanged.",
         "",
       ].join("\n"),
     );
@@ -481,6 +505,7 @@ async function feeWallet(
         `asset        ${wallet.asset.toUpperCase()}`,
         `kind         ${wallet.kind}`,
         `address      ${wallet.address}`,
+        ...(wallet.token === undefined ? [] : [`token        ${wallet.token}`]),
         `key          ${feeWalletPath(config, wallet.asset)}`,
         "private key  hidden",
         "",
@@ -492,9 +517,10 @@ async function feeWallet(
   if (action === "burn-all") {
     const wait = flags.get("wait");
     const poll = flags.get("poll");
+    const evmRpc = flags.get("evm-rpc")?.trim();
     const results = await burnAllFeeWallets(config, {
       rpcUrl: rpcBase(flags),
-      evmRpcUrl: flags.get("evm-rpc"),
+      evmRpcUrl: evmRpc || undefined,
       burnAddress: flags.get("burn-address"),
       token: flags.get("token"),
       fee: flags.get("fee"),
@@ -512,10 +538,11 @@ async function feeWallet(
     const wallet = await readFeeWallet(config, asset);
     const wait = flags.get("wait");
     const poll = flags.get("poll");
+    const evmRpc = flags.get("evm-rpc")?.trim();
     const result = await burnFeeWallet(config, asset, {
       rpcUrl:
         wallet.kind === "evm"
-          ? (flags.get("evm-rpc") ?? "http://127.0.0.1:8545")
+          ? (evmRpc || "http://127.0.0.1:8545")
           : rpcBase(flags),
       burnAddress: flags.get("burn-address"),
       token: flags.get("token"),
@@ -538,7 +565,7 @@ async function feeWallet(
   }
 
   throw new ChainError(
-    `unknown fee-wallet action ${JSON.stringify(action)}; use new, list, show or burn`,
+    `unknown fee-wallet action ${JSON.stringify(action)}; use new, list, show, set-token, burn or burn-all`,
     "bad_command",
   );
 }
