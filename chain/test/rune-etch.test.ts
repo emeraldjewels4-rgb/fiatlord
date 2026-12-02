@@ -559,6 +559,217 @@ test("the reveal sighash verifies a published BIP341 script-path signature", () 
   assert.equal(schnorr.verify(tampered, sighash, leafScript.subarray(1, 33)), false);
 });
 
+test("BIP341 SIGHASH_SINGLE omits unrelated outputs and commits the matching output", () => {
+  // Bitcoin Core qa-assets/unit_test_data/script_assets_test.json, row
+  // "sighash/scriptpath_hashtype_3": the signature commits to output 0 only.
+  const tx = parseTransaction(
+    "0100000001ef3d424333772f3a6faf02ee3a3e1549528c323f2d14561fa8a7428994f8c330f000000000eba6094b023f95b10100000000160014e6b66ae0a3ef58ff8fddb11ccd4b38476fb54b8158020000000000001600142518e01f07e65cb73c1c0295f6dcae64b0e3e7d24b000000",
+  );
+  const spent = parsePrevout(
+    "8b67b3010000000022512061756be82e4de96ebc062776069f8156e9e70fa8b1f9c580457a74071381b70f",
+  );
+  const witness = [
+    "cc52327650e36a2eca83ea59b9009405c56c095310618c9e02abad412d7c2960c13caa9d5bb121222984ccb981b5d925e68088d168599e84e37b5f9ab546462b03",
+    "2058846598e47111c091fd8bde79c5078b074ce2ec0aa2d1c25e19d22dcc203a1dac",
+    "c157dd4844118fa3ab442fda06b7fa7dda5130474186b2bcee7c7fb4bfd9bb3c43",
+  ].map(hexToBytes);
+  const [signature, leafScript, controlBlock] = witness;
+  assert.ok(signature && leafScript && controlBlock);
+  assert.equal(tx.inputs.length, 1);
+  assert.equal(tx.outputs.length, 2);
+  assert.equal(signature.length, 65);
+  assert.equal(signature[64], 0x03);
+  const rawSignature = signature.subarray(0, 64);
+
+  const input = tx.inputs[0]!;
+  const prevouts = [{ txid: input.txid, vout: input.vout, ...spent }];
+  const leafHash = tapLeafHash(leafScript, controlBlock[0]! & 0xfe);
+  const sighash = taprootScriptPathSighash(tx.inputs, tx.outputs, prevouts, 0, leafHash, {
+    version: tx.version,
+    lockTime: tx.locktime,
+    sighashType: 0x03,
+  });
+  const publicKey = leafScript.subarray(1, 33);
+
+  assert.equal(schnorr.verify(rawSignature, sighash, publicKey), true);
+
+  const otherOutputChanged = tx.outputs.map((output, index) =>
+    index === 1 ? { ...output, value: output.value + 1n } : output,
+  );
+  const signedOutputChanged = tx.outputs.map((output, index) =>
+    index === 0 ? { ...output, value: output.value + 1n } : output,
+  );
+  assert.equal(
+    bytesToHex(
+      taprootScriptPathSighash(tx.inputs, otherOutputChanged, prevouts, 0, leafHash, {
+        version: tx.version,
+        lockTime: tx.locktime,
+        sighashType: 0x03,
+      }),
+    ),
+    bytesToHex(sighash),
+  );
+  assert.notEqual(
+    bytesToHex(
+      taprootScriptPathSighash(tx.inputs, signedOutputChanged, prevouts, 0, leafHash, {
+        version: tx.version,
+        lockTime: tx.locktime,
+        sighashType: 0x03,
+      }),
+    ),
+    bytesToHex(sighash),
+  );
+});
+
+test("BIP341 ANYONECANPAY omits other inputs and commits this input's prevout", () => {
+  // Bitcoin Core qa-assets/unit_test_data/script_assets_test.json, row
+  // "sighash/scriptpath_hashtype_81": input 0 is signed without the other
+  // input's prevout, amount, scriptPubKey or sequence.
+  const tx = parseTransaction(
+    "7adf833502a92dfe4b65a7bee4183a9853bcd600e582fb0ef4d568fcd55776497a9acbc28ceb01000000bf9e609287447e56572b7bf9514ce0399f9569ae114ce38e74e3ffc3fe384adf020b57aeef00000000d62ff98802cce2a2000000000017a9141dfd93168508ec47fa61c3ef08339f580beefe7e875802000000000000160014443290f2a242ecc85ccc736cdd189d591c79e3beffd6f43c",
+  );
+  const spent = [
+    "8d6c3e00000000002251201d76fccd4e33c686530ec7c775a22b12955fa496bfb92a22e12fc9cba8460409",
+    "cfb9660000000000225120f40c5394393ae3524546d8a858e2856de82209b3ea6313f73bbd398966d76773",
+  ].map(parsePrevout);
+  const witness = [
+    "2d21b1b7b61b529e4513f603f56fb327112b203e9b68ecef4ecd2fc11aa12571daa6b2ffe022650fa145c2462a1f587869cdf4006aa0b49e603cc439e1e1013e81",
+    "20391dcc7e2924162e93a41859b03033bbe72280c7853adbd9255f530af886baedad51",
+    "c044bcda7003071b87a57cedb7ee51fffb03e9ded4ea604314a45076a903f1e651",
+  ].map(hexToBytes);
+  const [signature, leafScript, controlBlock] = witness;
+  assert.ok(signature && leafScript && controlBlock);
+  assert.equal(tx.inputs.length, 2);
+  assert.equal(tx.outputs.length, 2);
+  assert.equal(signature.length, 65);
+  assert.equal(signature[64], 0x81);
+  const rawSignature = signature.subarray(0, 64);
+
+  const prevouts = tx.inputs.map((input, index) => ({
+    txid: input.txid,
+    vout: input.vout,
+    ...spent[index]!,
+  }));
+  const leafHash = tapLeafHash(leafScript, controlBlock[0]! & 0xfe);
+  const sighashFor = (inputs = tx.inputs, outputs = tx.outputs, spentOutputs = prevouts): Uint8Array =>
+    taprootScriptPathSighash(inputs, outputs, spentOutputs, 0, leafHash, {
+      version: tx.version,
+      lockTime: tx.locktime,
+      sighashType: 0x81,
+    });
+  const sighash = sighashFor();
+  const publicKey = leafScript.subarray(1, 33);
+
+  assert.equal(schnorr.verify(rawSignature, sighash, publicKey), true);
+
+  const changedOtherInput = prevouts.map((prevout, index) =>
+    index === 1 ? { ...prevout, txid: "00".repeat(32) } : prevout,
+  );
+  const changedSignedInput = prevouts.map((prevout, index) =>
+    index === 0 ? { ...prevout, txid: "00".repeat(32) } : prevout,
+  );
+  const changedOutput = tx.outputs.map((output, index) =>
+    index === 0 ? { ...output, value: output.value + 1n } : output,
+  );
+  assert.equal(bytesToHex(sighashFor(tx.inputs, tx.outputs, changedOtherInput)), bytesToHex(sighash));
+  assert.notEqual(bytesToHex(sighashFor(tx.inputs, tx.outputs, changedSignedInput)), bytesToHex(sighash));
+  assert.notEqual(bytesToHex(sighashFor(tx.inputs, changedOutput, prevouts)), bytesToHex(sighash));
+});
+
+test("BIP341 SIGHASH_NONE ignores every output and commits the signed input", () => {
+  // Reuse the valid SIGHASH_SINGLE transaction; this test checks the NONE
+  // commitment rules rather than verifying that vector's signature.
+  const tx = parseTransaction(
+    "0100000001ef3d424333772f3a6faf02ee3a3e1549528c323f2d14561fa8a7428994f8c330f000000000eba6094b023f95b10100000000160014e6b66ae0a3ef58ff8fddb11ccd4b38476fb54b8158020000000000001600142518e01f07e65cb73c1c0295f6dcae64b0e3e7d24b000000",
+  );
+  const spent = parsePrevout(
+    "8b67b3010000000022512061756be82e4de96ebc062776069f8156e9e70fa8b1f9c580457a74071381b70f",
+  );
+  const witness = [
+    "cc52327650e36a2eca83ea59b9009405c56c095310618c9e02abad412d7c2960c13caa9d5bb121222984ccb981b5d925e68088d168599e84e37b5f9ab546462b03",
+    "2058846598e47111c091fd8bde79c5078b074ce2ec0aa2d1c25e19d22dcc203a1dac",
+    "c157dd4844118fa3ab442fda06b7fa7dda5130474186b2bcee7c7fb4bfd9bb3c43",
+  ].map(hexToBytes);
+  const [, leafScript, controlBlock] = witness;
+  assert.ok(leafScript && controlBlock);
+  assert.equal(tx.inputs.length, 1);
+  assert.equal(tx.outputs.length, 2);
+
+  const input = tx.inputs[0]!;
+  const prevouts = [{ txid: input.txid, vout: input.vout, ...spent }];
+  const leafHash = tapLeafHash(leafScript, controlBlock[0]! & 0xfe);
+  const sighashFor = (outputs = tx.outputs, spentOutputs = prevouts): Uint8Array =>
+    taprootScriptPathSighash(tx.inputs, outputs, spentOutputs, 0, leafHash, {
+      version: tx.version,
+      lockTime: tx.locktime,
+      sighashType: 0x02,
+    });
+  const sighash = bytesToHex(sighashFor());
+
+  for (const index of [0, 1]) {
+    const changed = tx.outputs.map((output, outputIndex) =>
+      outputIndex === index ? { ...output, value: output.value + 1n } : output,
+    );
+    assert.equal(bytesToHex(sighashFor(changed)), sighash);
+  }
+
+  const changedInput = prevouts.map((prevout) => ({ ...prevout, txid: "00".repeat(32) }));
+  assert.notEqual(bytesToHex(sighashFor(tx.outputs, changedInput)), sighash);
+});
+
+test("BIP341 SINGLE|ANYONECANPAY commits only the signed input and matching output", () => {
+  // Reuse the valid SIGHASH_ALL|ANYONECANPAY transaction; this test checks the
+  // SINGLE|ANYONECANPAY commitment rules rather than verifying that signature.
+  const tx = parseTransaction(
+    "7adf833502a92dfe4b65a7bee4183a9853bcd600e582fb0ef4d568fcd55776497a9acbc28ceb01000000bf9e609287447e56572b7bf9514ce0399f9569ae114ce38e74e3ffc3fe384adf020b57aeef00000000d62ff98802cce2a2000000000017a9141dfd93168508ec47fa61c3ef08339f580beefe7e875802000000000000160014443290f2a242ecc85ccc736cdd189d591c79e3beffd6f43c",
+  );
+  const spent = [
+    "8d6c3e00000000002251201d76fccd4e33c686530ec7c775a22b12955fa496bfb92a22e12fc9cba8460409",
+    "cfb9660000000000225120f40c5394393ae3524546d8a858e2856de82209b3ea6313f73bbd398966d76773",
+  ].map(parsePrevout);
+  const witness = [
+    "2d21b1b7b61b529e4513f603f56fb327112b203e9b68ecef4ecd2fc11aa12571daa6b2ffe022650fa145c2462a1f587869cdf4006aa0b49e603cc439e1e1013e81",
+    "20391dcc7e2924162e93a41859b03033bbe72280c7853adbd9255f530af886baedad51",
+    "c044bcda7003071b87a57cedb7ee51fffb03e9ded4ea604314a45076a903f1e651",
+  ].map(hexToBytes);
+  const [, leafScript, controlBlock] = witness;
+  assert.ok(leafScript && controlBlock);
+  assert.equal(tx.inputs.length, 2);
+  assert.equal(tx.outputs.length, 2);
+
+  const prevouts = tx.inputs.map((input, index) => ({
+    txid: input.txid,
+    vout: input.vout,
+    ...spent[index]!,
+  }));
+  const leafHash = tapLeafHash(leafScript, controlBlock[0]! & 0xfe);
+  const sighashFor = (outputs = tx.outputs, spentOutputs = prevouts): Uint8Array =>
+    taprootScriptPathSighash(tx.inputs, outputs, spentOutputs, 0, leafHash, {
+      version: tx.version,
+      lockTime: tx.locktime,
+      sighashType: 0x83,
+    });
+  const sighash = bytesToHex(sighashFor());
+
+  const changedOtherInput = prevouts.map((prevout, index) =>
+    index === 1 ? { ...prevout, txid: "00".repeat(32) } : prevout,
+  );
+  const changedSignedInput = prevouts.map((prevout, index) =>
+    index === 0 ? { ...prevout, txid: "00".repeat(32) } : prevout,
+  );
+  assert.equal(bytesToHex(sighashFor(tx.outputs, changedOtherInput)), sighash);
+  assert.notEqual(bytesToHex(sighashFor(tx.outputs, changedSignedInput)), sighash);
+
+  const changedOtherOutput = tx.outputs.map((output, index) =>
+    index === 1 ? { ...output, value: output.value + 1n } : output,
+  );
+  const changedSignedOutput = tx.outputs.map((output, index) =>
+    index === 0 ? { ...output, value: output.value + 1n } : output,
+  );
+  assert.equal(bytesToHex(sighashFor(changedOtherOutput)), sighash);
+  assert.notEqual(bytesToHex(sighashFor(changedSignedOutput)), sighash);
+});
+
 test("the BIP341 script-path sighash commits to every input and output", () => {
   // Bitcoin Core qa-assets/unit_test_data/script_assets_test.json, row
   // "applic/scriptpath" (`final: true`, input index 1). Unlike the single-input

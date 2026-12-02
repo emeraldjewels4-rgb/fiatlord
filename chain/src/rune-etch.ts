@@ -64,6 +64,19 @@ const SECP_P = 2n ** 256n - 2n ** 32n - 977n;
 const SECP_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const COMMIT_CONFIRMATIONS = 6;
 const SIGHASH_ALL = 0x01;
+const SIGHASH_NONE = 0x02;
+const SIGHASH_SINGLE = 0x03;
+const SIGHASH_ANYONECANPAY = 0x80;
+const SIGHASH_DEFAULT = 0x00;
+const VALID_SIGHASH_TYPES = [
+  SIGHASH_DEFAULT,
+  SIGHASH_ALL,
+  SIGHASH_NONE,
+  SIGHASH_SINGLE,
+  SIGHASH_ALL | SIGHASH_ANYONECANPAY,
+  SIGHASH_NONE | SIGHASH_ANYONECANPAY,
+  SIGHASH_SINGLE | SIGHASH_ANYONECANPAY,
+];
 const OP_RETURN = 0x6a;
 const OP_13 = 0x5d;
 const OP_FALSE = 0x00;
@@ -862,54 +875,75 @@ function p2wpkhSighash(
   return doubleSha256(preimage);
 }
 
-/** BIP341 SIGHASH_DEFAULT sighash for a taproot script-path input. */
+/** BIP341 sighash for a taproot script-path input. */
 export function taprootScriptPathSighash(
   inputs: TxInput[],
   outputs: TxOutput[],
   prevouts: { txid: string; vout: number; amount: bigint; script: Uint8Array }[],
   inputIndex: number,
   leafHash: Uint8Array,
-  options: { version?: number; lockTime?: number } = {},
+  options: { version?: number; lockTime?: number; sighashType?: number } = {},
 ): Uint8Array {
   const previous = prevouts[inputIndex];
-  if (!previous) fail("missing prevout for reveal input");
+  const input = inputs[inputIndex];
+  if (!previous || !input) fail("missing prevout for reveal input");
   const version = options.version ?? 2;
   const lockTime = options.lockTime ?? 0;
+  const sighashType = options.sighashType ?? SIGHASH_DEFAULT;
   if (!Number.isInteger(version) || version < 0 || version > 0xffffffff) fail("version must be a uint32");
   if (!Number.isInteger(lockTime) || lockTime < 0 || lockTime > 0xffffffff) fail("lockTime must be a uint32");
+  if (!VALID_SIGHASH_TYPES.includes(sighashType)) {
+    fail("unsupported sighash type");
+  }
+  const anyoneCanPay = (sighashType & SIGHASH_ANYONECANPAY) !== 0;
+  const outputType = sighashType & 0x03;
+  const singleOutput = outputType === SIGHASH_SINGLE ? outputs[inputIndex] : undefined;
+  if (outputType === SIGHASH_SINGLE && !singleOutput) {
+    fail("SIGHASH_SINGLE has no corresponding output");
+  }
+
   // BIP341 uses single SHA256 for the transaction sub-hashes. Only TapLeaf,
   // TapBranch, TapTweak and TapSighash use tagged hashes.
-  const hashPrevouts = sha256(
-    concatBytes(...prevouts.map((prevout) => concatBytes(hexToBytes(prevout.txid).reverse(), u32(prevout.vout)))),
-  );
-  const hashAmounts = sha256(
-    concatBytes(...prevouts.map((prevout) => u64(prevout.amount))),
-  );
-  const hashScriptPubKeys = sha256(
-    concatBytes(...prevouts.map((prevout) => concatBytes(compactSize(prevout.script.length), prevout.script))),
-  );
-  const hashSequences = sha256(
-    concatBytes(...inputs.map((input) => u32(input.sequence))),
-  );
-  const hashOutputs = sha256(
-    concatBytes(...outputs.map((output) => concatBytes(u64(output.value), compactSize(output.script.length), output.script))),
-  );
-  const message = concatBytes(
-    Uint8Array.of(0x00), // SIGHASH_DEFAULT
-    u32(version),
-    u32(lockTime),
-    hashPrevouts,
-    hashAmounts,
-    hashScriptPubKeys,
-    hashSequences,
-    hashOutputs,
-    Uint8Array.of(0x02), // script path, ext_flag = 1, no annex
-    u32(inputIndex),
-    leafHash,
-    Uint8Array.of(0x00), // key version
-    u32(0xffffffff), // codeseparator position
-  );
-  return taggedHash("TapSighash", concatBytes(Uint8Array.of(0x00), message));
+  const parts: Uint8Array[] = [Uint8Array.of(sighashType), u32(version), u32(lockTime)];
+  if (!anyoneCanPay) {
+    parts.push(
+      sha256(
+        concatBytes(...prevouts.map((prevout) => concatBytes(hexToBytes(prevout.txid).reverse(), u32(prevout.vout)))),
+      ),
+      sha256(concatBytes(...prevouts.map((prevout) => u64(prevout.amount)))),
+      sha256(
+        concatBytes(...prevouts.map((prevout) => concatBytes(compactSize(prevout.script.length), prevout.script))),
+      ),
+      sha256(concatBytes(...inputs.map((input) => u32(input.sequence)))),
+    );
+  }
+  if (outputType !== SIGHASH_NONE && outputType !== SIGHASH_SINGLE) {
+    parts.push(
+      sha256(
+        concatBytes(...outputs.map((output) => concatBytes(u64(output.value), compactSize(output.script.length), output.script))),
+      ),
+    );
+  }
+  parts.push(Uint8Array.of(0x02)); // script path, ext_flag = 1, no annex
+  if (anyoneCanPay) {
+    parts.push(
+      hexToBytes(previous.txid).reverse(),
+      u32(previous.vout),
+      u64(previous.amount),
+      compactSize(previous.script.length),
+      previous.script,
+      u32(input.sequence),
+    );
+  } else {
+    parts.push(u32(inputIndex));
+  }
+  if (singleOutput) {
+    parts.push(
+      sha256(concatBytes(u64(singleOutput.value), compactSize(singleOutput.script.length), singleOutput.script)),
+    );
+  }
+  parts.push(leafHash, Uint8Array.of(0x00), u32(0xffffffff)); // key version, codeseparator
+  return taggedHash("TapSighash", concatBytes(Uint8Array.of(0x00), ...parts));
 }
 
 /** True when a tapscript contains a data push equal to the rune commitment. */
