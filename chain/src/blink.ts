@@ -189,25 +189,15 @@ export class BlinkClient {
         "bad_request",
       );
     }
-    const start = cursor?.trim();
-    if (start !== undefined && start.length === 0) {
+    let after = cursor?.trim();
+    if (after !== undefined && after.length === 0) {
       throw new ChainError("Blink transaction cursor must not be empty", "bad_request");
     }
 
     const edges: JsonValue[] = [];
-    let after = start;
-    let pages = 0;
-    while (true) {
-      if (pages >= maxPages) {
-        throw new ChainError(
-          `Blink transaction paging stopped after ${maxPages} page(s); more pages remain`,
-          "blink_page_limit",
-        );
-      }
-
+    for (let pages = 1; pages <= maxPages; pages += 1) {
       const page = parseTransactionPage(await this.transactions(limit, after));
       edges.push(...page.edges);
-      pages += 1;
 
       if (!page.pageInfo.hasNextPage) {
         return {
@@ -216,20 +206,25 @@ export class BlinkClient {
           pages,
         };
       }
-      if (page.pageInfo.endCursor === null || page.pageInfo.endCursor.length === 0) {
+      const next = page.pageInfo.endCursor;
+      if (next === null || next.length === 0) {
         throw new ChainError(
           "Blink reported another page without an endCursor",
           "blink_bad_response",
         );
       }
-      if (page.pageInfo.endCursor === after) {
+      if (next === after) {
         throw new ChainError(
           "Blink transaction cursor did not advance",
           "blink_bad_response",
         );
       }
-      after = page.pageInfo.endCursor;
+      after = next;
     }
+    throw new ChainError(
+      `Blink transaction paging stopped after ${maxPages} page(s); more pages remain`,
+      "blink_page_limit",
+    );
   }
 
   /** Scopes granted to the configured API key. */
