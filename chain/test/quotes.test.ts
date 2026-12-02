@@ -265,6 +265,29 @@ test("BTC into AUD is quoted from the fiat book without an on-chain route", asyn
   assert.ok(outcome.best.valueInAud !== null && Math.abs(outcome.best.valueInAud - 90_000) < 1e-9);
 });
 
+test("a fiat quote reports the output it can actually pay after flooring", async () => {
+  const service = new QuoteService({
+    aggregator: null,
+    prices: async () => book([{ code: "btc", bid: 90_001, ask: 90_100, last: 90_050 }]),
+    rules: RULES,
+    now: () => NOW,
+  });
+
+  const outcome = await service.quote({
+    from: { symbol: "BTC", chain: "fiat", token: "BTC", decimals: 8 },
+    to: { symbol: "AUD", chain: "fiat", token: "AUD", decimals: 2 },
+    amount: 100_000_000n,
+  });
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+
+  // 90,001 * 0.995 = 89,550.995 AUD; only 8,955,099 cents can be paid.
+  assert.equal(outcome.best.amountOut, "8955099");
+  assert.equal(outcome.best.amountOutHuman, 89_550.99);
+  assert.equal(outcome.best.rate, 89_550.99);
+  assert.equal(outcome.best.valueOutAud, 89_550.99);
+});
+
 test("an on-chain request without a sender still answers from the fiat book and says why", async () => {
   const service = new QuoteService({
     aggregator: aggregator(lifiQuote()),
