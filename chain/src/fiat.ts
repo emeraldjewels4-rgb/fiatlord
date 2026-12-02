@@ -15,6 +15,8 @@ export const AUD = "aud";
 export const FIAT_CHAIN = "fiat";
 export const DEFAULT_SPREAD_BPS = 50;
 export const DEFAULT_MAX_AGE_MS = 120_000;
+/** A source more than 10% from the median is treated as a bad print. */
+export const DEFAULT_MAX_SOURCE_DEVIATION_BPS = 1_000;
 
 export interface FiatPrice {
   bid: number;
@@ -31,10 +33,17 @@ export interface FiatRules {
   base: "AUD";
   spreadBps: number;
   maxAgeMs: number;
+  /** 0 disables the cross-venue outlier guard. */
+  maxSourceDeviationBps?: number;
 }
 
 export function defaultFiatRules(): FiatRules {
-  return { base: "AUD", spreadBps: DEFAULT_SPREAD_BPS, maxAgeMs: DEFAULT_MAX_AGE_MS };
+  return {
+    base: "AUD",
+    spreadBps: DEFAULT_SPREAD_BPS,
+    maxAgeMs: DEFAULT_MAX_AGE_MS,
+    maxSourceDeviationBps: DEFAULT_MAX_SOURCE_DEVIATION_BPS,
+  };
 }
 
 export interface FiatLeg {
@@ -84,6 +93,73 @@ export function isUsablePrice(price: FiatPrice): boolean {
   );
 }
 
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[middle]!
+    : (sorted[middle - 1]! + sorted[middle]!) / 2;
+}
+
+/**
+ * The fresh, two-sided prices that survive the cross-venue sanity check.
+ * Three or more quotes are required before an outlier can be identified; with
+ * two quotes there is no independent median to compare against.
+ */
+function splitPrices(
+  book: FiatPriceBook,
+  code: string,
+  rules: FiatRules,
+  now: number,
+): { kept: FiatPrice[]; outliers: { price: FiatPrice; deviationBps: number }[] } {
+  const fresh = (book.get(code.toLowerCase()) ?? []).filter(
+    (price) => isUsablePrice(price) && isFresh(price, now, rules.maxAgeMs),
+  );
+  const deviationBps = rules.maxSourceDeviationBps ?? DEFAULT_MAX_SOURCE_DEVIATION_BPS;
+  if (fresh.length < 3 || deviationBps <= 0) return { kept: fresh, outliers: [] };
+
+  const bidMedian = median(fresh.map((price) => price.bid));
+  const askMedian = median(fresh.map((price) => price.ask));
+  const limit = deviationBps / 10_000;
+  const kept: FiatPrice[] = [];
+  const outliers: { price: FiatPrice; deviationBps: number }[] = [];
+  for (const price of fresh) {
+    const bidDeviation = Math.abs(price.bid - bidMedian) / bidMedian;
+    const askDeviation = Math.abs(price.ask - askMedian) / askMedian;
+    // A bad print usually moves both sides; one wildly wrong side is enough to
+    // distrust the venue's whole row.
+    if (bidDeviation <= limit && askDeviation <= limit) {
+      kept.push(price);
+    } else {
+      outliers.push({ price, deviationBps: Math.round(Math.max(bidDeviation, askDeviation) * 10_000) });
+    }
+  }
+  return { kept, outliers };
+}
+
+/** The fresh, two-sided prices that survive the cross-venue sanity check. */
+export function usablePrices(
+  book: FiatPriceBook,
+  code: string,
+  rules: FiatRules,
+  now: number,
+): FiatPrice[] {
+  return splitPrices(book, code, rules, now).kept;
+}
+
+/** Name every fresh print the cross-venue guard skipped, so it is not silent. */
+export function outlierWarnings(
+  book: FiatPriceBook,
+  code: string,
+  rules: FiatRules,
+  now: number,
+): string[] {
+  return splitPrices(book, code, rules, now).outliers.map(
+    ({ price, deviationBps }) =>
+      `${price.source}: ${code.toUpperCase()} quote is ${deviationBps} bps from the cross-venue median; ignored`,
+  );
+}
+
 /** The strongest buyer: a sale is never priced below the best available bid. */
 export function bestBid(
   book: FiatPriceBook,
@@ -92,8 +168,7 @@ export function bestBid(
   now: number,
 ): FiatPrice | null {
   let best: FiatPrice | null = null;
-  for (const price of book.get(code.toLowerCase()) ?? []) {
-    if (!isUsablePrice(price) || !isFresh(price, now, rules.maxAgeMs)) continue;
+  for (const price of usablePrices(book, code, rules, now)) {
     if (best === null || price.bid > best.bid) best = price;
   }
   return best;
@@ -107,8 +182,7 @@ export function bestAsk(
   now: number,
 ): FiatPrice | null {
   let best: FiatPrice | null = null;
-  for (const price of book.get(code.toLowerCase()) ?? []) {
-    if (!isUsablePrice(price) || !isFresh(price, now, rules.maxAgeMs)) continue;
+  for (const price of usablePrices(book, code, rules, now)) {
     if (best === null || price.ask < best.ask) best = price;
   }
   return best;

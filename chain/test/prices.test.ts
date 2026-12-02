@@ -6,6 +6,7 @@ import type { FiatPriceBook } from "../src/fiat.ts";
 import type { FetchLike } from "../src/fetch.ts";
 import { fiatPriceSource, mergePriceBooks } from "../src/prices.ts";
 import type { FiatPriceResult } from "../src/prices.ts";
+import { QuoteMetrics } from "../src/quote-metrics.ts";
 
 function resultOf(result: FiatPriceBook | FiatPriceResult): FiatPriceResult {
   if (result instanceof Map) assert.fail("fiatPriceSource returned a bare book");
@@ -228,6 +229,130 @@ test("removing a venue removes only that feed", async () => {
   );
 });
 
+test("a failed venue is not fetched again during its backoff", async () => {
+  let calls = 0;
+  const fetchImpl: FetchLike = async () => {
+    calls += 1;
+    return new Response("down", { status: 503 });
+  };
+  const source = fiatPriceSource(
+    config({ venues: [{ name: "only", kind: "generic", url: "https://only.test/ticker" }] }),
+    fetchImpl,
+    () => 1_000,
+  );
+
+  await assert.rejects(source(), /no fiat price feed/);
+  await assert.rejects(source(), /no fiat price feed/);
+  assert.equal(calls, 1);
+});
+
+test("a failed refresh serves the last still-fresh book with a warning", async () => {
+  let clock = 1_000;
+  let calls = 0;
+  const fetchImpl: FetchLike = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return new Response(
+        JSON.stringify({ btc: { bid: "90000", ask: "90100", last: "90050" } }),
+        { status: 200 },
+      );
+    }
+    return new Response("down", { status: 503 });
+  };
+  const source = fiatPriceSource(
+    config({
+      venues: [{
+        name: "only",
+        kind: "generic",
+        url: "https://only.test/ticker",
+        mapping: { prices: "", bid: "bid", ask: "ask", last: "last" },
+      }],
+    }),
+    fetchImpl,
+    () => clock,
+  );
+
+  const first = resultOf(await source());
+  assert.equal(first.book.get("btc")?.[0]?.bid, 90_000);
+
+  clock += 11_000; // past the 10s success cache, still inside the 120s max age
+  const stale = resultOf(await source());
+  assert.equal(stale.book.get("btc")?.[0]?.bid, 90_000);
+  assert.match(stale.warnings.join(" "), /only: .*HTTP 503; using the last fresh quote/);
+
+  // The failure backoff must keep serving the same still-fresh book, not
+  // replace it with an error one millisecond later.
+  const duringBackoff = resultOf(await source());
+  assert.equal(duringBackoff.book.get("btc")?.[0]?.bid, 90_000);
+  assert.match(duringBackoff.warnings.join(" "), /using the last fresh quote/);
+});
+
+test("one caller's disconnect does not cancel another caller's shared feed", async () => {
+  let calls = 0;
+  const fetchImpl: FetchLike = async () => {
+    calls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return new Response(
+      JSON.stringify({ btc: { bid: "90000", ask: "90100", last: "90050" } }),
+      { status: 200 },
+    );
+  };
+  const source = fiatPriceSource(
+    config({
+      venues: [{
+        name: "only",
+        kind: "generic",
+        url: "https://only.test/ticker",
+        mapping: { prices: "", bid: "bid", ask: "ask", last: "last" },
+      }],
+    }),
+    fetchImpl,
+    () => 1_000,
+  );
+  const first = new AbortController();
+  const firstPending = source(first.signal);
+  const secondPending = source();
+  first.abort();
+
+  await assert.rejects(firstPending, /aborted/);
+  const second = resultOf(await secondPending);
+  assert.equal(second.book.get("btc")?.[0]?.bid, 90_000);
+  assert.equal(calls, 1, "the shared fetch ran once");
+});
+
+test("a disconnected caller aborts the in-flight feed request", async () => {
+  let seen: AbortSignal | undefined;
+  const fetchImpl: FetchLike = async (_input, init) => {
+    seen = init?.signal ?? undefined;
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  };
+  const source = fiatPriceSource(
+    config({ venues: [{ name: "only", kind: "generic", url: "https://only.test/ticker" }] }),
+    fetchImpl,
+    () => 1_000,
+  );
+  const controller = new AbortController();
+  const pending = source(controller.signal);
+  controller.abort();
+  await assert.rejects(pending, /aborted/);
+  assert.equal(seen?.aborted, true);
+});
+
+test("a venue that never answers is cut off by the per-feed timeout", async () => {
+  const fetchImpl: FetchLike = async () => new Promise<Response>(() => {});
+  const source = fiatPriceSource(
+    config({
+      fetchTimeoutMs: 20,
+      venues: [{ name: "slow", kind: "generic", url: "https://slow.test/ticker" }],
+    }),
+    fetchImpl,
+    () => 1_000,
+  );
+  await assert.rejects(source(), /slow timed out after 20 ms/);
+});
+
 test("every venue failing is an error with both reasons", async () => {
   const fetchImpl: FetchLike = async () => new Response("down", { status: 503 });
   const source = fiatPriceSource(config(), fetchImpl, () => 1_000);
@@ -273,4 +398,27 @@ test("AVAX falls back to Independent Reserve when BTC Markets is down", async ()
   assert.equal(outcome.book.get("avax")?.[0]?.source, "independentreserve");
   assert.equal(outcome.book.get("avax")?.[0]?.ask, 9.99);
   assert.match(outcome.warnings.join(" "), /btcmarkets: .*HTTP 503/);
+});
+
+test("feed failures and negative-cache backoff are counted", async () => {
+  const metrics = new QuoteMetrics();
+  let calls = 0;
+  const source = fiatPriceSource(
+    config({ venues: [{ name: "only", kind: "generic", url: "https://only.test/ticker" }] }),
+    async () => {
+      calls += 1;
+      return new Response("down", { status: 503 });
+    },
+    () => 1_000,
+    undefined,
+    metrics,
+  );
+
+  await assert.rejects(source(), /no fiat price feed/);
+  await assert.rejects(source(), /no fiat price feed/);
+  assert.equal(calls, 1);
+  const counts = metrics.snapshot().counts;
+  assert.equal(counts.fiat_feed_failure, 2);
+  assert.equal(counts.fiat_feed_backoff, 1);
+  assert.equal(counts.fiat_all_failed, 2);
 });

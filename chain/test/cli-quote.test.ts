@@ -324,7 +324,7 @@ test("quote CLI maps every flag onto a successful quote", async () => {
     assert.equal(body.best.valueOutBasis, null);
     assert.deepEqual(body.priceSources, ["local"]);
     assert.deepEqual(body.warnings, []);
-    assert.deepEqual(body.rules, { base: "AUD", spreadBps: 50, maxAgeMs: 120_000 });
+    assert.deepEqual(body.rules, { base: "AUD", spreadBps: 50, maxAgeMs: 120_000, maxSourceDeviationBps: 1_000 });
   } finally {
     await upstream.close();
     await rm(directory, { recursive: true, force: true });
@@ -398,7 +398,7 @@ test("quote-server CLI dispatches /quote through the configured venues", async (
     assert.equal(body.bestExecutable, null);
     assert.deepEqual(body.priceSources, ["local"]);
     assert.deepEqual(body.warnings, []);
-    assert.deepEqual(body.rules, { base: "AUD", spreadBps: 50, maxAgeMs: 120_000 });
+    assert.deepEqual(body.rules, { base: "AUD", spreadBps: 50, maxAgeMs: 120_000, maxSourceDeviationBps: 1_000 });
     assert.ok(upstream.requests.some((url) => url.pathname === "/ticker"));
   } finally {
     if (running && running.child.exitCode === null) running.child.kill("SIGTERM");

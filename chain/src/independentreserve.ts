@@ -23,6 +23,7 @@ export interface IndependentReserveOptions {
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   now?: () => number;
+  signal?: AbortSignal;
 }
 
 /** Independent Reserve's legacy code for Bitcoin does not match the desk. */
@@ -81,7 +82,7 @@ export async function fetchIndependentReservePrices(
       const url = new URL(`${base}/Public/GetMarketSummary`);
       url.searchParams.set("primaryCurrencyCode", symbol);
       url.searchParams.set("secondaryCurrencyCode", "aud");
-      return fetchJson(fetchImpl, url, { what: `summary ${symbol}`, timeoutMs });
+      return fetchJson(fetchImpl, url, { what: `summary ${symbol}`, timeoutMs, signal: options.signal });
     }),
   );
 

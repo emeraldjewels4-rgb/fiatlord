@@ -17,20 +17,24 @@ import {
   FIAT_CHAIN,
   applySpreadUnits,
   fromSmallestUnits,
+  outlierWarnings,
   quoteFiatSwap,
   toSmallestUnits,
 } from "./fiat.ts";
 import type { FiatRules } from "./fiat.ts";
 import type { FetchLike } from "./fetch.ts";
-import { LifiClient } from "./lifi.ts";
+import type { Logger } from "./log.ts";
+import { FallbackAggregator } from "./aggregators.ts";
+import { isSendableTransaction, LifiClient } from "./lifi.ts";
 import type { Aggregator, AggregatorQuote } from "./lifi.ts";
 import { fiatPriceSource } from "./prices.ts";
 import type { PriceSource } from "./prices.ts";
+import type { QuoteMetrics } from "./quote-metrics.ts";
 import { quotePriceSources } from "./quote-provenance.ts";
 import { rankQuotes } from "./quote-ranking.ts";
-import { validateQuoteRequest } from "./quote-request.ts";
+import { chainIdOf, validateQuoteRequest } from "./quote-request.ts";
 import type { QuoteRequest } from "./quote-request.ts";
-import { audValue, valued } from "./quote-valuation.ts";
+import { audValue, usdBridge, valued } from "./quote-valuation.ts";
 import type { Valuation, ValueBasis } from "./quote-valuation.ts";
 
 export type { AssetRef, QuoteRequest } from "./quote-request.ts";
@@ -51,6 +55,8 @@ export interface SourceQuote {
   valueOutAud: number | null;
   valueInBasis: ValueBasis | null;
   valueOutBasis: ValueBasis | null;
+  /** Stablecoin line that supplied a lifi-usd valuation, when one was used. */
+  fxBridge?: "usdt" | "usdc";
   rate: number | null;
   feeUsd: number;
   /** true when the venue's output already has its fees deducted */
@@ -72,6 +78,8 @@ export interface SourceQuote {
   approvalAddress?: string | null;
   /** For a fiat quote, the venues whose prices made up its two legs */
   venues?: string[];
+  /** Unix ms after which the quote must be refreshed before execution. */
+  expiresAt: number;
   note?: string;
 }
 
@@ -82,6 +90,8 @@ export interface QuoteSuccess {
   quotes: SourceQuote[];
   /** Venues with a fresh two-sided price for the requested pair (and FX bridge) */
   priceSources: string[];
+  /** Unix ms after which the answer must be refreshed before execution. */
+  expiresAt: number;
   /** A fiat venue that failed while another answered, if any */
   warnings: string[];
   rules: FiatRules;
@@ -103,15 +113,25 @@ export interface QuoteServiceOptions {
   aggregator?: Aggregator | null;
   prices: PriceSource;
   rules: FiatRules;
+  /** Known decimals by symbol; absent symbols are trusted to the caller. */
+  assetDecimals?: Record<string, number>;
+  /** Operator chain-key aliases, merged over the built-in registry. */
+  chainKeys?: Readonly<Record<string, number>>;
+  metrics?: QuoteMetrics;
   now?: () => number;
 }
 
 export interface CreateQuoteServiceOptions {
   aggregator?: Aggregator | null;
+  /** Ordered route providers; used only when `aggregator` is not supplied. */
+  aggregators?: readonly Aggregator[];
   prices?: PriceSource;
   fetchImpl?: FetchLike;
   now?: () => number;
   apiKey?: string | null;
+  log?: Logger;
+  metrics?: QuoteMetrics;
+  chainKeys?: Readonly<Record<string, number>>;
 }
 
 function isFiatChain(chain: number | string): boolean {
@@ -127,19 +147,46 @@ function isAddress(value: string): boolean {
  * caller's wrong chain or decimals would otherwise compare different units and
  * pick a bogus "best", so a mismatch is refused rather than adjusted.
  */
-function routeMismatch(request: QuoteRequest, quote: AggregatorQuote): string[] {
+function routeMismatch(
+  request: QuoteRequest,
+  quote: AggregatorQuote,
+  chainKeys: Readonly<Record<string, number>>,
+): string[] {
   const problems: string[] = [];
-  if (typeof request.from.chain === "number" && request.from.chain !== quote.fromChainId) {
-    problems.push(`fromChain is ${request.from.chain} but the route starts on ${quote.fromChainId}`);
+  const fromChain = chainIdOf(request.from.chain, chainKeys);
+  const toChain = chainIdOf(request.to.chain, chainKeys);
+  if (fromChain === null) {
+    problems.push(`fromChain ${JSON.stringify(request.from.chain)} cannot be matched to a numeric chain id`);
+  } else if (fromChain !== quote.fromChainId) {
+    problems.push(`fromChain is ${fromChain} but the route starts on ${quote.fromChainId}`);
   }
-  if (typeof request.to.chain === "number" && request.to.chain !== quote.toChainId) {
-    problems.push(`toChain is ${request.to.chain} but the route ends on ${quote.toChainId}`);
+  if (toChain === null) {
+    problems.push(`toChain ${JSON.stringify(request.to.chain)} cannot be matched to a numeric chain id`);
+  } else if (toChain !== quote.toChainId) {
+    problems.push(`toChain is ${toChain} but the route ends on ${quote.toChainId}`);
+  }
+  if (quote.fromToken.chainId !== quote.fromChainId) {
+    problems.push(`the route starts on chain ${quote.fromChainId} but its source token is on ${quote.fromToken.chainId}`);
+  }
+  if (quote.toToken.chainId !== quote.toChainId) {
+    problems.push(`the route ends on chain ${quote.toChainId} but its destination token is on ${quote.toToken.chainId}`);
+  }
+  if (!isAddress(quote.fromToken.address) || !isAddress(quote.toToken.address)) {
+    problems.push("the route token is not a 20-byte EVM address");
   }
   if (request.from.decimals !== quote.fromToken.decimals) {
     problems.push(`fromDecimals is ${request.from.decimals} but ${quote.fromToken.symbol} has ${quote.fromToken.decimals}`);
   }
   if (request.to.decimals !== quote.toToken.decimals) {
     problems.push(`toDecimals is ${request.to.decimals} but ${quote.toToken.symbol} has ${quote.toToken.decimals}`);
+  }
+  if (quote.fromAmount !== request.amount) {
+    problems.push(`the route spends ${quote.fromAmount} but the request spends ${request.amount}`);
+  }
+  if (quote.toAmount <= 0n || quote.toAmountMin <= 0n) {
+    problems.push("the route carries a non-positive output or minimum");
+  } else if (quote.toAmountMin > quote.toAmount) {
+    problems.push("the route guarantees more output than it expects");
   }
   if (isAddress(request.from.token) && request.from.token.toLowerCase() !== quote.fromToken.address.toLowerCase()) {
     problems.push(`fromToken ${request.from.token} is not the route's ${quote.fromToken.address}`);
@@ -153,6 +200,16 @@ function routeMismatch(request: QuoteRequest, quote: AggregatorQuote): string[] 
   if (!isAddress(request.to.token) && request.to.token.toLowerCase() !== quote.toToken.symbol.toLowerCase()) {
     problems.push(`toToken ${request.to.token} resolved to ${quote.toToken.symbol}`);
   }
+  if (isSendableTransaction(quote.transactionRequest)) {
+    const expectedRecipient = request.toAddress ?? request.fromAddress;
+    if (!expectedRecipient) {
+      problems.push("an executable route needs a recipient");
+    } else if (!quote.toAddress) {
+      problems.push("the route does not identify its recipient");
+    } else if (quote.toAddress.toLowerCase() !== expectedRecipient.toLowerCase()) {
+      problems.push(`the route sends output to ${quote.toAddress}, not ${expectedRecipient}`);
+    }
+  }
   return problems;
 }
 
@@ -160,17 +217,45 @@ export class QuoteService {
   private readonly aggregator: Aggregator | null;
   private readonly prices: PriceSource;
   private readonly rules: FiatRules;
+  private readonly assetDecimals: Record<string, number> | null;
+  private readonly chainKeys: Readonly<Record<string, number>>;
+  private readonly metrics: QuoteMetrics | null;
   private readonly now: () => number;
 
   constructor(options: QuoteServiceOptions) {
     this.aggregator = options.aggregator ?? null;
     this.prices = options.prices;
     this.rules = options.rules;
+    this.assetDecimals = options.assetDecimals ?? null;
+    this.chainKeys = options.chainKeys ?? {};
+    this.metrics = options.metrics ?? null;
     this.now = options.now ?? Date.now;
   }
 
-  async quote(request: QuoteRequest): Promise<QuoteOutcome> {
-    validateQuoteRequest(request);
+  private validateKnownDecimals(request: QuoteRequest): void {
+    if (!this.assetDecimals) return;
+    for (const [side, asset] of [
+      ["from", request.from],
+      ["to", request.to],
+    ] as const) {
+      const configured = this.assetDecimals[asset.symbol.trim().toLowerCase()];
+      if (configured !== undefined && configured !== asset.decimals) {
+        throw new ChainError(
+          `${side}Decimals is ${asset.decimals} but the configured ${asset.symbol} decimals are ${configured}`,
+          "bad_request",
+        );
+      }
+    }
+  }
+
+  async quote(
+    request: QuoteRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<QuoteOutcome> {
+    options.signal?.throwIfAborted();
+    this.metrics?.record("quote_request");
+    validateQuoteRequest(request, this.chainKeys);
+    this.validateKnownDecimals(request);
 
     const reasons: string[] = [];
     const quotes: SourceQuote[] = [];
@@ -185,7 +270,7 @@ export class QuoteService {
       reasons.push("fromAddress is required for an aggregator quote");
     }
 
-    const pricePromise = this.prices()
+    const pricePromise = this.prices(options.signal)
       .then((result) => ({
         book: result instanceof Map ? result : result.book,
         warnings: result instanceof Map ? [] : result.warnings,
@@ -209,7 +294,7 @@ export class QuoteService {
               fromAddress: request.fromAddress,
               toAddress: request.toAddress,
               slippage: request.slippage,
-            })
+            }, options)
             .then((quote) => ({ quote, error: null as string | null }))
             .catch((error: unknown) => ({ quote: null, error: errorMessage(error) }))
         : Promise.resolve({ quote: null, error: null as string | null });
@@ -220,12 +305,27 @@ export class QuoteService {
     // Taken after the fetches: a price stamped during them is fresh, not
     // future-dated, and the answer's timestamp is the moment it was assembled.
     const now = this.now();
+    const expiresAt = now + this.rules.maxAgeMs;
+    const bridge = book ? usdBridge(book, this.rules, now) : null;
 
-    if (priceResult.error) reasons.push(`prices: ${priceResult.error}`);
-    if (aggregatorResult.error) reasons.push(`lifi: ${aggregatorResult.error}`);
+    if (priceResult.error) {
+      this.metrics?.record("price_failure");
+      reasons.push(`prices: ${priceResult.error}`);
+    }
+    if (aggregatorResult.error) {
+      this.metrics?.record("aggregator_failure");
+      reasons.push(`lifi: ${aggregatorResult.error}`);
+    }
     // A success still has to disclose what failed: a LiFi outage or a dead
     // price feed changes how much of the answer could be checked.
     const warnings = [...priceResult.warnings];
+    if (book) {
+      for (const code of new Set([fromCode, toCode])) {
+        const outliers = outlierWarnings(book, code, this.rules, now);
+        if (outliers.length > 0) this.metrics?.record("fiat_outlier", outliers.length);
+        warnings.push(...outliers);
+      }
+    }
     if (priceResult.error) warnings.push(`prices: ${priceResult.error}`);
     if (aggregatorResult.error) warnings.push(`lifi: ${aggregatorResult.error}`);
     if (wantsAggregator && !request.fromAddress) {
@@ -234,7 +334,7 @@ export class QuoteService {
 
     if (aggregatorResult.quote) {
       const quote = aggregatorResult.quote;
-      const problems = routeMismatch(request, quote);
+      const problems = routeMismatch(request, quote, this.chainKeys);
       if (problems.length > 0) {
         throw new ChainError(`request does not match the route: ${problems.join("; ")}`, "bad_request");
       }
@@ -276,10 +376,12 @@ export class QuoteService {
             )
           : noValue;
 
+        const usedBridge =
+          inputValue.basis === "lifi-usd" || outputValue.basis === "lifi-usd";
         quotes.push({
           source: quote.source,
           venue: quote.tool,
-          executable: quote.transactionRequest !== null,
+          executable: isSendableTransaction(quote.transactionRequest),
           amountIn: quote.fromAmount.toString(),
           amountOut: net.toString(),
           amountOutMin: netMin.toString(),
@@ -289,12 +391,16 @@ export class QuoteService {
           valueOutAud: outputValue.value,
           valueInBasis: inputValue.basis,
           valueOutBasis: outputValue.basis,
+          ...(usedBridge && bridge ? { fxBridge: bridge.code } : {}),
+          expiresAt,
           rate: amountInHuman > 0 ? amountOutHuman / amountInHuman : null,
           feeUsd: quote.feeUsd,
           feesIncluded: true,
           durationSec: quote.durationSec,
           asOf: now,
-          transactionRequest: quote.transactionRequest,
+          transactionRequest: isSendableTransaction(quote.transactionRequest)
+            ? quote.transactionRequest
+            : null,
           fromTokenAddress: quote.fromToken.address,
           fromTokenSymbol: quote.fromToken.symbol,
           fromChainId: quote.fromChainId,
@@ -303,9 +409,9 @@ export class QuoteService {
           toChainId: quote.toChainId,
           toAddress: quote.toAddress,
           approvalAddress: quote.approvalAddress,
-          ...(quote.transactionRequest === null
-            ? { note: "LI.FI returned no usable transaction to send; this quote cannot be executed as-is." }
-            : {}),
+          ...(isSendableTransaction(quote.transactionRequest)
+            ? {}
+            : { note: "LI.FI returned no usable transaction to send; this quote cannot be executed as-is." }),
         });
       }
     }
@@ -354,6 +460,10 @@ export class QuoteService {
             const venues = [
               ...new Set([fiat.from.source, fiat.to.source].filter((source) => source !== AUD)),
             ].sort();
+            const oldestSourceAsOf = Math.min(fiat.from.asOf, fiat.to.asOf);
+            const quoteExpiresAt = Number.isFinite(oldestSourceAsOf)
+              ? oldestSourceAsOf + this.rules.maxAgeMs
+              : expiresAt;
 
             quotes.push({
               source: "fiat",
@@ -369,6 +479,7 @@ export class QuoteService {
               valueOutAud: fiatOutput.value,
               valueInBasis: fiatInput.basis,
               valueOutBasis: fiatOutput.basis,
+              expiresAt: quoteExpiresAt,
               rate: inHuman > 0 ? fiat.amountOut / inHuman : null,
               feeUsd: 0,
               feesIncluded: false,
@@ -395,6 +506,7 @@ export class QuoteService {
     }
 
     if (quotes.length === 0) {
+      this.metrics?.record("quote_failure");
       return {
         ok: false,
         error: "no reliable quote is available",
@@ -414,6 +526,7 @@ export class QuoteService {
       toCode,
       quotes,
     });
+    this.metrics?.record("quote_success");
 
     return {
       ok: true,
@@ -424,6 +537,7 @@ export class QuoteService {
       warnings,
       rules: this.rules,
       asOf: now,
+      expiresAt: ranked[0]?.expiresAt ?? expiresAt,
     };
   }
 }
@@ -433,18 +547,49 @@ export function createQuoteService(
   options: CreateQuoteServiceOptions = {},
 ): QuoteService {
   const aggregator =
-    options.aggregator === undefined
-      ? new LifiClient({
-          baseUrl: fiat.aggregatorUrl,
-          fetchImpl: options.fetchImpl,
-          apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
-        })
-      : options.aggregator;
+    options.aggregator !== undefined
+      ? options.aggregator
+      : options.aggregators && options.aggregators.length > 0
+        ? new FallbackAggregator(options.aggregators)
+        : (fiat.aggregatorUrls ?? []).length > 0
+          ? new FallbackAggregator([
+              new LifiClient({
+                baseUrl: fiat.aggregatorUrl,
+                fetchImpl: options.fetchImpl,
+                apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
+                log: options.log,
+                metrics: options.metrics,
+              }),
+              ...(fiat.aggregatorUrls ?? []).map((url) =>
+                new LifiClient({
+                  baseUrl: url,
+                  fetchImpl: options.fetchImpl,
+                  apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
+                  log: options.log,
+                  metrics: options.metrics,
+                }),
+              ),
+            ])
+          : new LifiClient({
+              baseUrl: fiat.aggregatorUrl,
+              fetchImpl: options.fetchImpl,
+              apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
+              log: options.log,
+              metrics: options.metrics,
+            });
 
   return new QuoteService({
     aggregator,
-    prices: options.prices ?? fiatPriceSource(fiat, options.fetchImpl, options.now),
-    rules: { base: fiat.base, spreadBps: fiat.spreadBps, maxAgeMs: fiat.maxAgeMs },
+    prices: options.prices ?? fiatPriceSource(fiat, options.fetchImpl, options.now, options.log, options.metrics),
+    rules: {
+      base: fiat.base,
+      spreadBps: fiat.spreadBps,
+      maxAgeMs: fiat.maxAgeMs,
+      maxSourceDeviationBps: fiat.maxSourceDeviationBps,
+    },
+    assetDecimals: fiat.assetDecimals,
+    chainKeys: options.chainKeys ?? fiat.chainKeys,
+    metrics: options.metrics,
     now: options.now,
   });
 }

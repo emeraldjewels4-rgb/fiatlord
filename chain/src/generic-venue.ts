@@ -21,6 +21,7 @@ export interface GenericVenueOptions {
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   now?: () => number;
+  signal?: AbortSignal;
 }
 
 function valueAt(root: unknown, path: string): unknown {
@@ -88,6 +89,7 @@ export async function fetchGenericPrices(options: GenericVenueOptions): Promise<
 
   const body = await fetchJson(fetchImpl, options.url, {
     timeoutMs: options.timeoutMs ?? 8_000,
+    signal: options.signal,
   });
 
   const prices = valueAt(body, mapping.prices ?? "");

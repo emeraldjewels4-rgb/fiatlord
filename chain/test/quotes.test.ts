@@ -73,6 +73,7 @@ function lifiQuote(overrides: Partial<AggregatorQuote> = {}): AggregatorQuote {
     feeUsd: 1.25,
     durationSec: 30,
     approvalAddress: "0x00000000000000000000000000000000000000aa",
+    toAddress: "0x000000000000000000000000000000000000dEaD",
     transactionRequest: {
       to: "0x00000000000000000000000000000000000000ff",
       data: "0xdeadbeef",
@@ -125,6 +126,9 @@ test("the aggregator quote pays the desk spread and is the best executable route
   assert.equal(outcome.best.valueOutBasis, "coinspot");
   assert.deepEqual(outcome.priceSources, ["coinspot"]);
   assert.equal(outcome.quotes.length, 2);
+  assert.equal(outcome.expiresAt, NOW + RULES.maxAgeMs);
+  assert.equal(outcome.best.expiresAt, NOW + RULES.maxAgeMs);
+  assert.equal(outcome.best.fxBridge, undefined);
 });
 
 test("a better CoinSpot reference wins but is marked as not executable", async () => {
@@ -367,6 +371,7 @@ test("a route without a sendable transaction is not marked executable", async ()
   assert.equal(outcome.best.source, "lifi");
   assert.equal(outcome.best.executable, false);
   assert.equal(outcome.bestExecutable, null);
+  assert.equal(outcome.best.transactionRequest, null);
   assert.match(outcome.best.note ?? "", /no usable transaction/);
 });
 
@@ -392,6 +397,136 @@ test("a route for another chain is refused", async () => {
     now: () => NOW,
   });
   await assert.rejects(service.quote(USDC_TO_ETH), /fromChain is 1 but the route starts on 10/);
+});
+
+test("a route whose token chain disagrees with the route chain is refused", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote({
+      fromToken: {
+        address: "0x00000000000000000000000000000000000000a1",
+        chainId: 10,
+        symbol: "USDC",
+        decimals: 6,
+        priceUSD: 1,
+      },
+    })),
+    prices: async () => new Map(),
+    rules: RULES,
+    now: () => NOW,
+  });
+  await assert.rejects(
+    service.quote(USDC_TO_ETH),
+    /route starts on chain 1 but its source token is on 10/,
+  );
+});
+
+test("a route that sends output to another recipient is refused", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote({ toAddress: "0x00000000000000000000000000000000000000c3" })),
+    prices: async () => new Map(),
+    rules: RULES,
+    now: () => NOW,
+  });
+  await assert.rejects(
+    service.quote(USDC_TO_ETH),
+    /route sends output to .* not 0x000000000000000000000000000000000000dEaD/,
+  );
+});
+
+test("an executable route without a recipient is refused", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote({ toAddress: null })),
+    prices: async () => new Map(),
+    rules: RULES,
+    now: () => NOW,
+  });
+  await assert.rejects(service.quote(USDC_TO_ETH), /route does not identify its recipient/);
+});
+
+test("a route that spends a different amount is refused", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote({ fromAmount: 9_999_999n })),
+    prices: async () => new Map(),
+    rules: RULES,
+    now: () => NOW,
+  });
+  await assert.rejects(service.quote(USDC_TO_ETH), /route spends 9999999 but the request spends 10000000/);
+});
+
+test("a route that guarantees more output than it expects is refused", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote({ toAmountMin: 10n ** 18n + 1n })),
+    prices: async () => new Map(),
+    rules: RULES,
+    now: () => NOW,
+  });
+  await assert.rejects(
+    service.quote(USDC_TO_ETH),
+    /route guarantees more output than it expects/,
+  );
+});
+
+test("an executable route may pay the explicitly requested recipient", async () => {
+  const recipient = "0x00000000000000000000000000000000000000c3";
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote({ toAddress: recipient })),
+    prices: async () => new Map(),
+    rules: RULES,
+    now: () => NOW,
+  });
+  const outcome = await service.quote({ ...USDC_TO_ETH, toAddress: recipient });
+  assert.equal(outcome.ok, true);
+  if (outcome.ok) assert.equal(outcome.best.executable, true);
+});
+
+test("a known chain key is resolved before the route is checked", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote()),
+    prices: async () => new Map(),
+    rules: RULES,
+    now: () => NOW,
+  });
+  const outcome = await service.quote({
+    ...USDC_TO_ETH,
+    from: { ...USDC_TO_ETH.from, chain: "ethereum" },
+  });
+  assert.equal(outcome.ok, true);
+});
+
+test("a configured chain key resolves before the route is checked", async () => {
+  const base = lifiQuote();
+  const quote = lifiQuote({
+    fromChainId: 999,
+    toChainId: 999,
+    fromToken: { ...base.fromToken, chainId: 999 },
+    toToken: { ...base.toToken, chainId: 999 },
+  });
+  const service = new QuoteService({
+    aggregator: aggregator(quote),
+    prices: async () => new Map(),
+    rules: RULES,
+    chainKeys: { custom: 999 },
+    now: () => NOW,
+  });
+  const outcome = await service.quote({
+    ...USDC_TO_ETH,
+    from: { ...USDC_TO_ETH.from, chain: "custom" },
+    to: { ...USDC_TO_ETH.to, chain: "custom" },
+  });
+  assert.equal(outcome.ok, true);
+});
+
+test("an unknown chain key cannot be checked and is refused", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote()),
+    prices: async () => new Map(),
+    rules: RULES,
+    now: () => NOW,
+  });
+  await assert.rejects(
+    service.quote({ ...USDC_TO_ETH, from: { ...USDC_TO_ETH.from, chain: "mystery" } }),
+    /fromChain "mystery" cannot be matched to a numeric chain id/,
+  );
 });
 
 test("a route for another token address is refused", async () => {
@@ -434,9 +569,84 @@ test("a token CoinSpot does not list is valued from LI.FI's USD price", async ()
   if (!outcome.ok) return;
   assert.equal(outcome.best.valueInBasis, "lifi-usd");
   assert.equal(outcome.best.valueOutBasis, "lifi-usd");
+  assert.equal(outcome.best.fxBridge, "usdt");
   assert.ok(outcome.best.valueInAud !== null && Math.abs(outcome.best.valueInAud - 15) < 1e-9);
   // 0.995 ETH at US$3,900, with USDT worth A$1.50.
   assert.ok(outcome.best.valueOutAud !== null && Math.abs(outcome.best.valueOutAud - 5_820.75) < 1e-6);
+});
+
+test("a fiat quote expires from its oldest source price, not the answer time", async () => {
+  const service = new QuoteService({
+    aggregator: null,
+    prices: async () =>
+      book([{ code: "btc", bid: 90_000, ask: 90_100, last: 90_050, asOf: NOW - (RULES.maxAgeMs - 1_000) }]),
+    rules: RULES,
+    now: () => NOW,
+  });
+  const outcome = await service.quote({
+    from: { symbol: "BTC", chain: "fiat", token: "BTC", decimals: 8 },
+    to: { symbol: "AUD", chain: "fiat", token: "AUD", decimals: 2 },
+    amount: 100_000_000n,
+  });
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.equal(outcome.best.expiresAt, NOW + 1_000);
+  assert.equal(outcome.expiresAt, NOW + 1_000);
+});
+
+test("an invalid transaction payload is not executable", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote({
+      transactionRequest: {
+        to: "0x0000000000000000000000000000000000000000",
+        data: "0x",
+      },
+    })),
+    prices: async () => book([{ code: "eth", bid: 3_800, ask: 4_000, last: 3_900 }]),
+    rules: RULES,
+    now: () => NOW,
+  });
+  const outcome = await service.quote(USDC_TO_ETH);
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.equal(outcome.best.executable, false);
+  assert.equal(outcome.bestExecutable, null);
+  assert.equal(outcome.best.transactionRequest, null);
+  assert.match(outcome.best.note ?? "", /no usable transaction/);
+});
+
+test("a configured symbol with the wrong decimals is rejected before pricing", async () => {
+  const service = new QuoteService({
+    aggregator: null,
+    prices: async () => book([{ code: "btc", bid: 90_000, ask: 90_100, last: 90_050 }]),
+    rules: RULES,
+    assetDecimals: { btc: 8, aud: 2 },
+    now: () => NOW,
+  });
+  await assert.rejects(
+    service.quote({
+      from: { symbol: "BTC", chain: "fiat", token: "BTC", decimals: 0 },
+      to: { symbol: "AUD", chain: "fiat", token: "AUD", decimals: 2 },
+      amount: 1n,
+    }),
+    /fromDecimals is 0 but the configured BTC decimals are 8/,
+  );
+});
+
+test("an unconfigured symbol's decimals are trusted to the caller", async () => {
+  const service = new QuoteService({
+    aggregator: null,
+    prices: async () => book([{ code: "foo", bid: 2, ask: 2.01, last: 2.005 }]),
+    rules: RULES,
+    assetDecimals: { btc: 8, aud: 2 },
+    now: () => NOW,
+  });
+  const outcome = await service.quote({
+    from: { symbol: "FOO", chain: "fiat", token: "FOO", decimals: 4 },
+    to: { symbol: "AUD", chain: "fiat", token: "AUD", decimals: 2 },
+    amount: 10_000n,
+  });
+  assert.equal(outcome.ok, true);
 });
 
 test("an output that rounds to zero after the spread is not a quote", async () => {
@@ -841,6 +1051,70 @@ test("no FX bridge is claimed when LI.FI has no USD price to use it", async () =
   assert.equal(outcome.best.valueOutBasis, null);
   assert.deepEqual(outcome.priceSources, []);
   assert.deepEqual(outcome.warnings, []);
+});
+
+test("direct service callers get the parser's amount, length and address bounds", async () => {
+  let calls = 0;
+  const service = new QuoteService({
+    aggregator: {
+      source: "lifi",
+      async quote() {
+        calls += 1;
+        return lifiQuote();
+      },
+    },
+    prices: async () => {
+      calls += 1;
+      return new Map();
+    },
+    rules: RULES,
+    now: () => NOW,
+  });
+
+  await assert.rejects(
+    service.quote({ ...USDC_TO_ETH, amount: 1n << 256n }),
+    /amount must fit in uint256/,
+  );
+  await assert.rejects(
+    service.quote({
+      ...USDC_TO_ETH,
+      from: { ...USDC_TO_ETH.from, token: "T".repeat(129) },
+    }),
+    /from\.token must be 1 to 128 characters/,
+  );
+  await assert.rejects(
+    service.quote({ ...USDC_TO_ETH, toAddress: `0x${"z".repeat(40)}` }),
+    /toAddress must be a 20-byte EVM address/,
+  );
+  assert.equal(calls, 0, "validation must run before either venue is called");
+});
+
+test("an outlier venue is skipped from best-of and warned about", async () => {
+  const service = new QuoteService({
+    aggregator: null,
+    prices: async () => ({
+      book: book([
+        { code: "btc", bid: 90_000, ask: 90_100, last: 90_050, source: "one" },
+        { code: "btc", bid: 90_200, ask: 90_300, last: 90_250, source: "two" },
+        { code: "btc", bid: 200_000, ask: 200_100, last: 200_050, source: "bad" },
+      ]),
+      warnings: [],
+    }),
+    rules: RULES,
+    now: () => NOW,
+  });
+  const outcome = await service.quote({
+    from: { symbol: "BTC", chain: "fiat", token: "BTC", decimals: 8 },
+    to: { symbol: "AUD", chain: "fiat", token: "AUD", decimals: 2 },
+    amount: 100_000_000n,
+  });
+
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.equal(outcome.best.amountOutHuman, 89_749);
+  assert.ok(!outcome.priceSources.includes("bad"));
+  assert.deepEqual(outcome.priceSources, ["one", "two"]);
+  assert.match(outcome.warnings.join(" "), /bad: BTC quote is \d+ bps from the cross-venue median; ignored/);
 });
 
 test("a failed venue is reported as a warning, not hidden", async () => {

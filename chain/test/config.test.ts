@@ -92,6 +92,18 @@ test("fiat venues come from config instead of a fixed pair", async () => {
   assert.equal(config.fiat.venues[1]!.mapping?.ask, "sell");
 });
 
+test("chain key aliases are configurable from the file and environment", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { chainKeys: { custom: 777 } },
+  });
+  assert.equal(loadConfig(path, {}).fiat.chainKeys.custom, 777);
+  assert.equal(
+    loadConfig(path, { CHAIN_FIAT_CHAIN_KEYS: JSON.stringify({ custom: 888 }) }).fiat.chainKeys.custom,
+    888,
+  );
+});
+
 test("a config with only the legacy URLs still has all default venues", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
@@ -247,6 +259,34 @@ test("Independent Reserve requires its symbol list", async () => {
     },
   });
   assert.throws(() => loadConfig(path, {}), /symbols is required for independentreserve/);
+});
+
+test("asset decimals must be known symbols with valid decimal counts", async () => {
+  const badSymbol = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { assetDecimals: { "not a symbol": 8 } },
+  });
+  assert.throws(() => loadConfig(badSymbol, {}), /assetDecimals keys/);
+
+  const badDecimals = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { assetDecimals: { btc: 37 } },
+  });
+  assert.throws(() => loadConfig(badDecimals, {}), /assetDecimals\.btc must be an integer from 0 to 36/);
+});
+
+test("additional aggregator endpoints are bounded and must be HTTP URLs", async () => {
+  const bad = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { aggregatorUrls: ["ftp://aggregator.test"] },
+  });
+  assert.throws(() => loadConfig(bad, {}), /aggregatorUrls\[0\] must be an http\(s\) URL/);
+
+  const tooMany = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { aggregatorUrls: Array.from({ length: 6 }, (_, index) => `https://a${index}.test`) },
+  });
+  assert.throws(() => loadConfig(tooMany, {}), /at most 5 URLs/);
 });
 
 test("a malformed fiat object is a config error, not a crash", async () => {
