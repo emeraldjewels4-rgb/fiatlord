@@ -406,6 +406,27 @@ test("Blink suppresses upstream error bodies when the API key is sent", async ()
   });
 });
 
+test("Blink redacts the API key from a 200 GraphQL error", async () => {
+  const client = new BlinkClient({
+    baseUrl: "https://api.blink.sv/graphql",
+    apiKey: API_KEY,
+    fetchImpl: async (_input, init) => {
+      assert.equal(new Headers(init?.headers).get("x-api-key"), API_KEY);
+      return new Response(
+        JSON.stringify({ errors: [{ message: `invalid api key ${API_KEY}` }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  await assert.rejects(() => client.account(), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "blink_unauthorized");
+    assert.match((error as Error).message, /invalid api key \[redacted\]/);
+    assert.equal((error as Error).message.includes(API_KEY), false);
+    return true;
+  });
+});
+
 test("Blink configuration and arguments fail closed", async () => {
   assert.throws(() => new BlinkClient({ baseUrl: "ftp://blink.example" }), /must use http or https/);
   assert.throws(

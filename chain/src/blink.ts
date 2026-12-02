@@ -275,11 +275,15 @@ export class BlinkClient {
 
     const errors = (body as { errors?: unknown }).errors;
     if (Array.isArray(errors) && errors.length > 0) {
-      const messages = errors
+      const rawMessages = errors
         .map((error: GraphQLError) =>
           typeof error?.message === "string" ? error.message : "request failed",
         )
         .join("; ");
+      const messages =
+        this.apiKey === undefined
+          ? rawMessages
+          : rawMessages.replaceAll(this.apiKey, "[redacted]");
       const unauthorized =
         /unauthori[sz]ed|not authorized|unauthenticated|forbidden|api.?key|permission/i.test(
           messages,
