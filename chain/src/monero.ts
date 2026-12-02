@@ -11,10 +11,28 @@
 
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import { ReadOnlyJsonClient } from "./read-only-json.ts";
+import type { ReadOnlyJsonProfile } from "./read-only-json.ts";
 
 export const DEFAULT_MONERO_URL = "http://127.0.0.1:18081";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const HEX32_PATTERN = /^[0-9a-f]{64}$/i;
+
+const MONERO_PROFILE = {
+  service: "monerod",
+  codes: {
+    timeout: "monero_timeout",
+    unreachable: "monero_unreachable",
+    badResponse: "monero_bad_response",
+    unauthorized: "monero_unauthorized",
+    rateLimited: "monero_rate_limited",
+    notFound: "not_found",
+    error: "monero_error",
+  },
+  notFoundMessage: "monerod has no such RPC endpoint (HTTP 404)",
+  failureMessage: (status) =>
+    status === 503 ? "monerod is not ready (HTTP 503)" : undefined,
+} satisfies ReadOnlyJsonProfile;
 
 export interface MoneroDaemonClientOptions {
   /** daemon root or JSON-RPC URL, e.g. http://127.0.0.1:18081 */
@@ -26,13 +44,17 @@ export interface MoneroDaemonClientOptions {
 
 export class MoneroDaemonClient {
   readonly baseUrl: string;
-  private readonly fetchImpl: typeof fetch;
-  private readonly timeoutMs: number;
+  private readonly reader: ReadOnlyJsonClient;
 
   constructor(options: MoneroDaemonClientOptions = {}) {
-    this.baseUrl = normalizeBaseUrl(options.baseUrl ?? DEFAULT_MONERO_URL);
-    this.fetchImpl = options.fetchImpl ?? fetch;
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const baseUrl = (options.baseUrl ?? DEFAULT_MONERO_URL).replace(/\/json_rpc\/?$/i, "");
+    this.reader = new ReadOnlyJsonClient({
+      ...MONERO_PROFILE,
+      baseUrl,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    });
+    this.baseUrl = this.reader.baseUrl;
   }
 
   /** Daemon height, sync state, network, difficulty and peer counts. */
@@ -119,35 +141,11 @@ export class MoneroDaemonClient {
   }
 
   private async post(path: string, body: unknown): Promise<unknown> {
-    let response: Response;
-    try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        method: "POST",
-        headers: { accept: "application/json", "content-type": "application/json" },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      const name = (error as Error).name;
-      if (name === "TimeoutError" || name === "AbortError") {
-        throw new ChainError(`monerod did not answer within ${this.timeoutMs} ms`, "monero_timeout");
-      }
-      throw new ChainError(
-        `cannot reach monerod at ${this.baseUrl}: ${(error as Error).message}`,
-        "monero_unreachable",
-      );
-    }
-
-    const text = await response.text();
-    if (!response.ok) {
-      throw new ChainError(describeFailure(response.status, text), statusCode(response.status));
-    }
-
-    try {
-      return JSON.parse(text) as unknown;
-    } catch {
-      throw new ChainError("monerod returned a non-JSON response", "monero_bad_response");
-    }
+    return this.reader.request<unknown>(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
   }
 }
 
@@ -157,32 +155,6 @@ export function createMoneroDaemonClient(
 ): MoneroDaemonClient {
   const baseUrl = options.baseUrl ?? env.MONERO_RPC_URL ?? DEFAULT_MONERO_URL;
   return new MoneroDaemonClient({ ...options, baseUrl });
-}
-
-function normalizeBaseUrl(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new ChainError(
-      `Monero RPC URL must be an absolute http(s) URL, got ${JSON.stringify(value)}`,
-      "bad_flag",
-    );
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new ChainError(
-      `Monero RPC URL must use http or https, got ${JSON.stringify(value)}`,
-      "bad_flag",
-    );
-  }
-  if (url.search !== "" || url.hash !== "") {
-    throw new ChainError("Monero RPC URL must not include a query or fragment", "bad_flag");
-  }
-  if (url.username !== "" || url.password !== "") {
-    throw new ChainError("Monero RPC URL must not include credentials", "bad_flag");
-  }
-  url.pathname = url.pathname.replace(/\/json_rpc\/?$/i, "").replace(/\/+$/, "");
-  return url.toString().replace(/\/+$/, "");
 }
 
 function requireHeight(value: number): number {
@@ -214,22 +186,4 @@ function requireOk(body: { status?: unknown }): void {
   if (typeof body.status === "string" && body.status !== "OK") {
     throw new ChainError(`monerod: ${body.status}`, "monero_error");
   }
-}
-
-function describeFailure(status: number, body: string): string {
-  if (status === 401 || status === 403) return `monerod rejected the request (HTTP ${status})`;
-  if (status === 404) return "monerod has no such RPC endpoint (HTTP 404)";
-  if (status === 429) return "monerod rate limit reached (HTTP 429)";
-  if (status === 503) return "monerod is not ready (HTTP 503)";
-  const detail = body.trim().slice(0, 200);
-  return detail.length > 0
-    ? `monerod request failed with HTTP ${status}: ${detail}`
-    : `monerod request failed with HTTP ${status}`;
-}
-
-function statusCode(status: number): string {
-  if (status === 401 || status === 403) return "monero_unauthorized";
-  if (status === 404) return "not_found";
-  if (status === 429) return "monero_rate_limited";
-  return "monero_error";
 }

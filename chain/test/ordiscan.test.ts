@@ -74,6 +74,20 @@ test("maps HTTP failures to readable errors", async () => {
   await assert.rejects(() => missing.inscription("abc"), /no record/);
 });
 
+test("caps an oversized Ordiscan response", async () => {
+  const client = new OrdiscanClient({
+    apiKey: "k",
+    maxResponseBytes: 16,
+    fetchImpl: fakeFetch({ data: "x".repeat(100) }).fetchImpl,
+  });
+
+  await assert.rejects(() => client.rune("UNCOMMON•GOODS"), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "ordiscan_bad_response");
+    assert.match((error as Error).message, /response exceeded 16 bytes/);
+    return true;
+  });
+});
+
 test("needs a key before it sends anything", async () => {
   assert.throws(() => new OrdiscanClient({ apiKey: "" }), /API key/);
   assert.throws(() => createOrdiscanClient({} as NodeJS.ProcessEnv), /ORDISCAN_API_KEY/);

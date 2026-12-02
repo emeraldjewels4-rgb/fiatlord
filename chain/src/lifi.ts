@@ -14,6 +14,10 @@
 import { raceWithSignal } from "./abort.ts";
 import { ChainError, errorMessage } from "./errors.ts";
 import { jsonObject } from "./fetch.ts";
+import {
+  DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES,
+  readCappedText,
+} from "./read-only-json.ts";
 import type { Logger } from "./log.ts";
 import type { QuoteMetrics } from "./quote-metrics.ts";
 import type { FetchLike } from "./fetch.ts";
@@ -59,9 +63,9 @@ export interface AggregatorQuote {
   toAmountMin: bigint;
   feeUsd: number;
   durationSec: number;
-  /** The spender a source ERC-20 must approve, when LI.FI names one. */
+  /** The spender a source ERC-20 must approve, when the provider names one. */
   approvalAddress: string | null;
-  /** The route's output recipient, when LI.FI names one */
+  /** The route's output recipient, when the provider names one. */
   toAddress?: string | null;
   transactionRequest: Record<string, unknown> | null;
 }
@@ -330,9 +334,15 @@ export class LifiClient implements Aggregator {
       );
     }
 
+    const text = await readCappedText(response, DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES, () =>
+      new ChainError(
+        `LI.FI response exceeded ${DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES} bytes`,
+        "lifi_invalid_response",
+      ),
+    );
     let body: unknown;
     try {
-      body = await response.json();
+      body = JSON.parse(text);
     } catch (error) {
       throw new ChainError(`LI.FI answered without JSON: ${errorMessage(error)}`, "lifi_invalid_response");
     }

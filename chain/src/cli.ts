@@ -27,6 +27,10 @@ import { loggerFor } from "./log.ts";
 import { createOrdiscanClient } from "./ordiscan.ts";
 import { startNode } from "./node.ts";
 import { ChainError, errorMessage } from "./errors.ts";
+import {
+  DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES,
+  readCappedText,
+} from "./read-only-json.ts";
 import { createQuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
 import type { RuneEtchSpec, RuneNetwork } from "./rune-etch.ts";
@@ -245,7 +249,18 @@ function rpcBase(flags: Map<string, string>): string {
 
 async function rpcGet<T>(base: string, path: string): Promise<T> {
   const response = await fetch(`${base}${path}`, { headers: { accept: "application/json" } });
-  const body = (await response.json()) as unknown;
+  const text = await readCappedText(response, DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES, () =>
+    new ChainError(
+      `local node response exceeded ${DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES} bytes`,
+      "rpc_error",
+    ),
+  );
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new ChainError("local node returned a non-JSON response", "rpc_error");
+  }
   if (!response.ok) {
     throw new ChainError(describeApiError(body, response.status), "rpc_error");
   }

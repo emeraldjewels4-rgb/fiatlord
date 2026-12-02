@@ -59,7 +59,7 @@ as untrusted data.
 - `bitcoin-db.ts` — `BitcoinDbClient`, `createBitcoinDbClient`, `sqlServerConfig` (read-only SQL Server client for BitcoinDatabaseGenerator output, CLI only)
 - `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
 - `btc-rpc-explorer.ts` — `BtcRpcExplorerClient`, `createBtcRpcExplorerClient` (read-only btc-rpc-explorer JSON API, CLI only)
-- `read-only-json.ts` — `ReadOnlyJsonClient`, `ReadOnlyJsonProfile` (shared GET, timeout, JSON and HTTP error handling for read-only clients)
+- `read-only-json.ts` — `ReadOnlyJsonClient`, `ReadOnlyJsonProfile` (shared read-only requests, timeout, JSON and HTTP error handling)
 - `bisq-markets.ts` — `BisqMarketsClient`, `createBisqMarketsClient` (read-only public Bisq Markets REST API, CLI only)
 - `p2pool.ts` — `P2PoolClient`, `createP2PoolClient` (read-only p2pool local web API, CLI only)
 - `ord.ts` — `OrdClient`, `createOrdClient` (read-only ord JSON API, CLI only)

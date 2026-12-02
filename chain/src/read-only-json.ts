@@ -42,8 +42,6 @@ export interface ReadOnlyJsonClientOptions extends ReadOnlyJsonProfile {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   headers?: Readonly<Record<string, string>>;
-  /** Include an upstream error body in messages; disable for credential-bearing requests. */
-  includeResponseBody?: boolean;
   /** Maximum bytes read from one response; defaults to 4 MiB. */
   maxResponseBytes?: number;
 }
@@ -67,7 +65,6 @@ export class ReadOnlyJsonClient {
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly headers: Readonly<Record<string, string>>;
-  private readonly includeResponseBody: boolean;
   private readonly maxResponseBytes: number;
 
   constructor(options: ReadOnlyJsonClientOptions) {
@@ -80,7 +77,6 @@ export class ReadOnlyJsonClient {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_READ_ONLY_TIMEOUT_MS;
     this.headers = { accept: "application/json", ...options.headers };
-    this.includeResponseBody = options.includeResponseBody ?? true;
     this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES;
     if (!Number.isSafeInteger(this.maxResponseBytes) || this.maxResponseBytes < 1) {
       throw new ChainError(`${this.service} response limit must be a positive integer`, "bad_flag");
@@ -92,13 +88,18 @@ export class ReadOnlyJsonClient {
   }
 
   async request<T>(path: string, options: ReadOnlyJsonRequestOptions = {}): Promise<T> {
+    const headers = options.headers === undefined
+      ? this.headers
+      : { ...this.headers, ...options.headers };
+    // A credential-bearing request must never echo an upstream body. This is
+    // checked after merging so per-request headers (e.g. Blink's x-api-key)
+    // are covered as well as client-wide headers.
+    const includeResponseBody = !carriesCredentials(headers);
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method: options.method ?? "GET",
-        headers: options.headers === undefined
-          ? this.headers
-          : { ...this.headers, ...options.headers },
+        headers,
         ...(options.body === undefined ? {} : { body: options.body }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
@@ -119,7 +120,7 @@ export class ReadOnlyJsonClient {
     const text = await this.readText(response);
     if (!response.ok) {
       throw new ChainError(
-        this.describeFailure(response.status, text),
+        this.describeFailure(response.status, text, includeResponseBody),
         this.codeForStatus(response.status),
       );
     }
@@ -137,42 +138,7 @@ export class ReadOnlyJsonClient {
   }
 
   private async readText(response: Response): Promise<string> {
-    const declared = response.headers.get("content-length");
-    if (declared !== null) {
-      const length = Number(declared);
-      if (Number.isSafeInteger(length) && length >= 0 && length > this.maxResponseBytes) {
-        await response.body?.cancel().catch(() => undefined);
-        throw this.responseTooLarge();
-      }
-    }
-
-    if (response.body === null) return "";
-
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > this.maxResponseBytes) {
-          await reader.cancel().catch(() => undefined);
-          throw this.responseTooLarge();
-        }
-        chunks.push(value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return new TextDecoder().decode(bytes);
+    return readCappedText(response, this.maxResponseBytes, () => this.responseTooLarge());
   }
 
   private responseTooLarge(): ChainError {
@@ -182,8 +148,8 @@ export class ReadOnlyJsonClient {
     );
   }
 
-  private describeFailure(status: number, body: string): string {
-    const safeBody = this.includeResponseBody ? body : "";
+  private describeFailure(status: number, body: string, includeResponseBody: boolean): string {
+    const safeBody = includeResponseBody ? body : "";
     const custom = this.failureMessage?.(status, safeBody);
     if (custom !== undefined) return custom;
     if (status === 401 || status === 403) {
@@ -203,6 +169,56 @@ export class ReadOnlyJsonClient {
     if (status === 429) return this.codes.rateLimited;
     return this.codes.error;
   }
+}
+
+/** Read a response body without ever buffering more than `maxBytes`. */
+export async function readCappedText(
+  response: Response,
+  maxBytes: number,
+  tooLarge: () => Error,
+): Promise<string> {
+  const declared = response.headers.get("content-length");
+  if (declared !== null) {
+    const length = Number(declared);
+    if (Number.isSafeInteger(length) && length >= 0 && length > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+  }
+
+  if (response.body === null) return "";
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw tooLarge();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+const CREDENTIAL_HEADER = /(^|[-_])(authorization|cookie|credential|secret|token|api[-_]?key|apikey|auth)([-_]|$)/i;
+
+function carriesCredentials(headers: Readonly<Record<string, string>>): boolean {
+  return Object.keys(headers).some((name) => CREDENTIAL_HEADER.test(name));
 }
 
 function normalizeBaseUrl(value: string, service: string, credentialsHint?: string): string {

@@ -20,6 +20,10 @@
 
 import { ChainError, errorMessage } from "./errors.ts";
 import { jsonObject, positiveNumber } from "./fetch.ts";
+import {
+  DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES,
+  readCappedText,
+} from "./read-only-json.ts";
 import type { FetchLike } from "./fetch.ts";
 import type { Logger } from "./log.ts";
 import { chainIdOf, isEvmAddress } from "./quote-request.ts";
@@ -242,8 +246,14 @@ export class VeloraClient implements Aggregator {
       // Do not echo an upstream body: it may contain request details.
       throw new ChainError(`Velora ${label} returned HTTP ${response.status}`, "velora_unavailable");
     }
+    const text = await readCappedText(response, DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES, () =>
+      new ChainError(
+        `Velora ${label} response exceeded ${DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES} bytes`,
+        "velora_invalid_response",
+      ),
+    );
     try {
-      return await response.json();
+      return JSON.parse(text);
     } catch (error) {
       throw new ChainError(`Velora ${label} is not JSON: ${errorMessage(error)}`, "velora_invalid_response");
     }

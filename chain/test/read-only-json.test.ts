@@ -90,6 +90,23 @@ test("ReadOnlyJsonClient sends a POST body with merged headers", async () => {
   assert.equal(headers.get("x-api-key"), "secret");
 });
 
+test("ReadOnlyJsonClient suppresses error bodies when a credential header is present", async () => {
+  const secret = "test-secret-key";
+  const client = makeClient(async () =>
+    new Response(`upstream echoed ${secret}`, { status: 500 }),
+  );
+
+  await assert.rejects(
+    () => client.request("/private", { headers: { "x-api-key": secret } }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "test_error");
+      assert.match((error as Error).message, /test-reader request failed with HTTP 500/);
+      assert.doesNotMatch((error as Error).message, /test-secret-key|upstream echoed/);
+      return true;
+    },
+  );
+});
+
 test("ReadOnlyJsonClient uses a service-specific failure message", async () => {
   const client = new ReadOnlyJsonClient({
     ...PROFILE,

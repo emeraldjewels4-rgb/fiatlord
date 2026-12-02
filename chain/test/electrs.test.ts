@@ -177,6 +177,20 @@ test("rejects invalid server and transaction results", async () => {
   await assert.rejects(() => badEstimate.feeEstimate(2), /invalid fee estimate/);
 });
 
+test("caps an oversized JSON-RPC response", async () => {
+  const client = new ElectrumClient({
+    maxResponseBytes: 16,
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ result: "x".repeat(100) }), { status: 200 })) as typeof fetch,
+  });
+
+  await assert.rejects(() => client.call("server.ping"), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "bitcoin_bad_response");
+    assert.match((error as Error).message, /response exceeded 16 bytes/);
+    return true;
+  });
+});
+
 test("rejects a JSON-RPC response without a result", async () => {
   const client = new ElectrumClient({
     fetchImpl: (async () =>
