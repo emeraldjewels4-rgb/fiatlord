@@ -12,6 +12,7 @@
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { createBtcRpcExplorerClient } from "./btc-rpc-explorer.ts";
 import { loadConfig } from "./config.ts";
 import { createElectrumClient } from "./electrs.ts";
 import type { JsonValue } from "./encoding.ts";
@@ -56,6 +57,12 @@ Commands:
   bitcoin balance <scripthash>  Balance of an Electrum scripthash.
   bitcoin utxos <scripthash>    Unspent outputs of an Electrum scripthash.
   bitcoin history <scripthash>  Confirmed history of an Electrum scripthash.
+  bitcoin explorer tip          btc-rpc-explorer tip JSON.
+  bitcoin explorer block <id>   Block by height or hash from btc-rpc-explorer.
+  bitcoin explorer header <id>  Block header by height or hash.
+  bitcoin explorer tx <txid>    Transaction with explorer input/fee details.
+  bitcoin explorer address <a>  Address details from btc-rpc-explorer.
+  bitcoin explorer fees         Mempool fee estimates from btc-rpc-explorer.
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
@@ -75,6 +82,7 @@ Options:
   --mine               Force mining on for the node command.
   --page <n>           Page number for ordiscan address.
   --rpc-url <url>      Bitcoin Electrum JSON-RPC URL (default: Tatum mainnet).
+  --explorer-url <url> btc-rpc-explorer UI root (default: http://127.0.0.1:3002).
   --blocks <n>         Confirmation target for bitcoin fees (default: 2).
   --hex                Print a bitcoin transaction as raw hex.
   --from <code>        Asset to sell, e.g. BTC, USDC or AUD.
@@ -125,7 +133,8 @@ Environment:
   CHAIN_FIAT_ENABLED, CHAIN_FIAT_SPREAD_BPS, CHAIN_FIAT_MAX_AGE_MS,
   CHAIN_FIAT_AGGREGATOR_URL, CHAIN_FIAT_VENUES (JSON list),
   ORDISCAN_API_KEY,
-  BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY
+  BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY,
+  BITCOIN_EXPLORER_URL, BITCOIN_EXPLORER_USERNAME, BITCOIN_EXPLORER_PASSWORD
 `;
 
 interface ParsedArgs {
@@ -403,9 +412,51 @@ async function writeJsonOutput(value: unknown, flags: Map<string, string>): Prom
   process.stdout.write(text);
 }
 
+async function bitcoinExplorer(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  const subject = positional[1];
+  const explorerUrl = flags.get("explorer-url");
+  const client = createBtcRpcExplorerClient(process.env, {
+    baseUrl: explorerUrl && explorerUrl !== "true" ? explorerUrl : undefined,
+  });
+
+  let result: unknown;
+  switch (action) {
+    case "tip":
+      result = await client.tip();
+      break;
+    case "block":
+      result = await client.block(requirePositional(subject, "block height or hash"));
+      break;
+    case "header":
+      result = await client.blockHeader(requirePositional(subject, "block height or hash"));
+      break;
+    case "tx":
+      result = await client.transaction(requirePositional(subject, "transaction id"));
+      break;
+    case "address":
+      result = await client.address(requirePositional(subject, "Bitcoin address"));
+      break;
+    case "fees":
+      result = await client.fees();
+      break;
+    default:
+      throw new ChainError(
+        "usage: bitcoin explorer tip|block|header|tx|address|fees [subject]",
+        "bad_command",
+      );
+  }
+
+  await writeJsonOutput(result, flags);
+}
+
 async function bitcoin(flags: Map<string, string>, positional: string[]): Promise<void> {
   const action = positional[0];
   const subject = positional[1];
+  if (action === "explorer") {
+    await bitcoinExplorer(flags, positional.slice(1));
+    return;
+  }
   const rpcUrl = flags.get("rpc-url");
   const client = createElectrumClient(process.env, {
     baseUrl: rpcUrl && rpcUrl !== "true" ? rpcUrl : undefined,
@@ -472,7 +523,7 @@ async function bitcoin(flags: Map<string, string>, positional: string[]): Promis
       break;
     default:
       throw new ChainError(
-        "usage: bitcoin tip|header|tx|fees|scripthash|balance|utxos|history [subject]",
+        "usage: bitcoin tip|header|tx|fees|scripthash|balance|utxos|history|explorer [subject]",
         "bad_command",
       );
   }

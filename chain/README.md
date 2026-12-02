@@ -45,6 +45,8 @@ EVM signing; `npm install` provides it, and the node runs without it.
 - [ord etch path](docs/ord-etch-path.md) — reference source map for ord's Rune commit/reveal, taproot and Runestone path
 - `bitcoin-address.ts` — `electrumScripthash` (mainnet base58check and bech32 address decoding)
 - `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
+- `btc-rpc-explorer.ts` — `BtcRpcExplorerClient`, `createBtcRpcExplorerClient` (read-only btc-rpc-explorer JSON API, CLI only)
+- `read-only-json.ts` — `ReadOnlyJsonClient`, `ReadOnlyJsonProfile` (shared GET, timeout, JSON and HTTP error handling for read-only clients)
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
 - `abort.ts` — `raceWithSignal` (one waiter's cancellation does not cancel a shared fetch)
 - `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask, outlier and spread helpers
@@ -241,6 +243,47 @@ overrides the host for one command. `bitcoin tip` computes the display hash from
 
 These are **lookups only**. Nothing signs or broadcasts, and the node never
 calls this endpoint: Bitcoin data cannot affect this chain's consensus.
+
+## Bitcoin explorer (btc-rpc-explorer)
+
+[btc-rpc-explorer](https://github.com/janoside/btc-rpc-explorer) is a separate,
+self-hosted Bitcoin Core explorer. This repository does not bundle or launch
+it; the CLI can read a running instance's JSON API for blocks, headers,
+transactions, addresses and fee estimates. The explorer still needs its own
+Bitcoin Core RPC connection and is independent of this chain.
+
+The default base is the explorer's normal local bind, `http://127.0.0.1:3002`.
+Point `BITCOIN_EXPLORER_URL` (or `--explorer-url`) at the UI root if it runs
+elsewhere. A non-root `BTCEXP_BASEURL` is supported: give the same prefix, for
+example `http://127.0.0.1:3002/btc/`, and the client appends `/api/...`.
+
+A protected instance can use HTTP Basic authentication. Set
+`BITCOIN_EXPLORER_PASSWORD` to the explorer's `BTCEXP_BASIC_AUTH_PASSWORD`;
+btc-rpc-explorer accepts any username, so `BITCOIN_EXPLORER_USERNAME` is
+optional and defaults to `btc-rpc-explorer`. Set both when a reverse proxy
+requires a specific username. Credentials are read only from the environment:
+they are never accepted in `BITCOIN_EXPLORER_URL` or `--explorer-url`, and the
+client sends them only in the `Authorization` header. Setting a username
+without a password is an error.
+
+```bash
+export BITCOIN_EXPLORER_URL=http://127.0.0.1:3002
+export BITCOIN_EXPLORER_PASSWORD=...   # only for a protected instance
+# export BITCOIN_EXPLORER_USERNAME=... # optional; defaults to btc-rpc-explorer
+node src/cli.ts bitcoin explorer tip
+node src/cli.ts bitcoin explorer block 840000
+node src/cli.ts bitcoin explorer header 840000
+node src/cli.ts bitcoin explorer tx <bitcoin-txid>
+node src/cli.ts bitcoin explorer address <bitcoin-address>
+node src/cli.ts bitcoin explorer fees
+```
+
+The client calls the explorer's public `/api/blocks/tip`, `/api/block/...`,
+`/api/block/header/...`, `/api/tx/...`, `/api/address/...` and
+`/api/mempool/fees` routes. It is read-only, sends no credentials unless the
+environment variables above are set, and never signs or broadcasts. URLs with
+embedded credentials are refused rather than logged; use the environment
+variables instead.
 
 ## Fiat quotes (AUD)
 
