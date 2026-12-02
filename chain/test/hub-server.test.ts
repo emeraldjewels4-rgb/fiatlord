@@ -144,6 +144,34 @@ test("hub HTTP adapter exposes snapshot, source and health routes", async () => 
   }
 });
 
+test("per-source routes never call the full snapshot", async () => {
+  let snapshots = 0;
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        throw new Error("full snapshot should not run");
+      },
+      captureSource: async <T extends HubSourceName>(source: T) => ({
+        asOf: SNAPSHOT.asOf,
+        result: SNAPSHOT.sources[source],
+      }),
+    },
+    host: "127.0.0.1",
+    port: 0,
+  });
+
+  try {
+    const health = await fetch(`http://127.0.0.1:${server.port}/api/hub/health/bitcoin`);
+    assert.equal(health.status, 200);
+    const source = await fetch(`http://127.0.0.1:${server.port}/api/hub/sources/bitcoin`);
+    assert.equal(source.status, 200);
+    assert.equal(snapshots, 0);
+  } finally {
+    await server.stop();
+  }
+});
+
 test("hub HTTP adapter reports a failed snapshot capture", async () => {
   const server = await startHubServer({
     hub: {
