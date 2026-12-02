@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import io
+import unittest
+
+from fusion import run_source
+from fusion.errors import FusionRuntimeError, FusionSyntaxError
+
+
+class FusionTest(unittest.TestCase):
+    def run_code(self, source: str) -> str:
+        output = io.StringIO()
+        run_source(source, output=output)
+        return output.getvalue()
+
+    def test_both_syntaxes_and_comments(self) -> None:
+        source = """
+        # Python-style comment
+        let x = 2
+        x += 3 // JavaScript-style comment
+        print(x)
+        function add(a, b) { return a + b }
+        print(add(4, 5), true and not false, true && !false)
+        """
+        self.assertEqual(
+            self.run_code(source), "5\n9 true true\n"
+        )
+
+    def test_if_elif_else(self) -> None:
+        source = """
+        let grade = 85
+        if grade >= 90 { print("A") }
+        elif grade >= 80 { print("B") }
+        else { print("C") }
+        """
+        self.assertEqual(self.run_code(source), "B\n")
+
+    def test_recursion_and_while(self) -> None:
+        source = """
+        def fib(n) {
+          if n < 2 { return n }
+          return fib(n - 1) + fib(n - 2)
+        }
+        let n = 0
+        let total = 0
+        while n < 6 {
+          total += fib(n)
+          n += 1
+        }
+        print(total)
+        """
+        self.assertEqual(self.run_code(source), "12\n")
+
+    def test_closures_keep_their_environment(self) -> None:
+        source = """
+        fn make_counter() {
+          let count = 0
+          return fn() {
+            count += 1
+            return count
+          }
+        }
+        let counter = make_counter()
+        print(counter(), counter(), counter())
+        """
+        self.assertEqual(self.run_code(source), "1 2 3\n")
+
+    def test_arrays_objects_and_assignment(self) -> None:
+        source = """
+        let items = [1, 2, 3]
+        items[1] = 20
+        append(items, 4)
+        let user = { name: "Ada", scores: [7, 8] }
+        user.scores[0] += 3
+        user.name = upper(user.name)
+        print(items, len(items), user.name, user.scores[0])
+        """
+        self.assertEqual(
+            self.run_code(source), '[1, 20, 3, 4] 4 ADA 10\n'
+        )
+
+    def test_for_break_and_continue(self) -> None:
+        source = """
+        let total = 0
+        for n in range(10) {
+          if n == 3 { continue }
+          if n == 6 { break }
+          total += n
+        }
+        print(total)
+        for key in {a: 1, b: 2} { print(key) }
+        """
+        self.assertEqual(self.run_code(source), "12\na\nb\n")
+
+    def test_operators(self) -> None:
+        source = """
+        print(2 ** 3 ** 2, 17 % 5, 7 / 2)
+        print("ab" + "cd", [1] + [2, 3])
+        print(1 < 2, "a" < "b", null == nil, 1 != 2)
+        """
+        self.assertEqual(
+            self.run_code(source),
+            "512 2 3.5\nabcd [1, 2, 3]\ntrue true true true\n",
+        )
+
+    def test_standard_library(self) -> None:
+        source = """
+        let words = split("fusion is small", " ")
+        print(join(words, "-"), len(words), upper(words[0]))
+        print(sum(range(5)), min([4, 1, 9]), max(4, 1, 9), type({}))
+        print(has({name: "Ada"}, "name"), keys({a: 1, b: 2}))
+        """
+        self.assertEqual(
+            self.run_code(source),
+            "fusion-is-small 3 FUSION\n10 1 9 object\ntrue [\"a\", \"b\"]\n",
+        )
+
+    def test_const_cannot_be_reassigned(self) -> None:
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source("const x = 1\nx = 2\n")
+        self.assertIn("constant", str(context.exception))
+
+    def test_syntax_error_reports_line(self) -> None:
+        with self.assertRaises(FusionSyntaxError) as context:
+            run_source("let x = 1\nlet = 2\n")
+        self.assertEqual(context.exception.line, 2)
+
+    def test_undefined_variable_is_a_runtime_error(self) -> None:
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source("print(missing)\n")
+        self.assertIn("undefined variable", str(context.exception))
+
+    def test_function_arity_is_checked(self) -> None:
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source("def add(a, b) { return a + b }\nprint(add(1))\n")
+        self.assertIn("expects 2", str(context.exception))
+
+    def test_break_cannot_escape_a_function_into_the_callers_loop(self) -> None:
+        source = """
+        def stop() { break }
+        for n in range(3) {
+          print("before")
+          stop()
+          print("after")
+        }
+        """
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source(source)
+        self.assertIn("'break' outside a loop", str(context.exception))
+
+    def test_continue_cannot_escape_a_function_into_the_callers_loop(self) -> None:
+        source = """
+        def skip() { continue }
+        for n in range(3) {
+          print("before")
+          skip()
+          print("after")
+        }
+        """
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source(source)
+        self.assertIn("'continue' outside a loop", str(context.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
