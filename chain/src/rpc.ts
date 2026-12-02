@@ -18,6 +18,7 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
 import type { P2P } from "./p2p.ts";
+import { quoteHttpResponse } from "./quote-http.ts";
 import { createQuoteService } from "./quote-service.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
@@ -183,11 +184,8 @@ export class RpcServer {
         }
         const service = this.quoteService ?? (this.quoteService = createQuoteService(this.config.fiat));
         const outcome = await service.quote(parseQuoteQuery(url.searchParams));
-        if (!outcome.ok) {
-          this.sendJson(response, 502, { ...outcome, code: "no_quote" });
-          return;
-        }
-        this.sendJson(response, 200, outcome);
+        const mapped = quoteHttpResponse(outcome);
+        this.sendJson(response, mapped.status, mapped.body);
         return;
       }
       const blockMatch = /^\/api\/block\/([^/]+)$/.exec(path);

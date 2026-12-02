@@ -16,40 +16,25 @@ import {
   AUD,
   FIAT_CHAIN,
   applySpreadUnits,
-  bestAsk,
-  bestBid,
   fromSmallestUnits,
-  isFresh,
   quoteFiatSwap,
   toSmallestUnits,
 } from "./fiat.ts";
-import type { FiatPrice, FiatPriceBook, FiatRules } from "./fiat.ts";
+import type { FiatRules } from "./fiat.ts";
 import type { FetchLike } from "./fetch.ts";
 import { LifiClient } from "./lifi.ts";
 import type { Aggregator, AggregatorQuote } from "./lifi.ts";
 import { fiatPriceSource } from "./prices.ts";
 import type { PriceSource } from "./prices.ts";
+import { quotePriceSources } from "./quote-provenance.ts";
+import { rankQuotes } from "./quote-ranking.ts";
+import { validateQuoteRequest } from "./quote-request.ts";
+import type { QuoteRequest } from "./quote-request.ts";
+import { audValue, valued } from "./quote-valuation.ts";
+import type { Valuation, ValueBasis } from "./quote-valuation.ts";
 
-export interface AssetRef {
-  /** ticker used by the fiat book and in the answer, e.g. BTC or USDC */
-  symbol: string;
-  /** LI.FI chain id or key; "fiat" for AUD */
-  chain: number | string;
-  /** LI.FI token address, or the ticker when LI.FI accepts it */
-  token: string;
-  decimals: number;
-}
-
-export interface QuoteRequest {
-  from: AssetRef;
-  to: AssetRef;
-  /** smallest units of the source asset */
-  amount: bigint;
-  /** the wallet that would send; LI.FI requires it */
-  fromAddress?: string;
-  toAddress?: string;
-  slippage?: number;
-}
+export type { AssetRef, QuoteRequest } from "./quote-request.ts";
+export type { ValueBasis } from "./quote-valuation.ts";
 
 export interface SourceQuote {
   source: string;
@@ -114,9 +99,6 @@ export interface QuoteFailure {
 
 export type QuoteOutcome = QuoteSuccess | QuoteFailure;
 
-/** Where a displayed AUD value came from: a venue name, "aud", or "lifi-usd". */
-export type ValueBasis = string;
-
 export interface QuoteServiceOptions {
   aggregator?: Aggregator | null;
   prices: PriceSource;
@@ -130,54 +112,6 @@ export interface CreateQuoteServiceOptions {
   fetchImpl?: FetchLike;
   now?: () => number;
   apiKey?: string | null;
-}
-
-function audValue(
-  book: FiatPriceBook,
-  code: string,
-  units: bigint,
-  decimals: number,
-  side: "bid" | "last",
-  rules: FiatRules,
-  now: number,
-): { value: number; source: string } | null {
-  const price = side === "bid"
-    ? bestBid(book, code, rules, now)
-    : bestAsk(book, code, rules, now);
-  if (!price) return null;
-  const unit = side === "bid" ? price.bid : price.last > 0 ? price.last : price.ask;
-  return { value: fromSmallestUnits(units, decimals) * unit, source: price.source };
-}
-
-/**
- * The configured book's USDT/AUD price is the disclosed USD->AUD bridge for a
- * token no venue lists. Its USDC/AUD line is a fallback when USDT is missing.
- */
-function usdToAud(book: FiatPriceBook, rules: FiatRules, now: number): number | null {
-  const price = bestBid(book, "usdt", rules, now) ?? bestBid(book, "usdc", rules, now);
-  if (!price) return null;
-  return price.last > 0 ? price.last : price.ask;
-}
-
-function valued(
-  book: FiatPriceBook,
-  code: string,
-  units: bigint,
-  decimals: number,
-  usdPrice: number | null,
-  side: "bid" | "last",
-  rules: FiatRules,
-  now: number,
-): { value: number | null; basis: ValueBasis | null } {
-  const bookValue = audValue(book, code, units, decimals, side, rules, now);
-  if (bookValue !== null) return { value: bookValue.value, basis: bookValue.source };
-  if (usdPrice === null) return { value: null, basis: null };
-  const fx = usdToAud(book, rules, now);
-  if (fx === null) return { value: null, basis: null };
-  return {
-    value: fromSmallestUnits(units, decimals) * usdPrice * fx,
-    basis: "lifi-usd",
-  };
 }
 
 function isFiatChain(chain: number | string): boolean {
@@ -222,44 +156,6 @@ function routeMismatch(request: QuoteRequest, quote: AggregatorQuote): string[] 
   return problems;
 }
 
-function validateAsset(asset: AssetRef, label: string): void {
-  if (typeof asset.symbol !== "string" || asset.symbol.trim().length === 0) {
-    throw new ChainError(`${label}.symbol is required`, "bad_request");
-  }
-  if (typeof asset.chain !== "string" && typeof asset.chain !== "number") {
-    throw new ChainError(`${label}.chain is required`, "bad_request");
-  }
-  if (typeof asset.chain === "string" && asset.chain.trim().length === 0) {
-    throw new ChainError(`${label}.chain is required`, "bad_request");
-  }
-  if (typeof asset.token !== "string" || asset.token.trim().length === 0) {
-    throw new ChainError(`${label}.token is required`, "bad_request");
-  }
-  if (!Number.isInteger(asset.decimals) || asset.decimals < 0 || asset.decimals > 36) {
-    throw new ChainError(`${label}.decimals must be an integer from 0 to 36`, "bad_request");
-  }
-}
-
-function validateRequest(request: QuoteRequest): void {
-  validateAsset(request.from, "from");
-  validateAsset(request.to, "to");
-  if (request.amount <= 0n) {
-    throw new ChainError("amount must be a positive integer", "bad_request");
-  }
-  if (
-    request.from.symbol.toLowerCase() === request.to.symbol.toLowerCase() &&
-    String(request.from.chain) === String(request.to.chain)
-  ) {
-    throw new ChainError("from and to are the same asset", "bad_request");
-  }
-  if (
-    request.slippage !== undefined &&
-    (!Number.isFinite(request.slippage) || request.slippage <= 0 || request.slippage >= 1)
-  ) {
-    throw new ChainError("slippage must be between 0 and 1", "bad_request");
-  }
-}
-
 export class QuoteService {
   private readonly aggregator: Aggregator | null;
   private readonly prices: PriceSource;
@@ -274,7 +170,7 @@ export class QuoteService {
   }
 
   async quote(request: QuoteRequest): Promise<QuoteOutcome> {
-    validateRequest(request);
+    validateQuoteRequest(request);
 
     const reasons: string[] = [];
     const quotes: SourceQuote[] = [];
@@ -354,7 +250,7 @@ export class QuoteService {
           `lifi: ${quote.toToken.symbol} output is zero after the ${this.rules.spreadBps} bps spread`,
         );
       } else {
-        const noValue: { value: number | null; basis: ValueBasis | null } = { value: null, basis: null };
+        const noValue: Valuation = { value: null, basis: null };
         const inputValue = book
           ? valued(
               book,
@@ -443,13 +339,13 @@ export class QuoteService {
             const outputAud = toCode === AUD
               ? null
               : audValue(book, toCode, outUnits, request.to.decimals, "last", this.rules, now);
-            const fiatInput: { value: number | null; basis: ValueBasis | null } = fromCode === AUD
+            const fiatInput: Valuation = fromCode === AUD
               ? { value: inHuman, basis: "aud" }
               : {
                   value: inputAud?.value ?? null,
                   basis: inputAud?.source ?? null,
                 };
-            const fiatOutput: { value: number | null; basis: ValueBasis | null } = toCode === AUD
+            const fiatOutput: Valuation = toCode === AUD
               ? { value: fiat.amountOut, basis: "aud" }
               : {
                   value: outputAud?.value ?? null,
@@ -509,49 +405,16 @@ export class QuoteService {
       };
     }
 
-    const ranked = [...quotes].sort((left, right) => {
-      const difference = BigInt(right.amountOut) - BigInt(left.amountOut);
-      if (difference !== 0n) return difference > 0n ? 1 : -1;
-      return Number(right.executable) - Number(left.executable);
+    const { ranked, best, bestExecutable } = rankQuotes(quotes);
+    const priceSources = quotePriceSources({
+      book,
+      rules: this.rules,
+      now,
+      fromCode,
+      toCode,
+      quotes,
+      aggregatorQuote: aggregatorResult.quote,
     });
-    const best = ranked[0]!;
-    const bestExecutable = ranked.find((quote) => quote.executable) ?? null;
-    const usablePrice = (price: FiatPrice): boolean =>
-      isFresh(price, now, this.rules.maxAgeMs) && price.bid > 0 && price.ask >= price.bid;
-    const hasFresh = (code: string): boolean => (book?.get(code) ?? []).some(usablePrice);
-
-    const valueCodes = new Set<string>();
-    if (fromCode !== AUD) valueCodes.add(fromCode);
-    if (toCode !== AUD) valueCodes.add(toCode);
-    // Only a LI.FI quote that was actually kept can use the USD bridge, and
-    // only for a missing side that has a USD price to convert. Otherwise the
-    // bridge is provenance for a valuation that never happened.
-    const aggQuote = aggregatorResult.quote;
-    const missingWithUsd = (code: string, priceUSD: number | null): boolean =>
-      code !== AUD && !hasFresh(code) && priceUSD !== null;
-    const usedAggregator = quotes.some((quote) => quote.source === "lifi");
-    if (
-      usedAggregator &&
-      aggQuote !== null &&
-      (missingWithUsd(fromCode, aggQuote.fromToken.priceUSD) ||
-        missingWithUsd(toCode, aggQuote.toToken.priceUSD))
-    ) {
-      // usdToAud uses USDT/AUD first, then USDC/AUD; name only the bridge the
-      // conversion would actually use, not both.
-      if (hasFresh("usdt")) valueCodes.add("usdt");
-      else if (hasFresh("usdc")) valueCodes.add("usdc");
-    }
-    const priceSources = book
-      ? [
-          ...new Set(
-            [...valueCodes].flatMap((code) =>
-              (book.get(code) ?? [])
-                .filter(usablePrice)
-                .map((price) => price.source),
-            ),
-          ),
-        ].sort()
-      : [];
 
     return {
       ok: true,

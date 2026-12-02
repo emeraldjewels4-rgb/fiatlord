@@ -14,6 +14,7 @@ import type { FiatConfig } from "./config.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
+import { quoteHttpResponse } from "./quote-http.ts";
 import { createQuoteService } from "./quote-service.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
@@ -82,11 +83,8 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
       if (path === "/quote") {
         const parsed = parseQuoteQuery(url.searchParams);
         const outcome = await service.quote(parsed);
-        if (!outcome.ok) {
-          json(response, 502, { ...outcome, code: "no_quote" });
-          return;
-        }
-        json(response, 200, outcome);
+        const mapped = quoteHttpResponse(outcome);
+        json(response, mapped.status, mapped.body);
         return;
       }
 
