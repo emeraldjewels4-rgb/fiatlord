@@ -39,7 +39,8 @@ directly — so deploying it is `git clone` plus a service.
 - `units.ts` — `DECIMALS`, `UNIT`, `parseAmount`, `formatAmount`
 - `log.ts` — `createLogger(level, scope)`, `loggerFor(scope)`, `Logger`
 - `ordiscan.ts` — `OrdiscanClient`, `createOrdiscanClient` (CLI only, never the node)
-- `electrs.ts` — `ElectrsClient`, `createElectrsClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
+- `bitcoin-address.ts` — `electrumScripthash` (mainnet base58check and bech32 address decoding)
+- `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
 - `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask and spread helpers
 - `prices.ts` — `fiatPriceSource`, per-venue sources and `mergePriceBooks`
 - `generic-venue.ts` — `fetchGenericPrices` (config-mapped JSON AUD ticker)
@@ -186,21 +187,23 @@ node src/cli.ts bitcoin header 978274
 node src/cli.ts bitcoin tx <bitcoin-txid>
 node src/cli.ts bitcoin tx <bitcoin-txid> --hex
 node src/cli.ts bitcoin fees --blocks 6
+node src/cli.ts bitcoin scripthash <hex>
 node src/cli.ts bitcoin balance <scripthash>
 node src/cli.ts bitcoin utxos <scripthash>
 node src/cli.ts bitcoin history <scripthash>
 ```
 
-Addresses are not accepted on purpose. Electrum indexes by **scripthash**
-(`sha256(scriptPubKey)`, byte-reversed, hex); turning an address into one means
-decoding bech32 or base58 and building the script for each address type, so the
-commands take the scripthash directly instead of pretending every address is
-supported.
+`balance`, `utxos` and `history` take a raw Electrum **scripthash**
+(`sha256(scriptPubKey)`, byte-reversed, hex). The client validates the
+64-character hex value and lowercases it; Bitcoin addresses are not accepted at
+the wire boundary. Use `electrumScripthash` from `bitcoin-address.ts` if you
+need to derive one from a mainnet address.
 
-Without a key the gateway allows **5 requests a minute**, so each command makes
-one request and a 429 is reported, never retried. `TATUM_API_KEY` or
-`BITCOIN_API_KEY` is sent as `x-api-key`; `--rpc-url` overrides the host for one
-command. `bitcoin tip` computes the display hash from the raw header
+Without a key the gateway allows **5 requests a minute**, so a 429 is reported,
+never retried. Most commands make one request; `bitcoin scripthash` makes three
+(balance, UTXOs and history) and reports the UTXO and history counts.
+`TATUM_API_KEY` or `BITCOIN_API_KEY` is sent as `x-api-key`; `--rpc-url`
+overrides the host for one command. `bitcoin tip` computes the display hash from the raw header
 (double SHA-256, byte-reversed), so it needs no extra request.
 
 These are **lookups only**. Nothing signs or broadcasts, and the node never

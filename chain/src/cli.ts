@@ -13,7 +13,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { loadConfig } from "./config.ts";
-import { createElectrsClient } from "./electrs.ts";
+import { createElectrumClient } from "./electrs.ts";
 import type { JsonValue } from "./encoding.ts";
 import { loggerFor } from "./log.ts";
 import { createOrdiscanClient } from "./ordiscan.ts";
@@ -51,9 +51,10 @@ Commands:
   bitcoin header <height>     One block header, hex.
   bitcoin tx <txid>           One transaction; add --hex for the raw bytes.
   bitcoin fees [--blocks n]   Fee estimate in sat/vB for a confirmation target.
-  bitcoin balance <hash>      Balance of an Electrum scripthash.
-  bitcoin utxos <hash>        Unspent outputs of a scripthash.
-  bitcoin history <hash>      Confirmed history of a scripthash.
+  bitcoin scripthash <hex>    Balance plus UTXO and history counts.
+  bitcoin balance <scripthash>  Balance of an Electrum scripthash.
+  bitcoin utxos <scripthash>    Unspent outputs of an Electrum scripthash.
+  bitcoin history <scripthash>  Confirmed history of an Electrum scripthash.
   quote                       Quote a trade in AUD across LI.FI and the configured venues.
   quote-server                Run the standalone quote service (no chain node).
   help                 Show this help.
@@ -361,6 +362,13 @@ async function ordiscan(flags: Map<string, string>, positional: string[]): Promi
   await writeJsonOutput(result, flags);
 }
 
+function countResult(value: JsonValue, label: string): number {
+  if (!Array.isArray(value)) {
+    throw new ChainError(`Bitcoin RPC returned invalid ${label}`, "bitcoin_bad_response");
+  }
+  return value.length;
+}
+
 async function writeJsonOutput(value: unknown, flags: Map<string, string>): Promise<void> {
   const text = `${JSON.stringify(value, null, 2)}\n`;
   const out = flags.get("out");
@@ -378,7 +386,7 @@ async function bitcoin(flags: Map<string, string>, positional: string[]): Promis
   const action = positional[0];
   const subject = positional[1];
   const rpcUrl = flags.get("rpc-url");
-  const client = createElectrsClient(process.env, {
+  const client = createElectrumClient(process.env, {
     baseUrl: rpcUrl && rpcUrl !== "true" ? rpcUrl : undefined,
   });
 
@@ -398,32 +406,52 @@ async function bitcoin(flags: Map<string, string>, positional: string[]): Promis
       const txid = requirePositional(subject, "transaction id");
       result =
         flags.get("hex") === "true"
-          ? { txid, hex: await client.transaction(txid, false) }
+          ? { txid, hex: await client.transactionHex(txid) }
           : await client.transaction(txid);
       break;
     }
     case "fees": {
       const blocks = flags.get("blocks") ? Number(flags.get("blocks")) : 2;
-      const estimate = await client.fees(blocks);
+      const btcPerKB = await client.feeEstimate(blocks);
+      if (btcPerKB <= 0) {
+        throw new ChainError(
+          `Bitcoin RPC has no fee estimate for ${blocks} block(s)`,
+          "bitcoin_no_estimate",
+        );
+      }
       result = {
-        blocks: estimate.blocks,
-        btcPerKB: estimate.btcPerKB,
-        satPerVByte: estimate.satPerVByte,
+        blocks,
+        btcPerKB,
+        satPerVByte: Math.round((btcPerKB * 100_000_000) / 1000 * 100) / 100,
+      };
+      break;
+    }
+    case "scripthash": {
+      const scripthash = requirePositional(subject, "Electrum scripthash");
+      const [balance, utxos, history] = await Promise.all([
+        client.scripthashBalance(scripthash),
+        client.scripthashUtxos(scripthash),
+        client.scripthashHistory(scripthash),
+      ]);
+      result = {
+        balance,
+        utxos: countResult(utxos, "utxos"),
+        history: countResult(history, "history"),
       };
       break;
     }
     case "balance":
-      result = await client.scripthashBalance(requirePositional(subject, "scripthash"));
+      result = await client.scripthashBalance(requirePositional(subject, "Electrum scripthash"));
       break;
     case "utxos":
-      result = await client.scripthashUtxos(requirePositional(subject, "scripthash"));
+      result = await client.scripthashUtxos(requirePositional(subject, "Electrum scripthash"));
       break;
     case "history":
-      result = await client.scripthashHistory(requirePositional(subject, "scripthash"));
+      result = await client.scripthashHistory(requirePositional(subject, "Electrum scripthash"));
       break;
     default:
       throw new ChainError(
-        "usage: bitcoin tip|header|tx|fees|balance|utxos|history [subject]",
+        "usage: bitcoin tip|header|tx|fees|scripthash|balance|utxos|history [subject]",
         "bad_command",
       );
   }
