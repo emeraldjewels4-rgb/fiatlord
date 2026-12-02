@@ -175,6 +175,16 @@ test("blink CLI reads account data and public prices", async () => {
 
 test("blink CLI auto-pages from a starting cursor", async () => {
   const variables: Record<string, unknown>[] = [];
+  const pages = {
+    "cursor-1": {
+      edges: [{ cursor: "cursor-2", node: { id: "tx-2" } }],
+      pageInfo: { hasNextPage: true, endCursor: "cursor-2" },
+    },
+    "cursor-2": {
+      edges: [{ cursor: "cursor-3", node: { id: "tx-3" } }],
+      pageInfo: { hasNextPage: false, endCursor: "cursor-3" },
+    },
+  } as const;
   const server = createServer((request, response) => {
     let raw = "";
     request.setEncoding("utf8");
@@ -187,21 +197,7 @@ test("blink CLI auto-pages from a starting cursor", async () => {
       variables.push(body.variables);
       response.setHeader("content-type", "application/json");
       const after = body.variables.after;
-      const transactions =
-        after === "cursor-1"
-          ? {
-              edges: [{ cursor: "cursor-2", node: { id: "tx-2" } }],
-              pageInfo: { hasNextPage: true, endCursor: "cursor-2" },
-            }
-          : after === "cursor-2"
-            ? {
-                edges: [{ cursor: "cursor-3", node: { id: "tx-3" } }],
-                pageInfo: { hasNextPage: false, endCursor: "cursor-3" },
-              }
-            : {
-                edges: [{ cursor: "cursor-1", node: { id: "tx-1" } }],
-                pageInfo: { hasNextPage: false, endCursor: "cursor-1" },
-              };
+      const transactions = pages[after as keyof typeof pages];
       response.end(JSON.stringify({ data: { me: { defaultAccount: { transactions } } } }));
     });
   });
