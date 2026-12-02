@@ -13,6 +13,7 @@ import type { Logger } from "./log.ts";
 import { Mempool } from "./mempool.ts";
 import { Miner } from "./miner.ts";
 import { P2P } from "./p2p.ts";
+import type { QuoteService } from "./quote-service.ts";
 import { RpcServer } from "./rpc.ts";
 import { BlockStore } from "./store.ts";
 import { resolveMinerKey } from "./wallet.ts";
@@ -27,6 +28,8 @@ export interface NodeOptions {
   nodeId?: string;
   log?: Logger;
   version?: string;
+  /** override the configured fiat price source; tests and custom deployments use it */
+  quoteService?: QuoteService;
 }
 
 export interface RunningNode {
@@ -76,6 +79,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
   const rpc = new RpcServer(chain, mempool, p2p, config, {
     log: log.child("rpc"),
     version: options.version,
+    quoteService: options.quoteService,
     onTransaction: (tx) => p2p.broadcastTransaction(tx),
     mineOnce: async () => {
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");

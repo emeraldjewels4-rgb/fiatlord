@@ -6,7 +6,8 @@ It has **no runtime dependencies** — Node.js 24 runs the TypeScript sources
 directly — so deploying it is `git clone` plus a service.
 
 > **Status: experimental.** This is a working chain, not an audited one. It has
-> no economic security budget, no light clients and no exchange integrations.
+> no economic security budget, no light clients and no exchange trading or
+> custody integration.
 > Do not treat its coins as valuable.
 
 ## What is here
@@ -21,7 +22,7 @@ directly — so deploying it is `git clone` plus a service.
 | Miner | Builds from the mempool, searches nonces, submits and broadcasts | `src/miner.ts` |
 | P2P | TCP, newline-delimited JSON, handshake on chain id + genesis, locator sync, relay | `src/p2p.ts` |
 | API | JSON endpoints plus a self-contained explorer page at `/` | `src/rpc.ts`, `src/explorer.ts` |
-| CLI | Run a node, mine, create wallets, send transfers, read status | `src/cli.ts` |
+| CLI | Run a node, mine, create wallets, send transfers, read status, quote fiat and on-chain trades | `src/cli.ts` |
 | Ordinals CLI | Read-only Ordiscan lookups from the command line; outside the chain entirely | `src/ordiscan.ts` |
 
 ### Module API
@@ -39,6 +40,15 @@ directly — so deploying it is `git clone` plus a service.
 - `log.ts` — `createLogger(level, scope)`, `loggerFor(scope)`, `Logger`
 - `ordiscan.ts` — `OrdiscanClient`, `createOrdiscanClient` (CLI only, never the node)
 - `electrs.ts` — `ElectrsClient`, `createElectrsClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
+- `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask and spread helpers
+- `prices.ts` — `fiatPriceSource`, per-venue sources and `mergePriceBooks`
+- `generic-venue.ts` — `fetchGenericPrices` (config-mapped JSON AUD ticker)
+- `btcmarkets.ts` — `fetchBtcMarketsPrices` (BTC Markets AUD market list and bulk tickers)
+- `independentreserve.ts` — `fetchIndependentReservePrices` (targeted Independent Reserve AUD summaries)
+- `lifi.ts` — `LifiClient` and aggregator request/quote types
+- `quote-service.ts` — `QuoteService`, `createQuoteService` and quote request/outcome types
+- `quote-request.ts` — `parseQuoteQuery`
+- `quote-server.ts` — `startQuoteServer`
 
 ## Quickstart
 
@@ -117,6 +127,7 @@ when the operator allows it, one mining round.
 | GET | `/api/transactions?limit=20` | Latest transactions |
 | GET | `/api/account/:address` | Balance and nonce |
 | GET | `/api/accounts?limit=50` | Richest accounts |
+| GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`) |
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/peers` | Connected peers |
 | POST | `/api/tx` | Submit a signed transaction |
@@ -194,6 +205,169 @@ command. `bitcoin tip` computes the display hash from the raw header
 
 These are **lookups only**. Nothing signs or broadcasts, and the node never
 calls this endpoint: Bitcoin data cannot affect this chain's consensus.
+
+## Fiat quotes (AUD)
+
+The node can quote a trade instead of only serving chain data. One request is
+priced against every venue it has: LI.FI for an executable on-chain route and a
+live AUD book merged from the venues in `fiat.venues` for a fiat reference,
+including Bitcoin. The rules are fixed and visible in the answer:
+
+- **Base AUD.** Every price is AUD per unit; no FX lookup is hidden in a quote.
+- **Sell at the bid, buy at the ask.** The side you could actually trade.
+- **Independent, configurable fiat venues.** The shipped list has CoinSpot,
+  Kraken, BTC Markets and a targeted Independent Reserve AVAX fallback; add,
+  remove or replace entries in `fiat.venues` without touching code. BTC Markets
+  adds the wider AUD altcoin list, including AVAX, and Independent Reserve keeps
+  AVAX quotable if BTC Markets is down or rate-limited.
+  Each venue is cached and fetched independently, one feed failing still leaves
+  the others quoting with a `warnings` entry, and `priceSources` names the
+  venues that actually priced the requested pair (or the USDT/USDC bridge used
+  for a USD valuation).
+- **0.5% desk spread** (`fiat.spreadBps`, 50 bps), applied to the output and
+  floored in the destination's smallest unit.
+- **Best of the venues.** Every answer is returned, `best` is the highest
+  output, and `bestExecutable` is the best of the routes that can actually be
+  sent. In the fiat book a sale takes the highest bid and a purchase the lowest
+  ask across all configured venues. Nothing is averaged, and a worse venue
+  never wins.
+- **Fresh and two-sided only.** A price older than `fiat.maxAgeMs` (120 s), or
+  one missing a bid or ask, is ignored. If nothing can quote, the answer is
+  `ok: false` with the reasons -- never a made-up price.
+- **Values say where they came from.** `valueInBasis`/`valueOutBasis` are a
+  configured venue's `name` for a listed coin (whichever supplied the winning
+  side), `lifi-usd` for a token none lists (LI.FI's USD price converted at the
+  best USDT/AUD or USDC/AUD in the fiat book), or `aud` for the fiat side.
+  `feesIncluded` is true for an aggregator output (its fees are already
+  deducted) and false for the fiat reference, which is gross of exchange
+  trading fees.
+
+`quote` runs the desk without starting a node:
+
+```bash
+# One bitcoin into AUD at the best bid across the configured venues.
+node src/cli.ts quote --from BTC --to AUD --amount 100000000 --from-decimals 8
+
+# USDC is quoted by whatever configured venue carries an AUD line for it.
+node src/cli.ts quote --from USDC --to AUD --amount 10000000 --from-decimals 6
+
+# AVAX is quoted from BTC Markets, with Independent Reserve as a fallback.
+node src/cli.ts quote --from AVAX --to AUD --amount 1000000000000000000 --from-decimals 18
+
+# 10 USDC on Polygon into ETH on Ethereum through LI.FI.
+node src/cli.ts quote --from USDC --to ETH \
+  --from-chain 137 --to-chain 1 --from-decimals 6 --to-decimals 18 \
+  --amount 10000000 --from-address 0xYourAddress
+```
+
+`quote-server` runs the same desk as a standalone HTTP service, with no chain
+node:
+
+```bash
+node src/cli.ts quote-server --host 127.0.0.1 --port 8600
+curl 'http://127.0.0.1:8600/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8'
+```
+
+The node's RPC serves the same request at `GET /api/fiat/quote?...` when
+`fiat.enabled` is on (or `CHAIN_FIAT_ENABLED=1`). It is off by default, so a
+node that does not quote makes no outbound calls. `CHAIN_FIAT_SPREAD_BPS`,
+`CHAIN_FIAT_MAX_AGE_MS`, `CHAIN_FIAT_AGGREGATOR_URL` and `CHAIN_FIAT_VENUES`
+(JSON) override the rest. `LIFI_API_KEY` raises LI.FI's rate limit but is not
+required.
+
+### Venue configuration
+
+`fiat.venues` is the source of truth. Each entry has a unique `name` (the label
+reported in `priceSources` and warnings), a `kind`, and a public ticker `url`.
+The shipped list is:
+
+```json
+"venues": [
+  { "name": "coinspot", "kind": "coinspot", "url": "https://www.coinspot.com.au/pubapi/v2/latest" },
+  { "name": "kraken", "kind": "kraken", "url": "https://api.kraken.com/0/public" },
+  { "name": "btcmarkets", "kind": "btcmarkets", "url": "https://api.btcmarkets.net" },
+  {
+    "name": "independentreserve",
+    "kind": "independentreserve",
+    "url": "https://api.independentreserve.com",
+    "symbols": ["avax"]
+  }
+]
+```
+
+If your config already has an explicit `venues` list, add the BTC Markets and
+Independent Reserve entries there too; the default only fills a missing or
+empty list. `symbols` is required for `independentreserve` and keeps that API
+to one request per listed pair; extend it with other lower-case codes if you
+want the same fallback for more coins.
+
+Swap any entry for another URL with the same shape, or add a JSON ticker
+that exposes a price map or array with `kind: "generic"` and a mapping:
+
+```json
+{
+  "name": "my-venue",
+  "kind": "generic",
+  "url": "https://prices.example/aud.json",
+  "mapping": {
+    "prices": "data.prices",
+    "bid": "buy",
+    "ask": "sell",
+    "last": "last",
+    "quotePrefix": "AUD/",
+    "quoteSuffix": "/AUD",
+    "aliases": { "XBT": "BTC" }
+  }
+}
+```
+
+`prices` is a dot path to an object map or an array; omit it when the response
+root is the map (`"prices": ""` is the same). For an object map the key is the
+code; for an array, `mapping.code` names the code field (default `code`). `bid`,
+`ask` and `last` default to fields of those names, and `last` falls back to the
+bid/ask midpoint. `quotePrefix` and `quoteSuffix` strip a quote side such as
+`AUD/` from `AUD/BTC` or `/AUD` from `BTC/AUD`, and `aliases` renames raw
+symbols (`XBT` to `BTC`) before the book lookup. Only two-sided entries with a
+positive, ordered bid/ask are loaded; a missing side is never filled from the
+last trade.
+
+The generic adapter reads one unauthenticated `GET` returning a single JSON
+document; a venue that needs an API key, a POST body or per-symbol requests still
+needs a named adapter. Venue names must be unique, lowercase labels. `aud`,
+`fiat` and `lifi-usd` are reserved because they already name a side or a
+valuation basis in the answer.
+
+Use `CHAIN_FIAT_VENUES` to set the list from the environment as JSON. The shipped
+`chain.config.json` lists its venues directly. The legacy
+`fiat.pricesUrl`/`fiat.krakenUrl` (and `CHAIN_FIAT_PRICES_URL`/`CHAIN_FIAT_KRAKEN_URL`)
+remain as fallbacks for older configs when `venues` is empty, and BTC Markets
+and Independent Reserve are still added as the third and fourth default venues;
+when a venue list is present those fields are not read. The URL env vars also update the first matching
+CoinSpot/Kraken adapter when a list is present. An empty list falls back to the
+default venue list. `fiat.enabled` only gates the node's `/api/fiat/quote`
+endpoint; the standalone `quote` and `quote-server` commands still run when it is
+false.
+
+Amounts are integer strings in the source asset's smallest unit: 100,000,000
+sats for 1 BTC, 10,000,000 for 10 USDC. A fiat quote (BTC/AUD, AUD/BTC, ...)
+needs no chain or address and returns `executable: false`: it is an indicative
+AUD reference from one or more configured venues, not an on-chain route. Its
+`venues` field says which ones priced its two legs. For an on-chain quote, pass both chains, the
+token addresses (or tickers LI.FI knows), the decimals and a sender address.
+
+Coverage and limits:
+
+- LI.FI reaches its supported EVM chains (64 at the time of writing); a chain
+  it does not support, or a token with no route, returns no quote.
+- Fiat coverage is the union of the configured venues' AUD pairs. BTC Markets
+  supplies AVAX/AUD and other altcoin AUD lines, and the default Independent
+  Reserve entry repeats AVAX as a fallback. A pair none lists honestly returns
+  no quote rather than an invented one.
+- Native Bitcoin is not an EVM asset, so BTC is quoted from the configured AUD
+  book, not swapped on-chain here. Moving BTC into an EVM token needs a
+  Bitcoin-capable bridge, which this desk does not pretend to be.
+- Best-of-venues means best of the answers available now, not a promise that a
+  token always has one. A quote is never invented to fill a gap.
 
 ## Running on a VPS
 

@@ -18,6 +18,9 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
 import type { P2P } from "./p2p.ts";
+import { createQuoteService } from "./quote-service.ts";
+import type { QuoteService } from "./quote-service.ts";
+import { parseQuoteQuery } from "./quote-request.ts";
 import { parseSignedTx, txHash } from "./tx.ts";
 import type { Block, SignedTx } from "./types.ts";
 
@@ -26,6 +29,8 @@ const MAX_BODY_BYTES = 256 * 1024;
 export interface RpcDeps {
   onTransaction?: (tx: SignedTx) => void;
   mineOnce?: () => Promise<Block | null>;
+  /** injected by tests or a caller that supplies its own venues */
+  quoteService?: QuoteService;
   log?: Logger;
   version?: string;
   startedAt?: number;
@@ -43,6 +48,7 @@ export class RpcServer {
 
   private server: Server | null = null;
   private listeningPort = 0;
+  private quoteService: QuoteService | null;
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
     this.chain = chain;
@@ -53,6 +59,8 @@ export class RpcServer {
     this.log = deps.log ?? loggerFor("rpc");
     this.version = deps.version ?? "0.1.0";
     this.startedAt = deps.startedAt ?? Date.now();
+    this.quoteService =
+      deps.quoteService ?? (config.fiat.enabled ? createQuoteService(config.fiat) : null);
   }
 
   get port(): number {
@@ -163,6 +171,23 @@ export class RpcServer {
       }
       if (method === "GET" && path === "/api/peers") {
         this.sendJson(response, 200, { nodeId: this.p2p.nodeId, peers: this.p2p.peers() });
+        return;
+      }
+      if (method === "GET" && path === "/api/fiat/quote") {
+        if (!this.config.fiat.enabled) {
+          this.sendJson(response, 503, {
+            error: "fiat quotes are disabled on this node; set fiat.enabled or CHAIN_FIAT_ENABLED=1",
+            code: "fiat_disabled",
+          });
+          return;
+        }
+        const service = this.quoteService ?? (this.quoteService = createQuoteService(this.config.fiat));
+        const outcome = await service.quote(parseQuoteQuery(url.searchParams));
+        if (!outcome.ok) {
+          this.sendJson(response, 502, { ...outcome, code: "no_quote" });
+          return;
+        }
+        this.sendJson(response, 200, outcome);
         return;
       }
       const blockMatch = /^\/api\/block\/([^/]+)$/.exec(path);

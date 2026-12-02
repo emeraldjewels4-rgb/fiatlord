@@ -19,6 +19,9 @@ import { loggerFor } from "./log.ts";
 import { createOrdiscanClient } from "./ordiscan.ts";
 import { startNode } from "./node.ts";
 import { ChainError, errorMessage } from "./errors.ts";
+import { createQuoteService } from "./quote-service.ts";
+import { parseQuoteQuery } from "./quote-request.ts";
+import { startQuoteServer } from "./quote-server.ts";
 import { createWallet, readWallet } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
 import { formatAmount, parseAmount } from "./units.ts";
@@ -51,6 +54,8 @@ Commands:
   bitcoin balance <hash>      Balance of an Electrum scripthash.
   bitcoin utxos <hash>        Unspent outputs of a scripthash.
   bitcoin history <hash>      Confirmed history of a scripthash.
+  quote                       Quote a trade in AUD across LI.FI and the configured venues.
+  quote-server                Run the standalone quote service (no chain node).
   help                 Show this help.
 
 Options:
@@ -68,11 +73,35 @@ Options:
   --rpc-url <url>      Bitcoin Electrum JSON-RPC URL (default: Tatum mainnet).
   --blocks <n>         Confirmation target for bitcoin fees (default: 2).
   --hex                Print a bitcoin transaction as raw hex.
+  --from <code>        Asset to sell, e.g. BTC, USDC or AUD.
+  --to <code>          Asset to buy, e.g. AUD, ETH or USDC.
+  --from-chain <id>    LI.FI chain id/key for --from (default: fiat for AUD).
+  --to-chain <id>      LI.FI chain id/key for --to (default: fiat for AUD).
+  --from-token <addr>  LI.FI token address (default: the code).
+  --to-token <addr>    LI.FI token address (default: the code).
+  --from-decimals <n>  Decimals of --from (default: 2 for AUD).
+  --to-decimals <n>    Decimals of --to (default: 2 for AUD).
+  --from-address <a>   Sender wallet; required for an on-chain route.
+  --to-address <a>     Recipient (default: the sender).
+  --slippage <n>       Slippage tolerance, e.g. 0.005.
+  --host <host>        Bind address for quote-server (default: 127.0.0.1).
+  --port <n>           Port for quote-server (default: 8600).
   --help               Show this help.
+
+For quote, --from and --to are asset codes, not wallet addresses, and --amount
+is an integer in the source asset's smallest unit (100000000 sats for 1 BTC,
+1000000 for 1 USDC). Wallet send uses --to for an address and --amount for
+decimal LVR.
+
+Quote usage:
+  quote --from BTC --to AUD --amount 100000000 --from-decimals 8
+  quote-server --host 127.0.0.1 --port 8600
 
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
   CHAIN_P2P_DENY, CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_LOG_LEVEL,
+  CHAIN_FIAT_ENABLED, CHAIN_FIAT_SPREAD_BPS, CHAIN_FIAT_MAX_AGE_MS,
+  CHAIN_FIAT_AGGREGATOR_URL, CHAIN_FIAT_VENUES (JSON list),
   ORDISCAN_API_KEY,
   BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY
 `;
@@ -332,7 +361,7 @@ async function ordiscan(flags: Map<string, string>, positional: string[]): Promi
   await writeJsonOutput(result, flags);
 }
 
-async function writeJsonOutput(value: JsonValue, flags: Map<string, string>): Promise<void> {
+async function writeJsonOutput(value: unknown, flags: Map<string, string>): Promise<void> {
   const text = `${JSON.stringify(value, null, 2)}\n`;
   const out = flags.get("out");
   if (out && out !== "true") {
@@ -402,6 +431,77 @@ async function bitcoin(flags: Map<string, string>, positional: string[]): Promis
   await writeJsonOutput(result, flags);
 }
 
+function quoteParams(flags: Map<string, string>): URLSearchParams {
+  const params = new URLSearchParams();
+  const mapping: readonly (readonly [string, string])[] = [
+    ["from", "from"],
+    ["to", "to"],
+    ["amount", "amount"],
+    ["from-chain", "fromChain"],
+    ["to-chain", "toChain"],
+    ["from-token", "fromToken"],
+    ["to-token", "toToken"],
+    ["from-decimals", "fromDecimals"],
+    ["to-decimals", "toDecimals"],
+    ["from-address", "fromAddress"],
+    ["to-address", "toAddress"],
+    ["slippage", "slippage"],
+  ];
+  for (const [flag, parameter] of mapping) {
+    const value = flags.get(flag);
+    if (value !== undefined && value !== "true") params.set(parameter, value);
+  }
+  return params;
+}
+
+async function quote(flags: Map<string, string>): Promise<void> {
+  const config = loadConfig(flags.get("config"));
+  const service = createQuoteService(config.fiat);
+  const outcome = await service.quote(parseQuoteQuery(quoteParams(flags)));
+  await writeJsonOutput(outcome, flags);
+}
+
+async function runQuoteServer(flags: Map<string, string>): Promise<void> {
+  const config = loadConfig(flags.get("config"));
+  const port = flags.get("port") ? Number(flags.get("port")) : 8600;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new ChainError("--port must be 0-65535", "bad_flag");
+  }
+  const host = flags.get("host") && flags.get("host") !== "true" ? flags.get("host")! : "127.0.0.1";
+  const server = await startQuoteServer({ fiat: config.fiat, host, port });
+  const log = loggerFor("cli");
+
+  process.stdout.write(
+    [
+      `quote server  http://${host}:${server.port}`,
+      `base          ${config.fiat.base}`,
+      `spread        ${config.fiat.spreadBps} bps`,
+      `max age       ${config.fiat.maxAgeMs} ms`,
+      "",
+    ].join("\n"),
+  );
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info("shutting down", { signal });
+    void server.stop().then(
+      () => process.exit(0),
+      (error: unknown) => {
+        log.error("shutdown failed", { reason: errorMessage(error) });
+        process.exit(1);
+      },
+    );
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+  await new Promise<void>(() => {
+    // the server keeps the process alive until a signal arrives
+  });
+}
+
 async function status(flags: Map<string, string>): Promise<void> {
   const body = await rpcGet<Record<string, unknown>>(rpcBase(flags), "/api/status");
   process.stdout.write(`${JSON.stringify(body, null, 2)}\n`);
@@ -437,6 +537,12 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "ordiscan":
       await ordiscan(args.flags, args.positional);
+      return;
+    case "quote":
+      await quote(args.flags);
+      return;
+    case "quote-server":
+      await runQuoteServer(args.flags);
       return;
     case "wallet": {
       const action = args.positional[0] ?? "show";
