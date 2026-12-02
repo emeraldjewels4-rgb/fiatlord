@@ -4,8 +4,8 @@
  * The parser and the service share these checks, so a request is rejected the
  * same way whether it arrived over HTTP or was built by a caller. Amounts are
  * integer strings in the source asset's smallest unit, so no decimal point is
- * ever guessed at. `fromChain`/`toChain` are LI.FI chain ids or keys; omitting
- * both sides' chains means an AUD-only quote from the fiat book. Decimals are
+ * ever guessed at. `fromChain`/`toChain` are aggregator chain ids or keys;
+ * omitting both sides' chains means an AUD-only quote from the fiat book. Decimals are
  * required for a token and default to 2 for AUD.
  */
 
@@ -18,7 +18,7 @@ const MAX_SYMBOL_LENGTH = 32;
 const MAX_TOKEN_LENGTH = 128;
 const MAX_CHAIN_KEY_LENGTH = 32;
 const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
-/** The explicit native-asset sentinel used by LI.FI routes. */
+/** The explicit native-asset sentinel used by aggregator requests. */
 export const NATIVE_TOKEN_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 /** True for a 20-byte EVM address; quote routes are EVM-only. */
@@ -26,7 +26,7 @@ export function isEvmAddress(value: string): boolean {
   return EVM_ADDRESS.test(value);
 }
 
-/** Common LI.FI chain keys. Unknown keys cannot be checked against a route. */
+/** Common EVM chain keys. Unknown keys cannot be checked against a route. */
 const CHAIN_IDS: Record<string, number> = {
   ethereum: 1,
   mainnet: 1,
@@ -67,7 +67,7 @@ const CHAIN_IDS: Record<string, number> = {
 };
 
 /**
- * Resolve a numeric id or a known chain key to LI.FI's numeric chain id.
+ * Resolve a numeric id or a known chain key to a numeric EVM chain id.
  * `overrides` lets a deployment add or replace keys without editing the built-in
  * map; an override is still checked against the route before execution.
  */
@@ -89,9 +89,9 @@ export function chainIdOf(
 export interface AssetRef {
   /** ticker used by the fiat book and in the answer, e.g. BTC or USDC */
   symbol: string;
-  /** LI.FI chain id or key; "fiat" for AUD */
+  /** Aggregator chain id or key; "fiat" for AUD */
   chain: number | string;
-  /** LI.FI token address, or the ticker when LI.FI accepts it */
+  /** Aggregator token address, or the ticker when the provider accepts it */
   token: string;
   decimals: number;
 }
@@ -101,7 +101,7 @@ export interface QuoteRequest {
   to: AssetRef;
   /** smallest units of the source asset */
   amount: bigint;
-  /** the wallet that would send; LI.FI requires it */
+  /** the wallet that would send; an aggregator requires it */
   fromAddress?: string;
   toAddress?: string;
   slippage?: number;

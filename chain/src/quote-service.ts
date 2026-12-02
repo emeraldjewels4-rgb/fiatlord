@@ -324,8 +324,8 @@ export class QuoteService {
       this.metrics?.record("aggregator_failure");
       reasons.push(`aggregator: ${aggregatorResult.error}`);
     }
-    // A success still has to disclose what failed: a LiFi outage or a dead
-    // price feed changes how much of the answer could be checked.
+    // A success still has to disclose what failed: an aggregator outage or a
+    // dead price feed changes how much of the answer could be checked.
     const warnings = [...priceResult.warnings];
     if (book) {
       for (const code of new Set([fromCode, toCode])) {
@@ -554,28 +554,22 @@ export class QuoteService {
   }
 }
 
-export function createQuoteService(
+function defaultAggregator(
   fiat: FiatConfig,
-  options: CreateQuoteServiceOptions = {},
-): QuoteService {
-  const providers: Aggregator[] = [
+  options: CreateQuoteServiceOptions,
+): Aggregator {
+  const apiKey = options.apiKey ?? process.env.LIFI_API_KEY ?? null;
+  const lifi = (baseUrl: string): LifiClient =>
     new LifiClient({
-      baseUrl: fiat.aggregatorUrl,
+      baseUrl,
       fetchImpl: options.fetchImpl,
-      apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
+      apiKey,
       log: options.log,
       metrics: options.metrics,
-    }),
-    ...(fiat.aggregatorUrls ?? []).map(
-      (url) =>
-        new LifiClient({
-          baseUrl: url,
-          fetchImpl: options.fetchImpl,
-          apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
-          log: options.log,
-          metrics: options.metrics,
-        }),
-    ),
+    });
+  const providers: Aggregator[] = [
+    lifi(fiat.aggregatorUrl),
+    ...(fiat.aggregatorUrls ?? []).map(lifi),
     ...(fiat.veloraUrl
       ? [
           new VeloraClient({
@@ -588,15 +582,21 @@ export function createQuoteService(
         ]
       : []),
   ];
+  return providers.length === 1 ? providers[0]! : new FallbackAggregator(providers);
+}
 
-  const aggregator =
-    options.aggregator !== undefined
-      ? options.aggregator
-      : options.aggregators && options.aggregators.length > 0
-        ? new FallbackAggregator(options.aggregators)
-        : providers.length === 1
-          ? providers[0]!
-          : new FallbackAggregator(providers);
+export function createQuoteService(
+  fiat: FiatConfig,
+  options: CreateQuoteServiceOptions = {},
+): QuoteService {
+  let aggregator: Aggregator | null;
+  if (options.aggregator !== undefined) {
+    aggregator = options.aggregator;
+  } else if (options.aggregators && options.aggregators.length > 0) {
+    aggregator = new FallbackAggregator(options.aggregators);
+  } else {
+    aggregator = defaultAggregator(fiat, options);
+  }
 
   return new QuoteService({
     aggregator,
