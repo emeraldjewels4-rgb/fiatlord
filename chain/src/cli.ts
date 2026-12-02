@@ -40,7 +40,16 @@ import type { RuneEtchSpec, RuneNetwork } from "./rune-etch.ts";
 import { startQuoteServer } from "./quote-server.ts";
 import { createWallet, readWallet } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
-import { formatAmount, parseAmount } from "./units.ts";
+import { DECIMALS, formatAmount, parseAmount } from "./units.ts";
+import {
+  burnAllFeeWallets,
+  burnFeeWallet,
+  createFeeWallet,
+  feeWalletPath,
+  listFeeWallets,
+  readFeeWallet,
+} from "./fee-wallet.ts";
+import { feeUnits, feeWalletFor } from "./fees.ts";
 
 const VERSION = "0.1.0";
 
@@ -58,6 +67,11 @@ Commands:
   wallet show          Print the address of a wallet file.
   wallet balance       Print the balance of a wallet file.
   wallet send          Sign and broadcast a transfer.
+  fee-wallet new       Create a fee wallet for one asset.
+  fee-wallet list      List fee wallets without private keys.
+  fee-wallet show      Show one fee wallet address.
+  fee-wallet burn      Burn a fee wallet and delete its key.
+  fee-wallet burn-all  Burn every fee wallet (use as the monthly cron job).
   ordiscan inscription <id>   Read one inscription from Ordiscan.
   ordiscan address <btc>      Inscriptions held by a Bitcoin address.
   ordiscan runes <btc>        Rune balances of a Bitcoin address.
@@ -140,6 +154,10 @@ Options:
   --to <address>       Recipient address for wallet send.
   --amount <n>         LVR for wallet send; integer units for quote/rune.
   --fee <decimal>      Fee in LVR (default: 0.001).
+  --asset <code>       Asset for fee-wallet new/show/burn.
+  --burn-address <a>   Override fees.burnAddresses for a fee-wallet burn.
+  --keep-key           Keep the fee wallet key after a successful burn.
+  --token <addr>       ERC-20 contract for an EVM fee-wallet burn.
   --memo <text>        Optional memo, at most 256 bytes.
   --print-key          Also print a new wallet's private key.
   --mine               Force mining on for the node command.
@@ -224,6 +242,9 @@ Environment:
   CHAIN_P2P_DENY, CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_LOG_LEVEL,
   CHAIN_FIAT_ENABLED, CHAIN_FIAT_SPREAD_BPS, CHAIN_FIAT_MAX_AGE_MS,
   CHAIN_FIAT_AGGREGATOR_URL, CHAIN_FIAT_VENUES (JSON list),
+  CHAIN_FEES_ENABLED, CHAIN_FEES_ACTIVATION_HEIGHT, CHAIN_FEES_PER_ASSET,
+  CHAIN_FEES_DIR, CHAIN_FEES_WALLETS (JSON object),
+  CHAIN_FEES_BURN_ADDRESSES (JSON object),
   ORDISCAN_API_KEY, ORD_SERVER_URL, BLINK_API_KEY, BLINK_API_URL,
   MONERO_RPC_URL,
   BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY,
@@ -423,7 +444,107 @@ async function walletBalance(flags: Map<string, string>): Promise<void> {
   );
 }
 
+async function feeWallet(
+  flags: Map<string, string>,
+  positional: readonly string[],
+): Promise<void> {
+  const action = positional[0] ?? "list";
+  const config = loadConfig(flags.get("config"));
+
+  if (action === "new") {
+    const asset = requireFlag(flags, "asset");
+    const summary = await createFeeWallet(config, asset);
+    process.stdout.write(
+      [
+        `asset        ${summary.asset.toUpperCase()}`,
+        `kind         ${summary.kind}`,
+        `address      ${summary.address}`,
+        `key          ${summary.path}`,
+        "",
+        "Keep this key backed up. The monthly burn deletes it after a confirmed burn.",
+        "",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  if (action === "list") {
+    await writeJsonOutput(await listFeeWallets(config), flags);
+    return;
+  }
+
+  if (action === "show") {
+    const asset = requireFlag(flags, "asset");
+    const wallet = await readFeeWallet(config, asset);
+    process.stdout.write(
+      [
+        `asset        ${wallet.asset.toUpperCase()}`,
+        `kind         ${wallet.kind}`,
+        `address      ${wallet.address}`,
+        `key          ${feeWalletPath(config, wallet.asset)}`,
+        "private key  hidden",
+        "",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  if (action === "burn-all") {
+    const wait = flags.get("wait");
+    const poll = flags.get("poll");
+    const results = await burnAllFeeWallets(config, {
+      rpcUrl: rpcBase(flags),
+      evmRpcUrl: flags.get("evm-rpc"),
+      burnAddress: flags.get("burn-address"),
+      token: flags.get("token"),
+      fee: flags.get("fee"),
+      deleteKey: !flags.has("keep-key"),
+      waitTimeoutMs: wait ? Number(wait) : undefined,
+      pollIntervalMs: poll ? Number(poll) : undefined,
+    });
+    await writeJsonOutput(results, flags);
+    if (results.some((row) => !row.ok)) process.exitCode = 1;
+    return;
+  }
+
+  if (action === "burn") {
+    const asset = requireFlag(flags, "asset");
+    const wallet = await readFeeWallet(config, asset);
+    const wait = flags.get("wait");
+    const poll = flags.get("poll");
+    const result = await burnFeeWallet(config, asset, {
+      rpcUrl:
+        wallet.kind === "evm"
+          ? (flags.get("evm-rpc") ?? "http://127.0.0.1:8545")
+          : rpcBase(flags),
+      burnAddress: flags.get("burn-address"),
+      token: flags.get("token"),
+      fee: flags.get("fee"),
+      deleteKey: !flags.has("keep-key"),
+      waitTimeoutMs: wait ? Number(wait) : undefined,
+      pollIntervalMs: poll ? Number(poll) : undefined,
+    });
+    process.stdout.write(
+      [
+        `asset        ${result.asset.toUpperCase()}`,
+        `burned       ${result.amount} (base units)`,
+        `to           ${result.burnAddress}`,
+        `tx           ${result.tx}`,
+        `key deleted  ${result.keyDeleted ? "yes" : "no"}`,
+        "",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  throw new ChainError(
+    `unknown fee-wallet action ${JSON.stringify(action)}; use new, list, show or burn`,
+    "bad_command",
+  );
+}
+
 async function walletSend(flags: Map<string, string>): Promise<void> {
+  const config = loadConfig(flags.get("config"));
   const wallet = readWallet(requireFlag(flags, "key"));
   const to = requireFlag(flags, "to");
   const amount = parseAmount(requireFlag(flags, "amount"));
@@ -431,15 +552,31 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   const memo = flags.get("memo");
 
   const base = rpcBase(flags);
-  const account = await rpcGet<{ balance: string; nonce: number }>(
-    base,
-    `/api/account/${encodeURIComponent(wallet.address)}`,
-  );
+  const [account, status] = await Promise.all([
+    rpcGet<{ balance: string; nonce: number }>(
+      base,
+      `/api/account/${encodeURIComponent(wallet.address)}`,
+    ),
+    rpcGet<{ height: number }>(base, "/api/status"),
+  ]);
+
+  const surcharge =
+    config.fees.enabled && status.height + 1 >= config.fees.activationHeight
+      ? feeUnits(config.fees, DECIMALS)
+      : 0n;
+  const surchargeWallet = surcharge > 0n ? feeWalletFor(config.fees, "lvr") : null;
+  if (surcharge > 0n && !surchargeWallet) {
+    throw new ChainError(
+      "fees are enabled but fees.wallets.lvr is not configured",
+      "missing_fee_wallet",
+    );
+  }
 
   const balance = BigInt(account.balance);
-  if (balance < amount + fee) {
+  const total = amount + fee + surcharge;
+  if (balance < total) {
     throw new ChainError(
-      `insufficient funds: balance ${formatAmount(balance)} LVR, need ${formatAmount(amount + fee)} LVR`,
+      `insufficient funds: balance ${formatAmount(balance)} LVR, need ${formatAmount(total)} LVR`,
       "insufficient_funds",
     );
   }
@@ -450,18 +587,26 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   );
   const accepted = await rpcPost<{ accepted: boolean; hash: string }>(base, "/api/tx", tx);
 
-  process.stdout.write(
-    [
-      `from         ${wallet.address}`,
-      `to           ${to}`,
-      `amount       ${formatAmount(amount)} LVR`,
-      `fee          ${formatAmount(fee)} LVR`,
-      `nonce        ${account.nonce}`,
-      `tx           ${accepted.hash}`,
-      "status       accepted into the mempool; it confirms when a miner includes it",
-      "",
-    ].join("\n"),
+  const lines = [
+    `from         ${wallet.address}`,
+    `to           ${to}`,
+    `amount       ${formatAmount(amount)} LVR`,
+    `network fee  ${formatAmount(fee)} LVR`,
+  ];
+  if (surcharge > 0n && surchargeWallet) {
+    lines.push(
+      `protocol fee ${formatAmount(surcharge)} LVR`,
+      `fee wallet   ${surchargeWallet}`,
+    );
+  }
+  lines.push(
+    `total debit  ${formatAmount(total)} LVR`,
+    `nonce        ${account.nonce}`,
+    `tx           ${accepted.hash}`,
+    "status       accepted into the mempool; it confirms when a miner includes it",
+    "",
   );
+  process.stdout.write(lines.join("\n"));
 }
 
 async function ordiscan(flags: Map<string, string>, positional: string[]): Promise<void> {
@@ -1154,7 +1299,7 @@ async function hub(flags: Map<string, string>): Promise<void> {
 
 async function quote(flags: Map<string, string>): Promise<void> {
   const config = loadConfig(flags.get("config"));
-  const service = createQuoteService(config.fiat);
+  const service = createQuoteService(config.fiat, { fees: config.fees });
   const outcome = await service.quote(parseQuoteQuery(quoteParams(flags)));
   await writeJsonOutput(outcome, flags);
 }
@@ -1186,7 +1331,7 @@ async function swap(flags: Map<string, string>): Promise<void> {
   if (!params.get("fromAddress")) params.set("fromAddress", wallet.address);
   const request = parseQuoteQuery(params);
 
-  const service = createQuoteService(config.fiat);
+  const service = createQuoteService(config.fiat, { fees: config.fees });
   const outcome = await service.quote(request);
   if (!outcome.ok) {
     throw new ChainError(
@@ -1218,6 +1363,7 @@ async function swap(flags: Map<string, string>): Promise<void> {
     privateKey: wallet.privateKey,
     broadcast: flags.get("broadcast") === "true",
     approve: flags.get("no-approve") !== "true",
+    fees: config.fees,
     waitTimeoutMs: Math.round(waitSeconds * 1_000),
     pollIntervalMs: pollMs,
   });
@@ -1231,7 +1377,7 @@ async function runQuoteServer(flags: Map<string, string>): Promise<void> {
     throw new ChainError("--port must be 0-65535", "bad_flag");
   }
   const host = flags.get("host") && flags.get("host") !== "true" ? flags.get("host")! : "127.0.0.1";
-  const server = await startQuoteServer({ fiat: config.fiat, host, port });
+  const server = await startQuoteServer({ fiat: config.fiat, fees: config.fees, host, port });
   const log = loggerFor("cli");
 
   process.stdout.write(
@@ -1381,6 +1527,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "quote-server":
       await runQuoteServer(args.flags);
+      return;
+    case "fee-wallet":
+      await feeWallet(args.flags, args.positional);
       return;
     case "wallet": {
       const action = args.positional[0] ?? "show";

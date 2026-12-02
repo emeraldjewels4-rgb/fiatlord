@@ -16,6 +16,15 @@ import type { Account, Block, SignedTx } from "./types.ts";
 
 const EMPTY_ACCOUNT: Account = { balance: 0n, nonce: 0 };
 
+/** Deterministic per-transfer protocol fee. Only active at/after the height. */
+export interface FeePolicy {
+  wallet: string;
+  surcharge: bigint;
+  activationHeight: number;
+  /** Transfers to this address are removed from supply and pay no surcharge. */
+  burnAddress?: string;
+}
+
 export class State {
   /**
    * Balances and nonces by address. Read through `get`, write through `credit`
@@ -66,24 +75,39 @@ export class State {
    * - bad signature, wrong nonce, insufficient funds - without changing
    * anything it has not already applied.
    */
-  applyTx(tx: SignedTx): void {
+  applyTx(tx: SignedTx, feePolicy?: FeePolicy | null): void {
     validateTransaction(tx, this);
-    this.execute(tx);
+    const burning = feePolicy?.burnAddress !== undefined && tx.to === feePolicy.burnAddress;
+    const paid = this.execute(tx, burning ? 0n : (feePolicy?.surcharge ?? 0n), burning);
+    if (!burning && paid.surcharge > 0n && feePolicy) {
+      this.credit(feePolicy.wallet, paid.surcharge);
+    }
   }
 
-  /** Applies a transaction that has already been validated; returns its fee. */
-  private execute(tx: SignedTx): bigint {
+  /**
+   * Applies a transaction that has already been validated. The protocol fee is
+   * on top of the transaction's own fee and is returned separately so the
+   * block can credit it to the fee wallet.
+   */
+  private execute(
+    tx: SignedTx,
+    surcharge: bigint,
+    burning = false,
+  ): { fee: bigint; surcharge: bigint } {
     const sender = this.accounts.get(tx.from) ?? EMPTY_ACCOUNT;
     const amount = BigInt(tx.amount);
     const fee = BigInt(tx.fee);
-    const nextBalance = sender.balance - amount - fee;
+    const nextBalance = sender.balance - amount - fee - surcharge;
     if (nextBalance < 0n) {
-      throw new ChainError(`insufficient funds: ${tx.from} cannot pay ${amount + fee}`, "insufficient_funds");
+      throw new ChainError(
+        `insufficient funds: ${tx.from} cannot pay ${amount + fee} plus the ${surcharge} unit protocol fee`,
+        "insufficient_funds",
+      );
     }
 
     this.accounts.set(tx.from, { balance: nextBalance, nonce: sender.nonce + 1 });
-    this.credit(tx.to, amount);
-    return fee;
+    if (!burning) this.credit(tx.to, amount);
+    return { fee, surcharge };
   }
 
   /**
@@ -91,17 +115,32 @@ export class State {
    * the miner with the subsidy plus all fees. Throws if any transaction is
    * invalid against the state produced by the transactions before it.
    */
-  applyBlock(block: Block, reward: bigint): { state: State; fees: bigint } {
+  applyBlock(
+    block: Block,
+    reward: bigint,
+    feePolicy?: FeePolicy | null,
+  ): { state: State; fees: bigint; surcharge: bigint } {
     const next = this.clone();
     let fees = 0n;
+    let surcharge = 0n;
+    const active =
+      feePolicy && block.header.height >= feePolicy.activationHeight ? feePolicy : null;
 
     for (const tx of block.transactions) {
       validateTransaction(tx, next);
-      fees += next.execute(tx);
+      const burning = active?.burnAddress !== undefined && tx.to === active.burnAddress;
+      const paid = next.execute(
+        tx,
+        burning ? 0n : (active?.surcharge ?? 0n),
+        burning,
+      );
+      fees += paid.fee;
+      surcharge += paid.surcharge;
     }
 
     next.credit(block.header.miner, reward + fees);
-    return { state: next, fees };
+    if (active && surcharge > 0n) next.credit(active.wallet, surcharge);
+    return { state: next, fees, surcharge };
   }
 
   /** Deterministic hash over every account with a balance or a nonce. */

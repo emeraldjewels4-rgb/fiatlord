@@ -11,7 +11,7 @@
  * makes up a price to keep the promise of an answer.
  */
 
-import type { FiatConfig } from "./config.ts";
+import type { FiatConfig, FeesConfig } from "./config.ts";
 import { ChainError, errorMessage } from "./errors.ts";
 import {
   AUD,
@@ -38,6 +38,8 @@ import { VeloraClient } from "./velora.ts";
 import type { QuoteRequest } from "./quote-request.ts";
 import { audValue, usdBridge, valued } from "./quote-valuation.ts";
 import type { Valuation, ValueBasis } from "./quote-valuation.ts";
+import { assetFee } from "./fees.ts";
+import type { AssetFee } from "./fees.ts";
 
 export type { AssetRef, QuoteRequest } from "./quote-request.ts";
 export type { ValueBasis } from "./quote-valuation.ts";
@@ -82,6 +84,8 @@ export interface SourceQuote {
   venues?: string[];
   /** Unix ms after which the quote must be refreshed before execution. */
   expiresAt: number;
+  /** The fixed per-asset service fee, when a fee wallet is configured. */
+  serviceFee?: AssetFee;
   note?: string;
 }
 
@@ -121,6 +125,8 @@ export interface QuoteServiceOptions {
   chainKeys?: Readonly<Record<string, number>>;
   metrics?: QuoteMetrics;
   now?: () => number;
+  /** Fee rules; omitted keeps the desk fee-free. */
+  fees?: FeesConfig;
 }
 
 export interface CreateQuoteServiceOptions {
@@ -134,6 +140,8 @@ export interface CreateQuoteServiceOptions {
   log?: Logger;
   metrics?: QuoteMetrics;
   chainKeys?: Readonly<Record<string, number>>;
+  /** Fee rules; omitted keeps the desk fee-free. */
+  fees?: FeesConfig;
 }
 
 function isFiatChain(chain: number | string): boolean {
@@ -221,6 +229,7 @@ export class QuoteService {
   private readonly rules: FiatRules;
   private readonly assetDecimals: Record<string, number> | null;
   private readonly chainKeys: Readonly<Record<string, number>>;
+  private readonly feeConfig: FeesConfig | null;
   private readonly metrics: QuoteMetrics | null;
   private readonly now: () => number;
 
@@ -230,6 +239,7 @@ export class QuoteService {
     this.rules = options.rules;
     this.assetDecimals = options.assetDecimals ?? null;
     this.chainKeys = options.chainKeys ?? {};
+    this.feeConfig = options.fees ?? null;
     this.metrics = options.metrics ?? null;
     this.now = options.now ?? Date.now;
   }
@@ -267,6 +277,9 @@ export class QuoteService {
     const wantsAggregator = this.aggregator !== null && !fromFiat && !toFiat;
     const fromCode = request.from.symbol.toLowerCase();
     const toCode = request.to.symbol.toLowerCase();
+    const serviceFee = this.feeConfig
+      ? assetFee(this.feeConfig, request.from.symbol, request.from.decimals)
+      : null;
 
     if (wantsAggregator && !request.fromAddress) {
       reasons.push("fromAddress is required for an aggregator quote");
@@ -417,6 +430,7 @@ export class QuoteService {
           toChainId: quote.toChainId,
           toAddress: quote.toAddress,
           approvalAddress: quote.approvalAddress,
+          ...(serviceFee ? { serviceFee } : {}),
           ...(isSendableTransaction(quote.transactionRequest)
             ? {}
             : { note: `${quote.tool} returned no usable transaction to send; this quote cannot be executed as-is.` }),
@@ -498,6 +512,7 @@ export class QuoteService {
               durationSec: 0,
               asOf: now,
               transactionRequest: null,
+              ...(serviceFee ? { serviceFee } : {}),
               note: `Indicative AUD reference using ${venues.join(" and ") || "the fiat book"}; an account on each venue may be required and the output is gross of trading fees. Not an on-chain route.`,
             });
           } else {
@@ -611,5 +626,6 @@ export function createQuoteService(
     chainKeys: options.chainKeys ?? fiat.chainKeys,
     metrics: options.metrics,
     now: options.now,
+    fees: options.fees,
   });
 }

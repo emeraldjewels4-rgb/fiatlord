@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { configuredFiatVenues } from "./config.ts";
-import type { FiatConfig } from "./config.ts";
+import type { FiatConfig, FeesConfig } from "./config.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
@@ -24,6 +24,7 @@ import { parseQuoteQuery } from "./quote-request.ts";
 
 export interface QuoteServerOptions {
   fiat: FiatConfig;
+  fees?: FeesConfig;
   host?: string;
   port?: number;
   service?: QuoteService;
@@ -67,7 +68,8 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
   const port = options.port ?? 8600;
   const log = options.log ?? loggerFor("quote");
   const metrics = options.metrics ?? new QuoteMetrics();
-  const service = options.service ?? createQuoteService(options.fiat, { log, metrics });
+  const service =
+    options.service ?? createQuoteService(options.fiat, { log, metrics, fees: options.fees });
   const guard = options.guard ?? new QuoteGuard({
     maxRequestsPerWindow: options.fiat.rateLimitPerMinute,
     maxConcurrent: options.fiat.maxConcurrentQuotes,

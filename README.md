@@ -12,6 +12,10 @@ Four components share this repository:
 The production-hub recovery evidence is kept in a separate, private archive;
 this repository only points to it. See [`RECOVERY.md`](RECOVERY.md).
 
+For what the project does and does not issue, see [`COINS.md`](COINS.md): LVR is
+the native chain coin, BUFFRUNE is a planned Bitcoin Rune, LWC/AUD is a legacy
+mirror label, and BTC, ETH, USDC and similar assets are external.
+
 The chain has no runtime dependencies: Node.js 24 runs the TypeScript sources
 directly, and it has its own README, tests and ignore rules. The database tree
 needs MariaDB and Kafka Connect, has not been deployed, and keeps its own

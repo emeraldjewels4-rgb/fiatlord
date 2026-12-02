@@ -710,6 +710,79 @@ curl 'http://127.0.0.1:8600/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=
 curl 'http://127.0.0.1:8600/metrics'
 ```
 
+### Fee wallets
+
+Fees are a fixed amount of **each asset's own unit**, not an AUD equivalent.
+The default is `0.66`, so a transfer pays 0.66 LVR, a USDC swap pays 0.66
+USDC, and a BTC trade would quote 0.66 BTC. Every asset has its own fee wallet
+and is burned in place; nothing is converted between assets first.
+
+```json
+"fees": {
+  "enabled": false,
+  "activationHeight": 0,
+  "perAsset": "0.66",
+  "dir": "./fee-wallets",
+  "wallets": { "lvr": "<LVR address>" },
+  "burnAddresses": { "lvr": "<burn address>" }
+}
+```
+
+The feature is off by default. When `fees.enabled` is true and a block reaches
+`fees.activationHeight`, the LVR state transition deducts `perAsset` LVR from
+the sender **on top of the transaction's own network fee** and credits it to
+`fees.wallets.lvr`. The miner still receives the transaction fee and block
+reward; only the surcharge goes to the fee wallet. This changes the state root,
+so every node on the chain must run the same fee configuration and activation
+height. Set the activation height above the current tip when enabling it on an
+existing chain.
+
+For EVM quotes and swaps, the quote carries a `serviceFee` object
+(`asset`, integer `amount`, `wallet`) when that asset has a configured wallet.
+An executable `swap` signs a separate transfer of that amount before the swap:
+native value for the native asset, or an ERC-20 `transfer` for a token. The
+result includes the signed `fee` transaction, and `--broadcast` sends it before
+the swap. A quote without a configured wallet has no `serviceFee`, so existing
+desks are unchanged.
+
+Create one wallet per asset and keep the key file private:
+
+```bash
+node src/cli.ts fee-wallet new --asset LVR
+node src/cli.ts fee-wallet new --asset USDC
+node src/cli.ts fee-wallet list
+node src/cli.ts fee-wallet show --asset LVR
+```
+
+Add the resulting addresses to `fees.wallets` (lowercase asset keys) and to
+the deployed node's config. For LVR, set `fees.burnAddresses.lvr` to the same
+address you burn to: the state transition leaves that address uncredited, so
+the burn actually removes the coins from total supply. Transfers to any other
+address are credited normally. To burn a wallet's whole balance and delete its
+key:
+
+```bash
+node src/cli.ts fee-wallet burn --asset LVR --rpc http://127.0.0.1:8545
+node src/cli.ts fee-wallet burn --asset USDC --evm-rpc https://your-evm-rpc \
+  --token 0xYourToken --burn-address 0x000000000000000000000000000000000000dEaD
+```
+
+The key is deleted only after the burn confirms. `--keep-key` retains it. For
+the twelve-times-a-year schedule, run the bulk burn monthly from cron (or a
+systemd timer); it burns every local fee wallet, continues past a failed asset,
+and exits non-zero if any row failed so monitoring can alert:
+
+```cron
+0 3 1 * * cd /srv/loveriver-entangle && node src/cli.ts fee-wallet burn-all \
+  --rpc http://127.0.0.1:8545 --evm-rpc https://your-evm-rpc >> fee-burn.log 2>&1
+```
+
+LVR and EVM wallets can be created and burned by this project. BTC and AUD
+cannot: there is no Bitcoin transaction signer and no fiat custody here. Their
+fee addresses can still be configured for disclosure, but burning them needs
+the operator's own wallet. A missing burn address fails that asset's burn and
+leaves its key in place.
+
 ### Provider support contract
 
 LI.FI is the primary provider. Velora (formerly ParaSwap) is a real second

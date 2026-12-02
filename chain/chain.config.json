@@ -31,6 +31,14 @@
     "maxTransactions": 5000,
     "maxBlockTransactions": 500
   },
+  "fees": {
+    "enabled": false,
+    "activationHeight": 0,
+    "perAsset": "0.66",
+    "dir": "./fee-wallets",
+    "wallets": {},
+    "burnAddresses": {}
+  },
   "fiat": {
     "enabled": false,
     "base": "AUD",

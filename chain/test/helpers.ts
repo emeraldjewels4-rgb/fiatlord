@@ -45,6 +45,10 @@ export async function testConfig(overrides: Partial<ChainConfig> = {}): Promise<
       maxBlockTransactions: 20,
       ...(overrides.mempool ?? {}),
     },
+    fees: {
+      ...base.fees,
+      ...(overrides.fees ?? {}),
+    },
     fiat: {
       ...base.fiat,
       ...(overrides.fiat ?? {}),

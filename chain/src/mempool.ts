@@ -120,7 +120,12 @@ export class Mempool {
    * Picks the highest-fee transactions that can execute in order on `state`.
    * Returns at most `limit` transactions.
    */
-  selectForBlock(state: State, limit: number): SignedTx[] {
+  selectForBlock(
+    state: State,
+    limit: number,
+    protocolFee = 0n,
+    burnAddress?: string,
+  ): SignedTx[] {
     const queues = new Map<string, SenderQueue>();
     for (const entry of this.entries.values()) {
       const sender = entry.tx.from;
@@ -152,7 +157,8 @@ export class Mempool {
         const head = queue.transactions[0];
         if (!head || head.nonce !== queue.nextNonce) continue;
 
-        const cost = parseUnits(head.amount) + parseUnits(head.fee);
+        const surcharge = burnAddress !== undefined && head.to === burnAddress ? 0n : protocolFee;
+        const cost = parseUnits(head.amount) + parseUnits(head.fee) + surcharge;
         if (cost > queue.remaining) {
           // This sender cannot afford the next nonce, so nothing after it can run either.
           queue.transactions.length = 0;

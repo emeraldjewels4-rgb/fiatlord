@@ -20,7 +20,7 @@ import type { Mempool } from "./mempool.ts";
 import { errorMessage } from "./errors.ts";
 import type { Logger } from "./log.ts";
 import { loggerFor } from "./log.ts";
-import type { State } from "./state.ts";
+import type { FeePolicy, State } from "./state.ts";
 import type { Block, BlockHeader, SignedTx } from "./types.ts";
 import { ZERO_HASH } from "./crypto.ts";
 
@@ -71,9 +71,12 @@ export class Miner {
     const difficulty = this.chain.expectedDifficulty();
     const reward = blockRewardAt(this.chain.config, height);
 
+    const feePolicy = this.chain.feePolicyAt(height);
     const transactions = this.mempool.selectForBlock(
       this.chain.stateView,
       this.chain.config.mempool.maxBlockTransactions,
+      feePolicy?.surcharge ?? 0n,
+      feePolicy?.burnAddress,
     );
 
     const timestamp = Math.max(Date.now(), parent.header.timestamp + 1);
@@ -93,13 +96,13 @@ export class Miner {
     let included: SignedTx[] = transactions;
     let stateRoot = ZERO_HASH;
     try {
-      stateRoot = this.applyToState(header, included, reward).root();
+      stateRoot = this.applyToState(header, included, reward, feePolicy).root();
     } catch (error) {
       // A transaction became invalid between selection and here; mine an empty block.
       this.log.warn("dropping block transactions", { reason: errorMessage(error) });
       included = [];
       header.merkleRoot = computeMerkleRoot([]);
-      stateRoot = this.applyToState(header, included, reward).root();
+      stateRoot = this.applyToState(header, included, reward, feePolicy).root();
     }
     header.stateRoot = stateRoot;
 
@@ -139,9 +142,14 @@ export class Miner {
     return null;
   }
 
-  private applyToState(header: BlockHeader, transactions: readonly SignedTx[], reward: bigint): State {
+  private applyToState(
+    header: BlockHeader,
+    transactions: readonly SignedTx[],
+    reward: bigint,
+    feePolicy: FeePolicy | null,
+  ): State {
     const block: Block = { header, transactions: [...transactions] };
-    return this.chain.stateView.applyBlock(block, reward).state;
+    return this.chain.stateView.applyBlock(block, reward, feePolicy).state;
   }
 
   start(): void {
