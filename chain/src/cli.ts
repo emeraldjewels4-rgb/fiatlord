@@ -10,7 +10,7 @@
  * node over the same public HTTP API any other client would use.
  */
 
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { createBisqMarketsClient } from "./bisq-markets.ts";
 import { createBitcoinDbClient } from "./bitcoin-db.ts";
@@ -28,6 +28,7 @@ import type { JsonValue } from "./encoding.ts";
 import { loggerFor } from "./log.ts";
 import { createOrdiscanClient } from "./ordiscan.ts";
 import { startNode } from "./node.ts";
+import { bytesToHex, hexToBytes } from "./crypto.ts";
 import { ChainError, errorMessage } from "./errors.ts";
 import {
   DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES,
@@ -128,6 +129,7 @@ Commands:
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
   rune preflight       Check a Rune etch offline (no signing, funding or broadcast).
+  rune plan            Build and sign a Rune commit/reveal plan offline (no broadcast).
   help                 Show this help.
 
 Options:
@@ -180,6 +182,16 @@ Options:
   --divisibility <n>   Divisibility for rune preflight (0-38).
   --symbol <char>      Symbol for rune preflight.
   --turbo              Turbo etching for rune preflight.
+  --internal-key <path> File with the 32-byte hex taproot key for rune plan.
+  --funding-key <path>  File with the 32-byte hex P2WPKH key for rune plan.
+  --funding-txid <txid> Funding outpoint txid for rune plan.
+  --funding-vout <n>    Funding outpoint index for rune plan.
+  --funding-amount <n>  Funding amount in sats for rune plan.
+  --change-script <hex> Change scriptPubKey for rune plan.
+  --sighash <type>      Rune reveal sighash: default, all, none, single, or one
+                        of those with |anyonecanpay (default: default).
+  --fee-rate <n>        Fee rate in sat/vB for rune plan (default: 1).
+  --postage <n>         Premine output postage in sats (default: 10000).
   --broadcast          Send the swap; without it the transactions are only signed.
   --no-approve         Refuse an ERC-20 approval instead of preparing it.
   --wait <seconds>     Receipt wait for swap (default: 120).
@@ -203,6 +215,9 @@ Hub usage:
 Rune usage:
   rune preflight --rune BUFFRUNE --network mainnet --height 1050000 \
     --premine 1000 --cap 100 --amount 1
+  rune plan --rune BUFFRUNE --internal-key internal.key \
+    --funding-txid <txid> --funding-vout 0 --funding-amount 100000 \
+    --funding-key funding.key --change-script 0014... --sighash single
 
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
@@ -489,6 +504,18 @@ function countResult(value: JsonValue, label: string): number {
   return value.length;
 }
 
+function jsonSafe(value: unknown): unknown {
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Uint8Array) return bytesToHex(value);
+  if (Array.isArray(value)) return value.map(jsonSafe);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, nested]) => [key, jsonSafe(nested)]),
+    );
+  }
+  return value;
+}
+
 async function writeJsonOutput(value: unknown, flags: Map<string, string>): Promise<void> {
   const text = `${JSON.stringify(value, null, 2)}\n`;
   const out = flags.get("out");
@@ -728,34 +755,17 @@ function unsignedFlag(flags: Map<string, string>, name: string): bigint | undefi
   return BigInt(value);
 }
 
-async function rune(flags: Map<string, string>, positional: string[]): Promise<void> {
-  if (positional[0] !== "preflight") {
-    throw new ChainError("usage: rune preflight [options]", "bad_command");
-  }
-
-  const runeName = requireFlag(flags, "rune");
-  const rawNetwork = flags.get("network") ?? "mainnet";
-  const networks: readonly RuneNetwork[] = ["mainnet", "testnet", "signet", "regtest"];
-  if (!networks.includes(rawNetwork as RuneNetwork)) {
-    throw new ChainError(
-      `--network must be one of ${networks.join(", ")}`,
-      "bad_flag",
-    );
-  }
-  const height = Number(requireFlag(flags, "height"));
-  if (!Number.isInteger(height) || height < 0 || height > 0xffffffff) {
-    throw new ChainError("--height must be a uint32", "bad_flag");
-  }
-
+function runeSpec(flags: Map<string, string>): RuneEtchSpec {
   const premine = unsignedFlag(flags, "premine");
   const cap = unsignedFlag(flags, "cap");
   const amount = unsignedFlag(flags, "amount");
   const divisibilityRaw = flags.get("divisibility");
   const divisibility = divisibilityRaw === undefined ? undefined : Number(divisibilityRaw);
-  const spec: RuneEtchSpec = {
-    rune: runeName,
+  const symbol = flags.get("symbol");
+  return {
+    rune: requireFlag(flags, "rune"),
     ...(divisibility !== undefined ? { divisibility } : {}),
-    ...(flags.get("symbol") ? { symbol: flags.get("symbol")! } : {}),
+    ...(symbol ? { symbol } : {}),
     ...(premine !== undefined ? { premine } : {}),
     ...(cap !== undefined || amount !== undefined
       ? {
@@ -767,20 +777,123 @@ async function rune(flags: Map<string, string>, positional: string[]): Promise<v
       : {}),
     ...(flags.get("turbo") === "true" ? { turbo: true } : {}),
   };
+}
 
-  // The Rune module loads the curve library for the reference commit/reveal
-  // planner; keep that dependency out of every other CLI command.
-  let preflight: typeof import("./rune-etch.ts").preflightRuneEtch;
+function runeNetwork<T extends RuneNetwork>(
+  flags: Map<string, string>,
+  allowed: readonly T[],
+): T {
+  const network = (flags.get("network") ?? "mainnet") as T;
+  if (!allowed.includes(network)) {
+    throw new ChainError(`--network must be one of ${allowed.join(", ")}`, "bad_flag");
+  }
+  return network;
+}
+
+async function readRuneKeyFile(flags: Map<string, string>, flag: string): Promise<string> {
+  const path = requireFlag(flags, flag);
+  const raw = (await readFile(resolve(path), "utf8")).trim().replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]{64}$/.test(raw)) {
+    throw new ChainError(
+      `--${flag} must point to a file containing a 32-byte hex private key`,
+      "bad_flag",
+    );
+  }
+  return raw;
+}
+
+const RUNE_SIGHASH_NAMES: Record<string, number> = {
+  default: 0x00,
+  all: 0x01,
+  none: 0x02,
+  single: 0x03,
+  "all|anyonecanpay": 0x81,
+  "none|anyonecanpay": 0x82,
+  "single|anyonecanpay": 0x83,
+};
+
+function runeSighashType(flags: Map<string, string>): number | undefined {
+  const raw = flags.get("sighash");
+  if (raw === undefined) return undefined;
+  const value = RUNE_SIGHASH_NAMES[raw.trim().toLowerCase()];
+  if (value === undefined) {
+    throw new ChainError(
+      "--sighash must be default, all, none, single, or one of those with |anyonecanpay",
+      "bad_flag",
+    );
+  }
+  return value;
+}
+
+async function loadRuneEtch(): Promise<typeof import("./rune-etch.ts")> {
   try {
-    ({ preflightRuneEtch: preflight } = await import("./rune-etch.ts"));
+    return await import("./rune-etch.ts");
   } catch (error) {
     throw new ChainError(
-      `rune preflight needs @noble/curves: run npm install (${errorMessage(error)})`,
+      `rune commands need @noble/curves: run npm install (${errorMessage(error)})`,
       "rune_unavailable",
     );
   }
-  const result = preflight({ spec, network: rawNetwork as RuneNetwork, height });
+}
+
+async function runePreflight(flags: Map<string, string>): Promise<void> {
+  const network = runeNetwork(flags, ["mainnet", "testnet", "signet", "regtest"]);
+  const height = Number(requireFlag(flags, "height"));
+  if (!Number.isInteger(height) || height < 0 || height > 0xffffffff) {
+    throw new ChainError("--height must be a uint32", "bad_flag");
+  }
+
+  // The Rune module loads the curve library for the reference commit/reveal
+  // planner; keep that dependency out of every other CLI command.
+  const { preflightRuneEtch } = await loadRuneEtch();
+  const result = preflightRuneEtch({ spec: runeSpec(flags), network, height });
   await writeJsonOutput(result, flags);
+}
+
+async function runePlan(flags: Map<string, string>): Promise<void> {
+  const network = runeNetwork(flags, ["mainnet", "testnet"]);
+  const fundingVout = Number(requireFlag(flags, "funding-vout"));
+  const fundingAmount = unsignedFlag(flags, "funding-amount");
+  if (fundingAmount === undefined) {
+    throw new ChainError("--funding-amount is required", "missing_flag");
+  }
+  const changeScript = requireFlag(flags, "change-script");
+  if (!/^(?:[0-9a-fA-F]{2})+$/.test(changeScript)) {
+    throw new ChainError("--change-script must be hex", "bad_flag");
+  }
+  const feeRate = flags.get("fee-rate");
+  const postage = unsignedFlag(flags, "postage");
+  const sighashType = runeSighashType(flags);
+
+  const { planRuneEtch } = await loadRuneEtch();
+  const result = planRuneEtch({
+    spec: runeSpec(flags),
+    internalPrivateKey: await readRuneKeyFile(flags, "internal-key"),
+    funding: {
+      txid: requireFlag(flags, "funding-txid"),
+      vout: fundingVout,
+      amount: fundingAmount,
+      privateKey: await readRuneKeyFile(flags, "funding-key"),
+    },
+    changeScript: hexToBytes(changeScript),
+    network,
+    ...(feeRate !== undefined ? { feeRate: Number(feeRate) } : {}),
+    ...(postage !== undefined ? { postage } : {}),
+    ...(sighashType !== undefined ? { sighashType } : {}),
+  });
+  await writeJsonOutput(jsonSafe(result), flags);
+}
+
+async function rune(flags: Map<string, string>, positional: string[]): Promise<void> {
+  if (positional[0] === "preflight") {
+    await runePreflight(flags);
+    return;
+  }
+  if (positional[0] === "plan") {
+    await runePlan(flags);
+    return;
+  }
+  throw new ChainError("usage: rune preflight|plan [options]", "bad_command");
 }
 
 async function bisq(flags: Map<string, string>, positional: string[]): Promise<void> {

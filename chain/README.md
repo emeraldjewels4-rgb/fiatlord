@@ -228,6 +228,23 @@ node src/cli.ts rune preflight \
 `--network` is `mainnet` (default), `testnet`, `signet` or `regtest`. The other
 optional flags are `--divisibility`, `--symbol` and `--turbo`.
 
+`rune plan` builds and signs the commit/reveal transactions offline; it never
+broadcasts. It reads the taproot and funding keys from files:
+
+```bash
+node src/cli.ts rune plan \
+  --rune BUFFRUNE --internal-key internal.key \
+  --funding-txid <txid> --funding-vout 0 --funding-amount 100000 \
+  --funding-key funding.key --change-script 0014... \
+  --sighash single --fee-rate 2
+```
+
+`--sighash` accepts `default`, `all`, `none`, `single`, or one of those with
+`|anyonecanpay`. Non-default types append the sighash byte to the reveal
+signature, producing a 65-byte witness item and pricing its extra virtual size
+into the reveal fee. The plan is JSON with hex-encoded keys, scripts and
+witnesses.
+
 ## Bitcoin RPC (read-only)
 
 `https://bitcoin-mainnet-electrs.gateway.tatum.io` is **Electrum JSON-RPC over

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -16,6 +19,7 @@ test("rune preflight is listed in the CLI help", async () => {
     env: CHILD_ENV,
   });
   assert.match(help.stdout, /^  rune preflight\s/m);
+  assert.match(help.stdout, /^  rune plan\s/m);
 });
 
 test("rune preflight reports a valid offline etch", async () => {
@@ -64,6 +68,58 @@ test("rune preflight reports a valid offline etch", async () => {
   assert.equal(result.supply.overflow, false);
   assert.deepEqual(result.checks, { minimum: true, unlocked: true, supply: true });
   assert.deepEqual(result.errors, []);
+});
+
+test("rune plan signs a non-default sighash with a 65-byte witness", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cli-rune-"));
+  try {
+    const internalKey = join(directory, "internal.key");
+    const fundingKey = join(directory, "funding.key");
+    await writeFile(internalKey, `${"11".repeat(32)}\n`);
+    await writeFile(fundingKey, `${"33".repeat(32)}\n`);
+
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "rune",
+        "plan",
+        "--rune",
+        "BUFFRUNE",
+        "--premine",
+        "1000",
+        "--internal-key",
+        internalKey,
+        "--funding-txid",
+        "22".repeat(32),
+        "--funding-vout",
+        "0",
+        "--funding-amount",
+        "100000",
+        "--funding-key",
+        fundingKey,
+        "--change-script",
+        `0014${"01".repeat(20)}`,
+        "--sighash",
+        "single",
+        "--fee-rate",
+        "2",
+      ],
+      { cwd: CHAIN_DIR, env: CHILD_ENV },
+    );
+
+    const plan = JSON.parse(stdout) as {
+      signatureValid: boolean;
+      reveal: { fee: string; vsize: number; witness: string[] };
+    };
+    const signature = plan.reveal.witness[0]!;
+    assert.equal(signature.length, 130);
+    assert.equal(signature.slice(-2), "03");
+    assert.equal(plan.signatureValid, true);
+    assert.equal(plan.reveal.fee, String(Math.ceil(plan.reveal.vsize * 2)));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("rune preflight reports a locked name without signing anything", async () => {
