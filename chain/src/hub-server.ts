@@ -17,12 +17,14 @@ import type {
   HubSourceName,
   HubSourceResults,
 } from "./data-hub.ts";
-import { errorMessage } from "./errors.ts";
+import { ChainError, errorMessage } from "./errors.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 
 const DEFAULT_SNAPSHOT_CACHE_MS = 5_000;
 const DEFAULT_SNAPSHOT_STALE_MS = 30_000;
+const DEFAULT_SNAPSHOT_TIMEOUT_MS = 20_000;
+const DEFAULT_SNAPSHOT_RETRY_COOLDOWN_MS = 1_000;
 
 interface SnapshotRead {
   value: HubSnapshot;
@@ -55,6 +57,10 @@ export interface HubServerOptions {
   snapshotCacheMs?: number;
   /** After expiry, serve the last snapshot for at most this long if refresh fails. */
   snapshotStaleMs?: number;
+  /** Abandon one full snapshot capture after this many milliseconds. */
+  snapshotTimeoutMs?: number;
+  /** Wait this long after a failed refresh while stale data is usable. */
+  snapshotRetryCooldownMs?: number;
   host?: string;
   port?: number;
   env?: NodeJS.ProcessEnv;
@@ -132,6 +138,17 @@ export async function startHubServer(
   const log = options.log ?? loggerFor("hub-server");
   const snapshotCacheMs = options.snapshotCacheMs ?? DEFAULT_SNAPSHOT_CACHE_MS;
   const snapshotStaleMs = Math.max(0, options.snapshotStaleMs ?? DEFAULT_SNAPSHOT_STALE_MS);
+  const snapshotTimeoutMs = options.snapshotTimeoutMs ?? DEFAULT_SNAPSHOT_TIMEOUT_MS;
+  const snapshotRetryCooldownMs = Math.max(
+    0,
+    options.snapshotRetryCooldownMs ?? DEFAULT_SNAPSHOT_RETRY_COOLDOWN_MS,
+  );
+  if (!Number.isFinite(snapshotTimeoutMs) || snapshotTimeoutMs <= 0) {
+    throw new ChainError("snapshotTimeoutMs must be a positive number", "bad_flag");
+  }
+  if (!Number.isFinite(snapshotRetryCooldownMs)) {
+    throw new ChainError("snapshotRetryCooldownMs must be a non-negative number", "bad_flag");
+  }
   const hub =
     options.hub ??
     createDataHub(options.env ?? process.env, {
@@ -140,6 +157,7 @@ export async function startHubServer(
     });
   let cachedSnapshot: { capturedAt: number; expiresAt: number; value: HubSnapshot } | undefined;
   let pendingSnapshot: Promise<SnapshotRead> | undefined;
+  let refreshCooldownUntil = 0;
 
   const staleRead = (now: number): SnapshotRead | undefined => {
     if (!cachedSnapshot || snapshotCacheMs <= 0 || snapshotStaleMs <= 0) return undefined;
@@ -157,18 +175,39 @@ export async function startHubServer(
         stale: false,
       });
     }
+    if (refreshCooldownUntil > now) {
+      const stale = staleRead(now);
+      if (stale) return Promise.resolve(stale);
+    }
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        reject(
+          new ChainError(
+            `hub snapshot capture timed out after ${snapshotTimeoutMs} ms`,
+            "hub_snapshot_timeout",
+          ),
+        );
+      }, snapshotTimeoutMs);
+    });
     const capture = Promise.resolve()
       .then(() => hub.snapshot())
       .then((value) => {
-        const capturedAt = Date.now();
-        cachedSnapshot = { capturedAt, expiresAt: capturedAt + snapshotCacheMs, value };
+        if (!timedOut) {
+          const capturedAt = Date.now();
+          cachedSnapshot = { capturedAt, expiresAt: capturedAt + snapshotCacheMs, value };
+          refreshCooldownUntil = 0;
+        }
         return { value, ageMs: 0, stale: false };
       });
-    pendingSnapshot = capture
+    pendingSnapshot = Promise.race([capture, timeout])
       .catch((error: unknown) => {
         const failedAt = Date.now();
         const stale = staleRead(failedAt);
         if (stale) {
+          refreshCooldownUntil = failedAt + snapshotRetryCooldownMs;
           log.warn("hub snapshot refresh failed; serving stale snapshot", {
             ageMs: stale.ageMs,
             reason: errorMessage(error),
@@ -178,6 +217,7 @@ export async function startHubServer(
         throw error;
       })
       .finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
         pendingSnapshot = undefined;
       });
     return pendingSnapshot;
