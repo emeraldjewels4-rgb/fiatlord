@@ -25,7 +25,8 @@ import type { TransactionRequest } from "ethers";
 import { ChainError, errorMessage } from "./errors.ts";
 import { jsonObject } from "./fetch.ts";
 import type { FetchLike } from "./fetch.ts";
-import type { QuoteRequest, SourceQuote } from "./quote-service.ts";
+import type { QuoteRequest } from "./quote-request.ts";
+import type { SourceQuote } from "./quote-service.ts";
 
 const NATIVE_ZERO = "0x0000000000000000000000000000000000000000";
 const NATIVE_EEEE = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
