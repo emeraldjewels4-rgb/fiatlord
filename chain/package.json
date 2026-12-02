@@ -17,11 +17,13 @@
     "test:watch": "node --test --watch test/*.test.ts"
   },
   "devDependencies": {
+    "@types/mssql": "^12.3.2",
     "@types/node": "^24.10.1",
     "typescript": "^5.9.3"
   },
   "dependencies": {
     "@noble/curves": "1.2.0",
-    "ethers": "^6.17.0"
+    "ethers": "^6.17.0",
+    "mssql": "^12.8.4"
   }
 }
