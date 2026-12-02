@@ -20,10 +20,33 @@
 
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import { ReadOnlyJsonClient } from "./read-only-json.ts";
+import type { ReadOnlyJsonProfile } from "./read-only-json.ts";
 
 export const DEFAULT_ORDISCAN_BASE = "https://api.ordiscan.com";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const API_VERSION = "v1";
+
+const ORDISCAN_PROFILE = {
+  service: "Ordiscan",
+  codes: {
+    timeout: "ordiscan_timeout",
+    unreachable: "ordiscan_unreachable",
+    badResponse: "ordiscan_bad_response",
+    unauthorized: "ordiscan_unauthorized",
+    rateLimited: "ordiscan_rate_limited",
+    notFound: "not_found",
+    error: "ordiscan_error",
+  },
+  notFoundMessage: "Ordiscan has no record of that",
+  failureMessage: (status: number) => {
+    if (status === 401 || status === 403) return `Ordiscan rejected the API key (HTTP ${status})`;
+    if (status === 429) {
+      return "Ordiscan rate limit reached (HTTP 429); the free tier allows 100 requests a minute";
+    }
+    return undefined;
+  },
+} satisfies ReadOnlyJsonProfile;
 
 export interface OrdiscanClientOptions {
   apiKey: string;
@@ -31,22 +54,25 @@ export interface OrdiscanClientOptions {
   /** injectable for tests; defaults to the global fetch */
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Maximum bytes read from one response; defaults to 4 MiB. */
+  maxResponseBytes?: number;
 }
 
 export class OrdiscanClient {
-  private readonly apiKey: string;
-  private readonly baseUrl: string;
-  private readonly fetchImpl: typeof fetch;
-  private readonly timeoutMs: number;
+  private readonly reader: ReadOnlyJsonClient;
 
   constructor(options: OrdiscanClientOptions) {
     if (!options.apiKey) {
       throw new ChainError("Ordiscan needs an API key", "ordiscan_key_missing");
     }
-    this.apiKey = options.apiKey;
-    this.baseUrl = (options.baseUrl ?? DEFAULT_ORDISCAN_BASE).replace(/\/+$/, "");
-    this.fetchImpl = options.fetchImpl ?? fetch;
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.reader = new ReadOnlyJsonClient({
+      ...ORDISCAN_PROFILE,
+      baseUrl: options.baseUrl ?? DEFAULT_ORDISCAN_BASE,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      maxResponseBytes: options.maxResponseBytes,
+      headers: { authorization: `Bearer ${options.apiKey}` },
+    });
   }
 
   /** One inscription by id (`<txid>i<n>`) or inscription number. */
@@ -77,41 +103,7 @@ export class OrdiscanClient {
   }
 
   private async get(path: string): Promise<JsonValue> {
-    const url = `${this.baseUrl}/${API_VERSION}${path}`;
-
-    let response: Response;
-    try {
-      response = await this.fetchImpl(url, {
-        headers: {
-          authorization: `Bearer ${this.apiKey}`,
-          accept: "application/json",
-        },
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      const name = (error as Error).name;
-      if (name === "TimeoutError" || name === "AbortError") {
-        throw new ChainError(
-          `Ordiscan did not answer within ${this.timeoutMs} ms`,
-          "ordiscan_timeout",
-        );
-      }
-      throw new ChainError(`cannot reach Ordiscan: ${(error as Error).message}`, "ordiscan_unreachable");
-    }
-
-    const text = await response.text();
-    let body: unknown = null;
-    if (text.trim().length > 0) {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = null;
-      }
-    }
-
-    if (!response.ok) {
-      throw new ChainError(describeFailure(response.status, body), statusCode(response.status));
-    }
+    const body = await this.reader.request<unknown>(`/${API_VERSION}${path}`);
     if (body === null) {
       throw new ChainError("Ordiscan returned a non-JSON response", "ordiscan_bad_response");
     }
@@ -148,27 +140,4 @@ function requireSubject(value: string | undefined, label: string): string {
     throw new ChainError(`an ${label} is required`, "missing_argument");
   }
   return value.trim();
-}
-
-function describeFailure(status: number, body: unknown): string {
-  if (status === 401 || status === 403) return `Ordiscan rejected the API key (HTTP ${status})`;
-  if (status === 404) return "Ordiscan has no record of that";
-  if (status === 429) return "Ordiscan rate limit reached (HTTP 429); the free tier allows 100 requests a minute";
-
-  if (typeof body === "object" && body !== null && "error" in body) {
-    const error = (body as { error?: unknown }).error;
-    if (typeof error === "string") return `Ordiscan: ${error}`;
-    if (typeof error === "object" && error !== null && "message" in error) {
-      const message = (error as { message?: unknown }).message;
-      if (typeof message === "string") return `Ordiscan: ${message}`;
-    }
-  }
-  return `Ordiscan request failed with HTTP ${status}`;
-}
-
-function statusCode(status: number): string {
-  if (status === 401 || status === 403) return "ordiscan_unauthorized";
-  if (status === 404) return "not_found";
-  if (status === 429) return "ordiscan_rate_limited";
-  return "ordiscan_error";
 }

@@ -69,7 +69,6 @@ export class BtcRpcExplorerClient {
       fetchImpl: options.fetchImpl,
       timeoutMs: options.timeoutMs,
       headers: authorization ? { authorization } : undefined,
-      includeResponseBody: authorization === null,
     });
     this.baseUrl = this.reader.baseUrl;
   }

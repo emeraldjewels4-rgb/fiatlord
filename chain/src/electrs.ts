@@ -23,12 +23,33 @@
 import { bytesToHex, doubleSha256Hex, hexToBytes } from "./crypto.ts";
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import { ReadOnlyJsonClient } from "./read-only-json.ts";
+import type { ReadOnlyJsonProfile } from "./read-only-json.ts";
 
 export const DEFAULT_BITCOIN_RPC_URL = "https://bitcoin-mainnet-electrs.gateway.tatum.io";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const HEX32_PATTERN = /^[0-9a-f]{64}$/i;
 const HEADER_HEX_LENGTH = 160;
 const SERVER_VERSION = ["loveriver-entangle", "1.4"] as const;
+
+const ELECTRUM_PROFILE = {
+  service: "Bitcoin RPC",
+  codes: {
+    timeout: "bitcoin_timeout",
+    unreachable: "bitcoin_unreachable",
+    badResponse: "bitcoin_bad_response",
+    unauthorized: "bitcoin_unauthorized",
+    rateLimited: "bitcoin_rate_limited",
+    notFound: "not_found",
+    error: "bitcoin_error",
+  },
+  notFoundMessage: "Bitcoin RPC has no record of that (HTTP 404)",
+  unauthorizedHint: ". Set TATUM_API_KEY or BITCOIN_API_KEY if this endpoint needs a key.",
+  failureMessage: (status: number) =>
+    status === 429
+      ? "Bitcoin RPC rate limit reached (HTTP 429). This gateway allows 5 requests a minute without a key; set TATUM_API_KEY or BITCOIN_API_KEY to raise it."
+      : undefined,
+} satisfies ReadOnlyJsonProfile;
 
 export interface ElectrumClientOptions {
   baseUrl?: string;
@@ -37,6 +58,8 @@ export interface ElectrumClientOptions {
   /** injectable for tests; defaults to the global fetch */
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Maximum bytes read from one response; defaults to 4 MiB. */
+  maxResponseBytes?: number;
 }
 
 interface BitcoinTip {
@@ -47,57 +70,27 @@ interface BitcoinTip {
 }
 
 export class ElectrumClient {
-  private readonly baseUrl: string;
-  private readonly apiKey: string | undefined;
-  private readonly fetchImpl: typeof fetch;
-  private readonly timeoutMs: number;
+  private readonly reader: ReadOnlyJsonClient;
   private nextId = 1;
 
   constructor(options: ElectrumClientOptions = {}) {
-    this.baseUrl = (options.baseUrl ?? DEFAULT_BITCOIN_RPC_URL).replace(/\/+$/, "");
-    this.apiKey = options.apiKey;
-    this.fetchImpl = options.fetchImpl ?? fetch;
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.reader = new ReadOnlyJsonClient({
+      ...ELECTRUM_PROFILE,
+      baseUrl: options.baseUrl ?? DEFAULT_BITCOIN_RPC_URL,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      maxResponseBytes: options.maxResponseBytes,
+      headers: options.apiKey ? { "x-api-key": options.apiKey } : undefined,
+    });
   }
 
   /** One Electrum request. Returns the JSON-RPC `result`. */
   async call<T = JsonValue>(method: string, params: unknown[] = []): Promise<T> {
-    const headers: Record<string, string> = {
-      "content-type": "application/json",
-      accept: "application/json",
-    };
-    if (this.apiKey) headers["x-api-key"] = this.apiKey;
-
-    let response: Response;
-    try {
-      response = await this.fetchImpl(this.baseUrl, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ jsonrpc: "2.0", id: this.nextId++, method, params }),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      const name = (error as Error).name;
-      if (name === "TimeoutError" || name === "AbortError") {
-        throw new ChainError(
-          `Bitcoin RPC did not answer within ${this.timeoutMs} ms`,
-          "bitcoin_timeout",
-        );
-      }
-      throw new ChainError(`cannot reach Bitcoin RPC: ${(error as Error).message}`, "bitcoin_unreachable");
-    }
-
-    const text = await response.text();
-    if (!response.ok) {
-      throw new ChainError(describeFailure(response.status, text), statusCode(response.status));
-    }
-
-    let body: unknown;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      throw new ChainError("Bitcoin RPC returned a non-JSON response", "bitcoin_bad_response");
-    }
+    const body = await this.reader.request<unknown>("", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: this.nextId++, method, params }),
+    });
     if (typeof body !== "object" || body === null) {
       throw new ChainError("Bitcoin RPC returned an unexpected response", "bitcoin_bad_response");
     }
@@ -276,26 +269,4 @@ function describeRpcError(method: string, error: unknown): string {
     return `Bitcoin RPC: ${message}${typeof code === "number" ? ` (code ${code})` : ""}`;
   }
   return `Bitcoin RPC rejected ${method}`;
-}
-
-function describeFailure(status: number, body: string): string {
-  if (status === 401 || status === 403) {
-    return `Bitcoin RPC rejected the request (HTTP ${status}). Set TATUM_API_KEY or BITCOIN_API_KEY if this endpoint needs a key.`;
-  }
-  if (status === 404) return "Bitcoin RPC has no record of that (HTTP 404)";
-  if (status === 429) {
-    return "Bitcoin RPC rate limit reached (HTTP 429). This gateway allows 5 requests a minute without a key; set TATUM_API_KEY or BITCOIN_API_KEY to raise it.";
-  }
-
-  const detail = body.trim().slice(0, 200);
-  return detail.length > 0
-    ? `Bitcoin RPC request failed with HTTP ${status}: ${detail}`
-    : `Bitcoin RPC request failed with HTTP ${status}`;
-}
-
-function statusCode(status: number): string {
-  if (status === 401 || status === 403) return "bitcoin_unauthorized";
-  if (status === 404) return "not_found";
-  if (status === 429) return "bitcoin_rate_limited";
-  return "bitcoin_error";
 }

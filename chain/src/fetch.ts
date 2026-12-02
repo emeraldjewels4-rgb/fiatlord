@@ -1,4 +1,8 @@
 import { ChainError, errorMessage } from "./errors.ts";
+import {
+  DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES,
+  readCappedText,
+} from "./read-only-json.ts";
 
 /** The small slice of `fetch` these modules need, so tests can inject one. */
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -22,6 +26,8 @@ export interface JsonFetchOptions {
   timeoutMs?: number;
   /** Aborted when the caller disconnects or cancels the quote. */
   signal?: AbortSignal;
+  /** Maximum bytes read from one response; defaults to 4 MiB. */
+  maxResponseBytes?: number;
 }
 
 /**
@@ -52,8 +58,15 @@ export async function fetchJson(
     throw new ChainError(`price feed${label} returned HTTP ${response.status}`, "prices_unavailable");
   }
 
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES;
+  const text = await readCappedText(response, maxResponseBytes, () =>
+    new ChainError(
+      `price feed${label} response exceeded ${maxResponseBytes} bytes`,
+      "prices_unavailable",
+    ),
+  );
   try {
-    return await response.json();
+    return JSON.parse(text);
   } catch (error) {
     throw new ChainError(`price feed${label} is not JSON: ${errorMessage(error)}`, "prices_unavailable");
   }
