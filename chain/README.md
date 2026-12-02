@@ -511,6 +511,15 @@ back through `--cursor` to read the next page. `--all` follows that cursor until
 changes it up to 100, and reaching the cap with more pages left is an explicit
 error rather than a silent truncation. A starting `--cursor` is honored.
 
+Automatic paging retries a failed page up to twice (three attempts) on HTTP 429
+or 5xx, so a transient rate limit does not abandon the whole history. It honors
+`Retry-After` in either delta-seconds or HTTP-date form. A requested delay over
+2 seconds is not waited out: the error is returned with its `retryAfterMs`.
+Otherwise the client waits the requested delay, or 250 ms then 500 ms with no
+header, and never sleeps longer than 2 seconds. A single `transactions` page,
+`account`, `auth` and `price` are not retried, and neither are other 4xx
+responses or GraphQL errors.
+
 `auth` shows the scopes on the key. The client has no `mutation` operation at
 all: it cannot send, receive, create an invoice, convert or change account
 settings. Use a READ-only key so the credential cannot do those things either.
