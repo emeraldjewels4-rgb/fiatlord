@@ -5,9 +5,13 @@ import { bytesToHex, hexToBytes, sha256 } from "../src/crypto.ts";
 import {
   decodeRunestone,
   encodeEtching,
+  formatRuneName,
+  minimumRuneAtHeight,
   parseRuneName,
   planRuneEtch,
+  preflightRuneEtch,
   runeCommitment,
+  runeUnlockHeight,
   tapLeafHash,
   taprootScriptPathSighash,
   witnessCommitsToRune,
@@ -146,6 +150,87 @@ test("rune names use ord's modified base-26 encoding", () => {
   assert.equal(parseRuneName("BUFFRUNE").value, 22_625_212_692n);
   assert.equal(bytesToHex(runeCommitment(parseRuneName("BUFFRUNE"))), "1459914405");
   assert.equal(bytesToHex(runeCommitment(parseRuneName("BUFFTEST"))), "b5b8914405");
+});
+
+test("minimum rune names match ord's unlock schedule", () => {
+  assert.equal(formatRuneName(minimumRuneAtHeight("mainnet", 0)), "AAAAAAAAAAAAA");
+  assert.equal(formatRuneName(minimumRuneAtHeight("mainnet", 840_000)), "ZZYZXBRKWXVA");
+  assert.equal(formatRuneName(minimumRuneAtHeight("mainnet", 840_001)), "ZZXZUDIVTVQA");
+  assert.equal(formatRuneName(minimumRuneAtHeight("mainnet", 1_049_999)), "A");
+  assert.equal(formatRuneName(minimumRuneAtHeight("mainnet", 1_050_000)), "A");
+  assert.equal(formatRuneName(minimumRuneAtHeight("testnet", 0)), "AAAAAAAAAAAAA");
+  assert.equal(formatRuneName(minimumRuneAtHeight("testnet", 2_520_000)), "ZZYZXBRKWXVA");
+  assert.equal(formatRuneName(minimumRuneAtHeight("signet", 0)), "ZZYZXBRKWXVA");
+  assert.equal(formatRuneName(minimumRuneAtHeight("regtest", 1)), "ZZXZUDIVTVQA");
+});
+
+test("unlock heights match ord's inverse schedule", () => {
+  const unlock = (name: string, network: "mainnet" | "testnet" | "signet" | "regtest" = "mainnet") =>
+    runeUnlockHeight(parseRuneName(name).value, network);
+
+  assert.equal(unlock("A"), 1_049_999);
+  assert.equal(unlock("B"), 1_049_326);
+  assert.equal(unlock("Z"), 1_033_173);
+  assert.equal(unlock("ZZZ"), 997_500);
+  assert.equal(unlock("NNNN"), 988_400);
+  assert.equal(unlock("ZZZZZZZZZZZZ"), 840_000);
+  assert.equal(unlock("ZZYZXBRKWXVA"), 840_000);
+  assert.equal(unlock("AAAAAAAAAAAAA"), 0);
+  assert.equal(unlock("A", "signet"), 209_999);
+  assert.equal(unlock("AAAAAAAAAAAAAAAAAAAAAAAAAAA"), null);
+});
+
+test("preflight checks the minimum, unlock height and supply", () => {
+  const ok = preflightRuneEtch({
+    spec: { rune: "BUFFRUNE", premine: 1_000n, terms: { amount: 1n, cap: 100n } },
+    network: "mainnet",
+    height: 1_050_000,
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.minimum.name, "A");
+  assert.equal(ok.unlockHeight, 926_303);
+  assert.equal(ok.supply.total, "1100");
+  assert.deepEqual(ok.checks, { minimum: true, unlocked: true, supply: true });
+  assert.deepEqual(ok.errors, []);
+
+  const locked = preflightRuneEtch({
+    spec: { rune: "A", premine: 1n },
+    network: "mainnet",
+    height: 840_000,
+  });
+  assert.equal(locked.ok, false);
+  assert.equal(locked.checks.minimum, false);
+  assert.equal(locked.checks.unlocked, false);
+  assert.ok(locked.errors.some((error) => error.includes("below the minimum")));
+  assert.ok(locked.errors.some((error) => error.includes("unlocks at block 1049999")));
+
+  const overflow = preflightRuneEtch({
+    spec: { rune: "BUFFRUNE", terms: { amount: (1n << 128n) - 1n, cap: 2n } },
+    network: "mainnet",
+    height: 1_050_000,
+  });
+  assert.equal(overflow.ok, false);
+  assert.equal(overflow.checks.supply, false);
+  assert.equal(overflow.supply.overflow, true);
+  assert.ok(overflow.errors.some((error) => error.includes("overflows uint128")));
+
+  const empty = preflightRuneEtch({
+    spec: { rune: "BUFFRUNE" },
+    network: "mainnet",
+    height: 1_050_000,
+  });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.checks.supply, false);
+  assert.ok(empty.errors.some((error) => error.includes("greater than zero")));
+
+  const reserved = preflightRuneEtch({
+    spec: { rune: "AAAAAAAAAAAAAAAAAAAAAAAAAAA", premine: 1n },
+    network: "mainnet",
+    height: 1_050_000,
+  });
+  assert.equal(reserved.ok, false);
+  assert.equal(reserved.unlockHeight, null);
+  assert.ok(reserved.errors.some((error) => error.includes("reserved")));
 });
 
 test("rune spacers round-trip through the name and display form", () => {

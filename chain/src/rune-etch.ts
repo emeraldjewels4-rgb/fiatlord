@@ -23,6 +23,42 @@ import { ChainError } from "./errors.ts";
 const MAX_U128 = (1n << 128n) - 1n;
 /** Names at or above this value are reserved by the Runes protocol. */
 export const RESERVED_RUNE = 6402364363415443603228541259936211926n;
+const SUBSIDY_HALVING_INTERVAL = 210_000;
+const UNLOCK_INTERVAL = SUBSIDY_HALVING_INTERVAL / 12;
+const UNLOCKED = 12;
+/** First value at each unlocked name length, copied from ord's Rune::STEPS. */
+const RUNE_STEPS: readonly bigint[] = [
+  0n,
+  26n,
+  702n,
+  18_278n,
+  475_254n,
+  12_356_630n,
+  321_272_406n,
+  8_353_082_582n,
+  217_180_147_158n,
+  5_646_683_826_134n,
+  146_813_779_479_510n,
+  3_817_158_266_467_286n,
+  99_246_114_928_149_462n,
+  2_580_398_988_131_886_038n,
+  67_090_373_691_429_037_014n,
+  1_744_349_715_977_154_962_390n,
+  45_353_092_615_406_029_022_166n,
+  1_179_180_408_000_556_754_576_342n,
+  30_658_690_608_014_475_618_984_918n,
+  797_125_955_808_376_366_093_607_894n,
+  20_725_274_851_017_785_518_433_805_270n,
+  538_857_146_126_462_423_479_278_937_046n,
+  14_010_285_799_288_023_010_461_252_363_222n,
+  364_267_430_781_488_598_271_992_561_443_798n,
+  9_470_953_200_318_703_555_071_806_597_538_774n,
+  246_244_783_208_286_292_431_866_971_536_008_150n,
+  6_402_364_363_415_443_603_228_541_259_936_211_926n,
+  166_461_473_448_801_533_683_942_072_758_341_510_102n,
+];
+
+export type RuneNetwork = "mainnet" | "testnet" | "signet" | "regtest";
 const MAX_OP_RETURN_SCRIPT = 83;
 const SECP_P = 2n ** 256n - 2n ** 32n - 977n;
 const SECP_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
@@ -303,6 +339,70 @@ export function parseRuneName(input: string): RuneName {
   return { name, value, spacers, display };
 }
 
+function firstRuneHeight(network: RuneNetwork): number {
+  switch (network) {
+    case "mainnet":
+      return SUBSIDY_HALVING_INTERVAL * 4;
+    case "testnet":
+      return SUBSIDY_HALVING_INTERVAL * 12;
+    case "signet":
+    case "regtest":
+      return 0;
+    default:
+      return fail(`unknown Rune network ${JSON.stringify(network)}`);
+  }
+}
+
+/** The name for a u128 value, matching ord's Rune Display. */
+export function formatRuneName(value: bigint): string {
+  const n = checkU128(value, "rune");
+  if (n === MAX_U128) return "BCGDENLQRQWDSLRUGSNLBTMFIJAV";
+  let current = n + 1n;
+  let name = "";
+  while (current > 0n) {
+    const letter = Number((current - 1n) % 26n);
+    name = String.fromCharCode(65 + letter) + name;
+    current = (current - 1n) / 26n;
+  }
+  return name;
+}
+
+/** ord's sliding minimum rune value at a block height. */
+export function minimumRuneAtHeight(network: RuneNetwork, height: number): bigint {
+  if (!Number.isInteger(height) || height < 0 || height > 0xffffffff) {
+    fail("height must be a uint32");
+  }
+  const offset = height + 1;
+  const start = firstRuneHeight(network);
+  const end = start + SUBSIDY_HALVING_INTERVAL;
+  if (offset < start) return RUNE_STEPS[UNLOCKED]!;
+  if (offset >= end) return 0n;
+
+  const progress = offset - start;
+  const length = UNLOCKED - Math.floor(progress / UNLOCK_INTERVAL);
+  const next = RUNE_STEPS[length]!;
+  const previous = RUNE_STEPS[length - 1]!;
+  const remainder = progress % UNLOCK_INTERVAL;
+  return next - ((next - previous) * BigInt(remainder)) / BigInt(UNLOCK_INTERVAL);
+}
+
+/** The first block at which a rune value is unlocked; null for reserved names. */
+export function runeUnlockHeight(value: bigint, network: RuneNetwork): number | null {
+  const n = checkU128(value, "rune");
+  if (n >= RESERVED_RUNE) return null;
+  if (n >= RUNE_STEPS[UNLOCKED]!) return 0;
+  const index = RUNE_STEPS.findIndex((step) => n < step);
+  if (index < 1) return null;
+  const next = RUNE_STEPS[index]!;
+  const previous = RUNE_STEPS[index - 1]!;
+  const progress = next - n;
+  const height =
+    firstRuneHeight(network) +
+    (UNLOCKED - index) * UNLOCK_INTERVAL +
+    Number((progress * BigInt(UNLOCK_INTERVAL) - 1n) / (next - previous));
+  return height;
+}
+
 /** The little-endian commitment, with trailing zero bytes removed. */
 export function runeCommitment(value: bigint | RuneName): Uint8Array {
   const n = typeof value === "bigint" ? checkU128(value, "rune") : value.value;
@@ -375,6 +475,115 @@ export function encodeEtching(spec: RuneEtchSpec): RuneEtchingEncoding {
   const payload = concatBytes(...tags);
   const script = concatBytes(Uint8Array.of(OP_RETURN, OP_13), pushData(payload));
   return { name, commitment: runeCommitment(name), payload, script, pointer };
+}
+
+export interface RuneEtchPreflightOptions {
+  spec: RuneEtchSpec;
+  /** Network whose unlock schedule applies. */
+  network?: RuneNetwork;
+  /** Block height at which the reveal is expected to confirm. */
+  height: number;
+}
+
+export interface RuneEtchPreflight {
+  ok: boolean;
+  network: RuneNetwork;
+  height: number;
+  rune: {
+    name: string;
+    display: string;
+    value: string;
+    spacers: number;
+  };
+  minimum: {
+    name: string;
+    value: string;
+  };
+  unlockHeight: number | null;
+  supply: {
+    premine: string;
+    cap: string;
+    amount: string;
+    total: string;
+    overflow: boolean;
+  };
+  checks: {
+    minimum: boolean;
+    unlocked: boolean;
+    supply: boolean;
+  };
+  errors: string[];
+}
+
+/**
+ * Offline protocol checks for an etch. This deliberately does not build or
+ * sign a commit/reveal: it answers whether the name is unlocked at the planned
+ * reveal height, meets the sliding minimum, and has a valid, non-overflowing
+ * supply.
+ */
+export function preflightRuneEtch(options: RuneEtchPreflightOptions): RuneEtchPreflight {
+  const network = options.network ?? "mainnet";
+  const rune = parseRuneName(options.spec.rune);
+  // A reserved name is reported by the unlock check below, so only run the
+  // remaining etch-format checks for names that can actually be etched.
+  if (rune.value < RESERVED_RUNE) encodeEtching(options.spec);
+  const minimumValue = minimumRuneAtHeight(network, options.height);
+  const minimumMet = rune.value >= minimumValue;
+  const unlockHeight = runeUnlockHeight(rune.value, network);
+  const unlocked = unlockHeight !== null && unlockHeight <= options.height;
+
+  const premine = options.spec.premine ?? 0n;
+  const cap = options.spec.terms?.cap ?? 0n;
+  const amount = options.spec.terms?.amount ?? 0n;
+  const total = premine + cap * amount;
+  const overflow = total > MAX_U128;
+  const positive = total > 0n;
+  const supplyValid = positive && !overflow;
+
+  const errors: string[] = [];
+  const minimumName = formatRuneName(minimumValue);
+  if (!minimumMet) {
+    errors.push(
+      `rune ${rune.display} is below the minimum ${minimumName} for block ${options.height}`,
+    );
+  }
+  if (unlockHeight === null) {
+    errors.push(`rune ${rune.display} is reserved and cannot be etched`);
+  } else if (!unlocked) {
+    errors.push(`rune ${rune.display} unlocks at block ${unlockHeight}, after ${options.height}`);
+  }
+  if (overflow) {
+    errors.push(`supply ${total} overflows uint128`);
+  } else if (!positive) {
+    errors.push("supply must be greater than zero");
+  }
+
+  return {
+    ok: errors.length === 0,
+    network,
+    height: options.height,
+    rune: {
+      name: rune.name,
+      display: rune.display,
+      value: rune.value.toString(),
+      spacers: rune.spacers,
+    },
+    minimum: { name: minimumName, value: minimumValue.toString() },
+    unlockHeight,
+    supply: {
+      premine: premine.toString(),
+      cap: cap.toString(),
+      amount: amount.toString(),
+      total: total.toString(),
+      overflow,
+    },
+    checks: {
+      minimum: minimumMet,
+      unlocked,
+      supply: supplyValid,
+    },
+    errors,
+  };
 }
 
 /** BIP341 tapleaf hash for a script and leaf version. */

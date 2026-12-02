@@ -41,7 +41,7 @@ EVM signing; `npm install` provides it, and the node runs without it.
 - `units.ts` — `DECIMALS`, `UNIT`, `parseAmount`, `formatAmount`
 - `log.ts` — `createLogger(level, scope)`, `loggerFor(scope)`, `Logger`
 - `ordiscan.ts` — `OrdiscanClient`, `createOrdiscanClient` (CLI only, never the node)
-- `rune-etch.ts` — `parseRuneName`, `encodeEtching`, `planRuneEtch`, `witnessCommitsToRune` (Rune commit/reveal, taproot and Runestone builder)
+- `rune-etch.ts` — `parseRuneName`, `formatRuneName`, `minimumRuneAtHeight`, `runeUnlockHeight`, `preflightRuneEtch`, `encodeEtching`, `planRuneEtch`, `witnessCommitsToRune` (Rune preflight and commit/reveal helpers)
 - [ord etch path](docs/ord-etch-path.md) — reference source map for ord's Rune commit/reveal, taproot and Runestone path
 - `bitcoin-address.ts` — `electrumScripthash` (mainnet base58check and bech32 address decoding)
 - `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
@@ -185,6 +185,25 @@ to disk. `ORDISCAN_API_BASE` exists for testing against a local stub.
 
 The node itself never calls Ordiscan: an API key belongs to an operator, not to
 a server that also answers public traffic.
+
+## Rune etch preflight (offline)
+
+`rune preflight` applies the protocol checks that do not need a wallet or a
+Bitcoin node: the name's sliding minimum at the expected reveal height, its
+unlock height on the selected network, and a positive non-overflowing supply
+(`premine + cap × amount`). It prints a JSON report with `ok`, per-check
+booleans, the computed minimum and supply, and any errors. It does not build,
+sign or fund a commit/reveal, broadcast, or run an indexer.
+
+```bash
+node src/cli.ts rune preflight \
+  --rune BUFFRUNE --network mainnet --height 1050000 \
+  --premine 1000 --cap 100 --amount 1
+```
+
+`--height` is the block height at which the reveal is expected to confirm.
+`--network` is `mainnet` (default), `testnet`, `signet` or `regtest`. The other
+optional flags are `--divisibility`, `--symbol` and `--turbo`.
 
 ## Bitcoin RPC (read-only)
 
