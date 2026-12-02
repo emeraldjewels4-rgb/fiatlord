@@ -536,11 +536,15 @@ read, and the method refusal).
 #### Build identity: which code and which page a host serves
 
 `?diag=stored` answers where the prices came from and says nothing about which
-build answered. `GET /api/version` does:
+build answered. `GET /api/version` does. Production currently answers:
 
 ```
-{"ok":true,"worker":"6c6268d1010a","assets":"3cf4bdcd06c0","db":"bound"}
+{"ok":true,"worker":"19ca0fd6378c","assets":"42bd57698900","db":"bound"}
 ```
+
+That is the 30 November 2026 hub build, not current `main`. A host built from
+current `main` answers
+`{"ok":true,"worker":"6c6268d1010a","assets":"3cf4bdcd06c0","db":"bound"}`.
 
 - `worker` is sha256 of `build/site-fiatlord.worker.js` with that value zeroed
   out, so it moves with any edit to the worker and can be recomputed from a
@@ -558,10 +562,22 @@ build answered. `GET /api/version` does:
   call distinguishes them. It says nothing about whether the row is readable
   -- that is what `?diag=stored` and `?diag=cold` answer.
 
-A deployment that is this clone answers the same two values the clone computes,
-which is what makes "is production what I just built" a single request instead
-of an inference. Neither value says anything about a commit hash: a deploy
-uploads the file verbatim, so there is nothing to inject one at.
+A deployment built from this checkout answers the two values this checkout
+computes, which is what makes "is production what I just built" a single
+request instead of an inference. Neither value says anything about a commit
+hash: a deploy uploads the file verbatim, so there is nothing to inject one at.
+
+> **Production warning (30 November 2026).** The live host is a separately built
+> hub build, not `main`: worker `19ca0fd6378c`, assets `42bd57698900`, `db`
+> `bound`. It serves the 20,756-byte hub shell and its `/api/networks` proxy.
+> Current `main` computes worker `6c6268d1010a` and assets `3cf4bdcd06c0`, serves
+> a 3,372-byte shell, and has neither the hub nor the `/api/networks` route. The
+> live worker id is in no commit in this repository's history, so the source for
+> that build cannot be reproduced from `main`.
+>
+> **Do not redeploy current `main` unchanged.** That would replace the live hub
+> with the smaller shell and remove `/api/networks`. Recover or commit the hub
+> source first, or make a deliberate rollback and record it here.
 
 #### Scheduled live check: is the host still the clone, with working storage?
 
@@ -725,9 +741,11 @@ python build/check_live.py                        # the production host
 python build/check_live.py --url http://127.0.0.1:8787
 ```
 
-- `GET /api/version` must name the worker that `node build/worker-id.mjs`
-  computes from this checkout, report a 12-hex page id, and say
-  `db: "bound"`.
+- `GET /api/version` must report a 12-hex page id and say `db: "bound"`. For a
+  host built from this checkout, `worker` must equal the value from
+  `node build/worker-id.mjs`; production is the documented exception while it
+  runs the 30 November hub build (`19ca0fd6378c`), so `check_live.py` reports an
+  unknown build and exits 1.
 - An ordinary prices GET must answer quotes; that is what writes the row.
 - `GET /api/coinspot/prices?diag=cold` must then read the row back and carry it
   inside the five-minute window. It is retried for a few seconds because the
@@ -737,6 +755,9 @@ python build/check_live.py --url http://127.0.0.1:8787
 `python build/check_live.py` exits 0 when the host matches, 1 when a check
 fails, and 3 when the host runs an older commit of this checkout that is
 otherwise healthy - the workflow turns that one into a warning annotation.
+Production is currently the unknown-build case: `19ca0fd6378c` is not in this
+repository's history, so expect exit 1, not 3, until the hub source is
+recovered.
 
 Every step is retried because a deploy is not atomic: for a few seconds the old
 and the new isolate both answer, and the old one reports the previous worker id,
