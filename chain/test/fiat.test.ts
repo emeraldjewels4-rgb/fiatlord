@@ -5,6 +5,7 @@ import {
   applySpreadUnits,
   bestAsk,
   bestBid,
+  outlierWarnings,
   quoteFiatSwap,
 } from "../src/fiat.ts";
 import type { FiatPriceBook, FiatRules } from "../src/fiat.ts";
@@ -53,6 +54,38 @@ test("a purchase takes the lowest ask across sources", () => {
   const best = bestAsk(book, "eth", RULES, NOW);
   assert.equal(best?.ask, 2_520);
   assert.equal(best?.source, "cheap");
+});
+
+test("an outlier print is ignored when three sources quote the same asset", () => {
+  const book = priceBook([
+    { code: "btc", bid: 90_000, ask: 90_100, last: 90_050, source: "one" },
+    { code: "btc", bid: 90_200, ask: 90_300, last: 90_250, source: "two" },
+    { code: "btc", bid: 200_000, ask: 200_100, last: 200_050, source: "bad" },
+  ]);
+  const best = bestBid(book, "btc", RULES, NOW);
+  assert.equal(best?.source, "two");
+  assert.equal(best?.bid, 90_200);
+  const warnings = outlierWarnings(book, "btc", RULES, NOW);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /^bad: BTC quote is \d+ bps from the cross-venue median; ignored$/);
+});
+
+test("an outlier guard with fewer than three sources has no median to trust", () => {
+  const book = priceBook([
+    { code: "btc", bid: 90_000, ask: 90_100, last: 90_050, source: "one" },
+    { code: "btc", bid: 200_000, ask: 200_100, last: 200_050, source: "two" },
+  ]);
+  assert.equal(bestBid(book, "btc", RULES, NOW)?.source, "two");
+});
+
+test("the outlier guard can be disabled", () => {
+  const book = priceBook([
+    { code: "btc", bid: 90_000, ask: 90_100, last: 90_050, source: "one" },
+    { code: "btc", bid: 90_200, ask: 90_300, last: 90_250, source: "two" },
+    { code: "btc", bid: 200_000, ask: 200_100, last: 200_050, source: "bad" },
+  ]);
+  const best = bestBid(book, "btc", { ...RULES, maxSourceDeviationBps: 0 }, NOW);
+  assert.equal(best?.source, "bad");
 });
 
 test("a stale price is not quoted", () => {

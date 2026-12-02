@@ -21,6 +21,7 @@ export interface KrakenOptions {
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   now?: () => number;
+  signal?: AbortSignal;
 }
 
 interface KrakenPair {
@@ -89,7 +90,7 @@ export async function fetchKrakenPrices(options: KrakenOptions): Promise<FiatPri
   const timeoutMs = options.timeoutMs ?? 8_000;
 
   const assetPairs = krakenResult(
-    await fetchJson(fetchImpl, `${base}/AssetPairs`, { what: "AssetPairs", timeoutMs }),
+    await fetchJson(fetchImpl, `${base}/AssetPairs`, { what: "AssetPairs", timeoutMs, signal: options.signal }),
     "AssetPairs",
   );
   const pairs = audPairs(assetPairs);
@@ -100,7 +101,7 @@ export async function fetchKrakenPrices(options: KrakenOptions): Promise<FiatPri
   const tickerUrl = new URL(`${base}/Ticker`);
   tickerUrl.searchParams.set("pair", pairs.map((entry) => entry.pair).join(","));
   const tickers = krakenResult(
-    await fetchJson(fetchImpl, tickerUrl, { what: "Ticker", timeoutMs }),
+    await fetchJson(fetchImpl, tickerUrl, { what: "Ticker", timeoutMs, signal: options.signal }),
     "Ticker",
   );
 

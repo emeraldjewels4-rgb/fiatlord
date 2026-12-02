@@ -7,8 +7,8 @@
  * named too, and only if it is fresh.
  */
 
-import { AUD, isFresh, isUsablePrice } from "./fiat.ts";
-import type { FiatPrice, FiatPriceBook, FiatRules } from "./fiat.ts";
+import { AUD, usablePrices } from "./fiat.ts";
+import type { FiatPriceBook, FiatRules } from "./fiat.ts";
 import { usdBridge } from "./quote-valuation.ts";
 import type { ValueBasis } from "./quote-valuation.ts";
 
@@ -32,9 +32,6 @@ export function quotePriceSources(options: QuoteProvenanceOptions): string[] {
   const { book, rules, now, fromCode, toCode, quotes } = options;
   if (!book) return [];
 
-  const usablePrice = (price: FiatPrice): boolean =>
-    isFresh(price, now, rules.maxAgeMs) && isUsablePrice(price);
-
   const valueCodes = new Set<string>();
   if (fromCode !== AUD) valueCodes.add(fromCode);
   if (toCode !== AUD) valueCodes.add(toCode);
@@ -54,9 +51,7 @@ export function quotePriceSources(options: QuoteProvenanceOptions): string[] {
   return [
     ...new Set(
       [...valueCodes].flatMap((code) =>
-        (book.get(code) ?? [])
-          .filter(usablePrice)
-          .map((price) => price.source),
+        usablePrices(book, code, rules, now).map((price) => price.source),
       ),
     ),
   ].sort();

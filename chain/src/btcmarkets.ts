@@ -21,6 +21,7 @@ export interface BtcMarketsOptions {
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   now?: () => number;
+  signal?: AbortSignal;
 }
 
 interface AudMarket {
@@ -59,7 +60,7 @@ export async function fetchBtcMarketsPrices(options: BtcMarketsOptions): Promise
   const timeoutMs = options.timeoutMs ?? 8_000;
 
   const markets = audMarkets(
-    await fetchJson(fetchImpl, `${base}/v3/markets`, { what: "markets", timeoutMs }),
+    await fetchJson(fetchImpl, `${base}/v3/markets`, { what: "markets", timeoutMs, signal: options.signal }),
   );
   if (markets.length === 0) {
     throw new ChainError("price feed lists no AUD markets", "prices_unavailable");
@@ -73,7 +74,7 @@ export async function fetchBtcMarketsPrices(options: BtcMarketsOptions): Promise
     tickerChunks.map((marketIds) => {
       const tickerUrl = new URL(`${base}/v3/markets/tickers`);
       tickerUrl.searchParams.set("marketId", marketIds.join(","));
-      return fetchJson(fetchImpl, tickerUrl, { what: "tickers", timeoutMs });
+      return fetchJson(fetchImpl, tickerUrl, { what: "tickers", timeoutMs, signal: options.signal });
     }),
   );
   const body: unknown[] = [];

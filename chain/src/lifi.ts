@@ -11,8 +11,11 @@
  * the on-chain venue.
  */
 
+import { raceWithSignal } from "./abort.ts";
 import { ChainError, errorMessage } from "./errors.ts";
 import { jsonObject } from "./fetch.ts";
+import type { Logger } from "./log.ts";
+import type { QuoteMetrics } from "./quote-metrics.ts";
 import type { FetchLike } from "./fetch.ts";
 
 export interface TokenRef {
@@ -57,7 +60,10 @@ export interface AggregatorQuote {
 
 export interface Aggregator {
   readonly source: string;
-  quote(request: AggregatorRequest): Promise<AggregatorQuote>;
+  quote(
+    request: AggregatorRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<AggregatorQuote>;
 }
 
 export interface LifiOptions {
@@ -65,10 +71,16 @@ export interface LifiOptions {
   apiKey?: string | null;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
+  /** Short cache for identical quotes; 0 disables it. */
+  cacheTtlMs?: number;
+  now?: () => number;
+  log?: Logger;
+  metrics?: QuoteMetrics;
 }
 
 const DEFAULT_BASE_URL = "https://li.quest/v1";
 const DEFAULT_TIMEOUT_MS = 8_000;
+const DEFAULT_CACHE_TTL_MS = 2_000;
 
 function integer(value: unknown): bigint | null {
   const text = typeof value === "string" ? value.trim() : "";
@@ -88,7 +100,16 @@ function tokenRef(value: unknown): TokenRef | null {
   const symbol = typeof token.symbol === "string" ? token.symbol : null;
   const decimals = Number(token.decimals);
   const chainId = Number(token.chainId);
-  if (!address || !symbol || !Number.isInteger(decimals) || !Number.isInteger(chainId)) {
+  if (
+    !address ||
+    !/^0x[0-9a-fA-F]{40}$/.test(address) ||
+    !symbol ||
+    !Number.isInteger(decimals) ||
+    decimals < 0 ||
+    decimals > 36 ||
+    !Number.isInteger(chainId) ||
+    chainId <= 0
+  ) {
     return null;
   }
 
@@ -104,18 +125,37 @@ function tokenRef(value: unknown): TokenRef | null {
 }
 
 /**
- * A transaction is only sendable when it names a contract and carries calldata.
- * An empty object is not a route, and calling it executable would invite a
- * wallet to sign nothing.
+ * A transaction is only sendable when it names a non-zero contract and carries
+ * non-empty, byte-aligned calldata. An empty object is not a route, and calling
+ * it executable would invite a wallet to sign nothing.
  */
+export function isSendableTransaction(value: Record<string, unknown> | null): boolean {
+  if (!value) return false;
+  const to = value.to;
+  const data = value.data;
+  const rawValue = value.value;
+  if (
+    typeof to !== "string" ||
+    !/^0x[0-9a-fA-F]{40}$/.test(to) ||
+    to.toLowerCase() === "0x0000000000000000000000000000000000000000"
+  ) {
+    return false;
+  }
+  if (typeof data !== "string" || !/^0x[0-9a-fA-F]+$/.test(data) || data.length % 2 !== 0) {
+    return false;
+  }
+  if (
+    rawValue !== undefined &&
+    (typeof rawValue !== "string" || !/^(0x[0-9a-fA-F]+|\d+)$/.test(rawValue))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function transactionRequest(value: unknown): Record<string, unknown> | null {
   const record = jsonObject(value);
-  if (!record) return null;
-  const to = record.to;
-  const data = record.data;
-  if (typeof to !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(to)) return null;
-  if (typeof data !== "string" || !/^0x[0-9a-fA-F]*$/.test(data)) return null;
-  return record;
+  return record && isSendableTransaction(record) ? record : null;
 }
 
 function feeUsd(estimate: Record<string, unknown> | null): number {
@@ -138,15 +178,116 @@ export class LifiClient implements Aggregator {
   private readonly apiKey: string | null;
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
+  private readonly cacheTtlMs: number;
+  private readonly now: () => number;
+  private readonly log: Logger | null;
+  private readonly metrics: QuoteMetrics | null;
+  private readonly cache = new Map<string, { at: number; quote: AggregatorQuote }>();
+  private readonly inflight = new Map<
+    string,
+    { promise: Promise<AggregatorQuote>; controller: AbortController; waiters: number }
+  >();
 
   constructor(options: LifiOptions = {}) {
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.apiKey = options.apiKey ?? null;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+    this.now = options.now ?? Date.now;
+    this.log = options.log ?? null;
+    this.metrics = options.metrics ?? null;
   }
 
-  async quote(request: AggregatorRequest): Promise<AggregatorQuote> {
+  async quote(
+    request: AggregatorRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AggregatorQuote> {
+    options.signal?.throwIfAborted();
+    const key = this.cacheKey(request);
+    const at = this.now();
+    this.pruneCache(at);
+    const cached = this.cache.get(key);
+    if (cached && at - cached.at >= 0 && at - cached.at < this.cacheTtlMs) {
+      this.metrics?.record("lifi_cache_hit");
+      this.log?.debug("lifi cache", { hit: true });
+      return cached.quote;
+    }
+    if (cached) this.cache.delete(key);
+
+    const existing = this.inflight.get(key);
+    if (existing) {
+      this.metrics?.record("lifi_cache_miss");
+      this.metrics?.record("lifi_single_flight");
+      this.log?.debug("lifi cache", { hit: false, singleFlight: true });
+      existing.waiters += 1;
+      try {
+        return await raceWithSignal(existing.promise, options.signal);
+      } finally {
+        existing.waiters -= 1;
+        if (existing.waiters === 0 && this.inflight.get(key) === existing) {
+          existing.controller.abort();
+        }
+      }
+    }
+
+    this.metrics?.record("lifi_cache_miss");
+    this.log?.debug("lifi cache", { hit: false });
+    const controller = new AbortController();
+    const pending = this.fetchQuote(request, controller.signal)
+      .then((quote) => {
+        this.metrics?.record("lifi_success");
+        if (this.cacheTtlMs > 0) this.cache.set(key, { at: this.now(), quote });
+        return quote;
+      })
+      .catch((error: unknown) => {
+        this.metrics?.record("lifi_failure");
+        throw error;
+      })
+      .finally(() => {
+        if (this.inflight.get(key)?.promise === pending) this.inflight.delete(key);
+      });
+    const entry = { promise: pending, controller, waiters: 1 };
+    this.inflight.set(key, entry);
+    try {
+      return await raceWithSignal(pending, options.signal);
+    } finally {
+      entry.waiters -= 1;
+      if (entry.waiters === 0 && this.inflight.get(key) === entry) controller.abort();
+    }
+  }
+
+  private pruneCache(at: number): void {
+    if (this.cache.size === 0) return;
+    for (const [key, entry] of this.cache) {
+      if (at - entry.at >= this.cacheTtlMs) this.cache.delete(key);
+    }
+    // A long-lived desk can see many distinct routes between TTL sweeps; keep
+    // the map bounded even when every entry is still young.
+    while (this.cache.size > 256) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+    }
+  }
+
+  private cacheKey(request: AggregatorRequest): string {
+    return JSON.stringify([
+      String(request.fromChain),
+      String(request.toChain),
+      request.fromToken,
+      request.toToken,
+      request.fromAmount.toString(),
+      request.fromAddress,
+      request.toAddress ?? "",
+      request.slippage ?? null,
+    ]);
+  }
+
+  private async fetchQuote(
+    request: AggregatorRequest,
+    signal?: AbortSignal,
+  ): Promise<AggregatorQuote> {
     const url = new URL(`${this.baseUrl}/quote`);
     url.searchParams.set("fromChain", String(request.fromChain));
     url.searchParams.set("toChain", String(request.toChain));
@@ -160,25 +301,23 @@ export class LifiClient implements Aggregator {
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.apiKey) headers["x-lifi-api-key"] = this.apiKey;
 
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const requestSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
         headers,
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: requestSignal,
       });
     } catch (error) {
       throw new ChainError(`LI.FI is unreachable: ${errorMessage(error)}`, "lifi_unavailable");
     }
 
     if (!response.ok) {
-      let detail = "";
-      try {
-        detail = (await response.text()).slice(0, 200).replace(/\s+/g, " ").trim();
-      } catch {
-        // the status alone is still a useful refusal
-      }
+      // Do not echo an upstream body: it can contain request details or HTML,
+      // and the caller only needs the stable status and error code.
       throw new ChainError(
-        `LI.FI returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
+        `LI.FI returned HTTP ${response.status}`,
         "lifi_unavailable",
       );
     }
@@ -218,7 +357,7 @@ export class LifiClient implements Aggregator {
         ? rawApproval
         : null;
     const toAddress =
-      typeof action.toAddress === "string" && action.toAddress.length > 0
+      typeof action.toAddress === "string" && /^0x[0-9a-fA-F]{40}$/.test(action.toAddress)
         ? action.toAddress
         : null;
 

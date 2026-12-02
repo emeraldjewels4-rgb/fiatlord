@@ -41,6 +41,7 @@ function quote(overrides: Partial<SourceQuote> = {}): SourceQuote {
     feesIncluded: true,
     durationSec: 30,
     asOf: Date.now(),
+    expiresAt: Date.now() + 120_000,
     transactionRequest: { to: ROUTER, data: "0xdeadbeef", value: "0x0" },
     fromTokenAddress: USDC,
     fromTokenSymbol: "USDC",
@@ -442,6 +443,17 @@ test("a stale quote is not signed", async () => {
       swapOptions(context, { quote: quote({ asOf: Date.now() - 180_000 }) }),
     ),
     /quote is 180 s old/,
+  );
+  assert.equal(context.calls.some((call) => call.method === "eth_estimateGas"), false);
+});
+
+test("a quote past its expiresAt is not signed even if asOf looks young", async () => {
+  const context = rpc();
+  await assert.rejects(
+    executeSwap(
+      swapOptions(context, { quote: quote({ expiresAt: Date.now() - 1 }) }),
+    ),
+    /quote has expired/,
   );
   assert.equal(context.calls.some((call) => call.method === "eth_estimateGas"), false);
 });

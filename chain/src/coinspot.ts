@@ -19,13 +19,17 @@ export interface CoinSpotOptions {
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   now?: () => number;
+  signal?: AbortSignal;
 }
 
 export async function fetchCoinSpotPrices(options: CoinSpotOptions): Promise<FiatPriceBook> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
 
-  const body = await fetchJson(fetchImpl, options.url, { timeoutMs: options.timeoutMs ?? 6_000 });
+  const body = await fetchJson(fetchImpl, options.url, {
+    timeoutMs: options.timeoutMs ?? 6_000,
+    signal: options.signal,
+  });
   const root = jsonObject(body);
   if (!root || root.status !== "ok") {
     throw new ChainError("price feed answered without status ok", "prices_unavailable");

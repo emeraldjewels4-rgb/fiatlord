@@ -625,6 +625,12 @@ export async function executeSwap(options: SwapOptions): Promise<SwapResult> {
 
   const maxAge = options.quoteMaxAgeMs ?? 120_000;
   const assertQuoteFresh = (): void => {
+    if (typeof quote.expiresAt === "number" && quote.expiresAt <= Date.now()) {
+      throw new ChainError(
+        "the quote has expired; refresh it before swapping",
+        "swap_quote_expired",
+      );
+    }
     const age = Date.now() - quote.asOf;
     if (!Number.isFinite(age) || age > maxAge) {
       throw new ChainError(

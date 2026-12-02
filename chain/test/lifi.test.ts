@@ -8,8 +8,8 @@ const FIXTURE = {
   id: "quote-1",
   tool: "uniswap",
   action: {
-    fromToken: { address: "0xaaa", chainId: 1, symbol: "USDC", decimals: 6, priceUSD: "1.00" },
-    toToken: { address: "0xbbb", chainId: 42161, symbol: "USDC", decimals: 6, priceUSD: "0.999" },
+    fromToken: { address: "0x00000000000000000000000000000000000000aa", chainId: 1, symbol: "USDC", decimals: 6, priceUSD: "1.00" },
+    toToken: { address: "0x00000000000000000000000000000000000000bb", chainId: 42161, symbol: "USDC", decimals: 6, priceUSD: "0.999" },
   },
   estimate: {
     toAmount: "995000",
@@ -89,6 +89,54 @@ test("an API key is sent only when configured", async () => {
   assert.equal(second.calls[0]!.headers["x-lifi-api-key"], "secret");
 });
 
+test("identical quotes share one request and a short cache", async () => {
+  const { fetchImpl, calls } = responding(FIXTURE);
+  let clock = 1_000;
+  const client = new LifiClient({ fetchImpl, cacheTtlMs: 100, now: () => clock });
+
+  const [first, second] = await Promise.all([client.quote(REQUEST), client.quote(REQUEST)]);
+  assert.equal(first.id, second.id);
+  assert.equal(calls.length, 1);
+
+  clock += 50;
+  await client.quote(REQUEST);
+  assert.equal(calls.length, 1);
+
+  clock += 51;
+  await client.quote(REQUEST);
+  assert.equal(calls.length, 2);
+});
+
+test("one caller's disconnect does not cancel another caller's shared quote", async () => {
+  let calls = 0;
+  const fetchImpl: FetchLike = async () => {
+    calls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return new Response(JSON.stringify(FIXTURE), { status: 200 });
+  };
+  const client = new LifiClient({ fetchImpl });
+  const first = new AbortController();
+  const firstPending = client.quote(REQUEST, { signal: first.signal });
+  const secondPending = client.quote(REQUEST);
+  first.abort();
+
+  await assert.rejects(firstPending, /aborted/);
+  assert.equal((await secondPending).id, "quote-1");
+  assert.equal(calls, 1, "the shared fetch ran once");
+});
+
+test("a cache of zero still collapses concurrent requests", async () => {
+  let calls = 0;
+  const fetchImpl: FetchLike = async () => {
+    calls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return new Response(JSON.stringify(FIXTURE), { status: 200 });
+  };
+  const client = new LifiClient({ fetchImpl, cacheTtlMs: 0 });
+  await Promise.all([client.quote(REQUEST), client.quote(REQUEST)]);
+  assert.equal(calls, 1);
+});
+
 test("an HTTP failure is reported with its status", async () => {
   const { fetchImpl } = responding({ message: "no route" }, 400);
   const client = new LifiClient({ fetchImpl });
@@ -96,6 +144,16 @@ test("an HTTP failure is reported with its status", async () => {
     assert.ok(error instanceof Error);
     assert.match(error.message, /HTTP 400/);
     assert.equal((error as { code?: string }).code, "lifi_unavailable");
+    return true;
+  });
+});
+
+test("an upstream error body is not echoed to the caller", async () => {
+  const { fetchImpl } = responding({ message: "internal host detail" }, 502);
+  const client = new LifiClient({ fetchImpl });
+  await assert.rejects(client.quote(REQUEST), (error: unknown) => {
+    assert.match((error as Error).message, /HTTP 502/);
+    assert.doesNotMatch((error as Error).message, /internal host detail/);
     return true;
   });
 });
@@ -111,6 +169,31 @@ test("a non-integer amount is refused instead of rounded", async () => {
     assert.equal((error as { code?: string }).code, "lifi_invalid_response");
     return true;
   });
+});
+
+test("a malformed transaction payload is not sendable", async () => {
+  for (const transactionRequest of [
+    { to: "0x0000000000000000000000000000000000000000", data: "0xdeadbeef" },
+    { to: "0x00000000000000000000000000000000000000ff", data: "0x" },
+    { to: "0x00000000000000000000000000000000000000ff", data: "0xabc" },
+    { to: "0x00000000000000000000000000000000000000ff", data: "0xdeadbeef", value: "not-a-quantity" },
+  ]) {
+    const { fetchImpl } = responding({ ...FIXTURE, transactionRequest });
+    const quote = await new LifiClient({ fetchImpl }).quote(REQUEST);
+    assert.equal(quote.transactionRequest, null);
+  }
+});
+
+test("a token without a 20-byte address is refused", async () => {
+  const broken = {
+    ...FIXTURE,
+    action: {
+      ...FIXTURE.action,
+      fromToken: { ...FIXTURE.action.fromToken, address: "0xaaa" },
+    },
+  };
+  const { fetchImpl } = responding(broken);
+  await assert.rejects(new LifiClient({ fetchImpl }).quote(REQUEST), /missing its amount or token fields/);
 });
 
 test("an empty transaction request is not sendable", async () => {

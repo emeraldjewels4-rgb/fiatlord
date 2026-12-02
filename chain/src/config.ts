@@ -124,7 +124,22 @@ export interface FiatConfig {
   spreadBps: number;
   /** a price older than this is not quoted */
   maxAgeMs: number;
+  /** Expected decimals by symbol; known symbols reject a mismatched request. */
+  assetDecimals: Record<string, number>;
+  /** A single price feed must answer within this bound. */
+  fetchTimeoutMs: number;
+  /** A source further than this from the median is ignored; 0 disables. */
+  maxSourceDeviationBps: number;
+  /** Public quote endpoint admission control. */
+  rateLimitPerMinute: number;
+  maxConcurrentQuotes: number;
+  requestTimeoutMs: number;
+  maxUrlLength: number;
   aggregatorUrl: string;
+  /** Additional LI.FI-compatible quote endpoints tried in order. */
+  aggregatorUrls: string[];
+  /** Operator-provided chain keys, merged over the built-in registry. */
+  chainKeys: Record<string, number>;
   /** The live AUD venues, in display priority order. */
   venues: FiatVenueConfig[];
   /** Legacy CoinSpot URL; used only when `venues` is empty */
@@ -170,7 +185,25 @@ export function defaultConfig(): ChainConfig {
       base: "AUD",
       spreadBps: 50,
       maxAgeMs: 120_000,
+      assetDecimals: {
+        aud: 2,
+        btc: 8,
+        eth: 18,
+        usdc: 6,
+        usdt: 6,
+        wbtc: 8,
+        dai: 18,
+        usds: 18,
+      },
+      fetchTimeoutMs: 4_000,
+      maxSourceDeviationBps: 1_000,
+      rateLimitPerMinute: 60,
+      maxConcurrentQuotes: 8,
+      requestTimeoutMs: 10_000,
+      maxUrlLength: 8_192,
       aggregatorUrl: "https://li.quest/v1",
+      aggregatorUrls: [],
+      chainKeys: {},
       venues: [],
       pricesUrl: "https://www.coinspot.com.au/pubapi/v2/latest",
       krakenUrl: "https://api.kraken.com/0/public",
@@ -298,7 +331,73 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
   if (env.CHAIN_FIAT_MAX_AGE_MS !== undefined) {
     config.fiat.maxAgeMs = readEnvInt("CHAIN_FIAT_MAX_AGE_MS", env.CHAIN_FIAT_MAX_AGE_MS);
   }
+  if (env.CHAIN_FIAT_FETCH_TIMEOUT_MS !== undefined) {
+    config.fiat.fetchTimeoutMs = readEnvInt("CHAIN_FIAT_FETCH_TIMEOUT_MS", env.CHAIN_FIAT_FETCH_TIMEOUT_MS);
+  }
+  if (env.CHAIN_FIAT_MAX_DEVIATION_BPS !== undefined) {
+    config.fiat.maxSourceDeviationBps = readEnvInt(
+      "CHAIN_FIAT_MAX_DEVIATION_BPS",
+      env.CHAIN_FIAT_MAX_DEVIATION_BPS,
+    );
+  }
+  if (env.CHAIN_FIAT_RATE_LIMIT !== undefined) {
+    config.fiat.rateLimitPerMinute = readEnvInt("CHAIN_FIAT_RATE_LIMIT", env.CHAIN_FIAT_RATE_LIMIT);
+  }
+  if (env.CHAIN_FIAT_MAX_CONCURRENT !== undefined) {
+    config.fiat.maxConcurrentQuotes = readEnvInt(
+      "CHAIN_FIAT_MAX_CONCURRENT",
+      env.CHAIN_FIAT_MAX_CONCURRENT,
+    );
+  }
+  if (env.CHAIN_FIAT_REQUEST_TIMEOUT_MS !== undefined) {
+    config.fiat.requestTimeoutMs = readEnvInt(
+      "CHAIN_FIAT_REQUEST_TIMEOUT_MS",
+      env.CHAIN_FIAT_REQUEST_TIMEOUT_MS,
+    );
+  }
+  if (env.CHAIN_FIAT_MAX_URL_LENGTH !== undefined) {
+    config.fiat.maxUrlLength = readEnvInt(
+      "CHAIN_FIAT_MAX_URL_LENGTH",
+      env.CHAIN_FIAT_MAX_URL_LENGTH,
+    );
+  }
+  if (env.CHAIN_FIAT_ASSET_DECIMALS !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(env.CHAIN_FIAT_ASSET_DECIMALS);
+    } catch (error) {
+      throw new ChainError(
+        `CHAIN_FIAT_ASSET_DECIMALS is not valid JSON: ${(error as Error).message}`,
+        "config_invalid",
+      );
+    }
+    (config.fiat as { assetDecimals?: unknown }).assetDecimals = parsed;
+  }
   if (env.CHAIN_FIAT_AGGREGATOR_URL !== undefined) config.fiat.aggregatorUrl = env.CHAIN_FIAT_AGGREGATOR_URL;
+  if (env.CHAIN_FIAT_AGGREGATOR_URLS !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(env.CHAIN_FIAT_AGGREGATOR_URLS);
+    } catch (error) {
+      throw new ChainError(
+        `CHAIN_FIAT_AGGREGATOR_URLS is not valid JSON: ${(error as Error).message}`,
+        "config_invalid",
+      );
+    }
+    (config.fiat as { aggregatorUrls?: unknown }).aggregatorUrls = parsed;
+  }
+  if (env.CHAIN_FIAT_CHAIN_KEYS !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(env.CHAIN_FIAT_CHAIN_KEYS);
+    } catch (error) {
+      throw new ChainError(
+        `CHAIN_FIAT_CHAIN_KEYS is not valid JSON: ${(error as Error).message}`,
+        "config_invalid",
+      );
+    }
+    (config.fiat as { chainKeys?: unknown }).chainKeys = parsed;
+  }
   if (env.CHAIN_FIAT_PRICES_URL !== undefined) {
     config.fiat.pricesUrl = env.CHAIN_FIAT_PRICES_URL;
     const venue = Array.isArray(config.fiat.venues)
@@ -484,7 +583,79 @@ export function validateConfig(config: ChainConfig): void {
   if (!Number.isInteger(config.fiat.maxAgeMs) || config.fiat.maxAgeMs < 1_000) {
     fail("fiat.maxAgeMs must be an integer of at least 1000");
   }
+  if (!isPlainObject(config.fiat.assetDecimals)) {
+    fail("fiat.assetDecimals must be an object of symbol to decimals");
+  }
+  for (const [symbol, decimals] of Object.entries(config.fiat.assetDecimals)) {
+    if (!/^[a-z0-9]{1,32}$/i.test(symbol)) {
+      fail(`fiat.assetDecimals keys must be 1-32 letter/number characters`);
+    }
+    if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) {
+      fail(`fiat.assetDecimals.${symbol} must be an integer from 0 to 36`);
+    }
+  }
+  if (
+    !Number.isInteger(config.fiat.fetchTimeoutMs) ||
+    config.fiat.fetchTimeoutMs < 100 ||
+    config.fiat.fetchTimeoutMs > 30_000
+  ) {
+    fail("fiat.fetchTimeoutMs must be an integer from 100 to 30000");
+  }
+  if (
+    !Number.isInteger(config.fiat.maxSourceDeviationBps) ||
+    config.fiat.maxSourceDeviationBps < 0 ||
+    config.fiat.maxSourceDeviationBps > 5_000
+  ) {
+    fail("fiat.maxSourceDeviationBps must be an integer from 0 to 5000");
+  }
+  if (
+    !Number.isInteger(config.fiat.rateLimitPerMinute) ||
+    config.fiat.rateLimitPerMinute < 1 ||
+    config.fiat.rateLimitPerMinute > 100_000
+  ) {
+    fail("fiat.rateLimitPerMinute must be an integer from 1 to 100000");
+  }
+  if (
+    !Number.isInteger(config.fiat.maxConcurrentQuotes) ||
+    config.fiat.maxConcurrentQuotes < 1 ||
+    config.fiat.maxConcurrentQuotes > 1_000
+  ) {
+    fail("fiat.maxConcurrentQuotes must be an integer from 1 to 1000");
+  }
+  if (
+    !Number.isInteger(config.fiat.requestTimeoutMs) ||
+    config.fiat.requestTimeoutMs < 100 ||
+    config.fiat.requestTimeoutMs > 120_000
+  ) {
+    fail("fiat.requestTimeoutMs must be an integer from 100 to 120000");
+  }
+  if (
+    !Number.isInteger(config.fiat.maxUrlLength) ||
+    config.fiat.maxUrlLength < 256 ||
+    config.fiat.maxUrlLength > 65_536
+  ) {
+    fail("fiat.maxUrlLength must be an integer from 256 to 65536");
+  }
   const urls: [string, string][] = [["aggregatorUrl", config.fiat.aggregatorUrl]];
+  if (!Array.isArray(config.fiat.aggregatorUrls) || config.fiat.aggregatorUrls.length > 5) {
+    fail("fiat.aggregatorUrls must be an array of at most 5 URLs");
+  }
+  for (const [index, value] of config.fiat.aggregatorUrls.entries()) {
+    if (typeof value !== "string" || !/^https?:\/\/\S+$/.test(value)) {
+      fail(`fiat.aggregatorUrls[${index}] must be an http(s) URL`);
+    }
+  }
+  if (!isPlainObject(config.fiat.chainKeys)) {
+    fail("fiat.chainKeys must be an object of key to numeric chain id");
+  }
+  for (const [key, value] of Object.entries(config.fiat.chainKeys)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/i.test(key)) {
+      fail(`fiat.chainKeys keys must be 1-32 letters, digits or hyphens`);
+    }
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      fail(`fiat.chainKeys.${key} must be a positive safe integer`);
+    }
+  }
   // The legacy fields only participate when there is no explicit venue list.
   if (!Array.isArray(config.fiat.venues) || config.fiat.venues.length === 0) {
     urls.push(["pricesUrl", config.fiat.pricesUrl], ["krakenUrl", config.fiat.krakenUrl]);

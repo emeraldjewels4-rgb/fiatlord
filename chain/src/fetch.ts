@@ -20,6 +20,8 @@ export interface JsonFetchOptions {
   /** Optional name in errors, e.g. "AssetPairs" */
   what?: string;
   timeoutMs?: number;
+  /** Aborted when the caller disconnects or cancels the quote. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -32,11 +34,15 @@ export async function fetchJson(
   options: JsonFetchOptions = {},
 ): Promise<unknown> {
   const label = options.what ? ` ${options.what}` : "";
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? 8_000);
+  const signal = options.signal
+    ? AbortSignal.any([timeout, options.signal])
+    : timeout;
   let response: Response;
   try {
     response = await fetchImpl(input, {
       headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(options.timeoutMs ?? 8_000),
+      signal,
     });
   } catch (error) {
     throw new ChainError(`price feed${label} is unreachable: ${errorMessage(error)}`, "prices_unavailable");
