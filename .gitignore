@@ -58,3 +58,11 @@
 # local host, so it belongs with the check rather than with the pipeline tests.
 !/test_check_live_undeployed.py
 !/requirements.txt
+
+# The Fusion language: a dependency-free interpreter with its own docs, examples
+# and tests. Python bytecode caches are generated, not source, so they stay out.
+!/fusion/
+!/fusion/**
+/fusion/__pycache__/
+/fusion/tests/__pycache__/
+/fusion/**/*.pyc
