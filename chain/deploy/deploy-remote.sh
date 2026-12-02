@@ -7,9 +7,11 @@
 #
 # The branch is pushed to origin first, so the server can pull it. Then the
 # local bootstrap is streamed over SSH in update-only mode: it fetches the
-# exact commit, reinstalls the unit, restarts the service and waits for health.
-# The wallet, env file, data, users and firewall are left untouched. A failed
-# install, restart or health check restores the previous checkout and unit.
+# exact commit, reinstalls the node and fee-burn units, restarts the node and
+# waits for health.
+# The wallet, existing env values, data, users and firewall are left untouched.
+# A failed install, restart or health check restores the previous checkout and
+# units.
 #
 # SSH credentials stay in your ssh-agent/config (or --identity). Git push uses
 # your normal Git credentials. Nothing secret is read from or written to this
@@ -35,8 +37,9 @@ Options:
   -h, --help          Show this help
 
 The server must already have been installed with bootstrap-vps.sh using its
-standard paths (or a custom unit that matches those paths). This script only
-updates an existing install; commit your changes first.
+standard paths (or custom units that match those paths). This script only
+updates an existing install; commit your changes first. The update also
+reinstalls and re-enables the monthly fee-wallet burn timer.
 EOF
 }
 

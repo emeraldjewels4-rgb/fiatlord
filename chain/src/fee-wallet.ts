@@ -12,7 +12,8 @@
  * wallet.
  */
 
-import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { ChainConfig } from "./config.ts";
 import { ChainError, errorMessage } from "./errors.ts";
@@ -30,6 +31,8 @@ export interface FeeWalletRecord extends Partial<WalletFile> {
   address: string;
   privateKey: string;
   createdAt: string;
+  /** ERC-20 contract for an EVM fee wallet; absent for a native asset. */
+  token?: string;
 }
 
 export interface FeeWalletSummary {
@@ -37,6 +40,12 @@ export interface FeeWalletSummary {
   kind: FeeWalletKind;
   address: string;
   path: string;
+  token?: string;
+}
+
+export interface CreateFeeWalletOptions {
+  /** ERC-20 contract to record for an EVM fee wallet. */
+  token?: string;
 }
 
 export interface BurnOptions {
@@ -82,9 +91,32 @@ export function feeWalletPath(config: ChainConfig, asset: string): string {
   return walletPath(config, asset);
 }
 
+function feeWalletSummary(record: FeeWalletRecord, path: string): FeeWalletSummary {
+  return {
+    asset: record.asset,
+    kind: record.kind,
+    address: record.address,
+    path,
+    ...(record.token === undefined ? {} : { token: record.token }),
+  };
+}
+
+/** Replace the key file atomically, keeping its private key out of the output. */
+async function writeFeeWalletRecord(path: string, record: FeeWalletRecord): Promise<void> {
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+    await rename(temporary, path);
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
+}
+
 export async function createFeeWallet(
   config: ChainConfig,
   asset: string,
+  options: CreateFeeWalletOptions = {},
 ): Promise<FeeWalletSummary> {
   const normalized = asset.trim().toLowerCase();
   if (!/^[a-z0-9]{1,16}$/.test(normalized)) {
@@ -95,6 +127,14 @@ export async function createFeeWallet(
       `cannot create a ${normalized.toUpperCase()} fee wallet here; this project has no ${normalized.toUpperCase()} signer`,
       "unsupported_fee_wallet",
     );
+  }
+
+  const token = options.token?.trim();
+  if (token !== undefined && token.length === 0) {
+    throw new ChainError("fee wallet token must be a non-empty EVM address", "bad_token");
+  }
+  if (normalized === "lvr" && token !== undefined) {
+    throw new ChainError("LVR fee wallets cannot use an ERC-20 token", "bad_token");
   }
 
   const path = walletPath(config, normalized);
@@ -111,6 +151,9 @@ export async function createFeeWallet(
     };
   } else {
     const ethers = await import("ethers");
+    if (token !== undefined && !ethers.isAddress(token)) {
+      throw new ChainError(`fee wallet token ${token} is not an EVM address`, "bad_token");
+    }
     const wallet = ethers.Wallet.createRandom();
     record = {
       version: 1,
@@ -119,11 +162,50 @@ export async function createFeeWallet(
       address: wallet.address,
       privateKey: wallet.privateKey,
       createdAt: new Date().toISOString(),
+      ...(token === undefined ? {} : { token }),
     };
   }
 
-  await writeFile(path, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
-  return { asset: normalized, kind: record.kind, address: record.address, path };
+  await writeFeeWalletRecord(path, record);
+  return feeWalletSummary(record, path);
+}
+
+/**
+ * Record or replace the ERC-20 contract on an existing EVM fee wallet. The
+ * private key and address are preserved, so this upgrades wallets created
+ * before token metadata existed without creating a new wallet.
+ */
+export async function setFeeWalletToken(
+  config: ChainConfig,
+  asset: string,
+  token: string,
+): Promise<FeeWalletSummary> {
+  const normalized = asset.trim().toLowerCase();
+  if (!/^[a-z0-9]{1,16}$/.test(normalized)) {
+    throw new ChainError(`invalid asset ${JSON.stringify(asset)}`, "bad_asset");
+  }
+
+  const wallet = await readFeeWallet(config, normalized);
+  if (normalized === "lvr" || wallet.kind !== "evm") {
+    throw new ChainError(
+      `fee wallet ${normalized} is not an EVM wallet; only EVM fee wallets can record an ERC-20 token`,
+      "bad_token",
+    );
+  }
+
+  const normalizedToken = token.trim();
+  if (normalizedToken.length === 0) {
+    throw new ChainError("fee wallet token must be a non-empty EVM address", "bad_token");
+  }
+  const ethers = await import("ethers");
+  if (!ethers.isAddress(normalizedToken)) {
+    throw new ChainError(`fee wallet token ${normalizedToken} is not an EVM address`, "bad_token");
+  }
+
+  const record: FeeWalletRecord = { ...wallet, asset: normalized, token: normalizedToken };
+  const path = walletPath(config, normalized);
+  await writeFeeWalletRecord(path, record);
+  return feeWalletSummary(record, path);
 }
 
 export async function readFeeWallet(
@@ -154,6 +236,12 @@ export async function readFeeWallet(
   if (typeof record.address !== "string" || record.address.length === 0) {
     throw new ChainError(`fee wallet ${path} has no address`, "fee_wallet_invalid");
   }
+  if (
+    record.token !== undefined &&
+    (typeof record.token !== "string" || record.token.trim().length === 0)
+  ) {
+    throw new ChainError(`fee wallet ${path} has no valid token`, "fee_wallet_invalid");
+  }
   return {
     version: 1,
     asset: (record.asset ?? asset).toLowerCase(),
@@ -161,6 +249,7 @@ export async function readFeeWallet(
     address: record.address,
     privateKey: record.privateKey,
     createdAt: record.createdAt ?? new Date().toISOString(),
+    ...(record.token === undefined ? {} : { token: record.token }),
   };
 }
 
@@ -183,10 +272,7 @@ export async function listFeeWallets(config: ChainConfig): Promise<FeeWalletSumm
     try {
       const wallet = await readFeeWallet(config, asset);
       wallets.push({
-        asset: wallet.asset,
-        kind: wallet.kind,
-        address: wallet.address,
-        path: resolve(directory, name),
+        ...feeWalletSummary(wallet, resolve(directory, name)),
       });
     } catch {
       // A stray JSON file is not a fee wallet; ignore it rather than making
@@ -218,7 +304,10 @@ export async function burnFeeWallet(
   const result =
     wallet.kind === "lvr"
       ? await burnLvr(wallet, burnAddress, options)
-      : await burnEvm(wallet, burnAddress, options);
+      : await burnEvm(wallet, burnAddress, {
+          ...options,
+          token: options.token?.trim() || wallet.token,
+        });
 
   let keyDeleted = false;
   if (options.deleteKey !== false) {
@@ -230,20 +319,26 @@ export async function burnFeeWallet(
 
 /**
  * Burn every local fee wallet, continuing past an asset that cannot burn. This
- * is the monthly cron entry point: one failure does not strand the others, and
- * the caller can alert on any `ok: false` row.
+ * is the monthly systemd-timer entry point: one failure does not strand the
+ * others, and the caller can alert on any `ok: false` row.
  */
 export async function burnAllFeeWallets(
   config: ChainConfig,
   options: BurnOptions,
 ): Promise<BurnAllResult[]> {
   const out: BurnAllResult[] = [];
+  // The timer passes --evm-rpc= when CHAIN_FEE_BURN_EVM_RPC is blank; treat that
+  // the same as omitting the flag instead of creating an empty RPC URL.
+  const evmRpcUrl = options.evmRpcUrl?.trim() || options.rpcUrl;
   for (const wallet of await listFeeWallets(config)) {
     try {
       const result = await burnFeeWallet(config, wallet.asset, {
         ...options,
-        rpcUrl:
-          wallet.kind === "evm" ? (options.evmRpcUrl ?? options.rpcUrl) : options.rpcUrl,
+        // Each EVM wallet knows its own ERC-20 contract. The per-wallet record
+        // wins over a global --token so one asset's contract cannot be used
+        // for another.
+        token: wallet.token ?? options.token,
+        rpcUrl: wallet.kind === "evm" ? evmRpcUrl : options.rpcUrl,
       });
       out.push({ asset: wallet.asset, ok: true, result });
     } catch (error) {
