@@ -137,37 +137,67 @@ test("hub HTTP adapter exposes snapshot, source and health routes", async () => 
       code: "bad_request",
     });
 
-    // The full snapshot and health routes share the default cached capture.
+    // The full, health and per-source routes all share the default cached capture.
     assert.equal(snapshots, 1);
-    assert.deepEqual(captures, ["bitcoin", "p2pool", "bitcoin", "p2pool"]);
+    assert.deepEqual(captures, []);
   } finally {
     await server.stop();
   }
 });
 
-test("per-source routes never call the full snapshot", async () => {
+test("per-source routes use the cached snapshot unless fresh=1", async () => {
   let snapshots = 0;
+  const captures: HubSourceName[] = [];
+  const freshAsOf = "2026-12-02T12:00:01.000Z";
   const server = await startHubServer({
     hub: {
       snapshot: async () => {
         snapshots += 1;
-        throw new Error("full snapshot should not run");
+        return SNAPSHOT;
       },
-      captureSource: async <T extends HubSourceName>(source: T) => ({
-        asOf: SNAPSHOT.asOf,
-        result: SNAPSHOT.sources[source],
-      }),
+      captureSource: async <T extends HubSourceName>(source: T) => {
+        captures.push(source);
+        return { asOf: freshAsOf, result: SNAPSHOT.sources[source] };
+      },
     },
     host: "127.0.0.1",
     port: 0,
   });
+  const base = `http://127.0.0.1:${server.port}`;
 
   try {
-    const health = await fetch(`http://127.0.0.1:${server.port}/api/hub/health/bitcoin`);
-    assert.equal(health.status, 200);
-    const source = await fetch(`http://127.0.0.1:${server.port}/api/hub/sources/bitcoin`);
+    const source = await fetch(`${base}/api/hub/sources/bitcoin`);
     assert.equal(source.status, 200);
-    assert.equal(snapshots, 0);
+    assert.deepEqual(await source.json(), SNAPSHOT.sources.bitcoin);
+
+    const health = await fetch(`${base}/api/hub/health/p2pool`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), {
+      asOf: SNAPSHOT.asOf,
+      source: "p2pool",
+      ok: false,
+      latencyMs: 7,
+      error: { code: "p2pool_unreachable", message: "p2pool is offline" },
+    });
+
+    assert.equal(snapshots, 1);
+    assert.deepEqual(captures, []);
+
+    const freshSource = await fetch(`${base}/api/hub/sources/bitcoin?fresh=1`);
+    assert.equal(freshSource.status, 200);
+    assert.deepEqual(await freshSource.json(), SNAPSHOT.sources.bitcoin);
+
+    const freshHealth = await fetch(`${base}/api/hub/health/bitcoin?fresh=1`);
+    assert.equal(freshHealth.status, 200);
+    assert.deepEqual(await freshHealth.json(), {
+      asOf: freshAsOf,
+      source: "bitcoin",
+      ok: true,
+      latencyMs: 12,
+    });
+
+    assert.equal(snapshots, 1);
+    assert.deepEqual(captures, ["bitcoin", "bitcoin"]);
   } finally {
     await server.stop();
   }
