@@ -31,9 +31,11 @@ test("bisq CLI reads the public Bisq Markets API", async () => {
     response.setHeader("content-type", "application/json");
 
     const body = new Map<string, unknown>([
-      ["/api/markets?basecurrency=BTC", { [MARKET]: market }],
-      ["/api/currencies?type=all", { BTC: { code: "BTC", precision: 8 } }],
-      ["/api/currencies?type=fiat", { AUD: { code: "AUD", precision: 2 } }],
+      [
+        "/api/markets",
+        { [MARKET]: market, eth_btc: { pair: "eth_btc", name: "Ether/Bitcoin" } },
+      ],
+      ["/api/currencies", { BTC: { code: "BTC", precision: 8 } }],
       [`/api/ticker?market=${MARKET}`, { last: "90000.00", buy: null, sell: null }],
       [
         "/api/ticker",
@@ -73,7 +75,10 @@ test("bisq CLI reads the public Bisq Markets API", async () => {
       return JSON.parse(stdout) as unknown;
     }
 
-    assert.deepEqual(await run(["markets"]), { [MARKET]: market });
+    assert.deepEqual(await run(["markets"]), {
+      [MARKET]: market,
+      eth_btc: { pair: "eth_btc", name: "Ether/Bitcoin" },
+    });
     assert.deepEqual(await run(["currencies"]), { BTC: { code: "BTC", precision: 8 } });
     assert.deepEqual(await run(["ticker", MARKET]), {
       last: "90000.00",
@@ -108,8 +113,8 @@ test("bisq CLI reads the public Bisq Markets API", async () => {
     ]);
 
     assert.deepEqual(requests.slice(0, 8), [
-      "/api/markets?basecurrency=BTC",
-      "/api/currencies?type=all",
+      "/api/markets",
+      "/api/currencies",
       `/api/ticker?market=${MARKET}`,
       `/api/depth?market=${MARKET}`,
       `/api/offers?market=${MARKET}`,
@@ -117,11 +122,7 @@ test("bisq CLI reads the public Bisq Markets API", async () => {
       `/api/hloc?market=${MARKET}`,
       "/api/stats",
     ]);
-    assert.deepEqual(requests.slice(8).sort(), [
-      "/api/currencies?type=fiat",
-      "/api/markets?basecurrency=BTC",
-      "/api/ticker",
-    ]);
+    assert.deepEqual(requests.slice(8).sort(), ["/api/markets", "/api/ticker"]);
   } finally {
     server.close();
     await once(server, "close");
