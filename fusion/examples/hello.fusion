@@ -1,0 +1,3 @@
+# Fusion accepts Python-style comments...
+let name = "world"
+print("hello, " + name)

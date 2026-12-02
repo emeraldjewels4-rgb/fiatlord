@@ -1,0 +1,27 @@
+// A small tour of Fusion: Python keywords and JavaScript punctuation together.
+
+def fib(n) {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+fn make_adder(amount) {
+  return fn(value) { return value + amount }
+}
+
+let add_ten = make_adder(10)
+let values = [fib(5), fib(6), fib(7)]
+let report = {
+  title: "Fusion demo",
+  values: values,
+  total: sum(values)
+}
+
+print(report.title)
+print("fib:", values)
+print("total:", report.total)
+print("adder:", add_ten(report.total))
+
+for n in range(3) {
+  print("step", n, "->", add_ten(n))
+}
