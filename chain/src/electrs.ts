@@ -15,10 +15,9 @@
  * x-api-key) or BITCOIN_API_KEY to raise the limit. BITCOIN_RPC_URL points the
  * client at another Electrum server, including a local electrs.
  *
- * Electrum indexes by scripthash - sha256(scriptPubKey), byte-reversed, hex -
- * not by address, so the balance/utxo/history calls take a scripthash. Turning
- * an address into one means decoding bech32/base58 and building the script for
- * each address type; this client does not pretend to do that.
+ * Electrum indexes by scripthash - sha256(scriptPubKey), byte-reversed, hex.
+ * The lookup methods take that raw scripthash; address decoding is a separate
+ * utility in bitcoin-address.ts.
  */
 
 import { bytesToHex, doubleSha256Hex, hexToBytes } from "./crypto.ts";
@@ -29,8 +28,9 @@ export const DEFAULT_BITCOIN_RPC_URL = "https://bitcoin-mainnet-electrs.gateway.
 const DEFAULT_TIMEOUT_MS = 15_000;
 const HEX32_PATTERN = /^[0-9a-f]{64}$/i;
 const HEADER_HEX_LENGTH = 160;
+const SERVER_VERSION = ["loveriver-entangle", "1.4"] as const;
 
-export interface ElectrsClientOptions {
+export interface ElectrumClientOptions {
   baseUrl?: string;
   /** sent as x-api-key, which is what Tatum's gateway expects */
   apiKey?: string;
@@ -39,28 +39,21 @@ export interface ElectrsClientOptions {
   timeoutMs?: number;
 }
 
-export interface BitcoinTip {
+interface BitcoinTip {
   height: number;
   header: string;
   /** display hash: double-SHA256 of the header, byte-reversed */
   hash: string;
 }
 
-export interface FeeEstimate {
-  blocks: number;
-  /** BTC per 1000 virtual bytes, as Electrum reports it */
-  btcPerKB: number;
-  satPerVByte: number;
-}
-
-export class ElectrsClient {
+export class ElectrumClient {
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private nextId = 1;
 
-  constructor(options: ElectrsClientOptions = {}) {
+  constructor(options: ElectrumClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? DEFAULT_BITCOIN_RPC_URL).replace(/\/+$/, "");
     this.apiKey = options.apiKey;
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -113,11 +106,24 @@ export class ElectrsClient {
     if (error !== undefined && error !== null) {
       throw new ChainError(describeRpcError(method, error), "bitcoin_rpc_error");
     }
+    if (!Object.hasOwn(body, "result")) {
+      throw new ChainError(`Bitcoin RPC returned no result for ${method}`, "bitcoin_bad_response");
+    }
     return (body as { result: T }).result;
   }
 
-  async serverVersion(): Promise<JsonValue> {
-    return this.call("server.version", ["loveriver-entangle", "1.4"]);
+  /** The server's implementation and negotiated protocol version. */
+  async serverVersion(): Promise<[string, string]> {
+    const result = await this.call<unknown>("server.version", [...SERVER_VERSION]);
+    if (
+      !Array.isArray(result) ||
+      result.length < 2 ||
+      typeof result[0] !== "string" ||
+      typeof result[1] !== "string"
+    ) {
+      throw new ChainError("Bitcoin RPC returned no server version", "bitcoin_bad_response");
+    }
+    return [result[0], result[1]];
   }
 
   /** Tip height, raw 80-byte header and its display hash, in one request. */
@@ -154,51 +160,65 @@ export class ElectrsClient {
     if (typeof header !== "string" || !/^[0-9a-f]+$/i.test(header)) {
       throw new ChainError(`Bitcoin RPC returned no header for block ${height}`, "bitcoin_bad_response");
     }
+    if (header.length !== HEADER_HEX_LENGTH) {
+      throw new ChainError(
+        `Bitcoin RPC returned a ${header.length}-character header for block ${height}; expected ${HEADER_HEX_LENGTH}`,
+        "bitcoin_bad_response",
+      );
+    }
     return header;
   }
 
-  /** A transaction, verbose JSON by default or raw hex when `verbose` is false. */
-  async transaction(txid: string, verbose = true): Promise<JsonValue> {
-    const id = requireTxid(txid);
-    return this.call<JsonValue>("blockchain.transaction.get", [id, verbose]);
+  /** A transaction as verbose JSON. */
+  async transaction(txid: string): Promise<JsonValue> {
+    return this.call<JsonValue>("blockchain.transaction.get", [requireTxid(txid), true]);
   }
 
-  /** Fee estimate converted to the sat/vB unit Bitcoin wallets show. */
-  async fees(targetBlocks = 2): Promise<FeeEstimate> {
-    if (!Number.isInteger(targetBlocks) || targetBlocks < 1) {
+  /** A transaction as raw hex. */
+  async transactionHex(txid: string): Promise<string> {
+    const hex = await this.call<unknown>("blockchain.transaction.get", [requireTxid(txid), false]);
+    if (typeof hex !== "string" || !/^[0-9a-f]+$/i.test(hex)) {
+      throw new ChainError("Bitcoin RPC returned no transaction hex", "bitcoin_bad_response");
+    }
+    return hex;
+  }
+
+  /** Raw fee estimate in BTC/kB; -1 means the server has no estimate. */
+  async feeEstimate(blocks: number): Promise<number> {
+    if (!Number.isInteger(blocks) || blocks < 1) {
       throw new ChainError(
-        `confirmation target must be a positive integer, got ${String(targetBlocks)}`,
+        `confirmation target must be a positive integer, got ${String(blocks)}`,
         "bad_request",
       );
     }
-    const result = await this.call<unknown>("blockchain.estimatefee", [targetBlocks]);
-    if (typeof result !== "number" || !Number.isFinite(result) || result <= 0) {
+    const result = await this.call<unknown>("blockchain.estimatefee", [blocks]);
+    if (typeof result !== "number" || !Number.isFinite(result)) {
       throw new ChainError(
-        `Bitcoin RPC has no fee estimate for ${targetBlocks} block(s)`,
-        "bitcoin_no_estimate",
+        `Bitcoin RPC returned an invalid fee estimate for ${blocks} block(s)`,
+        "bitcoin_bad_response",
       );
     }
-    return {
-      blocks: targetBlocks,
-      btcPerKB: result,
-      satPerVByte: Math.round((result * 100_000_000) / 1000 * 100) / 100,
-    };
+    return result;
   }
 
+  /** The mempool fee histogram, as Electrum reports it. */
   async feeHistogram(): Promise<JsonValue> {
-    return this.call("mempool.get_fee_histogram");
+    return this.call<JsonValue>("mempool.get_fee_histogram");
   }
 
+  /** Balance of an Electrum scripthash. */
   async scripthashBalance(scripthash: string): Promise<JsonValue> {
     return this.call("blockchain.scripthash.get_balance", [requireScripthash(scripthash)]);
   }
 
-  async scripthashUtxos(scripthash: string): Promise<JsonValue> {
-    return this.call("blockchain.scripthash.listunspent", [requireScripthash(scripthash)]);
-  }
-
+  /** Confirmed history of an Electrum scripthash. */
   async scripthashHistory(scripthash: string): Promise<JsonValue> {
     return this.call("blockchain.scripthash.get_history", [requireScripthash(scripthash)]);
+  }
+
+  /** Unspent outputs of an Electrum scripthash. */
+  async scripthashUtxos(scripthash: string): Promise<JsonValue> {
+    return this.call("blockchain.scripthash.listunspent", [requireScripthash(scripthash)]);
   }
 }
 
@@ -206,20 +226,17 @@ export class ElectrsClient {
  * Build the client from the environment. A key is optional because the gateway
  * answers without one, just at five requests a minute.
  */
-export function createElectrsClient(
+export function createElectrumClient(
   env: NodeJS.ProcessEnv = process.env,
-  options: Omit<ElectrsClientOptions, "apiKey" | "baseUrl"> & {
-    apiKey?: string;
-    baseUrl?: string;
-  } = {},
-): ElectrsClient {
+  options: ElectrumClientOptions = {},
+): ElectrumClient {
   const baseUrl = options.baseUrl ?? env.BITCOIN_RPC_URL ?? DEFAULT_BITCOIN_RPC_URL;
   const apiKey = options.apiKey ?? env.BITCOIN_API_KEY ?? env.TATUM_API_KEY;
-  return new ElectrsClient({ ...options, baseUrl, apiKey });
+  return new ElectrumClient({ ...options, baseUrl, apiKey });
 }
 
 /** Display hash of a serialised Bitcoin header: double SHA-256, byte-reversed. */
-export function blockHashFromHeader(headerHex: string): string {
+function blockHashFromHeader(headerHex: string): string {
   if (headerHex.length !== HEADER_HEX_LENGTH) {
     throw new ChainError(
       `bitcoin header must be ${HEADER_HEX_LENGTH} hex characters, got ${headerHex.length}`,
@@ -230,16 +247,6 @@ export function blockHashFromHeader(headerHex: string): string {
   return bytesToHex(digest.reverse());
 }
 
-function requireScripthash(value: string | undefined): string {
-  if (!value || !HEX32_PATTERN.test(value.trim())) {
-    throw new ChainError(
-      "an Electrum scripthash is required: sha256(scriptPubKey), byte-reversed, 64 hex characters",
-      "bad_request",
-    );
-  }
-  return value.trim();
-}
-
 function requireTxid(value: string | undefined): string {
   if (!value || !HEX32_PATTERN.test(value.trim())) {
     throw new ChainError(
@@ -248,6 +255,16 @@ function requireTxid(value: string | undefined): string {
     );
   }
   return value.trim();
+}
+
+function requireScripthash(value: string | undefined): string {
+  if (!value || !HEX32_PATTERN.test(value.trim())) {
+    throw new ChainError(
+      `Electrum scripthash must be 64 hex characters, got ${JSON.stringify(value)}`,
+      "bad_request",
+    );
+  }
+  return value.trim().toLowerCase();
 }
 
 function describeRpcError(method: string, error: unknown): string {
