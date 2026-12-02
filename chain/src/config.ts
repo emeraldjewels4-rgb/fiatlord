@@ -10,6 +10,7 @@
 import { existsSync } from "node:fs";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { isAddress } from "ethers";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
 import { isUnitString, parseUnits } from "./units.ts";
@@ -606,6 +607,18 @@ export function validateConfig(config: ChainConfig): void {
       }
       if (typeof address !== "string" || address.trim().length === 0) {
         fail(`fees.${field}.${asset} must be a non-empty address`);
+      }
+      // LVR uses the chain's own address format; BTC and AUD are disclosure-only
+      // here. Every other configured fee asset is an EVM asset, so an EVM typo
+      // must fail at load time rather than when a swap tries to use it.
+      const normalizedAsset = asset.toLowerCase();
+      if (
+        normalizedAsset !== "lvr" &&
+        normalizedAsset !== "btc" &&
+        normalizedAsset !== "aud" &&
+        !isAddress(address)
+      ) {
+        fail(`fees.${field}.${asset} must be a valid EVM address`);
       }
     }
   }
