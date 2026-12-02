@@ -51,8 +51,8 @@ export class P2PoolClient {
   }
 
   /** Global share-chain and network statistics. */
-  async globalStats(): Promise<JsonValue> {
-    return this.get<JsonValue>("/global_stats");
+  async globalStats(signal?: AbortSignal): Promise<JsonValue> {
+    return this.get<JsonValue>("/global_stats", signal);
   }
 
   /** This node's miners, efficiency, peers and uptime. */
@@ -95,8 +95,8 @@ export class P2PoolClient {
     return this.get<JsonValue>("/uptime");
   }
 
-  private async get<T>(path: string): Promise<T> {
-    return this.reader.get<T>(path);
+  private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
+    return this.reader.get<T>(path, signal);
   }
 }
 

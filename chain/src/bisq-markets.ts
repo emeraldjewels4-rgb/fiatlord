@@ -48,6 +48,8 @@ export interface BisqOverviewOptions {
   /** Quote currency code, e.g. USD. */
   currency?: string;
   limit?: number;
+  /** Cancels both market and ticker requests. */
+  signal?: AbortSignal;
 }
 
 const BISQ_PROFILE = {
@@ -87,8 +89,8 @@ export class BisqMarketsClient {
   }
 
   /** All available markets keyed by `btc_aud`-style pair. */
-  async markets(): Promise<JsonValue> {
-    return this.get<JsonValue>("/markets");
+  async markets(signal?: AbortSignal): Promise<JsonValue> {
+    return this.get<JsonValue>("/markets", signal);
   }
 
   /** Currency metadata keyed by currency code. */
@@ -102,15 +104,18 @@ export class BisqMarketsClient {
   }
 
   /** 24-hour tickers for every market, keyed by pair. */
-  async tickers(): Promise<JsonValue> {
-    return this.get<JsonValue>("/ticker");
+  async tickers(signal?: AbortSignal): Promise<JsonValue> {
+    return this.get<JsonValue>("/ticker", signal);
   }
 
   /** Join BTC/fiat markets and tickers into one cross-currency snapshot. */
   async overview(options: BisqOverviewOptions = {}): Promise<BisqMarketSummary[]> {
     if (options.currency !== undefined) requireCurrency(options.currency, "quote currency");
     if (options.limit !== undefined) requireOverviewLimit(options.limit);
-    const [markets, tickers] = await Promise.all([this.markets(), this.tickers()]);
+    const [markets, tickers] = await Promise.all([
+      this.markets(options.signal),
+      this.tickers(options.signal),
+    ]);
     return summarizeBisqMarkets(markets, tickers, options);
   }
 
@@ -141,8 +146,8 @@ export class BisqMarketsClient {
     return this.get<JsonValue>("/stats");
   }
 
-  private async get<T>(path: string): Promise<T> {
-    return this.reader.get<T>(path);
+  private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
+    return this.reader.get<T>(path, signal);
   }
 }
 

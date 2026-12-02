@@ -233,7 +233,7 @@ export class BlinkClient {
   }
 
   /** Public BTC price in a display currency, normally USD. */
-  async price(currency = "USD"): Promise<JsonValue> {
+  async price(currency = "USD", signal?: AbortSignal): Promise<JsonValue> {
     const value = currency.trim().toUpperCase();
     if (!CURRENCY_PATTERN.test(value)) {
       throw new ChainError(
@@ -241,13 +241,14 @@ export class BlinkClient {
         "bad_request",
       );
     }
-    return this.query(PRICE_QUERY, { currency: value }, false);
+    return this.query(PRICE_QUERY, { currency: value }, false, signal);
   }
 
   private async query(
     query: string,
     variables: Record<string, unknown>,
     authenticated: boolean,
+    signal?: AbortSignal,
   ): Promise<JsonValue> {
     if (authenticated && this.apiKey === undefined) {
       throw new ChainError(
@@ -263,6 +264,7 @@ export class BlinkClient {
         ...(authenticated && this.apiKey ? { "x-api-key": this.apiKey } : {}),
       },
       body: JSON.stringify({ query, variables }),
+      signal,
     });
     if (typeof body !== "object" || body === null) {
       throw new ChainError("Blink returned an unexpected response", "blink_bad_response");

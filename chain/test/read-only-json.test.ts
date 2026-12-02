@@ -143,6 +143,26 @@ test("ReadOnlyJsonClient aborts a fetch that outlives the timeout", async () => 
   );
 });
 
+test("ReadOnlyJsonClient aborts a request when its caller cancels", async () => {
+  let seen: AbortSignal | undefined;
+  const client = makeClient((_url, init) => {
+    const signal = init?.signal;
+    assert.ok(signal);
+    seen = signal;
+    return new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  }, 1_000);
+  const controller = new AbortController();
+
+  const request = client.get("/slow", controller.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort(new Error("caller cancelled"));
+
+  await assert.rejects(request, /caller cancelled/);
+  assert.equal(seen?.aborted, true);
+});
+
 test("ReadOnlyJsonClient maps an aborted fetch as a timeout", async () => {
   const client = makeClient(async () => {
     const error = new Error("aborted");

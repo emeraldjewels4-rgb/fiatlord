@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HubHealthSnapshot, HubSourceHealth } from "../src/hub-server.ts";
 import { startHubServer } from "../src/hub-server.ts";
+import { ChainError } from "../src/errors.ts";
 import type { HubSnapshot, HubSourceName } from "../src/data-hub.ts";
 
 const HASH = "a".repeat(64);
@@ -335,14 +336,16 @@ test("hub HTTP adapter reuses stale data during the refresh cooldown", async () 
 
 test("hub HTTP adapter times out one hung capture for both routes without caching it", async () => {
   let snapshots = 0;
+  let firstSignal: AbortSignal | undefined;
   let resolveFirst!: (value: HubSnapshot) => void;
   const first = new Promise<HubSnapshot>((resolve) => {
     resolveFirst = resolve;
   });
   const server = await startHubServer({
     hub: {
-      snapshot: async () => {
+      snapshot: async (signal) => {
         snapshots += 1;
+        if (snapshots === 1) firstSignal = signal;
         return snapshots <= 2 ? first : SNAPSHOT;
       },
       captureSource: async () => {
@@ -364,6 +367,8 @@ test("hub HTTP adapter times out one hung capture for both routes without cachin
     const responses = await Promise.all(requests);
     assert.deepEqual(responses.map((response) => response.status), [500, 500]);
     assert.ok(snapshots <= 2);
+    assert.equal(firstSignal?.aborted, true);
+    assert.equal((firstSignal?.reason as ChainError).code, "hub_snapshot_timeout");
 
     // The abandoned capture resolving later must not populate the cache.
     resolveFirst(SNAPSHOT);

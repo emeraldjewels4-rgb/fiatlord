@@ -58,8 +58,8 @@ export class MoneroDaemonClient {
   }
 
   /** Daemon height, sync state, network, difficulty and peer counts. */
-  async info(): Promise<JsonValue> {
-    return this.jsonRpc<JsonValue>("get_info");
+  async info(signal?: AbortSignal): Promise<JsonValue> {
+    return this.jsonRpc<JsonValue>("get_info", undefined, signal);
   }
 
   /** Number of blocks in the longest chain known to the daemon. */
@@ -102,13 +102,17 @@ export class MoneroDaemonClient {
     return this.other<JsonValue>("/get_peer_list");
   }
 
-  private async jsonRpc<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+  private async jsonRpc<T>(
+    method: string,
+    params?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const body = await this.post("/json_rpc", {
       jsonrpc: "2.0",
       id: "0",
       method,
       ...(params === undefined ? {} : { params }),
-    });
+    }, signal);
 
     if (typeof body !== "object" || body === null) {
       throw new ChainError("monerod returned an unexpected JSON-RPC response", "monero_bad_response");
@@ -140,11 +144,12 @@ export class MoneroDaemonClient {
     return body as T;
   }
 
-  private async post(path: string, body: unknown): Promise<unknown> {
+  private async post(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
     return this.reader.request<unknown>(path, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
   }
 }
