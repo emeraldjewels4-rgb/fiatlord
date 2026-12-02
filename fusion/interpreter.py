@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import math
 import sys
@@ -36,7 +35,7 @@ from .ast_nodes import (
     Unary,
     While,
 )
-from .errors import FusionRuntimeError, FusionSyntaxError
+from .errors import FusionRuntimeError
 from .lexer import Lexer
 from .parser import Parser
 
@@ -86,9 +85,6 @@ class Environment:
             self.parent.assign(name, value)
             return
         raise FusionRuntimeError(f"undefined variable {name!r}")
-
-    def has(self, name: str) -> bool:
-        return name in self.values or (self.parent is not None and self.parent.has(name))
 
 
 @dataclass
@@ -201,11 +197,7 @@ class Interpreter:
             return
 
         if isinstance(statement, Assign):
-            value = self._evaluate(statement.value, env)
-            if statement.op != "=":
-                current = self._read_target(statement.target, env)
-                value = self._binary(statement.op[:-1], current, value)
-            self._write_target(statement.target, value, env)
+            self._assign(statement.target, statement.op, statement.value, env)
             return
 
         if isinstance(statement, ExprStmt):
@@ -336,7 +328,13 @@ class Interpreter:
             return self._get_member(obj, expression.name)
 
         if isinstance(expression, FunctionExpr):
-            return UserFunction(expression.name, expression.params, expression.body, env)
+            closure = Environment(env) if expression.name is not None else env
+            function = UserFunction(
+                expression.name, expression.params, expression.body, closure
+            )
+            if expression.name is not None:
+                closure.define(expression.name, function)
+            return function
 
         raise FusionRuntimeError(f"unknown expression {type(expression).__name__}")
 
@@ -372,9 +370,12 @@ class Interpreter:
                     raise FusionRuntimeError("modulo by zero")
                 return left % right
             try:
-                return left**right
-            except (OverflowError, ValueError) as exc:
+                result = left**right
+            except (OverflowError, ValueError, ZeroDivisionError) as exc:
                 raise FusionRuntimeError(f"invalid exponentiation: {exc}") from exc
+            if isinstance(result, complex):
+                raise FusionRuntimeError("exponentiation produced a complex number")
+            return result
 
         if op == "==":
             return equals(left, right)
@@ -401,31 +402,36 @@ class Interpreter:
 
     # Assignment targets ------------------------------------------------------
 
-    def _read_target(self, target: Expr, env: Environment) -> Any:
+    def _assign(self, target: Expr, op: str, value_expr: Expr, env: Environment) -> None:
+        # Resolve the target once. Re-evaluating an index or member expression
+        # for a compound assignment would run its side effects twice.
         if isinstance(target, Identifier):
-            return env.get(target.name)
-        if isinstance(target, Index):
-            obj = self._evaluate(target.obj, env)
-            index = self._evaluate(target.index, env)
-            return self._get_index(obj, index)
-        if isinstance(target, Member):
-            obj = self._evaluate(target.obj, env)
-            return self._get_member(obj, target.name)
-        raise FusionRuntimeError("invalid assignment target")
-
-    def _write_target(self, target: Expr, value: Any, env: Environment) -> None:
-        if isinstance(target, Identifier):
+            current = env.get(target.name) if op != "=" else None
+            value = self._evaluate(value_expr, env)
+            if op != "=":
+                value = self._binary(op[:-1], current, value)
             env.assign(target.name, value)
             return
+
         if isinstance(target, Index):
             obj = self._evaluate(target.obj, env)
             index = self._evaluate(target.index, env)
+            current = self._get_index(obj, index) if op != "=" else None
+            value = self._evaluate(value_expr, env)
+            if op != "=":
+                value = self._binary(op[:-1], current, value)
             self._set_index(obj, index, value)
             return
+
         if isinstance(target, Member):
             obj = self._evaluate(target.obj, env)
+            current = self._get_member(obj, target.name) if op != "=" else None
+            value = self._evaluate(value_expr, env)
+            if op != "=":
+                value = self._binary(op[:-1], current, value)
             self._set_member(obj, target.name, value)
             return
+
         raise FusionRuntimeError("invalid assignment target")
 
     # Indexing and members ----------------------------------------------------
@@ -438,9 +444,10 @@ class Interpreter:
             position = self._integer_index(index, len(obj), "string")
             return obj[position]
         if isinstance(obj, dict):
-            if index not in obj:
-                raise FusionRuntimeError(f"object has no key {index!r}")
-            return obj[index]
+            key = self._dict_key(index)
+            if key not in obj:
+                raise FusionRuntimeError(f"object has no key {key!r}")
+            return obj[key]
         raise FusionRuntimeError(f"cannot index {type_name(obj)}")
 
     def _set_index(self, obj: Any, index: Any, value: Any) -> None:
@@ -449,7 +456,7 @@ class Interpreter:
             obj[position] = value
             return
         if isinstance(obj, dict):
-            obj[index] = value
+            obj[self._dict_key(index)] = value
             return
         if isinstance(obj, str):
             # Check the bound first, so a write below -length is reported as an
@@ -468,6 +475,15 @@ class Interpreter:
                 f"index {index} is outside a {kind} of length {length}"
             )
         return index + length if index < 0 else index
+
+    def _dict_key(self, index: Any) -> Any:
+        try:
+            hash(index)
+        except TypeError:
+            raise FusionRuntimeError(
+                f"object key must be hashable, got {type_name(index)}"
+            ) from None
+        return index
 
     def _get_member(self, obj: Any, name: str) -> Any:
         if isinstance(obj, dict):
@@ -582,7 +598,7 @@ class Interpreter:
                     return int(value)
                 if isinstance(value, str):
                     return int(value.strip(), 10)
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
             raise FusionRuntimeError(f"cannot convert {type_name(value)} to an integer")
 
@@ -650,8 +666,10 @@ class Interpreter:
             container, key = args
             if isinstance(container, dict):
                 return key in container
-            if isinstance(container, (list, str)):
-                return key in container
+            if isinstance(container, list):
+                return any(equals(item, key) for item in container)
+            if isinstance(container, str):
+                return isinstance(key, str) and key in container
             raise FusionRuntimeError(f"has() does not accept {type_name(container)}")
 
         def do_join(args: list[Any]) -> str:
