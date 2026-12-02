@@ -289,6 +289,26 @@ test("additional aggregator endpoints are bounded and must be HTTP URLs", async 
   assert.throws(() => loadConfig(tooMany, {}), /at most 5 URLs/);
 });
 
+test("the independent Velora fallback is configurable and can be disabled", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1" });
+  assert.equal(loadConfig(path, {}).fiat.veloraUrl, "https://api.velora.xyz");
+  assert.equal(loadConfig(path, { CHAIN_FIAT_VELORA_URL: "off" }).fiat.veloraUrl, null);
+  assert.equal(loadConfig(path, { CHAIN_FIAT_VELORA_URL: "" }).fiat.veloraUrl, null);
+
+  const custom = loadConfig(path, {
+    CHAIN_FIAT_VELORA_URL: "https://velora.test",
+    CHAIN_FIAT_VELORA_PARTNER: "fiat-desk",
+  });
+  assert.equal(custom.fiat.veloraUrl, "https://velora.test");
+  assert.equal(custom.fiat.veloraPartner, "fiat-desk");
+
+  const invalid = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { veloraUrl: "ftp://velora.test" },
+  });
+  assert.throws(() => loadConfig(invalid, {}), /veloraUrl must be an http\(s\) URL or null/);
+});
+
 test("a malformed fiat object is a config error, not a crash", async () => {
   const path = await writeConfig({ chainId: "loveriver-entangle-test-1", fiat: null });
   assert.throws(() => loadConfig(path, { CHAIN_FIAT_PRICES_URL: "https://legacy.test/latest" }), /fiat must be an object/);

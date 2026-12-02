@@ -73,6 +73,7 @@ as untrusted data.
 - `btcmarkets.ts` — `fetchBtcMarketsPrices` (BTC Markets AUD market list and bulk tickers)
 - `independentreserve.ts` — `fetchIndependentReservePrices` (targeted Independent Reserve AUD summaries)
 - `lifi.ts` — `LifiClient`, aggregator request/quote types, single-flight and short quote cache
+- `velora.ts` — `VeloraClient` (formerly ParaSwap Market API), independent same-chain route fallback
 - `aggregators.ts` — `FallbackAggregator` for an ordered route-provider list
 - `quote-service.ts` — `QuoteService`, `createQuoteService` and quote outcome types
 - `quote-request.ts` — `AssetRef`, `QuoteRequest`, `parseQuoteQuery`, `validateQuoteRequest`, `assetIdentity`, `chainIdOf` and `NATIVE_TOKEN_ADDRESS`
@@ -506,9 +507,12 @@ wallet RPC and cannot spend, transfer, mine or change daemon settings.
 ## Fiat quotes (AUD)
 
 The node can quote a trade instead of only serving chain data. One request is
-priced against every venue it has: LI.FI for an executable on-chain route and a
-live AUD book merged from the venues in `fiat.venues` for a fiat reference,
-including Bitcoin. The rules are fixed and visible in the answer:
+priced against every venue it has: LI.FI for an executable on-chain route,
+Velora as an independent same-chain executable fallback, and a live AUD book
+merged from the venues in `fiat.venues` for a fiat reference, including
+Bitcoin. LI.FI is the only cross-chain provider; if it is unavailable, a
+cross-chain request returns no executable route rather than pretending the
+same-chain fallback can bridge. The rules are fixed and visible in the answer:
 
 - **Base AUD.** Every price is AUD per unit; no FX lookup is hidden in a quote.
 - **Sell at the bid, buy at the ask.** The side you could actually trade.
@@ -564,12 +568,15 @@ including Bitcoin. The rules are fixed and visible in the answer:
   non-numeric route cannot be checked and is refused. A route with a missing
   recipient or a guaranteed minimum above its expected output is refused.
 - **One answer, one contract.** Fiat-only requests use the fiat book; on-chain
-  requests use the aggregator (LI.FI by default). `fiat.aggregatorUrls` adds
-  up to five additional LI.FI-compatible quote endpoints; `FallbackAggregator`
-  tries them in order and prefers a later provider that returns a sendable
-  transaction over a non-executable reference. Embedders can pass arbitrary
-  `Aggregator` implementations instead. A provider outage is a warning if a
-  fiat reference still answers, and a no-quote otherwise.
+  requests use the aggregator chain (LI.FI first, then Velora by default).
+  LI.FI is the only cross-chain provider: Velora is same-chain only, so a LI.FI
+  outage leaves a cross-chain request with no executable route.
+  `fiat.aggregatorUrls` adds up to five additional LI.FI-compatible quote
+  endpoints; `FallbackAggregator` tries LI.FI, its configured mirrors, then
+  Velora, preferring a later provider that returns a sendable transaction over
+  a non-executable reference. Embedders can pass arbitrary `Aggregator`
+  implementations instead. A provider outage is a warning if a fiat reference
+  still answers, and a no-quote otherwise.
 - **Disconnects stop the work.** Both HTTP surfaces listen for a closed
   response, abort the request signal, and pass it through the quote service,
   aggregator and price feeds; a caller that goes away does not leave an
@@ -604,22 +611,32 @@ curl 'http://127.0.0.1:8600/metrics'
 
 ### Provider support contract
 
-Only LI.FI-shaped providers are built in. That is a deliberate boundary, not a
-claim that no other aggregator exists. A provider is usable only after its
-response is normalized to `AggregatorQuote`, because `QuoteService` checks
-every executable route before returning it: exact input amount, both chain ids
-and token decimals, token identity, recipient, and a guaranteed minimum that
-does not exceed the expected output. A vendor response that cannot supply those
-fields cannot be safety-checked, so the desk must not present it as executable.
+LI.FI is the primary provider. Velora (formerly ParaSwap) is a real second
+provider with its own price and transaction-building API, not another LI.FI
+endpoint. It is enabled by default at `https://api.velora.xyz`, needs no API
+key, and is used for same-chain requests when LI.FI fails or returns an
+indicative route. Velora's Market API is same-chain only, so a LI.FI outage
+removes cross-chain executable quotes; the independent fallback preserves the
+common same-chain case only.
 
-A non-LI.FI aggregator is supported through the `Aggregator` interface: write
-an adapter that translates its request and response into `AggregatorRequest`
-and `AggregatorQuote`, preserve the route fields above, then pass it to
-`createQuoteService` (or wrap it in `FallbackAggregator` with LI.FI). There is no
-vendor-specific fallback in this repository because there is no maintained
-account-free adapter for another venue, and shipping an unverified one would
-bypass these checks. Do not point `fiat.aggregatorUrls` at a non-LI.FI API;
-those URLs must return the LI.FI quote shape.
+That is the full guarantee: there is no second bridge provider. A cross-chain
+request with LI.FI down returns `ok: false` with both provider failures, not an
+indicative or fabricated executable route.
+
+A provider is usable only after its response is normalized to
+`AggregatorQuote`, because `QuoteService` checks every executable route before
+returning it: exact input amount, both chain ids and token decimals, token
+identity, recipient, and a guaranteed minimum that does not exceed the expected
+output. A vendor response that cannot supply those fields cannot be
+safety-checked, so the desk must not present it as executable.
+
+Another aggregator is supported through the `Aggregator` interface: write an
+adapter that translates its request and response into `AggregatorRequest` and
+`AggregatorQuote`, preserve the route fields above, then pass it to
+`createQuoteService` (or wrap it in `FallbackAggregator`). Do not point
+`fiat.aggregatorUrls` at a non-LI.FI API; those URLs must return the LI.FI
+quote shape. Set `fiat.veloraUrl` to `null` (or `CHAIN_FIAT_VELORA_URL=off`) to
+disable the independent fallback.
 
 The node's RPC serves the same request at `GET /api/fiat/quote?...` when
 `fiat.enabled` is on (or `CHAIN_FIAT_ENABLED=1`). It is off by default, so a
@@ -641,10 +658,13 @@ environment variables are `CHAIN_FIAT_RATE_LIMIT`, `CHAIN_FIAT_MAX_CONCURRENT`,
 Additional quote settings: `fiat.fetchTimeoutMs` (4000),
 `fiat.maxSourceDeviationBps` (1000), `fiat.assetDecimals` (an object of symbol
 to decimals), `fiat.aggregatorUrls` (an array of additional LI.FI-shaped
-endpoints), and `fiat.chainKeys` (an object of operator aliases to numeric
-chain ids, merged over the built-in map). Environment overrides are
+endpoints), `fiat.veloraUrl` (the independent fallback root, or `null` to
+disable it), `fiat.veloraPartner` (optional Velora project label), and
+`fiat.chainKeys` (an object of operator aliases to numeric chain ids, merged
+over the built-in map). Environment overrides are
 `CHAIN_FIAT_FETCH_TIMEOUT_MS`, `CHAIN_FIAT_MAX_DEVIATION_BPS`,
-`CHAIN_FIAT_ASSET_DECIMALS`, `CHAIN_FIAT_AGGREGATOR_URLS` and
+`CHAIN_FIAT_ASSET_DECIMALS`, `CHAIN_FIAT_AGGREGATOR_URLS`,
+`CHAIN_FIAT_VELORA_URL`, `CHAIN_FIAT_VELORA_PARTNER`, and
 `CHAIN_FIAT_CHAIN_KEYS` (JSON).
 
 ### Quote metrics
@@ -656,7 +676,8 @@ the standalone server at `GET /metrics`, and a `fiat.enabled` node at
 `fiat_cache_miss`, `fiat_feed_success`, `fiat_feed_failure`,
 `fiat_feed_backoff`, `fiat_feed_stale`, `fiat_all_failed`, `fiat_outlier`,
 `lifi_cache_hit`, `lifi_cache_miss`, `lifi_single_flight`, `lifi_success`,
-`lifi_failure`, `price_failure`, `aggregator_failure`, `http_quote_ok` and
+`lifi_failure`, `velora_request`, `velora_success`, `velora_failure`,
+`price_failure`, `aggregator_failure`, `http_quote_ok` and
 `http_quote_failure`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
 total, average and max). Counters are event names only, never symbols, routes or
 request ids, so cardinality stays bounded. They reset when the process restarts;

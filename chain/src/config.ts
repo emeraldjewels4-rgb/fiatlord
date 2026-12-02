@@ -138,6 +138,10 @@ export interface FiatConfig {
   aggregatorUrl: string;
   /** Additional LI.FI-compatible quote endpoints tried in order. */
   aggregatorUrls: string[];
+  /** Independent Velora/ParaSwap Market API root; null disables it. */
+  veloraUrl: string | null;
+  /** Optional Velora partner label. */
+  veloraPartner: string | null;
   /** Operator-provided chain keys, merged over the built-in registry. */
   chainKeys: Record<string, number>;
   /** The live AUD venues, in display priority order. */
@@ -203,6 +207,8 @@ export function defaultConfig(): ChainConfig {
       maxUrlLength: 8_192,
       aggregatorUrl: "https://li.quest/v1",
       aggregatorUrls: [],
+      veloraUrl: "https://api.velora.xyz",
+      veloraPartner: null,
       chainKeys: {},
       venues: [],
       pricesUrl: "https://www.coinspot.com.au/pubapi/v2/latest",
@@ -385,6 +391,15 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
       );
     }
     (config.fiat as { aggregatorUrls?: unknown }).aggregatorUrls = parsed;
+  }
+  if (env.CHAIN_FIAT_VELORA_URL !== undefined) {
+    config.fiat.veloraUrl =
+      env.CHAIN_FIAT_VELORA_URL.trim() === "" || env.CHAIN_FIAT_VELORA_URL === "off"
+        ? null
+        : env.CHAIN_FIAT_VELORA_URL;
+  }
+  if (env.CHAIN_FIAT_VELORA_PARTNER !== undefined) {
+    config.fiat.veloraPartner = env.CHAIN_FIAT_VELORA_PARTNER.trim() || null;
   }
   if (env.CHAIN_FIAT_CHAIN_KEYS !== undefined) {
     let parsed: unknown;
@@ -644,6 +659,20 @@ export function validateConfig(config: ChainConfig): void {
     if (typeof value !== "string" || !/^https?:\/\/\S+$/.test(value)) {
       fail(`fiat.aggregatorUrls[${index}] must be an http(s) URL`);
     }
+  }
+  if (
+    config.fiat.veloraUrl !== null &&
+    (typeof config.fiat.veloraUrl !== "string" || !/^https?:\/\/\S+$/.test(config.fiat.veloraUrl))
+  ) {
+    fail("fiat.veloraUrl must be an http(s) URL or null");
+  }
+  if (
+    config.fiat.veloraPartner !== null &&
+    (typeof config.fiat.veloraPartner !== "string" ||
+      config.fiat.veloraPartner.trim().length === 0 ||
+      config.fiat.veloraPartner.length > 64)
+  ) {
+    fail("fiat.veloraPartner must be null or 1-64 characters");
   }
   if (!isPlainObject(config.fiat.chainKeys)) {
     fail("fiat.chainKeys must be an object of key to numeric chain id");
