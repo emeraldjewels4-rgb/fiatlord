@@ -12,6 +12,18 @@ import { ChainError } from "./errors.ts";
 export const DEFAULT_READ_ONLY_TIMEOUT_MS = 10_000;
 export const DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
+export class ReadOnlyHttpError extends ChainError {
+  readonly status: number;
+  readonly retryAfterMs: number | undefined;
+
+  constructor(message: string, code: string, status: number, retryAfterMs: number | undefined) {
+    super(message, code);
+    this.name = "ReadOnlyHttpError";
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
 export interface ReadOnlyJsonCodes {
   timeout: string;
   unreachable: string;
@@ -126,9 +138,11 @@ export class ReadOnlyJsonClient {
 
     const text = await this.readText(response);
     if (!response.ok) {
-      throw new ChainError(
+      throw new ReadOnlyHttpError(
         this.describeFailure(response.status, text, includeResponseBody),
         this.codeForStatus(response.status),
+        response.status,
+        parseRetryAfter(response.headers.get("retry-after")),
       );
     }
 
@@ -226,6 +240,15 @@ const CREDENTIAL_HEADER = /(^|[-_])(authorization|cookie|credential|secret|token
 
 function carriesCredentials(headers: Readonly<Record<string, string>>): boolean {
   return Object.keys(headers).some((name) => CREDENTIAL_HEADER.test(name));
+}
+
+function parseRetryAfter(value: string | null): number | undefined {
+  if (value === null) return undefined;
+  const seconds = Number(value.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1_000);
+  const date = Date.parse(value);
+  if (!Number.isFinite(date)) return undefined;
+  return Math.max(0, date - Date.now());
 }
 
 function normalizeBaseUrl(value: string, service: string, credentialsHint?: string): string {

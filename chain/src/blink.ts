@@ -13,11 +13,14 @@
 
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
-import { ReadOnlyJsonClient } from "./read-only-json.ts";
+import { ReadOnlyHttpError, ReadOnlyJsonClient } from "./read-only-json.ts";
 import type { ReadOnlyJsonProfile } from "./read-only-json.ts";
 
 export const DEFAULT_BLINK_URL = "https://api.blink.sv/graphql";
 const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_PAGE_RETRIES = 2;
+const RETRY_BASE_MS = 250;
+const RETRY_MAX_MS = 2_000;
 const DEFAULT_TRANSACTION_LIMIT = 20;
 export const DEFAULT_BLINK_AUTO_PAGE_LIMIT = 20;
 export const MAX_BLINK_AUTO_PAGE_LIMIT = 100;
@@ -124,6 +127,8 @@ export interface BlinkClientOptions {
   /** injectable for tests; defaults to the global fetch */
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Injectable delay for retry tests; defaults to setTimeout. */
+  retrySleep?: (ms: number) => Promise<void>;
 }
 
 interface GraphQLError {
@@ -140,6 +145,7 @@ export class BlinkClient {
   readonly baseUrl: string;
   private readonly apiKey: string | undefined;
   private readonly reader: ReadOnlyJsonClient;
+  private readonly retrySleep: (ms: number) => Promise<void>;
 
   constructor(options: BlinkClientOptions = {}) {
     this.reader = new ReadOnlyJsonClient({
@@ -150,6 +156,7 @@ export class BlinkClient {
     });
     this.baseUrl = this.reader.baseUrl;
     this.apiKey = options.apiKey?.trim() || undefined;
+    this.retrySleep = options.retrySleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
   /** Account identity, default wallet and wallet balances. */
@@ -196,7 +203,7 @@ export class BlinkClient {
 
     const edges: JsonValue[] = [];
     for (let pages = 1; pages <= maxPages; pages += 1) {
-      const page = parseTransactionPage(await this.transactions(limit, after));
+      const page = parseTransactionPage(await this.transactionsPage(limit, after));
       edges.push(...page.edges);
 
       if (!page.pageInfo.hasNextPage) {
@@ -242,6 +249,19 @@ export class BlinkClient {
       );
     }
     return this.query(PRICE_QUERY, { currency: value }, false, signal);
+  }
+
+  private async transactionsPage(limit: number, cursor: string | undefined): Promise<JsonValue> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.transactions(limit, cursor);
+      } catch (error) {
+        if (attempt >= MAX_PAGE_RETRIES || !isRetryableBlinkError(error)) throw error;
+        if (error.retryAfterMs !== undefined && error.retryAfterMs > RETRY_MAX_MS) throw error;
+        const backoff = RETRY_BASE_MS * 2 ** attempt;
+        await this.retrySleep(error.retryAfterMs ?? Math.min(RETRY_MAX_MS, backoff));
+      }
+    }
   }
 
   private async query(
@@ -297,6 +317,13 @@ export class BlinkClient {
     }
     return data as JsonValue;
   }
+}
+
+function isRetryableBlinkError(error: unknown): error is ReadOnlyHttpError {
+  return (
+    error instanceof ReadOnlyHttpError &&
+    (error.status === 429 || (error.status >= 500 && error.status <= 599))
+  );
 }
 
 function parseTransactionPage(value: JsonValue): {
