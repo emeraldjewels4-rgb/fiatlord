@@ -1347,6 +1347,10 @@
         }
         if (!Array.isArray(state.rows)) state.rows = [];
 
+        // Each press reads and advances state only after the previous hash resolves,
+        // so two quick inputs become consecutive blocks instead of the same block.
+        let pressQueue = Promise.resolve();
+
         const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 
         async function hash(value) {
@@ -1391,25 +1395,31 @@
           }));
         }
 
-        async function press() {
-          const block = state.block + 1;
-          const harvest = block * block * 5;
-          const energy = harvest * 5;
-          const value = harvest / 100;
-          const digest = await hash(`${state.head}|${block}|0000000|²`);
-          state.block = block;
-          state.head = digest;
-          state.harvest += harvest;
-          state.energy += energy;
-          state.value += value;
-          state.rows.unshift({ block, hash: digest, harvest, energy, value });
-          state.rows = state.rows.slice(0, 5);
-          try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-          } catch {
-            // The display still advances when storage is unavailable.
-          }
-          render();
+        function press() {
+          const next = pressQueue.then(async () => {
+            const block = state.block + 1;
+            const harvest = block * block * 5;
+            const energy = harvest * 5;
+            const value = harvest / 100;
+            const digest = await hash(`${state.head}|${block}|0000000|²`);
+            state.block = block;
+            state.head = digest;
+            state.harvest += harvest;
+            state.energy += energy;
+            state.value += value;
+            state.rows.unshift({ block, hash: digest, harvest, energy, value });
+            state.rows = state.rows.slice(0, 5);
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+            } catch {
+              // The display still advances when storage is unavailable.
+            }
+            render();
+          });
+          // Keep the queue usable after a failed hash, and handle the rejection here
+          // so rapid callers do not produce an unhandled promise rejection.
+          pressQueue = next.catch(() => undefined);
+          return next;
         }
 
         pressButton.addEventListener('click', () => { press(); });
