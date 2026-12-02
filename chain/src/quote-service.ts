@@ -413,7 +413,6 @@ export class QuoteService {
       fromCode,
       toCode,
       quotes,
-      aggregatorQuote: aggregatorResult.quote,
     });
 
     return {

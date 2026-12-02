@@ -756,6 +756,48 @@ test("priceSources names only the FX bridge the valuation actually uses", async 
   assert.deepEqual(outcome.priceSources, ["kraken"]);
 });
 
+test("a malformed USDT ask cannot be named as the FX bridge", async () => {
+  const fooRoute = lifiQuote({
+    fromToken: {
+      address: "0x00000000000000000000000000000000000000a1",
+      chainId: 1,
+      symbol: "FOO",
+      decimals: 6,
+      priceUSD: 1,
+    },
+  });
+  const service = new QuoteService({
+    aggregator: aggregator(fooRoute),
+    prices: async () => book([
+      { code: "usdt", bid: 1.5, ask: Number.POSITIVE_INFINITY, last: 1.5, source: "kraken" },
+      { code: "usdc", bid: 1.5, ask: 1.51, last: 1.5, source: "coinspot" },
+    ]),
+    rules: RULES,
+    now: () => NOW,
+  });
+
+  const outcome = await service.quote({
+    from: {
+      symbol: "FOO",
+      chain: 1,
+      token: "0x00000000000000000000000000000000000000a1",
+      decimals: 6,
+    },
+    to: { symbol: "ETH", chain: 1, token: "0x00000000000000000000000000000000000000b2", decimals: 18 },
+    amount: 10_000_000n,
+    fromAddress: "0x000000000000000000000000000000000000dEaD",
+  });
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  // The USDT row has a non-finite ask, so bestBid rejects it: valuation uses
+  // the USDC line, and provenance must name that venue, not the rejected one.
+  assert.equal(outcome.best.valueInBasis, "lifi-usd");
+  assert.equal(outcome.best.valueOutBasis, "lifi-usd");
+  assert.ok(outcome.best.valueInAud !== null && Math.abs(outcome.best.valueInAud - 15) < 1e-9);
+  assert.ok(outcome.best.valueOutAud !== null && Math.abs(outcome.best.valueOutAud - 5_820.75) < 1e-6);
+  assert.deepEqual(outcome.priceSources, ["coinspot"]);
+});
+
 test("no FX bridge is claimed when LI.FI has no USD price to use it", async () => {
   const noPrice = lifiQuote({
     fromToken: {

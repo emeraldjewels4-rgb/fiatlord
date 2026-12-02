@@ -73,7 +73,8 @@ export function isFresh(price: FiatPrice, now: number, maxAgeMs: number): boolea
   return age >= -5_000 && age <= maxAgeMs;
 }
 
-function usable(price: FiatPrice): boolean {
+/** A price that can be quoted: finite, positive, two-sided and not crossed. */
+export function isUsablePrice(price: FiatPrice): boolean {
   return (
     Number.isFinite(price.bid) &&
     Number.isFinite(price.ask) &&
@@ -92,7 +93,7 @@ export function bestBid(
 ): FiatPrice | null {
   let best: FiatPrice | null = null;
   for (const price of book.get(code.toLowerCase()) ?? []) {
-    if (!usable(price) || !isFresh(price, now, rules.maxAgeMs)) continue;
+    if (!isUsablePrice(price) || !isFresh(price, now, rules.maxAgeMs)) continue;
     if (best === null || price.bid > best.bid) best = price;
   }
   return best;
@@ -107,7 +108,7 @@ export function bestAsk(
 ): FiatPrice | null {
   let best: FiatPrice | null = null;
   for (const price of book.get(code.toLowerCase()) ?? []) {
-    if (!usable(price) || !isFresh(price, now, rules.maxAgeMs)) continue;
+    if (!isUsablePrice(price) || !isFresh(price, now, rules.maxAgeMs)) continue;
     if (best === null || price.ask < best.ask) best = price;
   }
   return best;
