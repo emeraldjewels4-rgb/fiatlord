@@ -41,6 +41,8 @@ EVM signing; `npm install` provides it, and the node runs without it.
 - `units.ts` — `DECIMALS`, `UNIT`, `parseAmount`, `formatAmount`
 - `log.ts` — `createLogger(level, scope)`, `loggerFor(scope)`, `Logger`
 - `ordiscan.ts` — `OrdiscanClient`, `createOrdiscanClient` (CLI only, never the node)
+- `rune-etch.ts` — `parseRuneName`, `encodeEtching`, `planRuneEtch`, `witnessCommitsToRune` (Rune commit/reveal, taproot and Runestone builder)
+- [ord etch path](docs/ord-etch-path.md) — reference source map for ord's Rune commit/reveal, taproot and Runestone path
 - `bitcoin-address.ts` — `electrumScripthash` (mainnet base58check and bech32 address decoding)
 - `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
