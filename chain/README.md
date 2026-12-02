@@ -44,18 +44,22 @@ EVM signing; `npm install` provides it, and the node runs without it.
 - `bitcoin-address.ts` — `electrumScripthash` (mainnet base58check and bech32 address decoding)
 - `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
-- `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask and spread helpers
+- `abort.ts` — `raceWithSignal` (one waiter's cancellation does not cancel a shared fetch)
+- `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask, outlier and spread helpers
 - `prices.ts` — `fiatPriceSource`, per-venue sources and `mergePriceBooks`
 - `generic-venue.ts` — `fetchGenericPrices` (config-mapped JSON AUD ticker)
 - `btcmarkets.ts` — `fetchBtcMarketsPrices` (BTC Markets AUD market list and bulk tickers)
 - `independentreserve.ts` — `fetchIndependentReservePrices` (targeted Independent Reserve AUD summaries)
-- `lifi.ts` — `LifiClient` and aggregator request/quote types
+- `lifi.ts` — `LifiClient`, aggregator request/quote types, single-flight and short quote cache
+- `aggregators.ts` — `FallbackAggregator` for an ordered route-provider list
 - `quote-service.ts` — `QuoteService`, `createQuoteService` and quote outcome types
-- `quote-request.ts` — `AssetRef`, `QuoteRequest`, `parseQuoteQuery` and `validateQuoteRequest`
+- `quote-request.ts` — `AssetRef`, `QuoteRequest`, `parseQuoteQuery`, `validateQuoteRequest`, `assetIdentity`, `chainIdOf` and `NATIVE_TOKEN_ADDRESS`
+- `quote-guard.ts` — `QuoteGuard` (per-client rate, concurrency, deadline and URL caps)
 - `quote-valuation.ts` — `audValue`, `valued`, `usdBridge`, `ValueBasis` and `Valuation`
 - `quote-ranking.ts` — `rankQuotes` and `RankableQuote`/`RankedQuotes` types
 - `quote-provenance.ts` — `quotePriceSources`
 - `quote-http.ts` — `quoteHttpResponse` (shared 200/502 outcome mapping)
+- `quote-metrics.ts` — `QuoteMetrics` process-lifetime counters and timings
 - `quote-server.ts` — `startQuoteServer`
 
 ## Quickstart
@@ -136,6 +140,7 @@ when the operator allows it, one mining round.
 | GET | `/api/account/:address` | Balance and nonce |
 | GET | `/api/accounts?limit=50` | Richest accounts |
 | GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`) |
+| GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`) |
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/peers` | Connected peers |
 | POST | `/api/tx` | Submit a signed transaction |
@@ -230,10 +235,14 @@ including Bitcoin. The rules are fixed and visible in the answer:
   remove or replace entries in `fiat.venues` without touching code. BTC Markets
   adds the wider AUD altcoin list, including AVAX, and Independent Reserve keeps
   AVAX quotable if BTC Markets is down or rate-limited.
-  Each venue is cached and fetched independently, one feed failing still leaves
-  the others quoting with a `warnings` entry, and `priceSources` names the
-  venues that actually priced the requested pair (or the USDT/USDC bridge used
-  for a USD valuation).
+  Each venue is cached and fetched independently with a short failure backoff,
+  one feed failing still leaves the others quoting with a `warnings` entry (or
+  the last still-fresh book while it is inside `fiat.maxAgeMs`), and
+  `priceSources` names the venues that actually priced the requested pair (or
+  the USDT/USDC bridge used for a USD valuation). A venue more than
+  `fiat.maxSourceDeviationBps` (1000 = 10%) from the median of three or more
+  fresh quotes is treated as a bad print, ignored for best bid/ask selection,
+  and named in `warnings`; set it to 0 to disable the guard.
 - **0.5% desk spread** (`fiat.spreadBps`, 50 bps), applied to the output and
   floored in the destination's smallest unit.
 - **Best of the venues.** Every answer is returned, `best` is the highest
@@ -242,15 +251,47 @@ including Bitcoin. The rules are fixed and visible in the answer:
   ask across all configured venues. Nothing is averaged, and a worse venue
   never wins.
 - **Fresh and two-sided only.** A price older than `fiat.maxAgeMs` (120 s), or
-  one missing a bid or ask, is ignored. If nothing can quote, the answer is
-  `ok: false` with the reasons -- never a made-up price.
+  one missing a bid or ask, is ignored. A feed gets `fiat.fetchTimeoutMs`
+  (4000 ms) to answer; a failed refresh is backed off for five seconds. If
+  nothing can quote, the answer is `ok: false` with the reasons -- never a
+  made-up price.
+- **Known decimals are enforced.** `fiat.assetDecimals` maps symbols to their
+  expected smallest-unit scale (AUD 2, BTC 8, ETH 18, USDC/USDT 6 by default).
+  A request whose decimals disagree with a configured symbol is rejected before
+  pricing; a symbol absent from the map is trusted to the caller. Amounts must
+  fit in `uint256`.
 - **Values say where they came from.** `valueInBasis`/`valueOutBasis` are a
   configured venue's `name` for a listed coin (whichever supplied the winning
   side), `lifi-usd` for a token none lists (LI.FI's USD price converted at the
   best USDT/AUD or USDC/AUD in the fiat book), or `aud` for the fiat side.
   `feesIncluded` is true for an aggregator output (its fees are already
   deducted) and false for the fiat reference, which is gross of exchange
-  trading fees.
+  trading fees. `fxBridge` is `usdt` or `usdc` when a `lifi-usd` valuation used
+  that bridge.
+- **Quotes expire.** Every quote carries `expiresAt`, derived from the oldest
+  source price that produced it plus `fiat.maxAgeMs` (the answer timestamp is
+  used for an aggregator route), and the top-level success repeats the best
+  quote's expiry. Refresh before execution; `swap` refuses an expired quote.
+  A price that is 119 seconds old on a 120-second rule therefore gets one
+  second of life, not a fresh two minutes.
+- **Routes are checked, not trusted.** An executable route must spend exactly
+  the requested amount, match both chain ids and decimals, identify the same
+  tokens, and send output to the requested recipient (the sender by default).
+  Chain keys are resolved through a bundled common-key map plus
+  `fiat.chainKeys` (or `CHAIN_FIAT_CHAIN_KEYS` JSON); an unknown key or a
+  non-numeric route cannot be checked and is refused. A route with a missing
+  recipient or a guaranteed minimum above its expected output is refused.
+- **One answer, one contract.** Fiat-only requests use the fiat book; on-chain
+  requests use the aggregator (LI.FI by default). `fiat.aggregatorUrls` adds
+  up to five additional LI.FI-compatible quote endpoints; `FallbackAggregator`
+  tries them in order and prefers a later provider that returns a sendable
+  transaction over a non-executable reference. Embedders can pass arbitrary
+  `Aggregator` implementations instead. A provider outage is a warning if a
+  fiat reference still answers, and a no-quote otherwise.
+- **Disconnects stop the work.** Both HTTP surfaces listen for a closed
+  response, abort the request signal, and pass it through the quote service,
+  aggregator and price feeds; a caller that goes away does not leave an
+  unbounded background quote running.
 
 `quote` runs the desk without starting a node:
 
@@ -276,7 +317,27 @@ node:
 ```bash
 node src/cli.ts quote-server --host 127.0.0.1 --port 8600
 curl 'http://127.0.0.1:8600/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8'
+curl 'http://127.0.0.1:8600/metrics'
 ```
+
+### Provider support contract
+
+Only LI.FI-shaped providers are built in. That is a deliberate boundary, not a
+claim that no other aggregator exists. A provider is usable only after its
+response is normalized to `AggregatorQuote`, because `QuoteService` checks
+every executable route before returning it: exact input amount, both chain ids
+and token decimals, token identity, recipient, and a guaranteed minimum that
+does not exceed the expected output. A vendor response that cannot supply those
+fields cannot be safety-checked, so the desk must not present it as executable.
+
+A non-LI.FI aggregator is supported through the `Aggregator` interface: write
+an adapter that translates its request and response into `AggregatorRequest`
+and `AggregatorQuote`, preserve the route fields above, then pass it to
+`createQuoteService` (or wrap it in `FallbackAggregator` with LI.FI). There is no
+vendor-specific fallback in this repository because there is no maintained
+account-free adapter for another venue, and shipping an unverified one would
+bypass these checks. Do not point `fiat.aggregatorUrls` at a non-LI.FI API;
+those URLs must return the LI.FI quote shape.
 
 The node's RPC serves the same request at `GET /api/fiat/quote?...` when
 `fiat.enabled` is on (or `CHAIN_FIAT_ENABLED=1`). It is off by default, so a
@@ -284,6 +345,40 @@ node that does not quote makes no outbound calls. `CHAIN_FIAT_SPREAD_BPS`,
 `CHAIN_FIAT_MAX_AGE_MS`, `CHAIN_FIAT_AGGREGATOR_URL` and `CHAIN_FIAT_VENUES`
 (JSON) override the rest. `LIFI_API_KEY` raises LI.FI's rate limit but is not
 required.
+
+The public quote surfaces accept only the documented query keys, once each.
+Unknown or duplicated parameters are a 400 before any pricing. Both endpoints
+share the same admission rules: `fiat.rateLimitPerMinute` (60) per client,
+`fiat.maxConcurrentQuotes` (8), `fiat.requestTimeoutMs` (10,000) and
+`fiat.maxUrlLength` (8,192). A busy or rate-limited caller gets 429; a deadline
+is 504; both responses are `no-store`, carry an `x-request-id`, and the quote
+servers terminate connections before waiting for shutdown. The corresponding
+environment variables are `CHAIN_FIAT_RATE_LIMIT`, `CHAIN_FIAT_MAX_CONCURRENT`,
+`CHAIN_FIAT_REQUEST_TIMEOUT_MS` and `CHAIN_FIAT_MAX_URL_LENGTH`.
+
+Additional quote settings: `fiat.fetchTimeoutMs` (4000),
+`fiat.maxSourceDeviationBps` (1000), `fiat.assetDecimals` (an object of symbol
+to decimals), `fiat.aggregatorUrls` (an array of additional LI.FI-shaped
+endpoints), and `fiat.chainKeys` (an object of operator aliases to numeric
+chain ids, merged over the built-in map). Environment overrides are
+`CHAIN_FIAT_FETCH_TIMEOUT_MS`, `CHAIN_FIAT_MAX_DEVIATION_BPS`,
+`CHAIN_FIAT_ASSET_DECIMALS`, `CHAIN_FIAT_AGGREGATOR_URLS` and
+`CHAIN_FIAT_CHAIN_KEYS` (JSON).
+
+### Quote metrics
+
+Both quote surfaces keep process-lifetime counters and expose them as JSON:
+the standalone server at `GET /metrics`, and a `fiat.enabled` node at
+`GET /api/fiat/metrics`. The snapshot has `counts` (for example
+`quote_request`, `quote_success`, `quote_failure`, `fiat_cache_hit`,
+`fiat_cache_miss`, `fiat_feed_success`, `fiat_feed_failure`,
+`fiat_feed_backoff`, `fiat_feed_stale`, `fiat_all_failed`, `fiat_outlier`,
+`lifi_cache_hit`, `lifi_cache_miss`, `lifi_single_flight`, `lifi_success`,
+`lifi_failure`, `price_failure`, `aggregator_failure`, `http_quote_ok` and
+`http_quote_failure`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
+total, average and max). Counters are event names only, never symbols, routes or
+request ids, so cardinality stays bounded. They reset when the process restarts;
+they are not a persistent metrics store.
 
 ### Venue configuration
 
@@ -362,8 +457,16 @@ Amounts are integer strings in the source asset's smallest unit: 100,000,000
 sats for 1 BTC, 10,000,000 for 10 USDC. A fiat quote (BTC/AUD, AUD/BTC, ...)
 needs no chain or address and returns `executable: false`: it is an indicative
 AUD reference from one or more configured venues, not an on-chain route. Its
-`venues` field says which ones priced its two legs. For an on-chain quote, pass both chains, the
+`venues` field says which ones priced its two legs. For an on-chain quote, pass
+both chains (numeric ids or a known key such as `ethereum` or `arbitrum`), the
 token addresses (or tickers LI.FI knows), the decimals and a sender address.
+Unknown chain keys fail closed because the route cannot be checked against
+them. Asset identity is chain plus the lowercase token address when an address
+is supplied; fiat and ticker references use chain plus symbol. An address is
+never matched to a ticker by symbol alone. The zero address is the explicit
+native sentinel: all zero-address references on one chain are the same native
+asset, while a ticker-only native is a separate representation and is not
+guessed to be native.
 
 Coverage and limits:
 
@@ -378,6 +481,9 @@ Coverage and limits:
   Bitcoin-capable bridge, which this desk does not pretend to be.
 - Best-of-venues means best of the answers available now, not a promise that a
   token always has one. A quote is never invented to fill a gap.
+- The public endpoints bound request rate, concurrency, total wait and URL
+  size. These are local protections, not a substitute for a reverse proxy or
+  an account system in front of a busy deployment.
 - The `swap` command executes EVM routes with a local key. A fiat reference
   still needs an account on each venue named in `venues` and is gross of their
   trading fees; native Bitcoin is still a quote, not a fill.
