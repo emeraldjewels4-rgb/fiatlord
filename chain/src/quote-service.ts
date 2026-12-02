@@ -1,8 +1,9 @@
 /**
  * The quote desk: one request, every venue that can answer, the best output.
  *
- * The on-chain venue is the LI.FI aggregator; the fiat venue is the merged
- * configured AUD book. Both are priced through the same rules (sell
+ * The on-chain venue is the ordered aggregator chain (LI.FI, then same-chain
+ * Velora); LI.FI is the only cross-chain provider. The fiat venue is the
+ * merged configured AUD book. Both are priced through the same rules (sell
  * at the bid, buy at the ask, a 0.5% desk spread, fresh two-sided prices only),
  * so their outputs are directly comparable. The best quote wins by output amount, not by arrival
  * order, and every other answer is returned alongside it so the caller can see
@@ -33,6 +34,7 @@ import type { QuoteMetrics } from "./quote-metrics.ts";
 import { quotePriceSources } from "./quote-provenance.ts";
 import { rankQuotes } from "./quote-ranking.ts";
 import { chainIdOf, validateQuoteRequest } from "./quote-request.ts";
+import { VeloraClient } from "./velora.ts";
 import type { QuoteRequest } from "./quote-request.ts";
 import { audValue, usdBridge, valued } from "./quote-valuation.ts";
 import type { Valuation, ValueBasis } from "./quote-valuation.ts";
@@ -556,37 +558,45 @@ export function createQuoteService(
   fiat: FiatConfig,
   options: CreateQuoteServiceOptions = {},
 ): QuoteService {
+  const providers: Aggregator[] = [
+    new LifiClient({
+      baseUrl: fiat.aggregatorUrl,
+      fetchImpl: options.fetchImpl,
+      apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
+      log: options.log,
+      metrics: options.metrics,
+    }),
+    ...(fiat.aggregatorUrls ?? []).map(
+      (url) =>
+        new LifiClient({
+          baseUrl: url,
+          fetchImpl: options.fetchImpl,
+          apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
+          log: options.log,
+          metrics: options.metrics,
+        }),
+    ),
+    ...(fiat.veloraUrl
+      ? [
+          new VeloraClient({
+            baseUrl: fiat.veloraUrl,
+            partner: fiat.veloraPartner,
+            fetchImpl: options.fetchImpl,
+            log: options.log,
+            metrics: options.metrics,
+          }),
+        ]
+      : []),
+  ];
+
   const aggregator =
     options.aggregator !== undefined
       ? options.aggregator
       : options.aggregators && options.aggregators.length > 0
         ? new FallbackAggregator(options.aggregators)
-        : (fiat.aggregatorUrls ?? []).length > 0
-          ? new FallbackAggregator([
-              new LifiClient({
-                baseUrl: fiat.aggregatorUrl,
-                fetchImpl: options.fetchImpl,
-                apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
-                log: options.log,
-                metrics: options.metrics,
-              }),
-              ...(fiat.aggregatorUrls ?? []).map((url) =>
-                new LifiClient({
-                  baseUrl: url,
-                  fetchImpl: options.fetchImpl,
-                  apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
-                  log: options.log,
-                  metrics: options.metrics,
-                }),
-              ),
-            ])
-          : new LifiClient({
-              baseUrl: fiat.aggregatorUrl,
-              fetchImpl: options.fetchImpl,
-              apiKey: options.apiKey ?? process.env.LIFI_API_KEY ?? null,
-              log: options.log,
-              metrics: options.metrics,
-            });
+        : providers.length === 1
+          ? providers[0]!
+          : new FallbackAggregator(providers);
 
   return new QuoteService({
     aggregator,

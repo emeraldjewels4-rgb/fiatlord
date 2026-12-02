@@ -1,10 +1,12 @@
 /**
  * Aggregator fan-out.
  *
- * LI.FI is the only bundled route provider, but the desk can hold more than one
- * aggregator. The fallback tries them in order and returns the first quote; it
- * reports every failed provider only when none can answer, so a caller can tell
- * a total outage from a single venue's refusal.
+ * The desk holds an ordered route-provider list: LI.FI (and its mirrors) by
+ * default, then the independent same-chain Velora adapter. The fallback tries
+ * them in order and returns the first sendable quote; it reports every failed
+ * provider only when none can answer, so a caller can tell a total outage from
+ * one venue's refusal. Velora cannot bridge, so a cross-chain request has no
+ * executable fallback when LI.FI fails.
  */
 
 import { ChainError, errorMessage } from "./errors.ts";
