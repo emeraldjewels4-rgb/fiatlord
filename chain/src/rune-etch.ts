@@ -178,6 +178,8 @@ export interface RuneEtchPlanOptions {
   postage?: bigint;
   feeRate?: number;
   revealFee?: bigint;
+  /** BIP341 sighash for the reveal; defaults to SIGHASH_DEFAULT (0x00). */
+  sighashType?: number;
   network?: "mainnet" | "testnet";
 }
 
@@ -219,6 +221,13 @@ function fail(message: string): never {
 function checkUint(value: number, max: number, field: string): number {
   if (!Number.isInteger(value) || value < 0 || value > max) {
     fail(`${field} must be an integer from 0 to ${max}`);
+  }
+  return value;
+}
+
+function checkSighashType(value: number): number {
+  if (!Number.isInteger(value) || !VALID_SIGHASH_TYPES.includes(value)) {
+    fail("unsupported sighash type");
   }
   return value;
 }
@@ -889,12 +898,9 @@ export function taprootScriptPathSighash(
   if (!previous || !input) fail("missing prevout for reveal input");
   const version = options.version ?? 2;
   const lockTime = options.lockTime ?? 0;
-  const sighashType = options.sighashType ?? SIGHASH_DEFAULT;
+  const sighashType = checkSighashType(options.sighashType ?? SIGHASH_DEFAULT);
   if (!Number.isInteger(version) || version < 0 || version > 0xffffffff) fail("version must be a uint32");
   if (!Number.isInteger(lockTime) || lockTime < 0 || lockTime > 0xffffffff) fail("lockTime must be a uint32");
-  if (!VALID_SIGHASH_TYPES.includes(sighashType)) {
-    fail("unsupported sighash type");
-  }
   const anyoneCanPay = (sighashType & SIGHASH_ANYONECANPAY) !== 0;
   const outputType = sighashType & 0x03;
   const singleOutput = outputType === SIGHASH_SINGLE ? outputs[inputIndex] : undefined;
@@ -1058,11 +1064,21 @@ export function decodeRunestone(payload: Uint8Array): {
   return { flags, etching, pointer };
 }
 
-function estimateRevealVsize(script: Uint8Array, controlBlock: Uint8Array, outputs: number): number {
+function estimateRevealVsize(
+  script: Uint8Array,
+  controlBlock: Uint8Array,
+  outputs: readonly TxOutput[],
+  signatureBytes: number,
+): number {
   // One input plus the runestone output and any premine output. The estimate
   // only prices the reveal; the caller can override revealFee explicitly.
-  const base = 4 + 1 + 41 + 1 + 43 * outputs + 4;
-  const witness = 1 + (1 + 64) + (1 + script.length) + (1 + controlBlock.length) + 2;
+  const outputBytes = outputs.reduce(
+    (total, output) =>
+      total + 8 + compactSize(output.script.length).length + output.script.length,
+    0,
+  );
+  const base = 4 + 1 + 41 + 1 + outputBytes + 4;
+  const witness = 1 + (1 + signatureBytes) + (1 + script.length) + (1 + controlBlock.length) + 2;
   return Math.ceil((base * 4 + witness) / 4);
 }
 
@@ -1090,7 +1106,14 @@ export function planRuneEtch(options: RuneEtchPlanOptions): RuneEtchPlan {
 
   const feeRate = options.feeRate ?? 1;
   if (!Number.isFinite(feeRate) || feeRate <= 0) fail("feeRate must be positive");
-  const estimatedVsize = estimateRevealVsize(revealScript, taproot.controlBlock, revealOutputs.length);
+  const sighashType = checkSighashType(options.sighashType ?? SIGHASH_DEFAULT);
+  const signatureBytes = sighashType === SIGHASH_DEFAULT ? 64 : 65;
+  const estimatedVsize = estimateRevealVsize(
+    revealScript,
+    taproot.controlBlock,
+    revealOutputs,
+    signatureBytes,
+  );
   const revealFee = options.revealFee ?? BigInt(Math.ceil(estimatedVsize * feeRate));
   if (revealFee <= 0n) fail("revealFee must be positive");
 
@@ -1187,10 +1210,15 @@ export function planRuneEtch(options: RuneEtchPlanOptions): RuneEtchPlan {
     [{ txid: commitTxid, vout: 0, amount: commitAmount, script: taproot.scriptPubKey }],
     0,
     taproot.leafHash,
+    { sighashType },
   );
   const signature = schnorr.sign(sighash, key);
   const signatureValid = schnorr.verify(signature, sighash, internalPubKey);
-  const witness = [signature, revealScript, taproot.controlBlock];
+  const witnessSignature =
+    sighashType === SIGHASH_DEFAULT
+      ? signature
+      : concatBytes(signature, Uint8Array.of(sighashType));
+  const witness = [witnessSignature, revealScript, taproot.controlBlock];
   const revealTx = witnessTx([revealInput], revealOutputs, [witness]);
 
   return {

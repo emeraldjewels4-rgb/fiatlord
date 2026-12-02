@@ -396,6 +396,48 @@ test("the plan combines a taproot commit, Runestone reveal and valid witness", (
   );
 });
 
+test("the plan encodes a non-default sighash in a 65-byte witness and prices it", () => {
+  const options = {
+    spec: { rune: "BUFFRUNE", premine: 1_000n, terms: { amount: 1n, cap: 10n } },
+    internalPrivateKey: KEY,
+    funding: {
+      txid: "22".repeat(32),
+      vout: 0,
+      amount: 100_000n,
+      privateKey: FUNDING_KEY,
+    },
+    changeScript: CHANGE_SCRIPT,
+    feeRate: 2,
+  } as const;
+  const base = planRuneEtch(options);
+  const plan = planRuneEtch({ ...options, sighashType: 0x03 });
+  const signature = hexToBytes(plan.reveal.witness[0]!);
+
+  assert.equal(signature.length, 65);
+  assert.equal(signature[64], 0x03);
+  assert.equal(plan.signatureValid, true);
+  assert.equal(plan.reveal.witness.length, 3);
+  assert.equal(hexToBytes(plan.reveal.witness[2]!).length, 33);
+  assert.equal(
+    witnessCommitsToRune(
+      plan.reveal.witness.map((item) => hexToBytes(item)),
+      plan.encoding.commitment,
+      { isTaproot: true, confirmations: 6 },
+    ),
+    true,
+  );
+
+  const reveal = parseTransaction(plan.reveal.hex);
+  const actualVsize = Math.ceil((reveal.stripped.length * 3 + reveal.raw.length) / 4);
+  assert.equal(plan.reveal.vsize, actualVsize);
+  assert.equal(plan.reveal.fee, BigInt(Math.ceil(actualVsize * 2)));
+  assert.equal(plan.reveal.vsize >= base.reveal.vsize, true);
+  assert.throws(
+    () => planRuneEtch({ ...options, sighashType: 0x04 }),
+    /unsupported sighash type/,
+  );
+});
+
 test("a tampered witness or wrong commitment fails the commit gate", () => {
   const plan = planRuneEtch({
     spec: { rune: "BUFFRUNE" },
