@@ -30,6 +30,9 @@ const SHELL = "<!doctype html><title>FiatLord live crypto dashboard</title>";
 const IMMUTABLE = "public, max-age=31536000, immutable";
 const SHELL_CACHE = "no-cache";
 const UNIMPLEMENTED = "CoinSpot signing is not available on this host";
+const NETWORKS_NO_ENDPOINT = "Add the fiatgod.x10.mx API endpoint first.";
+const NETWORKS_BAD_ENDPOINT = "Only https://fiatgod.x10.mx endpoints can be loaded.";
+const NETWORKS_BAD_PATH = "The endpoint must be an /api/ path on fiatgod.x10.mx.";
 const TICKER_V2 = "https://www.coinspot.com.au/pubapi/v2/latest";
 const TICKER_V1 = "https://www.coinspot.com.au/pubapi/latest";
 
@@ -954,6 +957,176 @@ const CHECKED_TICKER = {
 
   const probe = await call(worker, "/api/coinspot/prices?diag=stored", { method: "POST" });
   eq("the probe keeps the method refusal", probe.response.status, 405);
+}
+
+// --- networks proxy ----------------------------------------------------------
+
+{
+  const worker = await load();
+  const invalid = [
+    ["/api/networks", NETWORKS_NO_ENDPOINT],
+    ["/api/networks/", NETWORKS_NO_ENDPOINT],
+    ["/api/networks?chain=0x1", NETWORKS_NO_ENDPOINT],
+    ["/api/networks?endpoint=", NETWORKS_NO_ENDPOINT],
+    [`/api/networks?endpoint=${encodeURIComponent("https://example.com/networks.json")}`, NETWORKS_BAD_ENDPOINT],
+    [`/api/networks?endpoint=${encodeURIComponent("http://fiatgod.x10.mx/api/networks")}`, NETWORKS_BAD_ENDPOINT],
+    [`/api/networks?endpoint=${encodeURIComponent("https://fiatgod.x10.mx.evil.example/api/networks")}`, NETWORKS_BAD_ENDPOINT],
+    [`/api/networks?endpoint=${encodeURIComponent("https://user:pass@fiatgod.x10.mx/api/networks")}`, NETWORKS_BAD_ENDPOINT],
+    [`/api/networks?endpoint=${encodeURIComponent("https://fiatgod.x10.mx:8443/api/networks")}`, NETWORKS_BAD_ENDPOINT],
+    ["/api/networks?endpoint=%", NETWORKS_BAD_ENDPOINT],
+    [`/api/networks?endpoint=${encodeURIComponent("https://fiatgod.x10.mx/web9999/networks.json")}`, NETWORKS_BAD_PATH],
+    [`/api/networks?endpoint=${encodeURIComponent("https://fiatgod.x10.mx/api")}`, NETWORKS_BAD_PATH],
+    [`/api/networks?endpoint=${encodeURIComponent("https://fiatgod.x10.mx/API/networks")}`, NETWORKS_BAD_PATH],
+  ];
+  for (const [path, error] of invalid) {
+    const { response, body: text } = await call(worker, path);
+    const body = jsonBody(`networks ${path}`, response, text);
+    eq(`networks ${path} status`, response.status, 400);
+    check(`networks ${path} content type`, isJson(response), response.headers.get("content-type"));
+    eq(`networks ${path} cache`, response.headers.get("cache-control"), "no-store");
+    eq(`networks ${path} ok`, body.ok, false);
+    eq(`networks ${path} error`, body.error, error);
+    const expectedBytes = error === NETWORKS_NO_ENDPOINT ? 65
+      : error === NETWORKS_BAD_ENDPOINT ? 75 : 76;
+    eq(`networks ${path} body bytes`, new TextEncoder().encode(text).length, expectedBytes);
+    check(`networks ${path} is not the shell`, !text.startsWith("<!doctype"), text.slice(0, 40));
+  }
+}
+
+{
+  const worker = await load();
+
+  const head = await call(worker, "/api/networks", { method: "HEAD" });
+  eq("networks HEAD status", head.response.status, 400);
+  eq("networks HEAD body", head.body, "");
+  check("networks HEAD is JSON", isJson(head.response), head.response.headers.get("content-type"));
+  eq("networks HEAD cache", head.response.headers.get("cache-control"), "no-store");
+
+  const options = await call(worker, "/api/networks", { method: "OPTIONS" });
+  const optionsBody = jsonBody("networks OPTIONS", options.response, options.body);
+  eq("networks OPTIONS status", options.response.status, 400);
+  eq("networks OPTIONS error", optionsBody.error, NETWORKS_NO_ENDPOINT);
+
+  const post = await call(worker, "/api/networks", { method: "POST" });
+  const postBody = jsonBody("networks POST", post.response, post.body);
+  eq("networks POST status", post.response.status, 405);
+  eq("networks POST error", postBody.error, "method not allowed");
+
+  const upper = await call(worker, "/API/NETWORKS");
+  const upperBody = jsonBody("networks upper case", upper.response, upper.body);
+  eq("networks upper-case status", upper.response.status, 400);
+  eq("networks upper-case error", upperBody.error, NETWORKS_NO_ENDPOINT);
+
+  const subpath = await call(worker, "/api/networks/foo");
+  const subpathBody = jsonBody("networks subpath", subpath.response, subpath.body);
+  eq("networks subpath stays unimplemented", subpath.response.status, 501);
+  eq("networks subpath keeps the generic error", subpathBody.error, UNIMPLEMENTED);
+  check("networks subpath is not the shell", !subpath.body.startsWith("<!doctype"), subpath.body.slice(0, 40));
+}
+
+{
+  const worker = await load();
+  const seen = [];
+  const restore = fetching(async (url, init) => {
+    const headers = new Headers(init?.headers);
+    seen.push({
+      url: String(url),
+      method: init?.method,
+      accept: headers.get("accept"),
+      authorization: headers.get("authorization"),
+      redirect: init?.redirect,
+    });
+    return new Response('{"ok":true,"networks":[]}', {
+      status: 200,
+      headers: { "content-type": "application/json; charset=utf-8" },
+    });
+  });
+  const endpoint = "https://fiatgod.x10.mx/api/networks?chain=0x1";
+  const response = await worker.fetch(
+    new Request(
+      `https://fiatlord.example/api/networks?endpoint=${encodeURIComponent(endpoint)}`,
+      { headers: { authorization: "Bearer test" } },
+    ),
+    host({}),
+    {},
+  );
+  const text = await response.text();
+  restore();
+
+  eq("networks proxy status", response.status, 200);
+  eq("networks proxy body", text, '{"ok":true,"networks":[]}');
+  eq("networks proxy content type", response.headers.get("content-type"), "application/json; charset=utf-8");
+  eq("networks proxy cache", response.headers.get("cache-control"), "no-store");
+  eq("networks proxy calls upstream once", seen.length, 1);
+  eq("networks proxy URL", seen[0]?.url, endpoint);
+  eq("networks proxy method", seen[0]?.method, "GET");
+  eq("networks proxy accept", seen[0]?.accept, "application/json");
+  eq("networks proxy forwards authorization", seen[0]?.authorization, "Bearer test");
+  eq("networks proxy does not follow redirects", seen[0]?.redirect, "manual");
+}
+
+{
+  const worker = await load();
+  const html = "<html><body>Not Found</body></html>";
+  const restore = fetching(async () => new Response(html, {
+    status: 404,
+    headers: { "content-type": "text/html; charset=iso-8859-1" },
+  }));
+  const { response, body } = await call(
+    worker,
+    `/api/networks?endpoint=${encodeURIComponent("https://fiatgod.x10.mx/api/networks")}`,
+  );
+  restore();
+
+  eq("networks HTML 404 status", response.status, 404);
+  eq("networks HTML 404 body", body, html);
+  eq("networks HTML 404 type", response.headers.get("content-type"), "text/html; charset=iso-8859-1");
+  eq("networks HTML 404 cache", response.headers.get("cache-control"), "no-store");
+  check("networks HTML 404 stays HTML", !isJson(response), response.headers.get("content-type"));
+}
+
+{
+  const worker = await load();
+  const restore = fetching(async () => { throw new Error("offline"); });
+  const { response, body: text } = await call(
+    worker,
+    `/api/networks?endpoint=${encodeURIComponent("https://fiatgod.x10.mx/api/networks")}`,
+  );
+  restore();
+
+  const body = jsonBody("networks upstream failure", response, text);
+  eq("networks upstream failure status", response.status, 502);
+  eq("networks upstream failure error", body.error, "network endpoint unavailable");
+  eq("networks upstream failure cache", response.headers.get("cache-control"), "no-store");
+  check("networks upstream failure is JSON", isJson(response), response.headers.get("content-type"));
+}
+
+{
+  const worker = await load();
+  let method = null;
+  const restore = fetching(async (url, init) => {
+    method = init?.method;
+    return new Response('{"ok":true}', {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  });
+  const response = await worker.fetch(
+    new Request(
+      `https://fiatlord.example/api/networks?endpoint=${encodeURIComponent("https://fiatgod.x10.mx/api/networks")}`,
+      { method: "HEAD" },
+    ),
+    host({}),
+    {},
+  );
+  const text = await response.text();
+  restore();
+
+  eq("networks HEAD proxy status", response.status, 200);
+  eq("networks HEAD proxy body", text, "");
+  eq("networks HEAD proxy upstream method", method, "HEAD");
+  eq("networks HEAD proxy type", response.headers.get("content-type"), "application/json");
+  eq("networks HEAD proxy cache", response.headers.get("cache-control"), "no-store");
 }
 
 // --- build identity ----------------------------------------------------------

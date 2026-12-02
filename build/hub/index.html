@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="utf-8">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FiatLord — live crypto dashboard</title>
+    <meta
+      name="description"
+      content="FiatLord — crypto prices, swaps, a fiat card and on-chain liquidity in one dashboard."
+    />
+    <!-- The tab and every link preview should name the app, not the snapshot the
+         source was recovered from ("Did Last" was the original page title). -->
+    <meta property="og:title" content="FiatLord — live crypto dashboard" />
+    <meta
+      property="og:description"
+      content="Crypto prices, swaps, a fiat card and on-chain liquidity in one dashboard."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary" />
+    <!-- The app's own background, so phone browser chrome matches the page. -->
+    <meta name="theme-color" content="#020617" />
+    <!-- Inlined rather than a /favicon.ico link: there is no public/ directory
+         here, and the single-file build (index.deployed.html) has no siblings to
+         load, so a data URI is the only reference that survives both builds. -->
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%23020617'/%3E%3Cpath%20d='M12%209%206%2016l6%207M20%209l6%207-6%207'%20fill='none'%20stroke='%23f97316'%20stroke-width='2.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <script type="module" crossorigin src="/assets/index-47a9e2aa9f75.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-6o21nwvo.css">
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+
+    <!-- Adverts. The unit lives in /ads.html, in its own frame: an ad network's
+         script cannot reach the dashboard, and nothing is loaded from anywhere
+         until that file contains a real unit. It tells /ads.js how tall it is,
+         and the strip only becomes visible then — so an empty ads.html leaves
+         the page exactly as it was.
+
+         Hidden with visibility, not display:none, and that distinction is load
+         bearing: display:none gives the frame no layout box, so ads.html measures
+         its own unit as zero, never reports, and the strip could never open. -->
+    <div
+      id="web9999-ad"
+      style="visibility:hidden;pointer-events:none;position:fixed;left:0;right:0;bottom:0;
+             z-index:2147483000;background:#020617;border-top:1px solid #1e293b;
+             text-align:center;padding:4px 0;"
+    >
+      <iframe
+        id="web9999-ad-frame"
+        src="/ads.html"
+        title="Advertisement"
+        loading="lazy"
+        referrerpolicy="no-referrer-when-downgrade"
+        style="width:100%;max-width:728px;height:90px;border:0;background:transparent;"
+      ></iframe>
+    </div>
+    <!-- Versioned query: browsers hold onto ads.js aggressively, and a stale copy
+         opens the strip with the previous handshake. Bump ?v= when ads.js changes,
+         or the fix ships to nobody who has visited before. -->
+    <script src="/ads.js?v=4" defer></script>
+    <!-- FiatLord hub. A plain-HTML panel rather than a change to the app: the
+         bundle is a pinned snapshot with no page sources here, so the links and
+         the network-API form live in the shell. Saved networks are read by the
+         bundle from localStorage["fiatlord.customNetworks"] at startup. -->
+    <button id="fh-open" type="button" aria-controls="fh-panel" aria-expanded="false">Hub</button>
+    <section id="fh-panel" role="dialog" aria-label="FiatLord hub and network API" hidden>
+      <header>
+        <strong>FiatLord hub</strong>
+        <button id="fh-close" type="button" aria-label="Close">&times;</button>
+      </header>
+      <p class="fh-note">Every FiatLord site in one place.</p>
+      <ul>
+        <li><a href="https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site" target="_blank" rel="noopener">FiatLord dashboard</a><span class="fh-host">fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site</span></li>
+        <li><a href="https://treasury-status-vryzrs.freebuff.site" target="_blank" rel="noopener">Treasury status</a><span class="fh-host">treasury-status-vryzrs.freebuff.site</span></li>
+        <li><a href="https://site-d7a30a8e865247e6895c5931fe7be85a.freebuff.page" target="_blank" rel="noopener">LoveWeb web3 interface</a><span class="fh-host">site-d7a30a8e865247e6895c5931fe7be85a.freebuff.page</span></li>
+        <li><a href="https://site-7b3fdff190e1492a8570ffdc698ab03c.freebuff.page" target="_blank" rel="noopener">quantum.loveweb</a><span class="fh-host">site-7b3fdff190e1492a8570ffdc698ab03c.freebuff.page</span></li>
+        <li><a href="https://site-337dcb5e493945e091c71bfe8f2a9f2d.freebuff.page" target="_blank" rel="noopener">LoveWebConnection</a><span class="fh-host">site-337dcb5e493945e091c71bfe8f2a9f2d.freebuff.page</span></li>
+        <li><a href="https://site-bf0a8deae2634fb193aa31fd4100237b.freebuff.page" target="_blank" rel="noopener">API service</a><span class="fh-host">site-bf0a8deae2634fb193aa31fd4100237b.freebuff.page &middot; preview</span></li>
+        <li class="fh-off">ZipChain <span class="fh-badge">not published</span><span class="fh-host">site-161f192b94b343889ddcbb38e88bddcd.freebuff.page</span></li>
+        <li class="fh-off">Mindglitch of Decimal <span class="fh-badge">not published</span><span class="fh-host">mindglitch-of-decimal-loveweb-fusion-pkk64q.freebuff.page</span></li>
+      </ul>
+      <h2>Live JSON routes</h2>
+      <p class="fh-note">Read-only checks against fiatgod.x10.mx, fetched through this site so the host's missing CORS header does not matter.</p>
+      <ul class="fh-live">
+        <li>Markets (USD)<span class="fh-host" id="fh-live-markets">not checked</span></li>
+        <li>web9999 status<span class="fh-host" id="fh-live-status">not checked</span></li>
+        <li>web9999 databases<span class="fh-host" id="fh-live-databases">not checked</span></li>
+      </ul>
+      <div class="fh-actions"><button id="fh-check" type="button">Check live routes</button></div>
+      <h2>Network API</h2>
+      <p class="fh-note">Point this at a JSON feed of <code>{chainId, name, symbol, rpcUrl, explorer}</code>. It is saved in this browser and merged into the dashboard's network list. The historical <code>https://fiatgod.x10.mx/api/networks</code> example is not implemented on that host; paste a feed URL or use Import all EVM chains.</p>
+      <label for="fh-endpoint">API endpoint</label>
+      <input id="fh-endpoint" type="url" inputmode="url" spellcheck="false" placeholder="https://example.com/networks.json" value="">
+      <label for="fh-key">API key (optional)</label>
+      <input id="fh-key" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer token">
+      <p class="fh-note">Import all EVM chains adds about 2,600 entries from chainid.network, testnets included. The Web3 list gets long and every RPC is probed, so many will read &ldquo;RPC not responding&rdquo;.</p>
+      <div class="fh-actions">
+        <button id="fh-save" type="button">Save</button>
+        <button id="fh-load" type="button">Load networks</button>
+        <button id="fh-clear" type="button">Clear</button>
+        <button id="fh-all" type="button">Import all EVM chains</button>
+      </div>
+      <p id="fh-status" role="status" aria-live="polite"></p>
+    </section>
+    <style>
+      #fh-open{position:fixed;right:14px;bottom:112px;z-index:2147483002;padding:8px 14px;border-radius:999px;
+        border:1px solid #f97316;background:#0b1220;color:#f97316;font:600 12px/1 system-ui,sans-serif;
+        letter-spacing:.08em;text-transform:uppercase;cursor:pointer;box-shadow:0 6px 24px #000a}
+      #fh-open[hidden]{display:none}
+      #fh-panel{position:fixed;right:14px;bottom:112px;z-index:2147483002;width:min(370px,calc(100vw - 28px));
+        max-height:min(640px,calc(100vh - 128px));overflow:auto;padding:16px 16px 18px;border-radius:14px;
+        border:1px solid #1e293b;background:#0b1220;color:#e2e8f0;font:13px/1.5 system-ui,sans-serif;
+        box-shadow:0 24px 64px #000c}
+      #fh-panel[hidden]{display:none}
+      #fh-panel header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+      #fh-panel header strong{font-size:15px}
+      #fh-close{background:none;border:0;color:#94a3b8;font-size:20px;line-height:1;cursor:pointer;padding:0 2px}
+      #fh-panel ul{list-style:none;margin:8px 0;padding:0}
+      #fh-panel li{padding:7px 0;border-top:1px solid #16213a}
+      #fh-panel li:first-child{border-top:0}
+      #fh-panel a{color:#f97316;text-decoration:none;font-weight:600}
+      #fh-panel a:hover,#fh-panel a:focus{text-decoration:underline}
+      #fh-panel .fh-host{display:block;color:#64748b;font-size:11px;word-break:break-all}
+      #fh-panel .fh-off{color:#64748b}
+      #fh-panel .fh-badge{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;
+        border:1px solid #334155;color:#94a3b8;font-size:10px;text-transform:uppercase;letter-spacing:.06em}
+      #fh-panel h2{margin:16px 0 4px;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:#e2e8f0}
+      #fh-panel .fh-note{margin:6px 0;color:#94a3b8;font-size:12px}
+      #fh-panel code{color:#e2e8f0}
+      #fh-panel label{display:block;margin-top:10px;font-size:11px;letter-spacing:.06em;
+        text-transform:uppercase;color:#94a3b8}
+      #fh-panel input{width:100%;box-sizing:border-box;margin:4px 0 2px;padding:7px 9px;border-radius:8px;
+        border:1px solid #1e293b;background:#020617;color:#e2e8f0;font:13px/1.4 ui-monospace,monospace}
+      #fh-panel input:focus{outline:2px solid #f97316;outline-offset:1px}
+      #fh-panel .fh-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+      #fh-panel .fh-actions button{padding:7px 11px;border-radius:8px;border:1px solid #334155;
+        background:#111c33;color:#e2e8f0;font:600 12px/1 system-ui,sans-serif;cursor:pointer}
+      #fh-panel #fh-load{background:#f97316;border-color:#f97316;color:#0b1220}
+      #fh-panel .fh-actions button:disabled{opacity:.6;cursor:progress}
+      #fh-panel #fh-status{margin:10px 0 0;font-size:12px;min-height:1.2em}
+      #fh-panel .fh-ok{color:#34d399}
+      #fh-panel .fh-bad{color:#f87171}
+    </style>
+    <script>
+    (function () {
+      var openBtn = document.getElementById("fh-open");
+      var panel = document.getElementById("fh-panel");
+      var closeBtn = document.getElementById("fh-close");
+      var endpoint = document.getElementById("fh-endpoint");
+      var keyInput = document.getElementById("fh-key");
+      var status = document.getElementById("fh-status");
+      var loadBtn = document.getElementById("fh-load");
+      var CONFIG = "fiatlord.api";
+      var NETS = "fiatlord.customNetworks";
+
+      function read(k, fallback) {
+        try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; }
+        catch (e) { return fallback; }
+      }
+      function write(k, v) {
+        try { localStorage.setItem(k, JSON.stringify(v)); return true; }
+        catch (e) { return false; }
+      }
+      var saved = read(CONFIG, {});
+      if (saved && saved.endpoint) endpoint.value = saved.endpoint;
+      if (saved && saved.key) keyInput.value = saved.key;
+
+      function show() {
+        panel.hidden = false; openBtn.hidden = true;
+        openBtn.setAttribute("aria-expanded", "true"); endpoint.focus();
+      }
+      function hide() {
+        panel.hidden = true; openBtn.hidden = false;
+        openBtn.setAttribute("aria-expanded", "false"); openBtn.focus();
+      }
+      openBtn.addEventListener("click", show);
+      closeBtn.addEventListener("click", hide);
+      panel.addEventListener("keydown", function (e) { if (e.key === "Escape") hide(); });
+
+      function config() { return { endpoint: endpoint.value.trim(), key: keyInput.value.trim() }; }
+      function say(msg, bad) {
+        status.textContent = msg;
+        status.className = bad ? "fh-bad" : "fh-ok";
+      }
+
+      document.getElementById("fh-save").addEventListener("click", function () {
+        say(write(CONFIG, config()) ? "Saved in this browser." : "This browser blocked local storage.", false);
+      });
+      document.getElementById("fh-clear").addEventListener("click", function () {
+        try { localStorage.removeItem(NETS); } catch (e) {}
+        say("Custom networks cleared; reloading the built-in list.", false);
+        setTimeout(function () { location.reload(); }, 500);
+      });
+
+      function liveTarget(u) {
+        try {
+          return /^(www\.)?fiatgod\.x10\.mx$/i.test(new URL(u).hostname)
+            ? "/api/networks?endpoint=" + encodeURIComponent(u) : u;
+        } catch (e) { return u; }
+      }
+      function fetchJson(u) {
+        return fetch(liveTarget(u), { headers: { accept: "application/json" }, cache: "no-store", mode: "cors" })
+          .then(function (res) {
+            if (!res.ok) throw new Error("HTTP " + res.status);
+            return res.json();
+          });
+      }
+      var LIVE = [
+        { id: "fh-live-markets", url: "https://fiatgod.x10.mx/api/markets", sum: function (b) {
+          var n = b.count || (b.coins || []).length; return n + " coins from " + (b.source || "an unnamed source") + ", prices in USD";
+        } },
+        { id: "fh-live-status", url: "https://fiatgod.x10.mx/api/web9999/status", sum: function (b) {
+          var c = b.chain || {}; return (c.name || "unnamed chain") + " (" + (c.id || "?") + "), head " + (c.head || "?") + ", " + (b.took_ms || "?") + " ms";
+        } },
+        { id: "fh-live-databases", url: "https://fiatgod.x10.mx/api/web9999/databases", sum: function (b) {
+          var d = b.databases || [], up = 0;
+          for (var i = 0; i < d.length; i++) if (d[i] && d[i].reachable) up++;
+          return d.length + " databases, " + up + " reachable";
+        } }
+      ];
+      document.getElementById("fh-check").addEventListener("click", function () {
+        var btn = this;
+        btn.disabled = true;
+        var jobs = LIVE.map(function (item) {
+          var el = document.getElementById(item.id);
+          el.textContent = "checking...";
+          el.className = "fh-host";
+          return fetchJson(item.url).then(function (body) {
+            el.textContent = item.sum(body);
+            el.className = "fh-host fh-ok";
+          }).catch(function (err) {
+            el.textContent = "failed: " + err.message;
+            el.className = "fh-host fh-bad";
+          });
+        });
+        Promise.all(jobs).then(function () { btn.disabled = false; });
+      });
+
+      document.getElementById("fh-all").addEventListener("click", function () {
+        var btn = this;
+        if (!window.confirm("Import every EVM chain from chainid.network? This replaces the saved network list and reloads the page.")) return;
+        btn.disabled = true;
+        say("Loading chainid.network ...", false);
+        fetch("https://chainid.network/chains.json", { cache: "no-store" })
+          .then(function (res) {
+            if (!res.ok) throw new Error("HTTP " + res.status);
+            return res.json();
+          })
+          .then(function (list) {
+            if (!Array.isArray(list)) throw new Error("the feed is not a JSON array");
+            var usable = list.filter(function (it) {
+              if (!it || !it.chainId) return false;
+              var rpc = pickRpc(it.rpc);
+              if (!/^https:\/\//i.test(rpc)) return false;
+              if (/localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\.local(\/|:|$)/i.test(rpc)) return false;
+              return true;
+            });
+            var out = normalise(usable, 5000);
+            if (!out.length) throw new Error("no usable chains in the feed");
+            if (!write(NETS, out)) throw new Error("this browser blocked local storage");
+            say("Imported " + out.length + " EVM chains. Reloading...", false);
+            setTimeout(function () { location.reload(); }, 800);
+          })
+          .catch(function (err) { say("Could not import: " + err.message, true); })
+          .then(function () { btn.disabled = false; });
+      });
+
+      function firstUrl(v) {
+        if (v && typeof v === "object" && !Array.isArray(v)) v = v.default || v.url || v.http || v;
+        if (Array.isArray(v)) v = v[0];
+        if (v && typeof v === "object") v = v.url || (v.http && v.http[0]);
+        return typeof v === "string" ? v.trim() : "";
+      }
+      function pickRpc(v) {
+        var list = Array.isArray(v) ? v : [v];
+        for (var i = 0; i < list.length; i++) {
+          var s = firstUrl(list[i]);
+          if (!/^https:\/\//i.test(s)) continue;
+          if (/\$\{|\{\{|%s|<[a-z]|localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\.local(\/|:|$)/i.test(s)) continue;
+          return s;
+        }
+        return "";
+      }
+      function pick(o, keys) {
+        for (var i = 0; i < keys.length; i++) {
+          var v = o[keys[i]];
+          if (v !== undefined && v !== null && v !== "") return v;
+        }
+        return "";
+      }
+      function asChainId(v) {
+        if (typeof v === "number") return v > 0 ? v : 0;
+        if (typeof v === "string") {
+          var t = v.trim();
+          var n = /^0x[0-9a-f]+$/i.test(t) ? parseInt(t, 16) : parseInt(t, 10);
+          return n > 0 ? n : 0;
+        }
+        return 0;
+      }
+      function normalise(list, cap) {
+        var out = [], seen = {};
+        for (var i = 0; i < list.length && out.length < cap; i++) {
+          var it = list[i];
+          if (!it || typeof it !== "object") continue;
+          var cid = asChainId(pick(it, ["chainId", "chain_id", "id"]));
+          var name = String(pick(it, ["name", "chainName", "chain_name"])).trim();
+          var cur = it.nativeCurrency || it.native_currency || it.currency || {};
+          var symbol = String(pick(it, ["symbol", "nativeSymbol"]) || (cur && cur.symbol) || "").trim();
+          var rpc = pickRpc(pick(it, ["rpcUrl", "rpc_url", "rpc", "rpcUrls"]));
+          var explorer = firstUrl(pick(it, ["explorer", "explorerUrl", "explorer_url", "blockExplorerUrl", "blockExplorerUrls", "explorers"]));
+          if (!cid || !name || name.length > 40 || !symbol || symbol.length > 11) continue;
+          if (!/^https:\/\//i.test(rpc)) continue;
+          if (explorer && !/^https:\/\//i.test(explorer)) explorer = "";
+          var hex = "0x" + cid.toString(16);
+          if (seen[hex]) continue;
+          seen[hex] = true;
+          out.push({ chainId: hex, name: name, symbol: symbol, rpcUrl: rpc, explorer: explorer });
+        }
+        return out;
+      }
+
+      function responseError(res) {
+        return res.text().then(function (text) {
+          var detail = "";
+          try {
+            var body = JSON.parse(text);
+            if (body && body.error) detail = ": " + body.error;
+          } catch (e) {}
+          if (!detail && /text\/html/i.test(res.headers.get("content-type") || "")) {
+            detail = " (an HTML error page; the endpoint is not a JSON API, or the path does not exist)";
+          }
+          throw new Error("HTTP " + res.status + detail);
+        });
+      }
+
+      loadBtn.addEventListener("click", function () {
+        var cfg = config();
+        if (!cfg.endpoint) { say("Enter the API endpoint first.", true); return; }
+        write(CONFIG, cfg);
+        var url;
+        try { url = new URL(/^https?:\/\//i.test(cfg.endpoint) ? cfg.endpoint : "https://" + cfg.endpoint); }
+        catch (e) { say("That endpoint is not a valid URL.", true); return; }
+        if (url.protocol !== "https:") { say("The endpoint must be https.", true); return; }
+        if (url.pathname === "/" || url.pathname === "") url.pathname = "/api/networks";
+
+        var proxied = /^(www\.)?fiatgod\.x10\.mx$/i.test(url.hostname);
+        var target = proxied ? "/api/networks?endpoint=" + encodeURIComponent(url.href) : url.href;
+        var headers = { accept: "application/json" };
+        if (cfg.key) headers.authorization = "Bearer " + cfg.key;
+        loadBtn.disabled = true;
+        say("Fetching " + url.href + " ...", false);
+
+        fetch(target, { headers: headers, cache: "no-store", mode: "cors" })
+          .then(function (res) {
+            if (!res.ok) return responseError(res);
+            return res.json();
+          })
+          .then(function (body) {
+            var list = Array.isArray(body) ? body : (body.networks || body.chains || body.data || []);
+            if (!Array.isArray(list)) throw new Error("the answer has no networks array");
+            var out = normalise(list, 25);
+            if (!out.length) throw new Error("no usable networks in the answer");
+            if (!write(NETS, out)) throw new Error("this browser blocked local storage");
+            say("Loaded " + out.length + " network" + (out.length === 1 ? "" : "s") + ". Reloading...", false);
+            setTimeout(function () { location.reload(); }, 700);
+          })
+          .catch(function (err) {
+            say("Could not load " + url.origin + url.pathname + ": " + err.message + (proxied ? "" : " The API has to allow CORS from this site."), true);
+          })
+          .then(function () { loadBtn.disabled = false; });
+      });
+    })();
+    </script>
+  </body>
+</html>

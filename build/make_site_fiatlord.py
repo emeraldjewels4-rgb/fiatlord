@@ -22,21 +22,27 @@ Nothing here touches the network. It only reads project files.
 Usage:
     python build/make_site_fiatlord.py             # rebuild the staged tree
     python build/make_site_fiatlord.py --check     # drift, plus the worker checks
+    python build/make_site_fiatlord.py --hub       # stage the hub shell and assets
+    python build/make_site_fiatlord.py --hub --check
+
+--hub stages build/hub into build/site-fiatlord-hub using
+build/site-fiatlord.hub.deploy.json. It leaves the dashboard tree and manifest
+alone. The worker is the same; only the assets and the checked route differ.
 
 --check also runs build/check_site_worker.mjs, the behavioural checks for the
-worker this manifest deploys: the prices route, the 501 JSON the other /api
-paths answer, the immutable /assets/ headers and the revalidated HTML. The
+worker this manifest deploys: the prices and networks routes, the 501 JSON the
+other /api paths answer, the immutable /assets/ headers and the revalidated HTML. The
 staged tree says nothing about the worker, so without that a regression in it
 would pass a staging check and ship.
 
 It first confirms the manifest still names that worker as its entrypoint, since
-only then does /api/coinspot/prices reach it at all: an assets-only deploy
-answers the same URL with the SPA shell, which the page cannot parse as prices.
+only then does the checked route reach it at all: an assets-only deploy answers
+the same URL with the SPA shell, which the page cannot parse as data.
 The staged tree is identical either way, so this is the only place that sees it.
 
-Exit codes: 0 the staged tree matches build/web and the worker passes; 1 staged
+Exit codes: 0 the staged tree matches its source and the worker passes; 1 staged
 but incomplete (a reference with no file behind it, a refused file, or a
-leftover in the staged tree), the price request no longer routed to the worker,
+leftover in the staged tree), the checked route no longer routed to the worker,
 or the worker checks failed; 2 usage.
 """
 from __future__ import annotations
@@ -55,7 +61,8 @@ MANIFEST = ROOT / "build" / "site-fiatlord.deploy.json"
 WORKER = ROOT / "build" / "site-fiatlord.worker.js"
 WORKER_CHECK = ROOT / "build" / "check_site_worker.mjs"
 ENTRY = "index.html"
-PRICES_ROUTE = "/api/coinspot/prices"
+CHECKED_ROUTE = "/api/coinspot/prices"
+ROUTE_STAKE = "live quotes would silently become simulated ones"
 
 # Extensions allowed into a published static tree. Anything else a page points at
 # is refused rather than copied.
@@ -158,14 +165,14 @@ def prune(stale: list[str]) -> None:
 def route_faults() -> list[str]:
     """The manifest must still put the worker in front of the staged tree.
 
-    The dashboard polls PRICES_ROUTE. That request reaches the worker only while
+    The page calls CHECKED_ROUTE. That request reaches the worker only while
     the manifest names the worker as its entrypoint module; without it the host
     answers from assets, which for an unknown path means the SPA shell and a 200.
-    The page cannot parse the shell as prices, so it falls back to its simulated
-    feed and the quotes stop being live without anything looking wrong. The
-    staged tree is byte-identical either way, which is why only this sees it.
+    The page cannot parse the shell as the data it asked for, so the failure is
+    invisible until something downstream looks wrong. The staged tree is
+    byte-identical either way, which is why only this sees it.
     """
-    why = f"{PRICES_ROUTE} would be answered by the staged tree, not the worker"
+    why = f"{CHECKED_ROUTE} would be answered by the staged tree, not the worker"
     try:
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     except OSError as bad:
@@ -193,13 +200,13 @@ def route_faults() -> list[str]:
 
 
 def check_route() -> list[str]:
-    """Report where the price route is served from, and any fault in that."""
-    print(f"route    {PRICES_ROUTE}  ({MANIFEST.name})")
+    """Report where the checked route is served from, and any fault in that."""
+    print(f"route    {CHECKED_ROUTE}  ({MANIFEST.name})")
     faults = route_faults()
     # A fault is reported once, by the grouped block at the end, exactly as the
     # worker checks report theirs.
     if not faults:
-        print("    the manifest still deploys the worker, so quotes come from CoinSpot")
+        print(f"    the manifest still deploys the worker, so {CHECKED_ROUTE} reaches it")
     return faults
 
 
@@ -243,10 +250,22 @@ def check_worker() -> list[str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Stage build/web into build/site-fiatlord.")
+    ap = argparse.ArgumentParser(
+        description="Stage build/web into build/site-fiatlord, or build/hub into "
+                    "build/site-fiatlord-hub."
+    )
     ap.add_argument("--check", action="store_true",
                     help="report what a run would change and write nothing")
+    ap.add_argument("--hub", action="store_true",
+                    help="stage the hub shell and assets instead of the dashboard")
     args = ap.parse_args()
+    if args.hub:
+        global SOURCE, DEST, MANIFEST, CHECKED_ROUTE, ROUTE_STAKE
+        SOURCE = ROOT / "build" / "hub"
+        DEST = ROOT / "build" / "site-fiatlord-hub"
+        MANIFEST = ROOT / "build" / "site-fiatlord.hub.deploy.json"
+        CHECKED_ROUTE = "/api/networks"
+        ROUTE_STAKE = "the hub's network panel would silently lose its proxy"
 
     wanted, problems, refused = wanted_files()
     if not wanted:
@@ -298,7 +317,7 @@ def main() -> int:
     elif changed or stale:
         print(f"staged tree updated: {len(changed)} written, {len(stale)} removed")
     else:
-        print("staged tree already matched build/web")
+        print(f"staged tree already matched {SOURCE.relative_to(ROOT)}")
 
     for label, lines in (("missing", problems), ("refused", refused),
                          ("route", route), ("worker", worker_faults)):
@@ -311,8 +330,7 @@ def main() -> int:
         print("the page cannot be served as it stands; fix the sources above")
         return 1
     if route:
-        print("the price route would stop reaching the worker; live quotes would "
-              "silently become simulated ones")
+        print(f"the checked route would stop reaching the worker; {ROUTE_STAKE}")
         return 1
     if worker_faults:
         print("the worker no longer behaves as the page expects; fix it before shipping")

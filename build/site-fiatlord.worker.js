@@ -219,7 +219,16 @@ const FRESH_MS = 10_000;
 const UPSTREAM_TIMEOUT_MS = 6_000;
 
 const PRICES_PATH = "/api/coinspot/prices";
+const NETWORKS_PATH = "/api/networks";
 const API_PREFIX = "/api/";
+// The hub's network panel asks this host to fetch a feed from the only origin
+// it is allowed to reach. These errors are complete sentences because the panel
+// puts them straight in front of the user; their exact wording is part of the
+// observed production contract (65, 75 and 76 bytes).
+const NETWORKS_NO_ENDPOINT = "Add the fiatgod.x10.mx API endpoint first.";
+const NETWORKS_BAD_ENDPOINT = "Only https://fiatgod.x10.mx endpoints can be loaded.";
+const NETWORKS_BAD_PATH = "The endpoint must be an /api/ path on fiatgod.x10.mx.";
+const NETWORKS_TIMEOUT_MS = 10_000;
 // The dashboard puts `error` straight in front of the user, so it has to read as
 // a sentence: "not implemented" looked like a bug report rather than an answer.
 const UNIMPLEMENTED_ERROR = "CoinSpot signing is not available on this host";
@@ -242,7 +251,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "6c6268d1010a";
+const WORKER_ID = "83b3b86ab1b9";
 const VERSION_PATH = "/api/version";
 
 function toNumber(value) {
@@ -277,6 +286,15 @@ function json(body, status = 200) {
       "cache-control": "no-store",
     },
   });
+}
+
+// A HEAD response carries the status and headers but not the body. Doing that
+// here rather than relying on the runtime keeps the rule visible in the tests,
+// which call fetch() directly instead of going through the HTTP edge.
+function jsonFor(request, body, status = 200) {
+  const response = json(body, status);
+  if (request.method !== "HEAD") return response;
+  return new Response(null, { status: response.status, headers: response.headers });
 }
 
 async function fetchUpstream() {
@@ -407,7 +425,7 @@ async function pageId(env) {
 // old page, and the one curl that compares a deployment with a clone needs both.
 async function versionRoute(request, env) {
   if (request.method !== "GET" && request.method !== "HEAD") {
-    return json({ ok: false, error: "method not allowed" }, 405);
+    return jsonFor(request, { ok: false, error: "method not allowed" }, 405);
   }
   return json({
     ok: true,
@@ -421,9 +439,72 @@ async function versionRoute(request, env) {
   });
 }
 
+async function networksRoute(request) {
+  if (request.method !== "GET" && request.method !== "HEAD" && request.method !== "OPTIONS") {
+    return jsonFor(request, { ok: false, error: "method not allowed" }, 405);
+  }
+
+  const endpoint = new URL(request.url).searchParams.get("endpoint");
+  if (endpoint === null || endpoint === "") {
+    return jsonFor(request, { ok: false, error: NETWORKS_NO_ENDPOINT }, 400);
+  }
+
+  let target;
+  try {
+    target = new URL(endpoint);
+  } catch {
+    return jsonFor(request, { ok: false, error: NETWORKS_BAD_ENDPOINT }, 400);
+  }
+  // An exact host match, not a suffix test: fiatgod.x10.mx.evil.example and an
+  // embedded user/password must not turn this host into an open proxy. The
+  // default HTTPS port is accepted; any other explicit port is not.
+  if (
+    target.protocol !== "https:" ||
+    target.hostname !== "fiatgod.x10.mx" ||
+    target.username ||
+    target.password ||
+    (target.port && target.port !== "443")
+  ) {
+    return jsonFor(request, { ok: false, error: NETWORKS_BAD_ENDPOINT }, 400);
+  }
+  if (!target.pathname.startsWith("/api/")) {
+    return jsonFor(request, { ok: false, error: NETWORKS_BAD_PATH }, 400);
+  }
+  if (request.method === "OPTIONS") {
+    return jsonFor(request, { ok: false, error: "method not allowed" }, 405);
+  }
+
+  const headers = new Headers({ accept: "application/json" });
+  const authorization = request.headers.get("authorization");
+  if (authorization) headers.set("authorization", authorization);
+
+  let upstream;
+  try {
+    upstream = await fetch(target.toString(), {
+      method: request.method,
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(NETWORKS_TIMEOUT_MS),
+    });
+  } catch {
+    return jsonFor(request, { ok: false, error: "network endpoint unavailable" }, 502);
+  }
+
+  const responseHeaders = new Headers();
+  const type = upstream.headers.get("content-type");
+  if (type) responseHeaders.set("content-type", type);
+  responseHeaders.set("cache-control", "no-store");
+  const noBody = request.method === "HEAD" || upstream.status === 204 || upstream.status === 304;
+  return new Response(noBody ? null : upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: responseHeaders,
+  });
+}
+
 async function pricesRoute(request, env, ctx) {
   if (request.method !== "GET" && request.method !== "HEAD") {
-    return json({ ok: false, error: "method not allowed" }, 405);
+    return jsonFor(request, { ok: false, error: "method not allowed" }, 405);
   }
 
   // Only the documented values are accepted: a mistyped flag must not quietly
@@ -528,6 +609,13 @@ export default {
     if (path === PRICES_PATH || path === `${PRICES_PATH}/`) {
       try {
         return await pricesRoute(request, env, ctx);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === NETWORKS_PATH || path === `${NETWORKS_PATH}/`) {
+      try {
+        return await networksRoute(request);
       } catch {
         return json({ ok: false, error: "internal error" }, 500);
       }
