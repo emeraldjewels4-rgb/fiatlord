@@ -181,19 +181,20 @@ export async function startHubServer(
     }
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancellation = new AbortController();
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         timedOut = true;
-        reject(
-          new ChainError(
-            `hub snapshot capture timed out after ${snapshotTimeoutMs} ms`,
-            "hub_snapshot_timeout",
-          ),
+        const error = new ChainError(
+          `hub snapshot capture timed out after ${snapshotTimeoutMs} ms`,
+          "hub_snapshot_timeout",
         );
+        cancellation.abort(error);
+        reject(error);
       }, snapshotTimeoutMs);
     });
     const capture = Promise.resolve()
-      .then(() => hub.snapshot())
+      .then(() => hub.snapshot(cancellation.signal))
       .then((value) => {
         if (!timedOut) {
           const capturedAt = Date.now();

@@ -85,11 +85,16 @@ export class ElectrumClient {
   }
 
   /** One Electrum request. Returns the JSON-RPC `result`. */
-  async call<T = JsonValue>(method: string, params: unknown[] = []): Promise<T> {
+  async call<T = JsonValue>(
+    method: string,
+    params: unknown[] = [],
+    signal?: AbortSignal,
+  ): Promise<T> {
     const body = await this.reader.request<unknown>("", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: this.nextId++, method, params }),
+      signal,
     });
     if (typeof body !== "object" || body === null) {
       throw new ChainError("Bitcoin RPC returned an unexpected response", "bitcoin_bad_response");
@@ -120,9 +125,11 @@ export class ElectrumClient {
   }
 
   /** Tip height, raw 80-byte header and its display hash, in one request. */
-  async tip(): Promise<BitcoinTip> {
+  async tip(signal?: AbortSignal): Promise<BitcoinTip> {
     const result = await this.call<{ height?: unknown; hex?: unknown }>(
       "blockchain.headers.subscribe",
+      [],
+      signal,
     );
 
     const height = result?.height;
@@ -177,14 +184,14 @@ export class ElectrumClient {
   }
 
   /** Raw fee estimate in BTC/kB; -1 means the server has no estimate. */
-  async feeEstimate(blocks: number): Promise<number> {
+  async feeEstimate(blocks: number, signal?: AbortSignal): Promise<number> {
     if (!Number.isInteger(blocks) || blocks < 1) {
       throw new ChainError(
         `confirmation target must be a positive integer, got ${String(blocks)}`,
         "bad_request",
       );
     }
-    const result = await this.call<unknown>("blockchain.estimatefee", [blocks]);
+    const result = await this.call<unknown>("blockchain.estimatefee", [blocks], signal);
     if (typeof result !== "number" || !Number.isFinite(result)) {
       throw new ChainError(
         `Bitcoin RPC returned an invalid fee estimate for ${blocks} block(s)`,

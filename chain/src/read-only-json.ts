@@ -53,6 +53,8 @@ export interface ReadOnlyJsonRequestOptions {
   body?: string;
   /** Per-request headers, merged over the client defaults. */
   headers?: Readonly<Record<string, string>>;
+  /** Caller-owned cancellation, combined with the per-request timeout. */
+  signal?: AbortSignal;
 }
 
 export class ReadOnlyJsonClient {
@@ -83,8 +85,8 @@ export class ReadOnlyJsonClient {
     }
   }
 
-  async get<T>(path: string): Promise<T> {
-    return this.request<T>(path);
+  async get<T>(path: string, signal?: AbortSignal): Promise<T> {
+    return this.request<T>(path, signal === undefined ? {} : { signal });
   }
 
   async request<T>(path: string, options: ReadOnlyJsonRequestOptions = {}): Promise<T> {
@@ -95,15 +97,20 @@ export class ReadOnlyJsonClient {
     // checked after merging so per-request headers (e.g. Blink's x-api-key)
     // are covered as well as client-wide headers.
     const includeResponseBody = !carriesCredentials(headers);
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const signal = options.signal === undefined
+      ? timeout
+      : AbortSignal.any([timeout, options.signal]);
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method: options.method ?? "GET",
         headers,
         ...(options.body === undefined ? {} : { body: options.body }),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal,
       });
     } catch (error) {
+      if (options.signal?.aborted) throw error;
       const name = (error as Error).name;
       if (name === "TimeoutError" || name === "AbortError") {
         throw new ChainError(

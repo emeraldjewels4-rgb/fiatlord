@@ -65,8 +65,8 @@ export class OrdClient {
   }
 
   /** Server installation and index status. */
-  async status(): Promise<JsonValue> {
-    return this.get<JsonValue>("/status");
+  async status(signal?: AbortSignal): Promise<JsonValue> {
+    return this.get<JsonValue>("/status", signal);
   }
 
   /** Latest indexed block height. */
@@ -148,8 +148,8 @@ export class OrdClient {
     return this.get<JsonValue>(`/output/${match[1]!.toLowerCase()}:${vout}`);
   }
 
-  private async get<T>(path: string): Promise<T> {
-    return this.reader.get<T>(path);
+  private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
+    return this.reader.get<T>(path, signal);
   }
 }
 

@@ -59,7 +59,7 @@ export interface HubSnapshot {
 export type HubSourceName = keyof HubSourceResults;
 
 type HubSourceCaptures = {
-  [K in HubSourceName]: () => Promise<HubSourceResults[K]>;
+  [K in HubSourceName]: (signal?: AbortSignal) => Promise<HubSourceResults[K]>;
 };
 
 // A mapped Record makes a new source a compile error until it is listed here.
@@ -111,11 +111,11 @@ export class DataHub {
     this.bisqLimit = options.bisqLimit;
     this.now = options.now ?? (() => new Date());
     this.captures = {
-      bitcoin: async () =>
+      bitcoin: async (signal) =>
         capture(async () => {
           const [tip, btcPerKB] = await Promise.all([
-            this.clients.bitcoin.tip(),
-            this.clients.bitcoin.feeEstimate(this.feeBlocks),
+            this.clients.bitcoin.tip(signal),
+            this.clients.bitcoin.feeEstimate(this.feeBlocks, signal),
           ]);
           if (!(btcPerKB > 0)) {
             throw new ChainError(
@@ -131,12 +131,16 @@ export class DataHub {
               satPerVByte: Math.round((btcPerKB * 100_000_000) / 1000 * 100) / 100,
             },
           };
-        }),
-      bisq: () => capture(() => this.clients.bisq.overview({ limit: this.bisqLimit })),
-      p2pool: () => capture(() => this.clients.p2pool.globalStats()),
-      ord: () => capture(() => this.clients.ord.status()),
-      monero: () => capture(() => this.clients.monero.info()),
-      blink: () => capture(() => this.clients.blink.price("USD")),
+        }, signal),
+      bisq: (signal) =>
+        capture(
+          () => this.clients.bisq.overview({ limit: this.bisqLimit, signal }),
+          signal,
+        ),
+      p2pool: (signal) => capture(() => this.clients.p2pool.globalStats(signal), signal),
+      ord: (signal) => capture(() => this.clients.ord.status(signal), signal),
+      monero: (signal) => capture(() => this.clients.monero.info(signal), signal),
+      blink: (signal) => capture(() => this.clients.blink.price("USD", signal), signal),
     };
   }
 
@@ -152,15 +156,17 @@ export class DataHub {
   }
 
   /** Capture every source in parallel, preserving success and failure separately. */
-  async snapshot(): Promise<HubSnapshot> {
+  async snapshot(signal?: AbortSignal): Promise<HubSnapshot> {
+    throwIfAborted(signal);
     const [bitcoin, bisq, p2pool, ord, monero, blink] = await Promise.all([
-      this.captures.bitcoin(),
-      this.captures.bisq(),
-      this.captures.p2pool(),
-      this.captures.ord(),
-      this.captures.monero(),
-      this.captures.blink(),
+      this.captures.bitcoin(signal),
+      this.captures.bisq(signal),
+      this.captures.p2pool(signal),
+      this.captures.ord(signal),
+      this.captures.monero(signal),
+      this.captures.blink(signal),
     ]);
+    throwIfAborted(signal);
     return {
       asOf: this.now().toISOString(),
       sources: { bitcoin, bisq, p2pool, ord, monero, blink },
@@ -183,15 +189,29 @@ export function createDataHub(
   return new DataHub({ ...options, clients });
 }
 
-async function capture<T>(task: () => Promise<T>): Promise<HubResult<T>> {
+async function capture<T>(
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<HubResult<T>> {
   const started = Date.now();
   try {
     return { ok: true, data: await task(), latencyMs: Date.now() - started };
   } catch (error) {
+    if (signal?.aborted) throw abortReason(signal);
     return {
       ok: false,
       error: { code: errorCode(error), message: errorMessage(error) },
       latencyMs: Date.now() - started,
     };
   }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortReason(signal);
+}
+
+function abortReason(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new ChainError("hub snapshot capture was cancelled", "aborted");
 }

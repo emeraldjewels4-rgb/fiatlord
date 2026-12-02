@@ -156,6 +156,39 @@ test("one failed source does not hide the others", async () => {
   assert.equal(snapshot.sources.monero.ok, true);
 });
 
+test("aborting a snapshot cancels every source request", async () => {
+  const controller = new AbortController();
+  const signals: AbortSignal[] = [];
+  const waitForAbort = (signal?: AbortSignal): Promise<never> =>
+    new Promise<never>((_, reject) => {
+      assert.ok(signal, "source request should receive the snapshot signal");
+      signals.push(signal);
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  const hub = new DataHub({
+    clients: {
+      bitcoin: {
+        tip: (signal) => waitForAbort(signal),
+        feeEstimate: (_blocks, signal) => waitForAbort(signal),
+      },
+      bisq: { overview: (options) => waitForAbort(options?.signal) },
+      p2pool: { globalStats: (signal) => waitForAbort(signal) },
+      ord: { status: (signal) => waitForAbort(signal) },
+      monero: { info: (signal) => waitForAbort(signal) },
+      blink: { price: (_currency, signal) => waitForAbort(signal) },
+    },
+  });
+
+  const snapshot = hub.snapshot(controller.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(signals.length, 7);
+
+  const reason = new ChainError("snapshot cancelled", "aborted");
+  controller.abort(reason);
+  await assert.rejects(snapshot, (error) => error === reason);
+  assert.ok(signals.every((signal) => signal.aborted));
+});
+
 test("DataHub reports a missing Bitcoin fee estimate as its own source error", async () => {
   const hub = new DataHub({
     clients: clients({
