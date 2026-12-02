@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Interface, Transaction, Wallet, getAddress, toBeHex } from "ethers";
+import { defaultConfig } from "../src/config.ts";
 import type { FetchLike } from "../src/fetch.ts";
 import type { QuoteRequest, SourceQuote } from "../src/quote-service.ts";
 import { executeSwap, readEvmKeyFile } from "../src/swap.ts";
@@ -164,6 +165,34 @@ test("signs an executable quote without broadcasting it", async () => {
     valueInAud: null,
     valueOutAud: null,
   });
+});
+
+test("a configured per-asset fee signs a separate transfer before the swap", async () => {
+  const context = rpc();
+  const feeWallet = "0x00000000000000000000000000000000000000aa";
+  const result = await executeSwap(
+    swapOptions(context, {
+      fees: {
+        ...defaultConfig().fees,
+        enabled: true,
+        wallets: { usdc: feeWallet },
+      },
+    }),
+  );
+
+  assert.ok(result.fee);
+  const feeTx = Transaction.from(result.fee.rawTransaction);
+  assert.equal(feeTx.to, getAddress(USDC));
+  assert.equal(feeTx.nonce, 5);
+  assert.equal(feeTx.value, 0n);
+
+  const erc20 = new Interface(["function transfer(address,uint256) returns (bool)"]);
+  const [to, amount] = erc20.decodeFunctionData("transfer", feeTx.data);
+  assert.equal(getAddress(to), getAddress(feeWallet));
+  assert.equal(amount, 660_000n);
+
+  assert.ok(result.swap);
+  assert.equal(result.swap.nonce, 6);
 });
 
 test("an ERC-20 without allowance gets an exact approval plan, not a swap", async () => {

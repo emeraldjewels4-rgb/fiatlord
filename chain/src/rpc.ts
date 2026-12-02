@@ -72,7 +72,11 @@ export class RpcServer {
     this.quoteService =
       deps.quoteService ??
       (config.fiat.enabled
-        ? createQuoteService(config.fiat, { log: this.log, metrics: this.quoteMetrics })
+        ? createQuoteService(config.fiat, {
+            log: this.log,
+            metrics: this.quoteMetrics,
+            fees: config.fees,
+          })
         : null);
     this.quoteGuard = deps.quoteGuard ?? new QuoteGuard({
       maxRequestsPerWindow: config.fiat.rateLimitPerMinute,
@@ -228,6 +232,7 @@ export class RpcServer {
           (this.quoteService = createQuoteService(this.config.fiat, {
             log: this.log,
             metrics: this.quoteMetrics,
+            fees: this.config.fees,
           }));
         const controller = new AbortController();
         response.on("close", () => {

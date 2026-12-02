@@ -67,6 +67,24 @@ export interface MempoolConfig {
   maxBlockTransactions: number;
 }
 
+/**
+ * Fee collection. One receiving wallet per asset; the fee is charged in the
+ * asset's own units (0.66 means 0.66 LVR, 0.66 BTC, 0.66 USDC, and so on).
+ */
+export interface FeesConfig {
+  enabled: boolean;
+  /** Block height at which the LVR protocol fee starts. */
+  activationHeight: number;
+  /** Fixed fee per asset, in whole asset units. */
+  perAsset: string;
+  /** Receiving address by lower-case asset symbol. */
+  wallets: Record<string, string>;
+  /** Monthly burn destination by lower-case asset symbol. */
+  burnAddresses: Record<string, string>;
+  /** Local directory holding the per-asset fee wallet files. */
+  dir: string;
+}
+
 /** BTC Markets' public v3 API root. */
 export const DEFAULT_BTCMARKETS_URL = "https://api.btcmarkets.net";
 /** Independent Reserve's public API root. */
@@ -161,6 +179,7 @@ export interface ChainConfig {
   mining: MiningConfig;
   mempool: MempoolConfig;
   fiat: FiatConfig;
+  fees: FeesConfig;
 }
 
 const CHAIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,31}$/;
@@ -184,6 +203,14 @@ export function defaultConfig(): ChainConfig {
     rpc: { host: "0.0.0.0", port: 8545, mineEnabled: false },
     mining: { enabled: false, minerKey: null },
     mempool: { maxTransactions: 5000, maxBlockTransactions: 500 },
+    fees: {
+      enabled: false,
+      activationHeight: 0,
+      perAsset: "0.66",
+      wallets: {},
+      burnAddresses: {},
+      dir: "./fee-wallets",
+    },
     fiat: {
       enabled: false,
       base: "AUD",
@@ -323,6 +350,43 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
 
   if (env.CHAIN_MINE !== undefined) config.mining.enabled = env.CHAIN_MINE === "1" || env.CHAIN_MINE === "true";
   if (env.CHAIN_MINER_KEY !== undefined && env.CHAIN_MINER_KEY !== "") config.mining.minerKey = env.CHAIN_MINER_KEY;
+
+  if (!isPlainObject(config.fees)) return;
+  if (env.CHAIN_FEES_ENABLED !== undefined) {
+    config.fees.enabled = env.CHAIN_FEES_ENABLED === "1" || env.CHAIN_FEES_ENABLED === "true";
+  }
+  if (env.CHAIN_FEES_ACTIVATION_HEIGHT !== undefined) {
+    config.fees.activationHeight = readEnvInt(
+      "CHAIN_FEES_ACTIVATION_HEIGHT",
+      env.CHAIN_FEES_ACTIVATION_HEIGHT,
+    );
+  }
+  if (env.CHAIN_FEES_PER_ASSET !== undefined) config.fees.perAsset = env.CHAIN_FEES_PER_ASSET;
+  if (env.CHAIN_FEES_DIR !== undefined) config.fees.dir = env.CHAIN_FEES_DIR;
+  if (env.CHAIN_FEES_WALLETS !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(env.CHAIN_FEES_WALLETS);
+    } catch (error) {
+      throw new ChainError(
+        `CHAIN_FEES_WALLETS is not valid JSON: ${(error as Error).message}`,
+        "config_invalid",
+      );
+    }
+    (config.fees as { wallets?: unknown }).wallets = parsed;
+  }
+  if (env.CHAIN_FEES_BURN_ADDRESSES !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(env.CHAIN_FEES_BURN_ADDRESSES);
+    } catch (error) {
+      throw new ChainError(
+        `CHAIN_FEES_BURN_ADDRESSES is not valid JSON: ${(error as Error).message}`,
+        "config_invalid",
+      );
+    }
+    (config.fees as { burnAddresses?: unknown }).burnAddresses = parsed;
+  }
 
   // A malformed `fiat` object is reported by validateConfig, not by a
   // TypeError while env overrides are applied.
@@ -519,6 +583,37 @@ export function validateConfig(config: ChainConfig): void {
   if (!Number.isInteger(config.mempool.maxTransactions) || config.mempool.maxTransactions < 1) fail("mempool.maxTransactions must be at least 1");
   if (!Number.isInteger(config.mempool.maxBlockTransactions) || config.mempool.maxBlockTransactions < 1) fail("mempool.maxBlockTransactions must be at least 1");
   if (config.mining.minerKey !== null && typeof config.mining.minerKey !== "string") fail("mining.minerKey must be a string or null");
+
+  if (!isPlainObject(config.fees)) fail("fees must be an object");
+  if (typeof config.fees.enabled !== "boolean") fail("fees.enabled must be a boolean");
+  if (!Number.isInteger(config.fees.activationHeight) || config.fees.activationHeight < 0) {
+    fail("fees.activationHeight must be a non-negative integer");
+  }
+  if (!/^\d+(?:\.\d{1,18})?$/.test(config.fees.perAsset) || Number(config.fees.perAsset) <= 0) {
+    fail("fees.perAsset must be a positive decimal string with at most 18 decimal places");
+  }
+  if (typeof config.fees.dir !== "string" || config.fees.dir.trim().length === 0) {
+    fail("fees.dir must be a non-empty path");
+  }
+  for (const [field, value] of [
+    ["wallets", config.fees.wallets],
+    ["burnAddresses", config.fees.burnAddresses],
+  ] as const) {
+    if (!isPlainObject(value)) fail(`fees.${field} must be an object`);
+    for (const [asset, address] of Object.entries(value)) {
+      if (!/^[a-z0-9]{1,16}$/i.test(asset)) {
+        fail(`fees.${field} keys must be 1-16 letter/number characters`);
+      }
+      if (typeof address !== "string" || address.trim().length === 0) {
+        fail(`fees.${field}.${asset} must be a non-empty address`);
+      }
+    }
+  }
+  if (config.fees.enabled) {
+    const lvrWallet = config.fees.wallets.lvr ?? config.fees.wallets.LVR;
+    if (lvrWallet === undefined) fail("fees.wallets.lvr is required when fees.enabled is true");
+    if (!isValidAddress(lvrWallet)) fail("fees.wallets.lvr must be a valid LVR address");
+  }
 
   if (config.fiat.base !== "AUD") fail("fiat.base must be AUD");
   if (typeof config.fiat.enabled !== "boolean") fail("fiat.enabled must be a boolean");

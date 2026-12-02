@@ -27,6 +27,8 @@ import { jsonObject } from "./fetch.ts";
 import type { FetchLike } from "./fetch.ts";
 import type { QuoteRequest } from "./quote-request.ts";
 import type { SourceQuote } from "./quote-service.ts";
+import type { FeesConfig } from "./config.ts";
+import { assetFee } from "./fees.ts";
 
 const NATIVE_ZERO = "0x0000000000000000000000000000000000000000";
 const NATIVE_EEEE = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
@@ -39,6 +41,7 @@ const ERC20 = new Interface([
   "function balanceOf(address owner) view returns (uint256)",
   "function allowance(address owner, address spender) view returns (uint256)",
   "function approve(address spender, uint256 amount) returns (bool)",
+  "function transfer(address to, uint256 amount) returns (bool)",
 ]);
 
 export interface SwapOptions {
@@ -58,6 +61,8 @@ export interface SwapOptions {
   pollIntervalMs?: number;
   rpcTimeoutMs?: number;
   fetchImpl?: FetchLike;
+  /** Recompute the fee from operator config instead of trusting the quote. */
+  fees?: FeesConfig;
 }
 
 export interface PreparedTransaction {
@@ -105,6 +110,8 @@ export interface SwapResult {
   quote: SwapQuoteSummary;
   approvalRequired: boolean;
   approvals: PreparedTransaction[];
+  /** The separate per-asset service-fee transfer, when the quote carries one. */
+  fee?: PreparedTransaction;
   swap: PreparedTransaction | null;
   pending: boolean;
   note: string;
@@ -579,6 +586,33 @@ export async function executeSwap(options: SwapOptions): Promise<SwapResult> {
     throw new ChainError("the quote's input amount does not match the request", "swap_invalid_quote");
   }
 
+  const serviceFee = options.fees
+    ? assetFee(options.fees, request.from.symbol, request.from.decimals)
+    : quote.serviceFee;
+  let feeAmount = 0n;
+  if (serviceFee) {
+    if (serviceFee.asset.toLowerCase() !== request.from.symbol.toLowerCase()) {
+      throw new ChainError(
+        `the service fee is in ${serviceFee.asset}, not ${request.from.symbol}`,
+        "swap_invalid_quote",
+      );
+    }
+    try {
+      feeAmount = BigInt(serviceFee.amount);
+    } catch {
+      throw new ChainError("the service fee is not an integer amount", "swap_invalid_quote");
+    }
+    if (feeAmount <= 0n) {
+      throw new ChainError("the service fee must be positive", "swap_invalid_quote");
+    }
+    if (!isAddress(serviceFee.wallet)) {
+      throw new ChainError(
+        `the ${serviceFee.asset} fee wallet is not an EVM address`,
+        "swap_invalid_quote",
+      );
+    }
+  }
+
   const wallet = walletFromPrivateKey(options.privateKey);
   if (request.fromAddress) {
     const requestedFrom = normalizeAddress(request.fromAddress, "fromAddress");
@@ -758,9 +792,9 @@ export async function executeSwap(options: SwapOptions): Promise<SwapResult> {
       throw new ChainError("the route's approval address is not a token", "swap_invalid_quote");
     }
     const tokenBalance = await erc20Uint(rpc, fromToken, "balanceOf", [wallet.address]);
-    if (tokenBalance < amount) {
+    if (tokenBalance < amount + feeAmount) {
       throw new ChainError(
-        `insufficient ${request.from.symbol}: need ${amount}, wallet has ${tokenBalance}`,
+        `insufficient ${request.from.symbol}: need ${amount + feeAmount}, wallet has ${tokenBalance}`,
         "swap_insufficient_funds",
       );
     }
@@ -791,6 +825,21 @@ export async function executeSwap(options: SwapOptions): Promise<SwapResult> {
       if (allowance > 0n) approvalAmounts.push(0n);
       approvalAmounts.push(amount);
     }
+  }
+
+  let feeData: string | null = null;
+  let feeGas = 0n;
+  let feeBudget = 0n;
+  if (feeAmount > 0n && serviceFee) {
+    if (native) {
+      feeGas = 21_000n;
+    } else {
+      feeData = ERC20.encodeFunctionData("transfer", [serviceFee.wallet, feeAmount]);
+      feeGas = bufferedGas(
+        await estimateGas(rpc, wallet.address, fromToken, feeData, 0n),
+      );
+    }
+    feeBudget = feeGas * feePerGas + (native ? feeAmount : 0n);
   }
 
   const summary: SwapQuoteSummary = {
@@ -833,9 +882,9 @@ export async function executeSwap(options: SwapOptions): Promise<SwapResult> {
     nextNonce += 1;
   }
 
-  if (balance < approvalBudget) {
+  if (balance < approvalBudget + feeBudget) {
     throw new ChainError(
-      `insufficient native balance for the approval gas: need ${approvalBudget}, wallet has ${balance}`,
+      `insufficient native balance for the approval and fee gas: need ${approvalBudget + feeBudget}, wallet has ${balance}`,
       "swap_insufficient_funds",
     );
   }
@@ -849,11 +898,31 @@ export async function executeSwap(options: SwapOptions): Promise<SwapResult> {
       quote: summary,
       approvalRequired: true,
       approvals,
+      ...(feeAmount > 0n ? { fee: await signFeeTransaction() } : {}),
       swap: null,
       pending: false,
       note:
         "approval required; the approval is signed but not sent. Rerun with --broadcast to approve and swap.",
     };
+  }
+
+  const feeTransaction = feeAmount > 0n ? await signFeeTransaction() : null;
+
+  async function signFeeTransaction(): Promise<PreparedTransaction> {
+    if (!serviceFee) throw new ChainError("the service fee has no wallet", "swap_invalid_quote");
+    const data = feeData ?? "0x";
+    const transaction = await signTransaction({
+      to: native ? serviceFee.wallet : fromToken,
+      data,
+      value: native ? feeAmount : 0n,
+      nonce: nextNonce,
+      chainId,
+      gasLimit: feeGas,
+      fees,
+      wallet,
+    });
+    nextNonce += 1;
+    return transaction;
   }
 
   if (options.broadcast) {
@@ -879,11 +948,42 @@ export async function executeSwap(options: SwapOptions): Promise<SwapResult> {
           quote: summary,
           approvalRequired: true,
           approvals,
+          ...(feeTransaction ? { fee: feeTransaction } : {}),
           swap: null,
           pending: true,
           note: "approval sent but not confirmed before the timeout; the swap was not sent.",
         };
       }
+    }
+  }
+
+  if (options.broadcast && feeTransaction) {
+    feeTransaction.receipt = await sendAndWait(
+      rpc,
+      feeTransaction.rawTransaction,
+      options.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
+      options.pollIntervalMs ?? DEFAULT_POLL_MS,
+    );
+    if (feeTransaction.receipt.status === "reverted") {
+      throw new ChainError(
+        `service-fee transaction reverted (hash ${feeTransaction.receipt.hash})`,
+        "swap_failed",
+      );
+    }
+    if (feeTransaction.receipt.status === "pending") {
+      return {
+        ok: true,
+        broadcast: true,
+        chainId,
+        from: wallet.address,
+        quote: summary,
+        approvalRequired: approvals.length > 0,
+        approvals,
+        fee: feeTransaction,
+        swap: null,
+        pending: true,
+        note: "service-fee transfer sent but not confirmed before the timeout; the swap was not sent.",
+      };
     }
   }
 
@@ -893,9 +993,9 @@ export async function executeSwap(options: SwapOptions): Promise<SwapResult> {
   const swapGas = bufferedGas(await estimateGas(rpc, wallet.address, to, data, value));
   const latestBalance = await readBalance(rpc, wallet.address);
   const swapBudget = value + swapGas * feePerGas;
-  if (latestBalance < swapBudget) {
+  if (latestBalance < swapBudget + feeBudget) {
     throw new ChainError(
-      `insufficient native balance for the swap: need ${swapBudget}, wallet has ${latestBalance}`,
+      `insufficient native balance for the swap and fee: need ${swapBudget + feeBudget}, wallet has ${latestBalance}`,
       "swap_insufficient_funds",
     );
   }
@@ -922,6 +1022,7 @@ export async function executeSwap(options: SwapOptions): Promise<SwapResult> {
       quote: summary,
       approvalRequired: false,
       approvals,
+      ...(feeTransaction ? { fee: feeTransaction } : {}),
       swap,
       pending: false,
       note: "signed only; pass --broadcast to send it.",
@@ -949,6 +1050,7 @@ export async function executeSwap(options: SwapOptions): Promise<SwapResult> {
     quote: summary,
     approvalRequired: approvals.length > 0,
     approvals,
+    ...(feeTransaction ? { fee: feeTransaction } : {}),
     swap,
     pending: swap.receipt.status === "pending",
     note:

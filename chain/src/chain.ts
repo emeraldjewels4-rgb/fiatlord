@@ -27,6 +27,9 @@ import { ChainError, errorMessage } from "./errors.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { State } from "./state.ts";
+import type { FeePolicy } from "./state.ts";
+import { feeUnits } from "./fees.ts";
+import { DECIMALS } from "./units.ts";
 import { BlockStore } from "./store.ts";
 import { txHash } from "./tx.ts";
 import type { Block, SignedTx, TxLocation } from "./types.ts";
@@ -174,7 +177,11 @@ export class Chain {
 
       if (height > 0) {
         validateBlock(block, history, this.config);
-        const applied = state.applyBlock(block, blockRewardAt(this.config, height));
+        const applied = state.applyBlock(
+          block,
+          blockRewardAt(this.config, height),
+          this.feePolicyAt(height),
+        );
         if (applied.state.root() !== block.header.stateRoot) {
           throw new ChainError(`block store: state root mismatch at height ${height}`, "corrupt_store");
         }
@@ -219,6 +226,20 @@ export class Chain {
 
   get stateView(): State {
     return this.state;
+  }
+
+  /** The protocol fee in force for a block at `height`; null before activation. */
+  feePolicyAt(height: number): FeePolicy | null {
+    const fees = this.config.fees;
+    if (!fees.enabled || height < fees.activationHeight) return null;
+    const wallet = fees.wallets.lvr;
+    if (!wallet) return null;
+    return {
+      wallet,
+      surcharge: feeUnits(fees, DECIMALS),
+      activationHeight: fees.activationHeight,
+      burnAddress: fees.burnAddresses.lvr,
+    };
   }
 
   get chainId(): string {
@@ -326,7 +347,11 @@ export class Chain {
     }
     let state = State.fromAllocations(this.config.genesis.allocations);
     for (let index = 1; index <= height; index += 1) {
-      state = state.applyBlock(this.blocks[index]!, blockRewardAt(this.config, index)).state;
+      state = state.applyBlock(
+        this.blocks[index]!,
+        blockRewardAt(this.config, index),
+        this.feePolicyAt(index),
+      ).state;
     }
     return state;
   }
@@ -414,7 +439,11 @@ export class Chain {
 
     for (const block of candidate) {
       validateBlock(block, history, this.config);
-      const applied = state.applyBlock(block, blockRewardAt(this.config, block.header.height));
+      const applied = state.applyBlock(
+        block,
+        blockRewardAt(this.config, block.header.height),
+        this.feePolicyAt(block.header.height),
+      );
       if (applied.state.root() !== block.header.stateRoot) {
         throw new ChainError(`block ${block.header.height} has a state root that does not match its transactions`, "bad_state_root");
       }
@@ -455,7 +484,11 @@ export class Chain {
   private async appendTip(block: Block): Promise<AddBlockResult> {
     try {
       validateBlock(block, this.historyWindow(), this.config);
-      const applied = this.state.applyBlock(block, blockRewardAt(this.config, block.header.height));
+      const applied = this.state.applyBlock(
+        block,
+        blockRewardAt(this.config, block.header.height),
+        this.feePolicyAt(block.header.height),
+      );
       if (applied.state.root() !== block.header.stateRoot) {
         throw new ChainError("block state root does not match the state it produces", "bad_state_root");
       }

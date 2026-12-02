@@ -131,6 +131,32 @@ test("the aggregator quote pays the desk spread and is the best executable route
   assert.equal(outcome.best.fxBridge, undefined);
 });
 
+test("a quote exposes the per-asset service fee when a fee wallet is configured", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote()),
+    prices: async () => book([
+      { code: "usdc", bid: 1.5, ask: 1.51, last: 1.505 },
+      { code: "eth", bid: 3_800, ask: 4_000, last: 3_900 },
+    ]),
+    rules: RULES,
+    now: () => NOW,
+    fees: {
+      ...defaultConfig().fees,
+      enabled: true,
+      wallets: { usdc: "0x00000000000000000000000000000000000000aa" },
+    },
+  });
+
+  const outcome = await service.quote(USDC_TO_ETH);
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.deepEqual(outcome.best.serviceFee, {
+    asset: "usdc",
+    amount: "660000",
+    wallet: "0x00000000000000000000000000000000000000aa",
+  });
+});
+
 test("a better CoinSpot reference wins but is marked as not executable", async () => {
   const poorRoute = lifiQuote({ toAmount: 10n ** 15n, toAmountMin: 10n ** 15n });
   const service = new QuoteService({
