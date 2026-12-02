@@ -7,6 +7,7 @@
  * operator opted in with `rpc.mineEnabled`.
  */
 
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Chain, BlockSummary } from "./chain.ts";
@@ -18,7 +19,9 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
 import type { P2P } from "./p2p.ts";
+import { QuoteGuard } from "./quote-guard.ts";
 import { quoteHttpResponse } from "./quote-http.ts";
+import { QuoteMetrics } from "./quote-metrics.ts";
 import { createQuoteService } from "./quote-service.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
@@ -32,6 +35,9 @@ export interface RpcDeps {
   mineOnce?: () => Promise<Block | null>;
   /** injected by tests or a caller that supplies its own venues */
   quoteService?: QuoteService;
+  /** injected by tests to exercise the public quote limits */
+  quoteGuard?: QuoteGuard;
+  metrics?: QuoteMetrics;
   log?: Logger;
   version?: string;
   startedAt?: number;
@@ -50,6 +56,8 @@ export class RpcServer {
   private server: Server | null = null;
   private listeningPort = 0;
   private quoteService: QuoteService | null;
+  private readonly quoteGuard: QuoteGuard;
+  private readonly quoteMetrics: QuoteMetrics;
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
     this.chain = chain;
@@ -60,8 +68,18 @@ export class RpcServer {
     this.log = deps.log ?? loggerFor("rpc");
     this.version = deps.version ?? "0.1.0";
     this.startedAt = deps.startedAt ?? Date.now();
+    this.quoteMetrics = deps.metrics ?? new QuoteMetrics();
     this.quoteService =
-      deps.quoteService ?? (config.fiat.enabled ? createQuoteService(config.fiat) : null);
+      deps.quoteService ??
+      (config.fiat.enabled
+        ? createQuoteService(config.fiat, { log: this.log, metrics: this.quoteMetrics })
+        : null);
+    this.quoteGuard = deps.quoteGuard ?? new QuoteGuard({
+      maxRequestsPerWindow: config.fiat.rateLimitPerMinute,
+      maxConcurrent: config.fiat.maxConcurrentQuotes,
+      requestTimeoutMs: config.fiat.requestTimeoutMs,
+      maxUrlLength: config.fiat.maxUrlLength,
+    });
   }
 
   get port(): number {
@@ -108,15 +126,25 @@ export class RpcServer {
     if (!this.server) return;
     const server = this.server;
     this.server = null;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    // Terminate idle and in-flight sockets before waiting for close; a
+    // keep-alive client must not hold the node open indefinitely.
     server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 
   // -------------------------------------------------------------------------
   // routing
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const url = new URL(request.url ?? "/", "http://node.local");
+    const requestId = randomUUID();
+    response.setHeader("x-request-id", requestId);
+    let url: URL;
+    try {
+      url = new URL(request.url ?? "/", "http://node.local");
+    } catch {
+      this.sendJson(response, 400, { error: "request target is not a valid URL", code: "bad_request" });
+      return;
+    }
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const method = request.method ?? "GET";
 
@@ -174,6 +202,17 @@ export class RpcServer {
         this.sendJson(response, 200, { nodeId: this.p2p.nodeId, peers: this.p2p.peers() });
         return;
       }
+      if (method === "GET" && path === "/api/fiat/metrics") {
+        if (!this.config.fiat.enabled) {
+          this.sendJson(response, 503, {
+            error: "fiat quotes are disabled on this node; set fiat.enabled or CHAIN_FIAT_ENABLED=1",
+            code: "fiat_disabled",
+          });
+          return;
+        }
+        this.sendJson(response, 200, this.quoteMetrics.snapshot());
+        return;
+      }
       if (method === "GET" && path === "/api/fiat/quote") {
         if (!this.config.fiat.enabled) {
           this.sendJson(response, 503, {
@@ -182,9 +221,40 @@ export class RpcServer {
           });
           return;
         }
-        const service = this.quoteService ?? (this.quoteService = createQuoteService(this.config.fiat));
-        const outcome = await service.quote(parseQuoteQuery(url.searchParams));
+        const started = Date.now();
+        this.quoteGuard.checkUrlLength(request.url);
+        const service =
+          this.quoteService ??
+          (this.quoteService = createQuoteService(this.config.fiat, {
+            log: this.log,
+            metrics: this.quoteMetrics,
+          }));
+        const controller = new AbortController();
+        response.on("close", () => {
+          if (!response.writableEnded) controller.abort();
+        });
+        const outcome = await this.quoteGuard.run(
+          request.socket.remoteAddress ?? "unknown",
+          (signal) =>
+            service.quote(parseQuoteQuery(url.searchParams), {
+              signal,
+            }),
+          controller.signal,
+        );
         const mapped = quoteHttpResponse(outcome);
+        this.quoteMetrics.record(outcome.ok ? "http_quote_ok" : "http_quote_failure");
+        this.quoteMetrics.observe("http_quote_ms", Date.now() - started);
+        this.log.info("quote answered", {
+          requestId,
+          status: mapped.status,
+          durationMs: Date.now() - started,
+          ok: outcome.ok,
+          quotes: outcome.ok ? outcome.quotes.length : 0,
+          source: outcome.ok ? outcome.best.source : null,
+          fxBridge: outcome.ok ? outcome.best.fxBridge ?? null : null,
+          warnings: outcome.warnings,
+          reasons: outcome.ok ? [] : outcome.reasons,
+        });
         this.sendJson(response, mapped.status, mapped.body);
         return;
       }
@@ -238,6 +308,7 @@ export class RpcServer {
 
       this.sendJson(response, 404, { error: "not found", path });
     } catch (error) {
+      if (response.writableEnded || response.destroyed) return;
       const status = errorStatus(error);
       this.sendJson(response, status, { error: errorMessage(error), code: errorCode(error) });
     }
@@ -365,6 +436,8 @@ function errorStatus(error: unknown): number {
   const code = errorCode(error);
   if (code === "not_found") return 404;
   if (code === "mining_disabled" || code === "no_miner") return 403;
+  if (code === "rate_limited") return 429;
+  if (code === "timeout") return 504;
   if (code === "internal_error") return 500;
   return 400;
 }
@@ -374,6 +447,7 @@ function corsHeaders(): Record<string, string> {
     "access-control-allow-origin": "*",
     "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-headers": "content-type",
+    "access-control-expose-headers": "x-request-id",
   };
 }
 

@@ -13,6 +13,7 @@ import type { Logger } from "./log.ts";
 import { Mempool } from "./mempool.ts";
 import { Miner } from "./miner.ts";
 import { P2P } from "./p2p.ts";
+import type { QuoteMetrics } from "./quote-metrics.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { RpcServer } from "./rpc.ts";
 import { BlockStore } from "./store.ts";
@@ -30,6 +31,8 @@ export interface NodeOptions {
   version?: string;
   /** override the configured fiat price source; tests and custom deployments use it */
   quoteService?: QuoteService;
+  /** share quote counters with an injected service or an external collector */
+  metrics?: QuoteMetrics;
 }
 
 export interface RunningNode {
@@ -80,6 +83,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     log: log.child("rpc"),
     version: options.version,
     quoteService: options.quoteService,
+    metrics: options.metrics,
     onTransaction: (tx) => p2p.broadcastTransaction(tx),
     mineOnce: async () => {
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");
