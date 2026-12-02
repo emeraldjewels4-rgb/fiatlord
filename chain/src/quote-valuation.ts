@@ -7,7 +7,7 @@
  */
 
 import { bestAsk, bestBid, fromSmallestUnits } from "./fiat.ts";
-import type { FiatPriceBook, FiatRules } from "./fiat.ts";
+import type { FiatPrice, FiatPriceBook, FiatRules } from "./fiat.ts";
 
 /** Where a displayed AUD value came from: a venue name, "aud", or "lifi-usd". */
 export type ValueBasis = string;
@@ -43,14 +43,29 @@ export function audValue(
   return { value: fromSmallestUnits(units, decimals) * unit, source: price.source };
 }
 
+export interface UsdBridge {
+  code: "usdt" | "usdc";
+  price: FiatPrice;
+}
+
 /**
  * The configured book's USDT/AUD price is the disclosed USD->AUD bridge for a
- * token no venue lists. Its USDC/AUD line is a fallback when USDT is missing.
+ * token no venue lists. Its USDC/AUD line is the fallback when USDT has no
+ * usable bid. Valuation and provenance both use this selector, so they cannot
+ * name different bridges.
  */
+export function usdBridge(book: FiatPriceBook, rules: FiatRules, now: number): UsdBridge | null {
+  const usdt = bestBid(book, "usdt", rules, now);
+  if (usdt) return { code: "usdt", price: usdt };
+  const usdc = bestBid(book, "usdc", rules, now);
+  if (usdc) return { code: "usdc", price: usdc };
+  return null;
+}
+
 function usdToAud(book: FiatPriceBook, rules: FiatRules, now: number): number | null {
-  const price = bestBid(book, "usdt", rules, now) ?? bestBid(book, "usdc", rules, now);
-  if (!price) return null;
-  return price.last > 0 ? price.last : price.ask;
+  const bridge = usdBridge(book, rules, now);
+  if (!bridge) return null;
+  return bridge.price.last > 0 ? bridge.price.last : bridge.price.ask;
 }
 
 /** Value in AUD from the book, or from LI.FI's USD price through the FX bridge. */

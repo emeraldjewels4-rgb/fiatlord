@@ -7,12 +7,16 @@
  * named too, and only if it is fresh.
  */
 
-import { AUD, isFresh } from "./fiat.ts";
+import { AUD, isFresh, isUsablePrice } from "./fiat.ts";
 import type { FiatPrice, FiatPriceBook, FiatRules } from "./fiat.ts";
-import type { AggregatorQuote } from "./lifi.ts";
+import { usdBridge } from "./quote-valuation.ts";
+import type { ValueBasis } from "./quote-valuation.ts";
 
+/** A kept quote's source, plus the bases its AUD values were computed from. */
 export interface SourcedQuote {
   source: string;
+  valueInBasis: ValueBasis | null;
+  valueOutBasis: ValueBasis | null;
 }
 
 export interface QuoteProvenanceOptions {
@@ -22,36 +26,29 @@ export interface QuoteProvenanceOptions {
   fromCode: string;
   toCode: string;
   quotes: readonly SourcedQuote[];
-  aggregatorQuote: AggregatorQuote | null;
 }
 
 export function quotePriceSources(options: QuoteProvenanceOptions): string[] {
-  const { book, rules, now, fromCode, toCode, quotes, aggregatorQuote } = options;
+  const { book, rules, now, fromCode, toCode, quotes } = options;
   if (!book) return [];
 
   const usablePrice = (price: FiatPrice): boolean =>
-    isFresh(price, now, rules.maxAgeMs) && price.bid > 0 && price.ask >= price.bid;
-  const hasFresh = (code: string): boolean => (book.get(code) ?? []).some(usablePrice);
+    isFresh(price, now, rules.maxAgeMs) && isUsablePrice(price);
 
   const valueCodes = new Set<string>();
   if (fromCode !== AUD) valueCodes.add(fromCode);
   if (toCode !== AUD) valueCodes.add(toCode);
-  // Only a LI.FI quote that was actually kept can use the USD bridge, and
-  // only for a missing side that has a USD price to convert. Otherwise the
-  // bridge is provenance for a valuation that never happened.
-  const missingWithUsd = (code: string, priceUSD: number | null): boolean =>
-    code !== AUD && !hasFresh(code) && priceUSD !== null;
-  const usedAggregator = quotes.some((quote) => quote.source === "lifi");
-  if (
-    usedAggregator &&
-    aggregatorQuote !== null &&
-    (missingWithUsd(fromCode, aggregatorQuote.fromToken.priceUSD) ||
-      missingWithUsd(toCode, aggregatorQuote.toToken.priceUSD))
-  ) {
-    // usdToAud uses USDT/AUD first, then USDC/AUD; name only the bridge the
-    // conversion would actually use, not both.
-    if (hasFresh("usdt")) valueCodes.add("usdt");
-    else if (hasFresh("usdc")) valueCodes.add("usdc");
+  // A bridge is provenance only when a kept quote's own valuation used it.
+  // Reading the recorded basis, rather than re-deriving whether we would use
+  // the bridge today, keeps the name tied to the valuation that actually ran.
+  const usedBridge = quotes.some(
+    (quote) =>
+      quote.source === "lifi" &&
+      (quote.valueInBasis === "lifi-usd" || quote.valueOutBasis === "lifi-usd"),
+  );
+  if (usedBridge) {
+    const bridge = usdBridge(book, rules, now);
+    if (bridge) valueCodes.add(bridge.code);
   }
 
   return [
