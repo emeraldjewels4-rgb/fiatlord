@@ -161,6 +161,27 @@ test("btc-rpc-explorer sends optional Basic credentials from the environment", a
   }
 });
 
+test("authenticated explorer errors do not echo the upstream body", async () => {
+  const authorization = `Basic ${Buffer.from("alice:s3cret").toString("base64")}`;
+  const client = new BtcRpcExplorerClient({
+    baseUrl: "https://explorer.example",
+    username: "alice",
+    password: "s3cret",
+    fetchImpl: async (_url, init) => {
+      assert.equal(new Headers(init?.headers).get("authorization"), authorization);
+      return new Response(`upstream echoed ${authorization}`, { status: 500 });
+    },
+  });
+
+  await assert.rejects(() => client.tip(), (error: unknown) => {
+    const message = (error as Error).message;
+    assert.equal((error as { code?: string }).code, "explorer_error");
+    assert.match(message, /btc-rpc-explorer request failed with HTTP 500/);
+    assert.doesNotMatch(message, /Basic|s3cret|upstream echoed/);
+    return true;
+  });
+});
+
 test("btc-rpc-explorer configuration fails closed on unsafe URLs and identifiers", async () => {
   assert.throws(
     () => createBtcRpcExplorerClient({ BITCOIN_EXPLORER_USERNAME: "alice" } as NodeJS.ProcessEnv),

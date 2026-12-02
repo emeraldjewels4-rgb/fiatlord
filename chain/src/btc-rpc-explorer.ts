@@ -10,7 +10,8 @@
  * supported because btc-rpc-explorer's BTCEXP_BASEURL mounts both the UI and
  * its API under the same prefix. A protected instance can use HTTP Basic auth;
  * the optional credentials come from the environment and are never put in the
- * URL or logged.
+ * URL or logged. Authenticated requests also suppress upstream error bodies, so
+ * a hostile instance cannot echo the Authorization header into an error.
  */
 
 import type { JsonValue } from "./encoding.ts";
@@ -68,6 +69,7 @@ export class BtcRpcExplorerClient {
       fetchImpl: options.fetchImpl,
       timeoutMs: options.timeoutMs,
       headers: authorization ? { authorization } : undefined,
+      includeResponseBody: authorization === null,
     });
     this.baseUrl = this.reader.baseUrl;
   }
