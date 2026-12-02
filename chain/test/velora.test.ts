@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { defaultConfig } from "../src/config.ts";
 import { createQuoteService } from "../src/quote-service.ts";
 import { VeloraClient } from "../src/velora.ts";
+import { NATIVE_TOKEN_ADDRESS } from "../src/quote-request.ts";
 import type { AggregatorRequest } from "../src/lifi.ts";
 import type { QuoteRequest } from "../src/quote-request.ts";
 
@@ -12,6 +13,7 @@ const SENDER = "0x000000000000000000000000000000000000dEaD";
 const RECIPIENT = "0x00000000000000000000000000000000000000c3";
 const ROUTER = "0x00000000000000000000000000000000000000ff";
 const PROXY = "0x00000000000000000000000000000000000000ee";
+const VELORA_NATIVE = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
 
 const REQUEST: AggregatorRequest = {
   fromChain: 1,
@@ -101,7 +103,44 @@ test("Velora normalizes a fused swap response", async () => {
   assert.equal(swapUrl.searchParams.get("version"), "6.2");
   assert.equal(swapUrl.searchParams.get("partner"), "fiat-desk");
   assert.equal(swapUrl.searchParams.get("receiver"), RECIPIENT);
-  assert.equal(swapUrl.searchParams.get("includeContractMethods"), "simpleSwap");
+  assert.equal(
+    swapUrl.searchParams.get("includeContractMethods"),
+    "simpleSwap,multiSwap,megaSwap",
+  );
+});
+
+test("Velora translates the native-token sentinel", async () => {
+  let swapUrl: URL | null = null;
+  const nativeRoute = {
+    ...PRICE_ROUTE,
+    srcToken: VELORA_NATIVE,
+    srcDecimals: 18,
+    srcAmount: "1000000000000000000",
+    destToken: USDC,
+    destDecimals: 6,
+    destAmount: "1000000",
+  };
+  const client = new VeloraClient({
+    fetchImpl: async (input) => {
+      swapUrl = new URL(String(input));
+      return new Response(JSON.stringify(swapResponse(nativeRoute)), { status: 200 });
+    },
+  });
+
+  const quote = await client.quote({
+    ...REQUEST,
+    fromToken: NATIVE_TOKEN_ADDRESS,
+    fromSymbol: "ETH",
+    fromDecimals: 18,
+    fromAmount: 1_000_000_000_000_000_000n,
+    toToken: USDC,
+    toSymbol: "USDC",
+    toDecimals: 6,
+  });
+
+  assert.equal(swapUrl!.searchParams.get("srcToken"), VELORA_NATIVE);
+  assert.equal(quote.fromToken.address, NATIVE_TOKEN_ADDRESS);
+  assert.equal(quote.toToken.address, USDC);
 });
 
 test("Velora omits receiver when the sender is the recipient", async () => {

@@ -26,7 +26,7 @@ import {
 } from "./read-only-json.ts";
 import type { FetchLike } from "./fetch.ts";
 import type { Logger } from "./log.ts";
-import { chainIdOf, isEvmAddress } from "./quote-request.ts";
+import { NATIVE_TOKEN_ADDRESS, chainIdOf, isEvmAddress } from "./quote-request.ts";
 import type { QuoteMetrics } from "./quote-metrics.ts";
 import { isSendableTransaction } from "./lifi.ts";
 import type { Aggregator, AggregatorQuote, AggregatorRequest, TokenRef } from "./lifi.ts";
@@ -34,6 +34,10 @@ import type { Aggregator, AggregatorQuote, AggregatorRequest, TokenRef } from ".
 const DEFAULT_BASE_URL = "https://api.velora.xyz";
 const DEFAULT_TIMEOUT_MS = 8_000;
 const DEFAULT_SLIPPAGE = 0.005;
+/** Velora's mixed-case placeholder for native ETH; the zero address is rejected. */
+const VELORA_NATIVE_TOKEN = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
+/** Contract methods that support a distinct output receiver. */
+const SWAP_AND_TRANSFER_METHODS = "simpleSwap,multiSwap,megaSwap";
 
 export interface VeloraOptions {
   baseUrl?: string;
@@ -61,6 +65,19 @@ function address(value: unknown): string | null {
 
 function symbolFor(token: string, symbol: string | undefined): string {
   return symbol?.trim() || (isEvmAddress(token) ? "TOKEN" : token.trim());
+}
+
+function isNativeToken(token: string): boolean {
+  const normalized = token.toLowerCase();
+  return normalized === NATIVE_TOKEN_ADDRESS || normalized === VELORA_NATIVE_TOKEN.toLowerCase();
+}
+
+function toVeloraToken(token: string): string {
+  return isNativeToken(token) ? VELORA_NATIVE_TOKEN : token;
+}
+
+function fromVeloraToken(routeToken: string, requestedToken: string): string {
+  return isNativeToken(routeToken) && isNativeToken(requestedToken) ? requestedToken : routeToken;
 }
 
 function slippageBps(requested: number | undefined): number {
@@ -123,9 +140,9 @@ export class VeloraClient implements Aggregator {
     const recipient = request.toAddress ?? request.fromAddress;
     const bps = slippageBps(request.slippage);
     const swapUrl = new URL(`${this.baseUrl}/swap`);
-    swapUrl.searchParams.set("srcToken", request.fromToken);
+    swapUrl.searchParams.set("srcToken", toVeloraToken(request.fromToken));
     swapUrl.searchParams.set("srcDecimals", String(request.fromDecimals));
-    swapUrl.searchParams.set("destToken", request.toToken);
+    swapUrl.searchParams.set("destToken", toVeloraToken(request.toToken));
     swapUrl.searchParams.set("destDecimals", String(request.toDecimals));
     swapUrl.searchParams.set("amount", request.fromAmount.toString());
     swapUrl.searchParams.set("side", "SELL");
@@ -137,7 +154,7 @@ export class VeloraClient implements Aggregator {
     if (request.toAddress && request.toAddress.toLowerCase() !== request.fromAddress.toLowerCase()) {
       // Swap & Transfer needs a method that carries a beneficiary.
       swapUrl.searchParams.set("receiver", request.toAddress);
-      swapUrl.searchParams.set("includeContractMethods", "simpleSwap");
+      swapUrl.searchParams.set("includeContractMethods", SWAP_AND_TRANSFER_METHODS);
     }
 
     const body = await this.fetchJson(swapUrl, "swap", signal);
@@ -184,14 +201,14 @@ export class VeloraClient implements Aggregator {
     const transaction = jsonObject(root?.txParams);
     const sendableTransaction = transaction && isSendableTransaction(transaction) ? transaction : null;
     const fromToken: TokenRef = {
-      address: srcToken,
+      address: fromVeloraToken(srcToken, request.fromToken),
       chainId: fromChain,
       symbol: symbolFor(request.fromToken, request.fromSymbol),
       decimals: srcDecimals,
       priceUSD: null,
     };
     const toToken: TokenRef = {
-      address: destToken,
+      address: fromVeloraToken(destToken, request.toToken),
       chainId: toChain,
       symbol: symbolFor(request.toToken, request.toSymbol),
       decimals: destDecimals,
