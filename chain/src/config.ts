@@ -67,6 +67,72 @@ export interface MempoolConfig {
   maxBlockTransactions: number;
 }
 
+/** BTC Markets' public v3 API root. */
+export const DEFAULT_BTCMARKETS_URL = "https://api.btcmarkets.net";
+/** Independent Reserve's public API root. */
+export const DEFAULT_INDEPENDENTRESERVE_URL = "https://api.independentreserve.com";
+
+export type FiatVenueKind =
+  | "coinspot"
+  | "kraken"
+  | "btcmarkets"
+  | "independentreserve"
+  | "generic";
+
+/** How a generic venue's JSON maps onto its codes, bids and asks. */
+export interface FiatVenueMapping {
+  /** dot path to the object map or array of quotes; empty means the root */
+  prices?: string;
+  /** dot path to the code inside an array entry; object maps use the key */
+  code?: string;
+  bid?: string;
+  ask?: string;
+  last?: string;
+  /** quote prefix to strip from a pair key, e.g. "AUD/" in "AUD/BTC" */
+  quotePrefix?: string;
+  /** quote suffix to strip from a pair key, e.g. "/AUD" in "BTC/AUD" */
+  quoteSuffix?: string;
+  /** rename raw symbols to desk codes, e.g. { XBT: "BTC" } */
+  aliases?: Record<string, string>;
+}
+
+/**
+ * One live AUD venue. `kind` selects the response adapter; `name` is the label
+ * reported in `priceSources` and warnings, and must be unique. Changing the
+ * list is enough to add, remove or swap a venue; no code edit is needed for a
+ * CoinSpot-, Kraken-, BTC Markets-, Independent Reserve- or JSON-shaped ticker.
+ */
+export interface FiatVenueConfig {
+  name: string;
+  kind: FiatVenueKind;
+  url: string;
+  /** only used by kind "generic" */
+  mapping?: FiatVenueMapping;
+  /** independentreserve only: the small set of pairs to refresh */
+  symbols?: string[];
+}
+
+/**
+ * Fiat quote rules. Off by default: a node that does not quote has no outbound
+ * calls. When enabled, the configured AUD venues supply prices under the rules
+ * below.
+ */
+export interface FiatConfig {
+  enabled: boolean;
+  base: "AUD";
+  /** desk spread in basis points; 50 is 0.5% */
+  spreadBps: number;
+  /** a price older than this is not quoted */
+  maxAgeMs: number;
+  aggregatorUrl: string;
+  /** The live AUD venues, in display priority order. */
+  venues: FiatVenueConfig[];
+  /** Legacy CoinSpot URL; used only when `venues` is empty */
+  pricesUrl: string;
+  /** Legacy Kraken API root; used only when `venues` is empty */
+  krakenUrl: string;
+}
+
 export interface ChainConfig {
   chainId: string;
   dataDir: string;
@@ -75,6 +141,7 @@ export interface ChainConfig {
   rpc: RpcConfig;
   mining: MiningConfig;
   mempool: MempoolConfig;
+  fiat: FiatConfig;
 }
 
 const CHAIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,31}$/;
@@ -98,6 +165,16 @@ export function defaultConfig(): ChainConfig {
     rpc: { host: "0.0.0.0", port: 8545, mineEnabled: false },
     mining: { enabled: false, minerKey: null },
     mempool: { maxTransactions: 5000, maxBlockTransactions: 500 },
+    fiat: {
+      enabled: false,
+      base: "AUD",
+      spreadBps: 50,
+      maxAgeMs: 120_000,
+      aggregatorUrl: "https://li.quest/v1",
+      venues: [],
+      pricesUrl: "https://www.coinspot.com.au/pubapi/v2/latest",
+      krakenUrl: "https://api.kraken.com/0/public",
+    },
   };
 }
 
@@ -145,7 +222,16 @@ export function loadConfig(
   const merged = mergeConfig(defaultConfig(), raw) as ChainConfig;
   normalizeGenesisTimestamp(merged);
   applyEnvOverrides(merged, env);
+  // Validate the user's list before filling the legacy fallback so an explicit
+  // venue list does not have to carry the old, now-unused URL fields. The
+  // fallback is built from the same fields validation just checked.
   validateConfig(merged);
+  if (
+    (merged.fiat.venues as unknown) === undefined ||
+    (Array.isArray(merged.fiat.venues) && merged.fiat.venues.length === 0)
+  ) {
+    merged.fiat.venues = defaultFiatVenues(merged.fiat);
+  }
   merged.dataDir = resolve(merged.dataDir);
   merged.p2p.deny = merged.p2p.deny.map((entry) => entry.trim());
   return merged;
@@ -198,6 +284,71 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
 
   if (env.CHAIN_MINE !== undefined) config.mining.enabled = env.CHAIN_MINE === "1" || env.CHAIN_MINE === "true";
   if (env.CHAIN_MINER_KEY !== undefined && env.CHAIN_MINER_KEY !== "") config.mining.minerKey = env.CHAIN_MINER_KEY;
+
+  // A malformed `fiat` object is reported by validateConfig, not by a
+  // TypeError while env overrides are applied.
+  if (!isPlainObject(config.fiat)) return;
+
+  if (env.CHAIN_FIAT_ENABLED !== undefined) {
+    config.fiat.enabled = env.CHAIN_FIAT_ENABLED === "1" || env.CHAIN_FIAT_ENABLED === "true";
+  }
+  if (env.CHAIN_FIAT_SPREAD_BPS !== undefined) {
+    config.fiat.spreadBps = readEnvInt("CHAIN_FIAT_SPREAD_BPS", env.CHAIN_FIAT_SPREAD_BPS);
+  }
+  if (env.CHAIN_FIAT_MAX_AGE_MS !== undefined) {
+    config.fiat.maxAgeMs = readEnvInt("CHAIN_FIAT_MAX_AGE_MS", env.CHAIN_FIAT_MAX_AGE_MS);
+  }
+  if (env.CHAIN_FIAT_AGGREGATOR_URL !== undefined) config.fiat.aggregatorUrl = env.CHAIN_FIAT_AGGREGATOR_URL;
+  if (env.CHAIN_FIAT_PRICES_URL !== undefined) {
+    config.fiat.pricesUrl = env.CHAIN_FIAT_PRICES_URL;
+    const venue = Array.isArray(config.fiat.venues)
+      ? config.fiat.venues.find((entry) => isPlainObject(entry) && entry.kind === "coinspot")
+      : undefined;
+    if (venue) venue.url = config.fiat.pricesUrl;
+  }
+  if (env.CHAIN_FIAT_KRAKEN_URL !== undefined) {
+    config.fiat.krakenUrl = env.CHAIN_FIAT_KRAKEN_URL;
+    const venue = Array.isArray(config.fiat.venues)
+      ? config.fiat.venues.find((entry) => isPlainObject(entry) && entry.kind === "kraken")
+      : undefined;
+    if (venue) venue.url = config.fiat.krakenUrl;
+  }
+  if (env.CHAIN_FIAT_VENUES !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(env.CHAIN_FIAT_VENUES);
+    } catch (error) {
+      throw new ChainError(
+        `CHAIN_FIAT_VENUES is not valid JSON: ${(error as Error).message}`,
+        "config_invalid",
+      );
+    }
+    (config.fiat as { venues?: unknown }).venues = parsed;
+  }
+}
+
+/** The default venues, including the legacy CoinSpot/Kraken URL pair. */
+export function defaultFiatVenues(
+  fiat: Pick<FiatConfig, "pricesUrl" | "krakenUrl">,
+): FiatVenueConfig[] {
+  return [
+    { name: "coinspot", kind: "coinspot", url: fiat.pricesUrl },
+    { name: "kraken", kind: "kraken", url: fiat.krakenUrl },
+    { name: "btcmarkets", kind: "btcmarkets", url: DEFAULT_BTCMARKETS_URL },
+    {
+      name: "independentreserve",
+      kind: "independentreserve",
+      url: DEFAULT_INDEPENDENTRESERVE_URL,
+      symbols: ["avax"],
+    },
+  ];
+}
+
+/** The effective venue list, including configs that only have the old URLs. */
+export function configuredFiatVenues(fiat: FiatConfig): FiatVenueConfig[] {
+  return Array.isArray(fiat.venues) && fiat.venues.length > 0
+    ? fiat.venues
+    : defaultFiatVenues(fiat);
 }
 
 function readEnvInt(name: string, value: string): number {
@@ -212,6 +363,8 @@ export function validateConfig(config: ChainConfig): void {
   const fail = (message: string): never => {
     throw new ChainError(`config: ${message}`, "config_invalid");
   };
+
+  if (!isPlainObject(config.fiat)) fail("fiat must be an object");
 
   if (!CHAIN_ID_PATTERN.test(config.chainId ?? "")) fail(`invalid chainId ${JSON.stringify(config.chainId)}`);
   if (typeof config.dataDir !== "string" || config.dataDir.length === 0) fail("dataDir is required");
@@ -252,4 +405,93 @@ export function validateConfig(config: ChainConfig): void {
   if (!Number.isInteger(config.mempool.maxTransactions) || config.mempool.maxTransactions < 1) fail("mempool.maxTransactions must be at least 1");
   if (!Number.isInteger(config.mempool.maxBlockTransactions) || config.mempool.maxBlockTransactions < 1) fail("mempool.maxBlockTransactions must be at least 1");
   if (config.mining.minerKey !== null && typeof config.mining.minerKey !== "string") fail("mining.minerKey must be a string or null");
+
+  if (config.fiat.base !== "AUD") fail("fiat.base must be AUD");
+  if (typeof config.fiat.enabled !== "boolean") fail("fiat.enabled must be a boolean");
+  if (!Array.isArray(config.fiat.venues)) fail("fiat.venues must be an array");
+  const venueNames = new Set<string>();
+  const reservedVenueNames = new Set(["aud", "fiat", "lifi-usd"]);
+  for (const [index, venue] of config.fiat.venues.entries()) {
+    if (!isPlainObject(venue)) fail(`fiat.venues[${index}] must be an object`);
+    if (typeof venue.name !== "string" || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(venue.name)) {
+      fail(`fiat.venues[${index}].name must be a lowercase label of 1-32 characters`);
+    }
+    if (reservedVenueNames.has(venue.name)) {
+      fail(`fiat.venues[${index}].name ${venue.name} is reserved`);
+    }
+    if (venueNames.has(venue.name)) fail(`fiat.venues has a duplicate name ${venue.name}`);
+    venueNames.add(venue.name);
+    if (
+      venue.kind !== "coinspot" &&
+      venue.kind !== "kraken" &&
+      venue.kind !== "btcmarkets" &&
+      venue.kind !== "independentreserve" &&
+      venue.kind !== "generic"
+    ) {
+      fail(`fiat.venues[${index}].kind must be coinspot, kraken, btcmarkets, independentreserve or generic`);
+    }
+    if (venue.kind === "independentreserve") {
+      if (!Array.isArray(venue.symbols) || venue.symbols.length === 0) {
+        fail(`fiat.venues[${index}].symbols is required for independentreserve`);
+      }
+    }
+    if (venue.symbols !== undefined) {
+      if (!Array.isArray(venue.symbols) || venue.symbols.length > 50) {
+        fail(`fiat.venues[${index}].symbols must be an array of at most 50 symbols`);
+      }
+      const symbols = new Set<string>();
+      for (const symbol of venue.symbols) {
+        if (typeof symbol !== "string" || !/^[a-z0-9]{1,16}$/i.test(symbol)) {
+          fail(`fiat.venues[${index}].symbols entries must be short currency codes`);
+        }
+        const normalized = symbol.toLowerCase();
+        if (symbols.has(normalized)) {
+          fail(`fiat.venues[${index}].symbols has a duplicate ${normalized}`);
+        }
+        symbols.add(normalized);
+      }
+    }
+    if (typeof venue.url !== "string" || !/^https?:\/\/\S+$/.test(venue.url)) {
+      fail(`fiat.venues[${index}].url must be an http(s) URL`);
+    }
+    if (venue.mapping !== undefined) {
+      if (!isPlainObject(venue.mapping)) fail(`fiat.venues[${index}].mapping must be an object`);
+      for (const field of ["prices", "code", "bid", "ask", "last", "quotePrefix", "quoteSuffix"] as const) {
+        const value = venue.mapping[field];
+        // An empty `prices` path means the response root, which is useful for
+        // a ticker that returns the code map directly.
+        if (field === "prices" && value === "") continue;
+        if (value !== undefined && (typeof value !== "string" || value.trim().length === 0)) {
+          fail(`fiat.venues[${index}].mapping.${field} must be a non-empty string`);
+        }
+      }
+      const aliases = venue.mapping.aliases;
+      if (aliases !== undefined) {
+        if (!isPlainObject(aliases)) {
+          fail(`fiat.venues[${index}].mapping.aliases must be an object`);
+        }
+        for (const [from, to] of Object.entries(aliases as Record<string, unknown>)) {
+          if (from.trim().length === 0 || typeof to !== "string" || to.trim().length === 0) {
+            fail(`fiat.venues[${index}].mapping.aliases must map names to non-empty strings`);
+          }
+        }
+      }
+    }
+  }
+  if (!Number.isInteger(config.fiat.spreadBps) || config.fiat.spreadBps < 0 || config.fiat.spreadBps > 5_000) {
+    fail("fiat.spreadBps must be an integer from 0 to 5000");
+  }
+  if (!Number.isInteger(config.fiat.maxAgeMs) || config.fiat.maxAgeMs < 1_000) {
+    fail("fiat.maxAgeMs must be an integer of at least 1000");
+  }
+  const urls: [string, string][] = [["aggregatorUrl", config.fiat.aggregatorUrl]];
+  // The legacy fields only participate when there is no explicit venue list.
+  if (!Array.isArray(config.fiat.venues) || config.fiat.venues.length === 0) {
+    urls.push(["pricesUrl", config.fiat.pricesUrl], ["krakenUrl", config.fiat.krakenUrl]);
+  }
+  for (const [name, value] of urls) {
+    if (typeof value !== "string" || !/^https?:\/\/\S+$/.test(value)) {
+      fail(`fiat.${name} must be an http(s) URL`);
+    }
+  }
 }

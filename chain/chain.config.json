@@ -30,5 +30,35 @@
   "mempool": {
     "maxTransactions": 5000,
     "maxBlockTransactions": 500
+  },
+  "fiat": {
+    "enabled": false,
+    "base": "AUD",
+    "spreadBps": 50,
+    "maxAgeMs": 120000,
+    "aggregatorUrl": "https://li.quest/v1",
+    "venues": [
+      {
+        "name": "coinspot",
+        "kind": "coinspot",
+        "url": "https://www.coinspot.com.au/pubapi/v2/latest"
+      },
+      {
+        "name": "kraken",
+        "kind": "kraken",
+        "url": "https://api.kraken.com/0/public"
+      },
+      {
+        "name": "btcmarkets",
+        "kind": "btcmarkets",
+        "url": "https://api.btcmarkets.net"
+      },
+      {
+        "name": "independentreserve",
+        "kind": "independentreserve",
+        "url": "https://api.independentreserve.com",
+        "symbols": ["avax"]
+      }
+    ]
   }
 }
