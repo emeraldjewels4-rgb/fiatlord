@@ -449,6 +449,37 @@ The API stays on loopback. To publish the explorer, put nginx or Caddy in front
 of `127.0.0.1:8545`; never expose the unauthenticated API directly, especially
 not with `CHAIN_RPC_MINE=1`.
 
+### Deploying changes from your workstation
+
+The bootstrap can be driven from your machine over SSH, so an update does not
+need a login to the VPS:
+
+```bash
+./chain/deploy/deploy-remote.sh root@203.0.113.10
+```
+
+Run it from a clean checkout. It pushes the current branch to `origin`, checks
+that the remote branch points at that exact commit, then streams the
+`deploy/bootstrap-vps.sh` from that commit over SSH in update-only mode. The
+server fetches the commit, reinstalls the systemd unit, restarts the service and
+waits for `/health`. The wallet, env file, chain data, service user and firewall
+are left alone, so custom peers and ports survive a deploy. If the unit install,
+restart or health check fails, the bootstrap restores the previous commit and
+unit, restarts, and health-checks that instead. The first install still uses the
+bootstrap command above.
+
+Use `--branch NAME` to deploy another branch, `--identity FILE` and `--port` for
+SSH, and `--no-sudo` when the SSH login is root. `--no-push` requires the branch
+to already be on `origin`; `--dry-run` prints the remote command without
+connecting. The script uses your ssh-agent/SSH config and normal Git
+credentials; it stores no credentials in the repository. It refuses tracked
+working-tree changes because those are not part of the commit being deployed.
+The remote bootstrap runs non-interactively, so use root SSH or passwordless
+`sudo`. The server's `origin` must contain the branch being pushed. This wrapper
+assumes the standard install paths from the bootstrap above; a host installed
+with custom `INSTALL_DIR`, `ENV_FILE` or `NODE_USER` should be updated manually
+with the bootstrap's matching environment variables.
+
 The install is deliberately split by ownership: the code in
 `/opt/loveriver-entangle` is read-only to the service, `/etc/loveriver-entangle` is
 `root:loveriver-entangle 0750` with the wallet at `0640` (the service can read its key but
@@ -516,7 +547,9 @@ curl -s http://127.0.0.1:8545/api/status | jq
   `blocks.jsonl`; the chain can always be re-synced from peers, so the wallet
   file matters most. Keep a copy of `/etc/loveriver-entangle/miner.json` off the
   server.
-- **Upgrades.** `git -C /opt/loveriver-entangle pull && systemctl restart loveriver-entangle`.
+- **Upgrades.** From your workstation, run
+  `chain/deploy/deploy-remote.sh user@host` (see above). Alternatively,
+  `git -C /opt/loveriver-entangle pull && systemctl restart loveriver-entangle`.
   Data files are plain JSON and survive restarts; the node replays every block
   through the state machine on start.
 - **Peers.** Add `CHAIN_P2P_PEERS=host:port,host:port` and restart. Inbound
