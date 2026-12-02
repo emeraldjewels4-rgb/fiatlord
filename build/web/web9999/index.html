@@ -1424,8 +1424,11 @@
         const updateNetworks = () => {
           const names = new Set();
           for (const row of document.querySelectorAll('#chains tbody tr')) {
+            // Status rows (reading, missing file, request failed) span the table with
+            // one cell. Only a complete five-column row is a real network.
+            if (row.querySelectorAll('td').length !== 5) continue;
             const name = row.querySelector('td')?.textContent?.trim();
-            if (name && !/^(reading|no |missing)/i.test(name)) names.add(name);
+            if (name) names.add(name);
           }
           $('space-networks').textContent = names.size ? String(names.size) : '—';
         };
