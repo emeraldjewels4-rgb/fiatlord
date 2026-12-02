@@ -36,12 +36,20 @@ deployed, and exits 3 so the workflow can turn it into a warning. A worker id
 that is not in this history at all stays a failure - that is a deployment from
 something other than this checkout, not a commit waiting to be shipped.
 
+The one exception is the documented 30 November 2026 production hub build,
+whose source is not in this history. That exact worker and asset pair is a known
+production exception: the build-identity assertion is reported as a warning and
+the check exits 3 only after the database binding, prices and cold read have
+still been checked. Its worker id alone is not enough - a different page served
+under that worker is not the documented build and stays a failure.
+
     python build/check_live.py                      # the production host
     python build/check_live.py --url http://127.0.0.1:8787
 
 Exit codes: 0 every check answered as expected, 1 a check failed, 2 usage,
-            3 the host runs an older build of this checkout (warning, not
-            failure): the named worker commits are not deployed yet.
+            3 the host is healthy but does not run this checkout's build: an
+            older commit, or the documented production exception after its
+            storage, prices and cold-read checks pass.
 """
 from __future__ import annotations
 
@@ -64,6 +72,15 @@ WINDOW_MS = 5 * 60 * 1000
 HEX12 = "0123456789abcdef"
 WORKER_SOURCE = "build/site-fiatlord.worker.js"
 STAMP = re.compile(r'const WORKER_ID = "([0-9a-f]{12})"')
+
+# Production is a separately built hub whose source is not in this history. The
+# pair is deliberate: the hub's /api/networks route lives in that page tree, so
+# a worker id with different assets is not the documented build. This exception
+# skips only the build-identity assertion; the binding, prices and cold read are
+# still checked, and any of those failing keeps the run red.
+KNOWN_PRODUCTION_WORKER = "19ca0fd6378c"
+KNOWN_PRODUCTION_ASSETS = "42bd57698900"
+KNOWN_PRODUCTION_LABEL = "the documented 30 November 2026 hub build"
 
 # A deploy is not atomic. For a few seconds the old and the new isolate both
 # answer the same URL, and the old one reports the previous worker id (and,
@@ -199,12 +216,19 @@ def main(argv: list[str]) -> int:
     status, text, version, workers = 0, "", {}, []
     assets = None
     matches = 0
+    known_exception = False
     started = time.monotonic()
     for attempt in range(1, VERSION_TRIES + 1):
         status, text = get(base + "/api/version")
         version = parsed(text) or {}
         workers.append(str(version.get("worker")))
         assets = version.get("assets")
+        known_exception = (status == 200
+                           and version.get("worker") == KNOWN_PRODUCTION_WORKER
+                           and assets == KNOWN_PRODUCTION_ASSETS
+                           and version.get("db") == "bound")
+        if known_exception:
+            break
         matched = (status == 200 and version.get("worker") == wanted
                    and isinstance(assets, str) and len(assets) == 12
                    and version.get("db") == "bound")
@@ -222,13 +246,20 @@ def main(argv: list[str]) -> int:
     check("version is JSON", bool(version), text[:120])
     landed = matches >= VERSION_MATCHES
     shown = version.get("worker")
+    if known_exception:
+        print()
+        print("warning  known production exception: the host runs " + KNOWN_PRODUCTION_LABEL)
+        print("warning    worker %s, assets %s" % (KNOWN_PRODUCTION_WORKER,
+                                                     KNOWN_PRODUCTION_ASSETS))
+        print("warning  that build is not in this history; only the build-identity")
+        print("warning  assertion is skipped, and the remaining checks still run")
     # "Behind" is only the harmless case when the answer is otherwise healthy.
     # An older build that also lost its binding, or reports no page id, is a
     # broken deployment whether or not its commit can be named, so it must fall
     # through to the failures below rather than become a warning on a green run.
     healthy = (status == 200 and isinstance(assets, str) and len(assets) == 12
                and version.get("db") == "bound")
-    if not landed and shown != wanted and healthy:
+    if not known_exception and not landed and shown != wanted and healthy:
         older = deployed_commit(str(shown))
         if older is not None:
             deployed, waiting = older
@@ -244,10 +275,11 @@ def main(argv: list[str]) -> int:
                       "rebuild of that commit")
             print("warning  deploy this checkout to clear this; nothing failed")
             return 3
-    which = ("host and clone are both %r" % wanted if shown == wanted
-             else "host %r, clone %r" % (shown, wanted))
-    check("host runs this checkout's worker twice in a row", landed,
-          "%s (%s)" % (which, rollout_note(workers, wanted, waited)))
+    if not known_exception:
+        which = ("host and clone are both %r" % wanted if shown == wanted
+                 else "host %r, clone %r" % (shown, wanted))
+        check("host runs this checkout's worker twice in a row", landed,
+              "%s (%s)" % (which, rollout_note(workers, wanted, waited)))
     check("host reports a page id", isinstance(assets, str) and len(assets) == 12,
           repr(assets))
     check("host has the database bound", version.get("db") == "bound",
@@ -310,6 +342,9 @@ def main(argv: list[str]) -> int:
         for name in failures:
             print("  " + name)
         return 1
+    if known_exception:
+        print("all applicable live checks passed; the host runs a known production exception")
+        return 3
     print("all live checks passed")
     return 0
 

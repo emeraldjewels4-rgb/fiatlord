@@ -536,11 +536,15 @@ read, and the method refusal).
 #### Build identity: which code and which page a host serves
 
 `?diag=stored` answers where the prices came from and says nothing about which
-build answered. `GET /api/version` does:
+build answered. `GET /api/version` does. Production currently answers:
 
 ```
-{"ok":true,"worker":"6c6268d1010a","assets":"3cf4bdcd06c0","db":"bound"}
+{"ok":true,"worker":"19ca0fd6378c","assets":"42bd57698900","db":"bound"}
 ```
+
+That is the 30 November 2026 hub build, not current `main`. A host built from
+current `main` answers
+`{"ok":true,"worker":"6c6268d1010a","assets":"3cf4bdcd06c0","db":"bound"}`.
 
 - `worker` is sha256 of `build/site-fiatlord.worker.js` with that value zeroed
   out, so it moves with any edit to the worker and can be recomputed from a
@@ -558,10 +562,155 @@ build answered. `GET /api/version` does:
   call distinguishes them. It says nothing about whether the row is readable
   -- that is what `?diag=stored` and `?diag=cold` answer.
 
-A deployment that is this clone answers the same two values the clone computes,
-which is what makes "is production what I just built" a single request instead
-of an inference. Neither value says anything about a commit hash: a deploy
-uploads the file verbatim, so there is nothing to inject one at.
+A deployment built from this checkout answers the two values this checkout
+computes, which is what makes "is production what I just built" a single
+request instead of an inference. Neither value says anything about a commit
+hash: a deploy uploads the file verbatim, so there is nothing to inject one at.
+
+> **Production warning (30 November 2026).** The live host is a separately built
+> hub build, not `main`: worker `19ca0fd6378c`, assets `42bd57698900`, `db`
+> `bound`. It serves the 20,756-byte hub shell and its `/api/networks` proxy.
+> Current `main` computes worker `6c6268d1010a` and assets `3cf4bdcd06c0`, serves
+> a 3,372-byte shell, and has neither the hub nor the `/api/networks` route. The
+> live worker id is in no commit in this repository's history, so the source for
+> that build cannot be reproduced from `main`.
+>
+> **Do not redeploy current `main` unchanged.** That would replace the live hub
+> with the smaller shell and remove `/api/networks`. Recover or commit the hub
+> source first, or make a deliberate rollback and record it here.
+
+#### Recovery and rollback: the hub build or current main
+
+The warning above has two outcomes, and they are not interchangeable:
+
+| Destination | Source | `/api/version` | Shell | `/api/networks` | `check_live.py` |
+| --- | --- | --- | --- | --- | --- |
+| Restore the 30 November hub | production deployment history | worker `19ca0fd6378c`, assets `42bd57698900`, `db: "bound"` | 20,756 bytes | 400 JSON | exit 3 (known exception) |
+| Deliberately roll back to `main` | this checkout at `main` | worker `6c6268d1010a`, assets `3cf4bdcd06c0`, `db: "bound"` | 3,372 bytes | 501 JSON | exit 0 |
+
+The hub's worker source is not in this repository, so nothing here can rebuild
+it: `git checkout` and `build/make_site_fiatlord.py` produce the `main` row, not
+the hub row. A saved copy of the live shell or its `/assets` files is also not
+enough, because the worker id is a hash of the worker source they do not
+contain. Restore the deployment, or recover the source or build artifact first.
+
+Both destinations use the same production `DB` binding and `price_snapshot`
+row. A code and asset rollback must not unbind, recreate or wipe that database;
+if a deploy asks to do any of those, stop.
+
+##### Check the host before touching it
+
+Run this against the production URL and keep the output with the deployment
+record. It is the same block to repeat afterwards.
+
+```
+HOST=https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site
+curl -sS "$HOST/api/version"
+curl -sS -o /dev/null -w 'shell %{http_code} %{size_download}\n' "$HOST/"
+curl -sS -o /dev/null -w 'networks %{http_code}\n' "$HOST/api/networks"
+for try in 1 2 3 4 5; do
+  prices=$(curl -sS "$HOST/api/coinspot/prices")
+  echo "$prices" | grep -o '"snapshot":{[^}]*}'
+  echo "$prices" | grep -q '"state":"\(written\|fresh\)"' && break
+  sleep 2
+done
+for try in 1 2 3 4; do
+  cold=$(curl -sS "$HOST/api/coinspot/prices?diag=cold")
+  echo "$cold" | grep -o '"diag":"[^"]*"\|"source":"\(stored\|none\|unbound\)"\|"cleared":[^,}]*'
+  echo "$cold" | grep -o '"ageMs":[0-9]*' | head -1
+  echo "$cold" | grep -q '"source":"stored"' && break
+  sleep 2
+done
+$PY build/check_live.py; echo "check_live exit=$?"
+```
+
+On the hub, `/api/networks` answers 400 with
+`{"ok":false,"error":"Add the fiatgod.x10.mx API endpoint first."}`. That 400 is
+the hub proxy answering without its upstream configured, not proof that the
+route is healthy; on `main` the same path answers 501 with
+`CoinSpot signing is not available on this host`. The shell size is the quickest
+way to tell which page tree is live: 20,756 bytes is the hub, 3,372 bytes is
+`main`.
+
+The loops above stop when the mirror reports `written` or `fresh` and the cold
+read reports `stored`; a first `pending` or `source: "none"` is the write still
+settling, not a failure. If they never settle, fix storage first; a version
+rollback will not repair them. A good preflight also has `db: "bound"`, a cold
+read with `diag: "cold"`, `cleared: true`, and an `ageMs` inside five minutes.
+`check_live.py` exits 3 on the hub and 0 on `main` when they pass.
+
+##### Restore the 30 November hub
+
+1. In Freebuff Sites, open site `fae2424c-44d4-41e2-8a33-01a01800735c` and its
+   production environment `8eeb1769-f582-4216-a26f-3a2233ab4ee9`.
+2. Open the deployment or activity history and select the deployment receipt
+   `740a0fd6-1d50-4eee-887f-614ec847ccd8`, idempotency key
+   `deploy-20261130-live-note-01`, completed
+   `2026-11-30T18:38:53.198Z`. This is the final hub deployment, not the
+   earlier `live-allnets-01` deploy from 18:37.
+3. Use the history's rollback or redeploy action for that receipt, then confirm
+   the production environment is still `published`. Deploying alone does not
+   publish, and Unpublish followed by Publish is not a rollback: it resumes the
+   current saved deployment, not the 30 November one.
+4. Run the preflight block again after the rollout settles. Expect worker
+   `19ca0fd6378c`, assets `42bd57698900`, the 20,756-byte shell, the 400
+   `/api/networks` answer, and `check_live.py` exit 3.
+
+If the history exposes the receipt but no rollback or redeploy action, stop.
+There is no command in this repository that can reconstruct that worker, and
+deploying `main` is the next option, not a restore. If you recover a candidate
+source or build artifact, do not deploy it on faith: `node build/worker-id.mjs
+--check` must print `19ca0fd6378c current`, and the shell it stages must be
+20,756 bytes. A mismatch means it is not the documented build.
+
+##### Deliberately roll back to current main
+
+This is the explicit choice to replace the hub. It removes `/api/networks`,
+shrinks the page from 20,756 to 3,372 bytes, and changes both version ids. Do it
+only when that loss is intended.
+
+1. Start from the branch that should be live, and refuse to continue if it is
+   not clean or not current:
+
+   ```
+   git status --short          # must print nothing
+   git fetch origin
+   git switch main
+   git merge --ff-only origin/main
+   ```
+
+2. Confirm the worker source and staged tree before publishing:
+
+   ```
+   node build/worker-id.mjs --check     # expect: worker id 6c6268d1010a current
+   $PY build/make_site_fiatlord.py --check
+   ```
+
+   The check must report all 280 worker checks passing and the manifest still
+   routing `/api/coinspot/prices` to `site-fiatlord.worker.js`. Stop on any
+   fault; do not stage over it.
+
+3. Rebuild the disposable tree, then deploy `build/site-fiatlord.deploy.json`
+   to the same production environment and publish it:
+
+   ```
+   $PY build/make_site_fiatlord.py
+   ```
+
+   Use the Sites deployment path for this manifest. Do not use
+   `npx wrangler deploy` for the Freebuff host: `wrangler.jsonc` is the
+   bring-your-own-Cloudflare-account variant and still carries
+   `REPLACE_WITH_DATABASE_ID`.
+
+4. Run the preflight block again after the rollout settles. Expect worker
+   `6c6268d1010a`, assets `3cf4bdcd06c0`, the 3,372-byte shell, the 501
+   `/api/networks` answer, `check_live.py` exit 0, and production still
+   `published`.
+
+If the `main` deploy or its post-check fails, restore the hub receipt from the
+previous subsection rather than leaving a half-published mix of the two builds.
+The production warning above remains the description of what was live before
+this rollback; do not silently rewrite it as if the hub had never existed.
 
 #### Scheduled live check: is the host still the clone, with working storage?
 
@@ -725,9 +874,11 @@ python build/check_live.py                        # the production host
 python build/check_live.py --url http://127.0.0.1:8787
 ```
 
-- `GET /api/version` must name the worker that `node build/worker-id.mjs`
-  computes from this checkout, report a 12-hex page id, and say
-  `db: "bound"`.
+- `GET /api/version` must report a 12-hex page id and say `db: "bound"`. For a
+  host built from this checkout, `worker` must equal the value from
+  `node build/worker-id.mjs`; the documented 30 November hub build
+  (`19ca0fd6378c` / `42bd57698900`) is the one accepted exception, and only
+  when the page id and binding are healthy too.
 - An ordinary prices GET must answer quotes; that is what writes the row.
 - `GET /api/coinspot/prices?diag=cold` must then read the row back and carry it
   inside the five-minute window. It is retried for a few seconds because the
@@ -735,8 +886,14 @@ python build/check_live.py --url http://127.0.0.1:8787
   before the row does.
 
 `python build/check_live.py` exits 0 when the host matches, 1 when a check
-fails, and 3 when the host runs an older commit of this checkout that is
-otherwise healthy - the workflow turns that one into a warning annotation.
+fails, and 3 when the host is healthy but does not run this checkout's build -
+either an older commit of this checkout or the documented 30 November hub
+build. The workflow turns 3 into a warning annotation and a green run.
+Production currently takes the documented-exception path: `19ca0fd6378c` is not
+in this repository's history, so expect exit 3, not 1, while the binding, prices
+and cold read pass. The exception is exact: the worker and assets must both
+match, and it skips only the build-identity assertion. A missing binding, a
+failed prices answer or a failed cold read still makes the run exit 1.
 
 Every step is retried because a deploy is not atomic: for a few seconds the old
 and the new isolate both answer, and the old one reports the previous worker id,
@@ -752,15 +909,18 @@ propagating`); a deploy that never landed fails and says how long it waited:
 and a host that never settles fails as `matched only on the last try after
 9.0s, never twice in a row: the host is alternating between <old>, <new>`.
 
-There are two outcomes for a worker id that does not match, and they are no
-longer the same colour. If the id is the stamp of an ancestor commit, the host
-is healthy and simply runs an older build: the check names that commit, lists
-the worker commits after it that are not deployed, and exits 3, which the
-workflow turns into a `::warning::` annotation and a green run with the reason
-in the summary. If the id is in no commit in the history - a deployment from
-somewhere other than this checkout, or a clone too shallow to walk the worker's
-commits - it stays exit 1. Deploying from uncommitted work therefore still shows
-as a failure, because there is no commit to name.
+There are three outcomes for a worker id that does not match, and they are no
+longer the same colour. The documented 30 November worker and asset pair is the
+known production exception: the check reports it as a warning and still runs the
+binding, prices and cold-read checks before exiting 3. If the id is the stamp of
+an ancestor commit, the host is healthy and simply runs an older build: the
+check names that commit, lists the worker commits after it that are not
+deployed, and exits 3, which the workflow turns into a `::warning::` annotation
+and a green run with the reason in the summary. If the id is in no commit in the
+history - a deployment from somewhere other than this checkout, or a clone too
+shallow to walk the worker's commits - it stays exit 1. Deploying from
+uncommitted work therefore still shows as a failure, because there is no commit
+to name.
 
 Exit 1 lists every failed check, and the reason narrows the cause: an unknown
 worker id is a deploy that is not this checkout, `db: "unbound"` is a deploy
