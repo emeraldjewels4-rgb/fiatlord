@@ -749,12 +749,20 @@ Create one wallet per asset and keep the key file private:
 
 ```bash
 node src/cli.ts fee-wallet new --asset LVR
-node src/cli.ts fee-wallet new --asset USDC
+node src/cli.ts fee-wallet new --asset USDC --token 0xYourToken
 node src/cli.ts fee-wallet list
 node src/cli.ts fee-wallet show --asset LVR
+node src/cli.ts fee-wallet set-token --asset USDC --token 0xYourToken
 ```
 
-Add the resulting addresses to `fees.wallets` (lowercase asset keys) and to
+For an EVM wallet created before token metadata existed, `set-token` records
+or replaces the contract in place; it validates the address and leaves the
+private key and wallet address unchanged.
+
+For an EVM wallet, `--token` records the ERC-20 contract in the key file;
+`fee-wallet burn` and `fee-wallet burn-all` then use that contract without a
+second flag. Omit it for a native EVM asset. Add the resulting addresses to
+`fees.wallets` (lowercase asset keys) and to
 the deployed node's config. For LVR, set `fees.burnAddresses.lvr` to the same
 address you burn to: the state transition leaves that address uncredited, so
 the burn actually removes the coins from total supply. Transfers to any other
@@ -764,18 +772,41 @@ key:
 ```bash
 node src/cli.ts fee-wallet burn --asset LVR --rpc http://127.0.0.1:8545
 node src/cli.ts fee-wallet burn --asset USDC --evm-rpc https://your-evm-rpc \
-  --token 0xYourToken --burn-address 0x000000000000000000000000000000000000dEaD
+  --burn-address 0x000000000000000000000000000000000000dEaD
 ```
 
-The key is deleted only after the burn confirms. `--keep-key` retains it. For
-the twelve-times-a-year schedule, run the bulk burn monthly from cron (or a
-systemd timer); it burns every local fee wallet, continues past a failed asset,
-and exits non-zero if any row failed so monitoring can alert:
+The key is deleted only after the burn confirms. `--keep-key` retains it.
+`--token` overrides the recorded contract for a single `burn`; `burn-all`
+prefers each wallet's record and uses `--token` only as a fallback for wallets
+created without one.
 
-```cron
-0 3 1 * * cd /srv/loveriver-entangle && node src/cli.ts fee-wallet burn-all \
-  --rpc http://127.0.0.1:8545 --evm-rpc https://your-evm-rpc >> fee-burn.log 2>&1
+The VPS bootstrap installs `loveriver-entangle-fee-burn.service` and
+`loveriver-entangle-fee-burn.timer`. The timer runs `fee-wallet burn-all` on
+the first of each month at 03:00 server local time, with `Persistent=true` so a
+run missed during downtime happens after the server returns. It burns every
+local fee wallet, continues past a failed asset, and exits non-zero if any row
+failed so monitoring can alert.
+
+```bash
+systemctl list-timers loveriver-entangle-fee-burn.timer
+systemctl start loveriver-entangle-fee-burn.service   # run now
+journalctl -u loveriver-entangle-fee-burn.service -n 80 --no-pager
+systemctl disable --now loveriver-entangle-fee-burn.timer  # pause it
 ```
+
+The timer runs as `loveriver-entangle`, so create fee wallets in
+`CHAIN_FEES_DIR` (the bootstrap sets it to
+`/var/lib/loveriver-entangle/fee-wallets`) as that user, or make the key files
+readable by it:
+
+```bash
+sudo -u loveriver-entangle env \
+  CHAIN_FEES_DIR=/var/lib/loveriver-entangle/fee-wallets \
+  node /opt/loveriver-entangle/chain/src/cli.ts fee-wallet new --asset LVR
+```
+
+Set `CHAIN_FEE_BURN_EVM_RPC` in `/etc/loveriver-entangle.env` when EVM fee
+wallets exist; LVR-only installs can leave it blank.
 
 LVR and EVM wallets can be created and burned by this project. BTC and AUD
 cannot: there is no Bitcoin transaction signer and no fiat custody here. Their
@@ -1034,11 +1065,13 @@ sudo REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git \
      bash chain/deploy/bootstrap-vps.sh
 ```
 
-It installs Node 24, creates the `loveriver-entangle` service user, clones the repo to
+It installs Node 24 and the chain's runtime dependencies, creates the
+`loveriver-entangle` service user, clones the repo to
 `/opt/loveriver-entangle`, generates a wallet in `/etc/loveriver-entangle/miner.json`,
-writes `/etc/loveriver-entangle.env`, installs and starts the systemd unit, opens
+creates the fee-wallet directory, writes `/etc/loveriver-entangle.env`,
+installs and starts the node unit and the monthly fee-burn timer, opens
 20100/tcp, and prints the node's address. Re-running it updates the code and
-keeps the wallet and chain data.
+keeps the wallet, fee-wallet keys and chain data.
 
 The API stays on loopback. To publish the explorer, put nginx or Caddy in front
 of `127.0.0.1:8545`; never expose the unauthenticated API directly, especially
@@ -1056,12 +1089,17 @@ need a login to the VPS:
 Run it from a clean checkout. It pushes the current branch to `origin`, checks
 that the remote branch points at that exact commit, then streams the
 `deploy/bootstrap-vps.sh` from that commit over SSH in update-only mode. The
-server fetches the commit, reinstalls the systemd unit, restarts the service and
-waits for `/health`. The wallet, env file, chain data, service user and firewall
-are left alone, so custom peers and ports survive a deploy. If the unit install,
+server fetches the commit, reinstalls the node and fee-burn systemd units,
+restarts the node, enables the monthly timer and waits for `/health`. The
+wallet, existing fee-wallet keys, existing env values, chain data, service user
+and firewall are left alone, so custom peers and ports survive a deploy. If an
+older install has no `CHAIN_FEES_DIR` and still stores keys in
+`/opt/loveriver-entangle/chain/fee-wallets`, the update moves that directory to
+`/var/lib/loveriver-entangle/fee-wallets` and records it before enabling the
+timer. If the unit install,
 restart or health check fails, the bootstrap restores the previous commit and
-unit, restarts, and health-checks that instead. The first install still uses the
-bootstrap command above.
+units, restarts, and health-checks that instead. The first install still uses
+the bootstrap command above.
 
 Use `--branch NAME` to deploy another branch, `--identity FILE` and `--port` for
 SSH, and `--no-sudo` when the SSH login is root. `--no-push` requires the branch
@@ -1078,10 +1116,13 @@ with the bootstrap's matching environment variables.
 The install is deliberately split by ownership: the code in
 `/opt/loveriver-entangle` is read-only to the service, `/etc/loveriver-entangle` is
 `root:loveriver-entangle 0750` with the wallet at `0640` (the service can read its key but
-not rewrite it), and only `/var/lib/loveriver-entangle` is writable. The unit
-enforces the same split with `ProtectSystem=strict` and `ReadWritePaths`. If you
-change `CHAIN_DATA_DIR`, change `ReadWritePaths` to match or the node will fail
-to start.
+not rewrite it), and only `/var/lib/loveriver-entangle` is writable. Fee-wallet
+keys live in `/var/lib/loveriver-entangle/fee-wallets`, owned by the service so
+the monthly timer can read them and delete each key after a confirmed burn. The
+units enforce the same split with `ProtectSystem=strict` and `ReadWritePaths`.
+If you change `CHAIN_DATA_DIR`, or place `CHAIN_FEES_DIR` outside it, change
+both units' `ReadWritePaths` to match or the node and burn timer will fail to
+access their files.
 
 ### Windows Server (scheduled task)
 
@@ -1124,10 +1165,15 @@ ids with `docker run --rm loveriver-entangle:local id`).
 sudo useradd --system --create-home loveriver-entangle
 sudo git clone --depth 1 https://github.com/emeraldjewels4-rgb/fiatlord.git /opt/loveriver-entangle
 sudo mkdir -p /var/lib/loveriver-entangle /etc/loveriver-entangle
+sudo install -d -o loveriver-entangle -g loveriver-entangle -m 700 /var/lib/loveriver-entangle/fee-wallets
 sudo node /opt/loveriver-entangle/chain/src/cli.ts wallet new --out /etc/loveriver-entangle/miner.json
 sudo install -m 0644 /opt/loveriver-entangle/chain/deploy/loveriver-entangle.service /etc/systemd/system/
+sudo install -m 0644 /opt/loveriver-entangle/chain/deploy/loveriver-entangle-fee-burn.service /etc/systemd/system/
+sudo install -m 0644 /opt/loveriver-entangle/chain/deploy/loveriver-entangle-fee-burn.timer /etc/systemd/system/
 sudo cp /opt/loveriver-entangle/chain/deploy/loveriver-entangle.env.example /etc/loveriver-entangle.env
-sudo systemctl daemon-reload && sudo systemctl enable --now loveriver-entangle
+sudo systemctl daemon-reload
+sudo systemctl enable --now loveriver-entangle
+sudo systemctl enable --now loveriver-entangle-fee-burn.timer
 ```
 
 ## Operating a node

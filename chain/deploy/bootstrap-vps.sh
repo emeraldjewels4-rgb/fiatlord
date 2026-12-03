@@ -14,6 +14,7 @@
 #   NODE_USER  unprivileged service account   (default: loveriver-entangle)
 #   INSTALL_DIR checkout                      (default: /opt/loveriver-entangle)
 #   DATA_DIR   chain data                     (default: /var/lib/loveriver-entangle)
+#   FEE_DIR    fee-wallet keys                (default: $DATA_DIR/fee-wallets)
 #   P2P_PORT   peer port                      (default: 20100)
 #   RPC_PORT   API port                       (default: 8545)
 #   MINER      1 to mine, 0 to follow only    (default: 1)
@@ -25,9 +26,11 @@
 #   UPDATE_ONLY=1 BRANCH=... EXPECTED_COMMIT=... \
 #     sudo bash chain/deploy/bootstrap-vps.sh
 #
-# UPDATE_ONLY skips package installation, user/data/wallet setup, firewall
-# changes and env rewriting, so custom ports and peers survive. EXPECTED_COMMIT
-# makes the checkout fail closed if origin moved.
+# UPDATE_ONLY skips OS package installation, user/data/wallet setup, firewall
+# changes and rewriting existing env values, so custom ports and peers survive.
+# It still refreshes the units and chain dependencies, and moves legacy
+# checkout-local fee wallets into the data directory before the timer runs.
+# EXPECTED_COMMIT makes the checkout fail closed if origin moved.
 
 set -euo pipefail
 
@@ -36,7 +39,17 @@ BRANCH="${BRANCH:-main}"
 NODE_USER="${NODE_USER:-loveriver-entangle}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/loveriver-entangle}"
 DATA_DIR="${DATA_DIR:-/var/lib/loveriver-entangle}"
+FEE_DIR="${FEE_DIR:-${DATA_DIR}/fee-wallets}"
 CONF_DIR="${CONF_DIR:-/etc/loveriver-entangle}"
+# Resolve a relative fee directory the same way the CLI does: from the chain
+# checkout, which is the timer's working directory.
+case "${FEE_DIR}" in
+  /*) ;;
+  *) FEE_DIR="${INSTALL_DIR}/chain/${FEE_DIR}" ;;
+esac
+# Older installs created fee wallets beside the checkout, before the timer and
+# its data-directory default existed.
+LEGACY_FEE_DIR="${INSTALL_DIR}/chain/fee-wallets"
 ENV_FILE="${ENV_FILE:-/etc/loveriver-entangle.env}"
 P2P_PORT="${P2P_PORT:-20100}"
 RPC_PORT="${RPC_PORT:-8545}"
@@ -56,9 +69,15 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 PREVIOUS_COMMIT=""
 PREVIOUS_BRANCH=""
 UPDATE_APPLIED=0
+FEE_TIMER_WAS_ENABLED=""
+FEE_TIMER_WAS_ACTIVE=""
 
 env_value() {
   sed -n "s/^$1=//p" "${ENV_FILE}" | tail -n 1
+}
+
+dir_has_entries() {
+  [[ -d "$1" ]] && find "$1" -mindepth 1 -maxdepth 1 -print -quit | grep -q .
 }
 
 health_port() {
@@ -100,7 +119,22 @@ restore_previous_checkout() {
   fi
   chown -R "${NODE_USER}:${NODE_USER}" "${INSTALL_DIR}"
   install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle.service" /etc/systemd/system/loveriver-entangle.service
+  if [[ -f "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.service" \
+    && -f "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.timer" ]]; then
+    install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.service" /etc/systemd/system/loveriver-entangle-fee-burn.service
+    install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.timer" /etc/systemd/system/loveriver-entangle-fee-burn.timer
+    systemctl enable loveriver-entangle-fee-burn.timer >/dev/null 2>&1 || true
+  else
+    systemctl disable --now loveriver-entangle-fee-burn.timer >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/loveriver-entangle-fee-burn.service /etc/systemd/system/loveriver-entangle-fee-burn.timer
+  fi
   systemctl daemon-reload
+  if [[ "${FEE_TIMER_WAS_ENABLED}" == "enabled" || "${FEE_TIMER_WAS_ENABLED}" == "enabled-runtime" ]]; then
+    systemctl enable loveriver-entangle-fee-burn.timer >/dev/null 2>&1 || true
+  fi
+  if [[ "${FEE_TIMER_WAS_ACTIVE}" == "active" ]]; then
+    systemctl start loveriver-entangle-fee-burn.timer >/dev/null 2>&1 || true
+  fi
   systemctl restart loveriver-entangle
   if health_ok; then
     printf 'Previous checkout restored; the node is healthy again.\n'
@@ -124,7 +158,7 @@ case "${UPDATE_ONLY}" in 0|1) ;; *) die "UPDATE_ONLY must be 0 or 1" ;; esac
 
 if [[ "${UPDATE_ONLY}" == "1" ]]; then
   trap rollback_on_exit EXIT
-  for tool in git node systemctl curl; do
+  for tool in git node npm systemctl curl; do
     command -v "${tool}" >/dev/null 2>&1 || die "UPDATE_ONLY needs ${tool} on the server"
   done
   [[ -d "${INSTALL_DIR}/.git" ]] || die "no git checkout at ${INSTALL_DIR}; run the full bootstrap first"
@@ -146,6 +180,8 @@ else
   fi
   log "node $(node --version)"
 fi
+
+command -v npm >/dev/null 2>&1 || die "npm is required to install the chain's EVM dependencies"
 
 if ! id -u "${NODE_USER}" >/dev/null 2>&1; then
   if [[ "${UPDATE_ONLY}" == "1" ]]; then
@@ -187,13 +223,16 @@ else
   [[ "${UPDATE_ONLY}" == "1" ]] && die "no git checkout at ${INSTALL_DIR}; run the full bootstrap first"
   git clone --depth 1 --branch "${BRANCH}" "${REPO_URL}" "${INSTALL_DIR}"
 fi
+log "installing chain dependencies"
+( cd "${INSTALL_DIR}/chain" && npm ci --omit=dev --no-audit --no-fund )
 chown -R "${NODE_USER}:${NODE_USER}" "${INSTALL_DIR}"
 
 if [[ "${UPDATE_ONLY}" == "0" ]]; then
   log "preparing data and config directories"
-  mkdir -p "${DATA_DIR}" "${CONF_DIR}"
-  chown -R "${NODE_USER}:${NODE_USER}" "${DATA_DIR}"
+  mkdir -p "${DATA_DIR}" "${CONF_DIR}" "${FEE_DIR}"
+  chown -R "${NODE_USER}:${NODE_USER}" "${DATA_DIR}" "${FEE_DIR}"
   chmod 750 "${DATA_DIR}"
+  chmod 700 "${FEE_DIR}"
 
   # The service user has to traverse the config directory and read its key, so
   # the directory is root-owned but group-readable by the service group. Without
@@ -239,10 +278,51 @@ CHAIN_RPC_MINE=0
 CHAIN_MINE=${MINER}
 CHAIN_MINER_KEY=${CONF_DIR}/miner.json
 CHAIN_LOG_LEVEL=info
+CHAIN_FEES_DIR=${FEE_DIR}
+CHAIN_FEE_BURN_EVM_RPC=
 EOF
   chmod 600 "${ENV_FILE}"
   chown root:root "${ENV_FILE}"
 fi
+
+# Existing installs predate the timer's fee-wallet directory. Keep their
+# configured path when it exists. If it does not, move any legacy checkout-local
+# wallets into the data directory before recording it, so the timer cannot
+# start against an empty directory and strand the old keys.
+if [[ "${UPDATE_ONLY}" == "1" ]]; then
+  ENV_FEE_DIR="$(env_value CHAIN_FEES_DIR)"
+  if [[ -n "${ENV_FEE_DIR}" ]]; then
+    FEE_DIR="${ENV_FEE_DIR}"
+    case "${FEE_DIR}" in
+      /*) ;;
+      *) FEE_DIR="${INSTALL_DIR}/chain/${FEE_DIR}" ;;
+    esac
+  elif dir_has_entries "${LEGACY_FEE_DIR}" && [[ "${FEE_DIR}" != "${LEGACY_FEE_DIR}" ]]; then
+    if dir_has_entries "${FEE_DIR}"; then
+      die "both ${LEGACY_FEE_DIR} and ${FEE_DIR} contain fee wallets; set CHAIN_FEES_DIR in ${ENV_FILE} to the one to keep"
+    fi
+    FEE_TIMER_WAS_ENABLED="$(systemctl is-enabled loveriver-entangle-fee-burn.timer 2>/dev/null || true)"
+    FEE_TIMER_WAS_ACTIVE="$(systemctl is-active loveriver-entangle-fee-burn.timer 2>/dev/null || true)"
+    systemctl stop loveriver-entangle-fee-burn.timer >/dev/null 2>&1 || true
+    if systemctl is-active --quiet loveriver-entangle-fee-burn.service 2>/dev/null; then
+      die "the monthly fee burn is running; wait for it to finish and rerun the update"
+    fi
+    log "migrating fee wallets from ${LEGACY_FEE_DIR} to ${FEE_DIR}"
+    mkdir -p "$(dirname "${FEE_DIR}")"
+    if [[ -e "${FEE_DIR}" ]]; then
+      rmdir "${FEE_DIR}" || die "cannot replace ${FEE_DIR}; it is not an empty directory"
+    fi
+    mv "${LEGACY_FEE_DIR}" "${FEE_DIR}"
+    chown -R "${NODE_USER}:${NODE_USER}" "${FEE_DIR}"
+    chmod 700 "${FEE_DIR}"
+    printf '\nCHAIN_FEES_DIR=%s\n' "${FEE_DIR}" >> "${ENV_FILE}"
+  else
+    printf '\nCHAIN_FEES_DIR=%s\n' "${FEE_DIR}" >> "${ENV_FILE}"
+  fi
+fi
+mkdir -p "${FEE_DIR}"
+chown -R "${NODE_USER}:${NODE_USER}" "${FEE_DIR}"
+chmod 700 "${FEE_DIR}"
 
 # The service reads these from the env file, so use the file rather than the
 # bootstrap defaults for the health check and summary (important on updates).
@@ -253,11 +333,14 @@ if [[ "${ENV_P2P_PORT}" =~ ^[0-9]+$ ]]; then P2P_PORT="${ENV_P2P_PORT}"; fi
 ENV_MINER="$(env_value CHAIN_MINE)"
 if [[ "${ENV_MINER}" == "0" || "${ENV_MINER}" == "1" ]]; then MINER="${ENV_MINER}"; fi
 
-log "installing systemd unit"
+log "installing systemd units"
 install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle.service" /etc/systemd/system/loveriver-entangle.service
+install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.service" /etc/systemd/system/loveriver-entangle-fee-burn.service
+install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.timer" /etc/systemd/system/loveriver-entangle-fee-burn.timer
 systemctl daemon-reload
 systemctl enable loveriver-entangle >/dev/null
 systemctl restart loveriver-entangle
+systemctl enable --now loveriver-entangle-fee-burn.timer >/dev/null
 
 if [[ "${UPDATE_ONLY}" == "0" ]]; then
   log "configuring the firewall"
@@ -295,10 +378,12 @@ Loveriver Entangle node is running.
   p2p          ********:${P2P_PORT}${FIREWALL_NOTE}
   api          http://127.0.0.1:${RPC_PORT}/api/status (loopback only)
   data         ${DATA_DIR}
+  fee wallets  ${FEE_DIR} (monthly burn timer)
   wallet       ${CONF_DIR}/miner.json ${WALLET_NOTE}
   mining       ${MINER}
 
   systemctl status loveriver-entangle
+  systemctl list-timers loveriver-entangle-fee-burn.timer
   journalctl -u loveriver-entangle -f
   curl -s http://127.0.0.1:${RPC_PORT}/api/status
 
