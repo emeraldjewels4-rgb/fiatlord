@@ -25,6 +25,6 @@ jobs:
           rev=$(git rev-parse --short FETCH_HEAD)
           git rm -r -q database
           git read-tree --prefix=database/ -u FETCH_HEAD
-          git rm -r -q --ignore-unmatch database/.github
+          git rm -r -q -f database/.github
           git commit -m "Sync database/ with emeraldjewels4-rgb/database@${rev}"
           git push origin HEAD:main
