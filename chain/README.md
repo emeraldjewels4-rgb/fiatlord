@@ -1091,8 +1091,12 @@ that the remote branch points at that exact commit, then streams the
 `deploy/bootstrap-vps.sh` from that commit over SSH in update-only mode. The
 server fetches the commit, reinstalls the node and fee-burn systemd units,
 restarts the node, enables the monthly timer and waits for `/health`. The
-wallet, fee-wallet keys, existing env values, chain data, service user and
-firewall are left alone, so custom peers and ports survive a deploy. If the unit install,
+wallet, existing fee-wallet keys, existing env values, chain data, service user
+and firewall are left alone, so custom peers and ports survive a deploy. If an
+older install has no `CHAIN_FEES_DIR` and still stores keys in
+`/opt/loveriver-entangle/chain/fee-wallets`, the update moves that directory to
+`/var/lib/loveriver-entangle/fee-wallets` and records it before enabling the
+timer. If the unit install,
 restart or health check fails, the bootstrap restores the previous commit and
 units, restarts, and health-checks that instead. The first install still uses
 the bootstrap command above.
