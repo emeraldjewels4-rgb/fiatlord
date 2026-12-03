@@ -609,10 +609,16 @@ export function validateConfig(config: ChainConfig): void {
       }
     }
   }
-  if (config.fees.enabled) {
-    const lvrWallet = config.fees.wallets.lvr ?? config.fees.wallets.LVR;
-    if (lvrWallet === undefined) fail("fees.wallets.lvr is required when fees.enabled is true");
-    if (!isValidAddress(lvrWallet)) fail("fees.wallets.lvr must be a valid LVR address");
+  const lvrWallet = config.fees.wallets.lvr ?? config.fees.wallets.LVR;
+  if (lvrWallet !== undefined && !isValidAddress(lvrWallet)) {
+    fail("fees.wallets.lvr must be a valid LVR address");
+  }
+  if (config.fees.enabled && lvrWallet === undefined) {
+    fail("fees.wallets.lvr is required when fees.enabled is true");
+  }
+  const lvrBurnAddress = config.fees.burnAddresses.lvr ?? config.fees.burnAddresses.LVR;
+  if (lvrBurnAddress !== undefined && !isValidAddress(lvrBurnAddress)) {
+    fail("fees.burnAddresses.lvr must be a valid LVR address");
   }
 
   if (config.fiat.base !== "AUD") fail("fiat.base must be AUD");
