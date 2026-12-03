@@ -39,6 +39,23 @@ export class FallbackAggregator implements Aggregator {
         indicative ??= quote;
       } catch (error) {
         failures.push(`${aggregator.source}: ${errorMessage(error)}`);
+        // A provider may be able to price the swap but not settle the
+        // source-asset fee. Ask it again without the fee for an indicative
+        // reference, and strip the transaction so it can never execute
+        // without the configured fee. A later fee-compliant provider still
+        // wins because this reference is not treated as executable.
+        if (
+          request.fee !== undefined &&
+          error instanceof ChainError &&
+          error.code === "fee_unsupported"
+        ) {
+          try {
+            const reference = await aggregator.quote({ ...request, fee: undefined }, options);
+            indicative ??= { ...reference, transactionRequest: null };
+          } catch (retryError) {
+            failures.push(`${aggregator.source}: ${errorMessage(retryError)}`);
+          }
+        }
       }
     }
     if (indicative) return indicative;

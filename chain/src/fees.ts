@@ -1,16 +1,19 @@
 /**
  * Fee rules.
  *
- * The fee is a fixed amount of the asset's own unit, not an AUD amount. The
- * default 0.66 therefore means 0.66 LVR for an LVR transfer, 0.66 BTC for a
- * BTC trade, 0.66 USDC for a USDC swap, and so on. Each asset is collected in
- * its own fee wallet; nothing is converted before the monthly burn.
+ * The LVR protocol fee is a fixed amount of the asset's own unit. The EVM desk
+ * fee is a basis-point share of the source amount, rounded down to the source
+ * asset's smallest unit. Each asset is collected in its own fee wallet;
+ * nothing is converted before the monthly burn.
  */
 
 import type { FeesConfig } from "./config.ts";
 import { ChainError } from "./errors.ts";
 
 export const DEFAULT_FEE_PER_ASSET = "0.66";
+export const DEFAULT_EVM_FEE_BPS = 10;
+export const MAX_FEE_BPS = 9_999;
+const BPS_SCALE = 10_000n;
 
 const ASSET_AMOUNT = /^(\d+)(?:\.(\d{1,36}))?$/;
 
@@ -25,7 +28,7 @@ export function parseAssetAmount(text: string, decimals: number): bigint {
   return BigInt(match[1]!) * 10n ** BigInt(decimals) + BigInt(fraction || "0");
 }
 
-/** The configured fee in the asset's smallest unit. */
+/** The configured LVR protocol fee in the asset's smallest unit. */
 export function feeUnits(config: FeesConfig, decimals: number): bigint {
   return parseAssetAmount(config.perAsset || DEFAULT_FEE_PER_ASSET, decimals);
 }
@@ -36,28 +39,49 @@ export function feeWalletFor(config: FeesConfig, asset: string): string | null {
   return config.wallets[asset.toLowerCase()] ?? config.wallets[asset.toUpperCase()] ?? null;
 }
 
+/** The basis-point rate for an EVM asset, with a per-asset override. */
+export function evmFeeBps(config: FeesConfig, asset: string): number {
+  return (
+    config.evm.assetBps[asset.toLowerCase()] ??
+    config.evm.assetBps[asset.toUpperCase()] ??
+    config.evm.defaultBps
+  );
+}
+
 export interface AssetFee {
   asset: string;
   /** Integer amount in the asset's smallest unit. */
   amount: string;
   wallet: string;
+  /** Basis points of the source amount used to derive the amount. */
+  bps: number;
 }
 
 /**
- * The fee metadata attached to a quote. A wallet is required for a fee to be
- * actionable; without one the quote is still returned but no fee is charged.
+ * The EVM fee metadata attached to a quote. A wallet is required for a fee to
+ * be actionable; a zero result means no fee, never a rounded-up fee.
  */
 export function assetFee(
   config: FeesConfig,
   asset: string,
-  decimals: number,
+  amount: bigint,
 ): AssetFee | null {
+  if (amount < 0n) {
+    throw new ChainError("the fee source amount cannot be negative", "bad_amount");
+  }
   const wallet = feeWalletFor(config, asset);
   if (!wallet) return null;
+  const bps = evmFeeBps(config, asset);
+  if (!Number.isInteger(bps) || bps < 0 || bps > MAX_FEE_BPS) {
+    throw new ChainError(`the EVM fee for ${asset} must be an integer between 0 and ${MAX_FEE_BPS} bps`, "bad_fee");
+  }
+  const fee = (amount * BigInt(bps)) / BPS_SCALE;
+  if (fee <= 0n) return null;
   return {
     asset: asset.toLowerCase(),
-    amount: feeUnits(config, decimals).toString(),
+    amount: fee.toString(),
     wallet,
+    bps,
   };
 }
 

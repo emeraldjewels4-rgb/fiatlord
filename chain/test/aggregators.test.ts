@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FallbackAggregator } from "../src/aggregators.ts";
+import { ChainError } from "../src/errors.ts";
 import type { Aggregator, AggregatorQuote, AggregatorRequest } from "../src/lifi.ts";
 
 const REQUEST: AggregatorRequest = {
@@ -60,6 +61,57 @@ test("an indicative quote does not stop a later executable route", async () => {
     fake("executable", quote("executable")),
   ]);
   assert.equal((await fallback.quote(REQUEST)).source, "executable");
+});
+
+test("a fee-unaware provider is retried without the fee as a non-sendable reference", async () => {
+  const seen: (bigint | undefined)[] = [];
+  const provider: Aggregator = {
+    source: "velora",
+    async quote(request): Promise<AggregatorQuote> {
+      seen.push(request.fee?.amount);
+      if (request.fee) throw new ChainError("fee unsupported", "fee_unsupported");
+      return quote("velora");
+    },
+  };
+  const fee = {
+    asset: "usdc",
+    amount: 10_000n,
+    wallet: "0x00000000000000000000000000000000000000cc",
+    bps: 10,
+  };
+
+  const result = await new FallbackAggregator([provider]).quote({ ...REQUEST, fee });
+
+  assert.deepEqual(seen, [fee.amount, undefined]);
+  assert.equal(result.source, "velora");
+  assert.equal(result.transactionRequest, null);
+});
+
+test("a fee-compliant executable route outranks a fee-less reference", async () => {
+  const compliant = {
+    ...quote("lifi"),
+    serviceFee: {
+      asset: "usdc",
+      amount: 10_000n,
+      wallet: "0x00000000000000000000000000000000000000cc",
+      bps: 10,
+    },
+  };
+  const provider: Aggregator = {
+    source: "velora",
+    async quote(request): Promise<AggregatorQuote> {
+      if (request.fee) throw new ChainError("fee unsupported", "fee_unsupported");
+      return quote("velora");
+    },
+  };
+
+  const result = await new FallbackAggregator([provider, fake("lifi", compliant)]).quote({
+    ...REQUEST,
+    fee: compliant.serviceFee,
+  });
+
+  assert.equal(result.source, "lifi");
+  assert.deepEqual(result.transactionRequest, compliant.transactionRequest);
 });
 
 test("a total aggregator outage names every provider", async () => {

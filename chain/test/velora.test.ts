@@ -194,6 +194,34 @@ test("Velora omits receiver when the sender is the recipient", async () => {
   assert.equal(swapUrl!.searchParams.get("includeContractMethods"), null);
 });
 
+test("Velora refuses a service fee it cannot settle atomically", async () => {
+  let called = false;
+  const client = new VeloraClient({
+    fetchImpl: async () => {
+      called = true;
+      return new Response("{}", { status: 200 });
+    },
+  });
+
+  await assert.rejects(
+    client.quote({
+      ...REQUEST,
+      fee: {
+        asset: "usdc",
+        amount: 10_000n,
+        wallet: "0x00000000000000000000000000000000000000cc",
+        bps: 10,
+      },
+    }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "fee_unsupported");
+      assert.match((error as Error).message, /cannot settle a service fee/);
+      return true;
+    },
+  );
+  assert.equal(called, false);
+});
+
 test("Velora refuses a cross-chain request instead of inventing a bridge", async () => {
   let called = false;
   const client = new VeloraClient({
@@ -255,6 +283,54 @@ test("a LI.FI outage falls through to Velora for a same-chain executable route",
   assert.equal(outcome.best.source, "velora");
   assert.equal(outcome.best.executable, true);
   assert.equal(outcome.bestExecutable?.source, "velora");
+  assert.deepEqual(calls, ["/v1/quote", "/swap"]);
+});
+
+test("a LI.FI outage with fees enabled keeps a non-executable Velora reference", async () => {
+  const calls: string[] = [];
+  const fiat = { ...defaultConfig().fiat, enabled: true };
+  const request: QuoteRequest = {
+    from: { symbol: "USDC", chain: 1, token: USDC, decimals: 6 },
+    to: { symbol: "ETH", chain: 1, token: ETH, decimals: 18 },
+    amount: 10_000_000n,
+    fromAddress: SENDER,
+    toAddress: RECIPIENT,
+  };
+  const service = createQuoteService(fiat, {
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      calls.push(url.pathname);
+      if (url.pathname.endsWith("/quote")) {
+        return new Response("down", { status: 503 });
+      }
+      if (url.pathname === "/swap") {
+        return new Response(JSON.stringify(swapResponse()), { status: 200 });
+      }
+      throw new Error(`unexpected ${url}`);
+    },
+    prices: async () => new Map(),
+    now: () => 1_000,
+    lifiIntegrator: "test-desk",
+    fees: {
+      ...defaultConfig().fees,
+      enabled: true,
+      wallets: { usdc: "0x00000000000000000000000000000000000000cc" },
+    },
+  });
+
+  const outcome = await service.quote(request);
+
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.equal(outcome.best.source, "velora");
+  assert.equal(outcome.best.executable, false);
+  assert.equal(outcome.bestExecutable, null);
+  assert.equal(outcome.best.serviceFee, undefined);
+  assert.equal(outcome.best.transactionRequest, null);
+  assert.match(
+    outcome.best.note ?? "",
+    /did not include the configured USDC service fee atomically/,
+  );
   assert.deepEqual(calls, ["/v1/quote", "/swap"]);
 });
 

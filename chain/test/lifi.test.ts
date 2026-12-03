@@ -49,6 +49,41 @@ const REQUEST = {
   fromAddress: "0x000000000000000000000000000000000000dEaD",
 };
 
+const INTEGRATOR = "test-desk";
+
+function feeClient(fetchImpl: FetchLike): LifiClient {
+  return new LifiClient({ fetchImpl, integrator: INTEGRATOR });
+}
+
+function fixtureWithFee(
+  amount: bigint,
+  wallet: string,
+  overrides: Record<string, unknown> = {},
+): unknown {
+  return {
+    ...FIXTURE,
+    estimate: {
+      ...FIXTURE.estimate,
+      feeCosts: [
+        {
+          name: "Distributions",
+          token: FIXTURE.action.fromToken,
+          amount: amount.toString(),
+          amountUSD: "0",
+          percentage: "0",
+          included: true,
+          feeSplit: {
+            recipients: [
+              { name: "fee", fee: amount.toString(), walletAddress: wallet, type: "DISTRIBUTION" },
+            ],
+          },
+          ...overrides,
+        },
+      ],
+    },
+  };
+}
+
 test("a LI.FI quote is normalised to exact integer amounts", async () => {
   const { fetchImpl, calls } = responding(FIXTURE);
   const client = new LifiClient({ fetchImpl, baseUrl: "https://lifi.test/v1/" });
@@ -77,6 +112,165 @@ test("a LI.FI quote is normalised to exact integer amounts", async () => {
   assert.equal(url.searchParams.get("toChain"), "42161");
   assert.equal(url.searchParams.get("fromAmount"), "10000000");
   assert.equal(url.searchParams.get("fromAddress"), REQUEST.fromAddress);
+});
+
+test("a fee quote needs an integrator before calling the provider", async () => {
+  const wallet = "0x00000000000000000000000000000000000000cc";
+  const fee = { asset: "usdc", amount: 10_000n, wallet, bps: 10 };
+  const { fetchImpl, calls } = responding(fixtureWithFee(fee.amount, wallet));
+
+  await assert.rejects(
+    new LifiClient({ fetchImpl }).quote({ ...REQUEST, fee }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "lifi_integrator_missing");
+      assert.match((error as Error).message, /LIFI_INTEGRATOR/);
+      return true;
+    },
+  );
+  assert.equal(calls.length, 0, "a fee quote without an integrator never reaches the provider");
+});
+
+test("a basis-point fee is requested as an atomic distribution and verified", async () => {
+  const wallet = "0x00000000000000000000000000000000000000cc";
+  const fee = { asset: "usdc", amount: 10_000n, wallet, bps: 10 };
+  const { fetchImpl, calls } = responding(fixtureWithFee(fee.amount, wallet));
+  const quote = await feeClient(fetchImpl).quote({ ...REQUEST, fee });
+
+  const url = new URL(calls[0]!.url);
+  assert.equal(url.searchParams.get("integrator"), INTEGRATOR);
+  assert.equal(url.searchParams.get("distributionFees[0][receiver]"), wallet);
+  assert.equal(url.searchParams.get("distributionFees[0][percentage]"), "0.001");
+  assert.deepEqual(quote.serviceFee, fee);
+});
+
+test("a one-basis-point fee is sent as an exact decimal percentage", async () => {
+  const wallet = "0x00000000000000000000000000000000000000cc";
+  const fee = { asset: "usdc", amount: 1_000n, wallet, bps: 1 };
+  const { fetchImpl, calls } = responding(fixtureWithFee(fee.amount, wallet));
+
+  const quote = await feeClient(fetchImpl).quote({ ...REQUEST, fee });
+
+  assert.deepEqual(quote.serviceFee, fee);
+  const url = new URL(calls[0]!.url);
+  assert.equal(url.searchParams.get("distributionFees[0][percentage]"), "0.0001");
+});
+
+test("a fee amount that does not match its basis points fails before quoting", async () => {
+  const wallet = "0x00000000000000000000000000000000000000cc";
+  const fee = { asset: "usdc", amount: 10_001n, wallet, bps: 10 };
+  const { fetchImpl, calls } = responding(fixtureWithFee(fee.amount, wallet));
+
+  await assert.rejects(
+    feeClient(fetchImpl).quote({ ...REQUEST, fee }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "lifi_fee_invalid");
+      assert.match((error as Error).message, /does not match 10 bps of 10000000/);
+      return true;
+    },
+  );
+  assert.equal(calls.length, 0, "a mismatched fee is rejected before the provider call");
+});
+
+test("invalid basis points are refused before quoting", async () => {
+  const wallet = "0x00000000000000000000000000000000000000cc";
+
+  for (const bps of [0, 10_000]) {
+    const fee = { asset: "usdc", amount: 10_000n, wallet, bps };
+    const { fetchImpl, calls } = responding(fixtureWithFee(fee.amount, wallet));
+    await assert.rejects(
+      feeClient(fetchImpl).quote({ ...REQUEST, fee }),
+      (error: unknown) => {
+        assert.equal((error as { code?: string }).code, "lifi_fee_invalid");
+        assert.match((error as Error).message, /between 1 and 9999 bps/);
+        return true;
+      },
+    );
+    assert.equal(calls.length, 0);
+  }
+});
+
+test("a fee quote needs a positive source amount", async () => {
+  const wallet = "0x00000000000000000000000000000000000000cc";
+  const fee = { asset: "usdc", amount: 0n, wallet, bps: 10 };
+  const { fetchImpl, calls } = responding(fixtureWithFee(fee.amount, wallet));
+
+  await assert.rejects(
+    feeClient(fetchImpl).quote({ ...REQUEST, fromAmount: 0n, fee }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "lifi_fee_invalid");
+      assert.match((error as Error).message, /source amount must be positive/);
+      return true;
+    },
+  );
+  assert.equal(calls.length, 0);
+});
+
+test("a distribution that is not included is refused", async () => {
+  const wallet = "0x00000000000000000000000000000000000000cc";
+  const fee = { asset: "usdc", amount: 10_000n, wallet, bps: 10 };
+  const { fetchImpl } = responding(fixtureWithFee(fee.amount, wallet, { included: false }));
+
+  await assert.rejects(
+    feeClient(fetchImpl).quote({ ...REQUEST, fee }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "lifi_fee_mismatch");
+      assert.match((error as Error).message, /different service fee/);
+      return true;
+    },
+  );
+});
+
+test("a distribution whose total differs from the requested fee is refused", async () => {
+  const wallet = "0x00000000000000000000000000000000000000cc";
+  const fee = { asset: "usdc", amount: 10_000n, wallet, bps: 10 };
+  const { fetchImpl } = responding(fixtureWithFee(fee.amount, wallet, { amount: "1" }));
+
+  await assert.rejects(
+    feeClient(fetchImpl).quote({ ...REQUEST, fee }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "lifi_fee_mismatch");
+      assert.match((error as Error).message, /different service fee/);
+      return true;
+    },
+  );
+});
+
+test("a route that omits or changes the requested fee is refused", async () => {
+  const wallet = "0x00000000000000000000000000000000000000cc";
+  const fee = { asset: "usdc", amount: 10_000n, wallet, bps: 10 };
+  const changed = {
+    ...FIXTURE,
+    estimate: {
+      ...FIXTURE.estimate,
+      feeCosts: [
+        {
+          name: "Distributions",
+          token: FIXTURE.action.fromToken,
+          amount: "1",
+          amountUSD: "0.000001",
+          percentage: "0.0000001",
+          included: true,
+          feeSplit: {
+            recipients: [
+              { name: wallet, fee: "1", walletAddress: wallet, type: "DISTRIBUTION" },
+            ],
+          },
+        },
+      ],
+    },
+  };
+
+  const changedClient = new LifiClient({
+    fetchImpl: responding(changed).fetchImpl,
+    integrator: INTEGRATOR,
+  });
+  await assert.rejects(changedClient.quote({ ...REQUEST, fee }), /different service fee/);
+
+  const missingClient = new LifiClient({
+    fetchImpl: responding(FIXTURE).fetchImpl,
+    integrator: INTEGRATOR,
+  });
+  await assert.rejects(missingClient.quote({ ...REQUEST, fee }), /did not include the requested service fee/);
 });
 
 test("an API key is sent only when configured", async () => {

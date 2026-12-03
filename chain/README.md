@@ -712,38 +712,48 @@ curl 'http://127.0.0.1:8600/metrics'
 
 ### Fee wallets
 
-Fees are a fixed amount of **each asset's own unit**, not an AUD equivalent.
-The default is `0.66`, so a transfer pays 0.66 LVR, a USDC swap pays 0.66
-USDC, and a BTC trade would quote 0.66 BTC. Every asset has its own fee wallet
-and is burned in place; nothing is converted between assets first.
+The LVR protocol surcharge is a fixed amount of LVR. EVM desk fees are a
+**basis-point share of the source amount**, rounded down to the source asset's
+smallest unit. The default EVM rate is `10` bps (0.10%), with per-asset
+overrides. Every asset has its own fee wallet and is burned in place; nothing is
+converted between assets first.
 
 ```json
 "fees": {
   "enabled": false,
   "activationHeight": 0,
   "perAsset": "0.66",
+  "evm": {
+    "defaultBps": 10,
+    "assetBps": { "usdc": 10, "dai": 10 }
+  },
   "dir": "./fee-wallets",
-  "wallets": { "lvr": "<LVR address>" },
+  "wallets": { "lvr": "<LVR address>", "usdc": "0x..." },
   "burnAddresses": { "lvr": "<burn address>" }
 }
 ```
 
-The feature is off by default. When `fees.enabled` is true and a block reaches
-`fees.activationHeight`, the LVR state transition deducts `perAsset` LVR from
-the sender **on top of the transaction's own network fee** and credits it to
-`fees.wallets.lvr`. The miner still receives the transaction fee and block
-reward; only the surcharge goes to the fee wallet. This changes the state root,
-so every node on the chain must run the same fee configuration and activation
-height. Set the activation height above the current tip when enabling it on an
-existing chain.
+`perAsset` is the fixed LVR protocol fee. The feature is off by default. When
+`fees.enabled` is true and a block reaches `fees.activationHeight`, the LVR
+state transition deducts `perAsset` LVR from the sender **on top of the
+transaction's own network fee** and credits it to `fees.wallets.lvr`. The miner
+still receives the transaction fee and block reward; only the surcharge goes to
+the fee wallet. This changes the state root, so every node on the chain must run
+the same fee configuration and activation height. Set the activation height
+above the current tip when enabling it on an existing chain.
 
-For EVM quotes and swaps, the quote carries a `serviceFee` object
-(`asset`, integer `amount`, `wallet`) when that asset has a configured wallet.
-An executable `swap` signs a separate transfer of that amount before the swap:
-native value for the native asset, or an ERC-20 `transfer` for a token. The
-result includes the signed `fee` transaction, and `--broadcast` sends it before
-the swap. A quote without a configured wallet has no `serviceFee`, so existing
-desks are unchanged.
+For EVM quotes and swaps, the quote carries a `serviceFee` object (`asset`,
+integer `amount`, `wallet`, and the `bps` rate) when that asset has a configured
+wallet. The amount is `floor(fromAmount * bps / 10000)` in the source asset's
+smallest unit; a zero result means no fee rather than a rounded-up fee. The fee
+is requested from the route provider as an atomic distribution from the source
+amount, so it settles in the same transaction as the swap or not at all. There
+is no separate fee transaction and no fee is sent before the swap. A
+fee-enabled swap refuses a quote whose route does not confirm the exact amount
+and rate; if the provider cannot include it, the quote is not executable. A
+quote without a configured wallet has no `serviceFee`, so existing desks are
+unchanged. `CHAIN_FEES_EVM_DEFAULT_BPS` and `CHAIN_FEES_EVM_ASSET_BPS` (JSON
+object) override the EVM desk rates from the environment.
 
 Create one wallet per asset and keep the key file private:
 
@@ -856,7 +866,9 @@ The node's RPC serves the same request at `GET /api/fiat/quote?...` when
 node that does not quote makes no outbound calls. `CHAIN_FIAT_SPREAD_BPS`,
 `CHAIN_FIAT_MAX_AGE_MS`, `CHAIN_FIAT_AGGREGATOR_URL` and `CHAIN_FIAT_VENUES`
 (JSON) override the rest. `LIFI_API_KEY` raises LI.FI's rate limit but is not
-required.
+required. `LIFI_INTEGRATOR` is required for fee-bearing LI.FI quotes:
+distribution fees are only settled for a verified integrator with an active fee
+agreement.
 
 The public quote surfaces accept only the documented query keys, once each.
 Unknown or duplicated parameters are a 400 before any pricing. Both endpoints
@@ -1047,7 +1059,10 @@ includes a 20% buffer. An ERC-20 input is approved for
 the exact amount first, with a reset-to-zero step for tokens that require it.
 With `--broadcast`, the approval is confirmed before the swap is sent. A
 reverted transaction is an error that includes its hash; an unconfirmed one is
-returned as pending.
+returned as pending. A service fee is only accepted when the route confirms it
+is included atomically; it is never sent as a separate pre-paid transaction.
+Fee-bearing LI.FI quotes need `LIFI_INTEGRATOR` set to the desk's verified
+integrator id, or the quote fails closed before the provider call.
 
 This is a real transaction: you pay gas and the route can revert. Start with a
 small amount, use a dedicated key, and verify the router and recipient. It only
