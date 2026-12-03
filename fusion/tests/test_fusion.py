@@ -161,6 +161,11 @@ class FusionTest(unittest.TestCase):
             run_source("const x = 1\nx = 2\n")
         self.assertIn("constant", str(context.exception))
 
+    def test_const_cannot_be_redeclared_with_let(self) -> None:
+        with self.assertRaises(FusionRuntimeError) as context:
+            run_source("const x = 1\nlet x = 2\n")
+        self.assertIn("redeclare constant", str(context.exception))
+
     def test_syntax_error_reports_line(self) -> None:
         with self.assertRaises(FusionSyntaxError) as context:
             run_source("let x = 1\nlet = 2\n")

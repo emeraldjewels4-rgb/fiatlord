@@ -39,7 +39,8 @@ Python-style and JavaScript-style spellings are both accepted:
 
 Braces delimit blocks, semicolons are optional, and newlines are not
 significant. `let`, `const` and `var` all declare variables; `const` cannot be
-reassigned.
+reassigned, and a name declared with `const` cannot be redeclared with `let`
+in the same scope. Inner blocks can still shadow it.
 
 ```fusion
 def fib(n) {
