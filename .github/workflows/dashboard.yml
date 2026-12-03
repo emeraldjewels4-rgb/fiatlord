@@ -55,7 +55,7 @@ jobs:
         run: git status --short
 
   php-regression:
-    name: PHP live-origin regression
+    name: PHP live regressions
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -77,6 +77,12 @@ jobs:
 
       - name: Run live-origin regression
         run: python3 -m unittest database.deploy.test_live_origin -v
+
+      # The SSE harness starts the real PHP server with its worker pool and
+      # holds all eight stream slots, so it needs the php-cli package above
+      # instead of skipping on a runner without PHP.
+      - name: Run live.php SSE harness
+        run: python3 -m unittest database.deploy.test_live_sse -v
 
   fusion:
     name: Fusion language tests
