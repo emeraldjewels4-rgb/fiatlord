@@ -642,11 +642,12 @@ same-chain fallback can bridge. The rules are fixed and visible in the answer:
   (4000 ms) to answer; a failed refresh is backed off for five seconds. If
   nothing can quote, the answer is `ok: false` with the reasons -- never a
   made-up price.
-- **Known decimals are enforced.** `fiat.assetDecimals` maps symbols to their
-  expected smallest-unit scale (AUD 2, BTC 8, ETH 18, USDC/USDT 6 by default).
-  A request whose decimals disagree with a configured symbol is rejected before
-  pricing; a symbol absent from the map is trusted to the caller. Amounts must
-  fit in `uint256`.
+- **No token or chain metadata is bundled.** On-chain quotes take the token
+  address and decimals from the provider's route; `fromDecimals`/`toDecimals`
+  are optional, and when supplied they must match the route. Fiat quotes still
+  require decimals for every non-AUD side because the local book converts units
+  itself. `fiat.assetDecimals` is an optional operator-provided map for fiat
+  symbols, not a built-in token list. Amounts must fit in `uint256`.
 - **Values say where they came from.** `valueInBasis`/`valueOutBasis` are a
   configured venue's `name` for a listed coin (whichever supplied the winning
   side), `lifi-usd` for a token none lists (LI.FI's USD price converted at the
@@ -664,9 +665,9 @@ same-chain fallback can bridge. The rules are fixed and visible in the answer:
 - **Routes are checked, not trusted.** An executable route must spend exactly
   the requested amount, match both chain ids and decimals, identify the same
   tokens, and send output to the requested recipient (the sender by default).
-  Chain keys are resolved through a bundled common-key map plus
-  `fiat.chainKeys` (or `CHAIN_FIAT_CHAIN_KEYS` JSON); an unknown key or a
-  non-numeric route cannot be checked and is refused. A route with a missing
+  Chain keys come only from `fiat.chainKeys` (or `CHAIN_FIAT_CHAIN_KEYS`
+  JSON); use a numeric chain id when no alias is configured. An unknown key or
+  a non-numeric route cannot be checked and is refused. A route with a missing
   recipient or a guaranteed minimum above its expected output is refused.
 - **One answer, one contract.** Fiat-only requests use the fiat book; on-chain
   requests use the aggregator chain (LI.FI first, then Velora by default).
@@ -696,8 +697,9 @@ node src/cli.ts quote --from USDC --to AUD --amount 10000000 --from-decimals 6
 node src/cli.ts quote --from AVAX --to AUD --amount 1000000000000000000 --from-decimals 18
 
 # 10 USDC on Polygon into ETH on Ethereum through LI.FI.
+# The provider supplies both token decimals; no token addresses are needed.
 node src/cli.ts quote --from USDC --to ETH \
-  --from-chain 137 --to-chain 1 --from-decimals 6 --to-decimals 18 \
+  --from-chain 137 --to-chain 1 \
   --amount 10000000 --from-address 0xYourAddress
 ```
 
@@ -869,12 +871,12 @@ environment variables are `CHAIN_FIAT_RATE_LIMIT`, `CHAIN_FIAT_MAX_CONCURRENT`,
 `CHAIN_FIAT_REQUEST_TIMEOUT_MS` and `CHAIN_FIAT_MAX_URL_LENGTH`.
 
 Additional quote settings: `fiat.fetchTimeoutMs` (4000),
-`fiat.maxSourceDeviationBps` (1000), `fiat.assetDecimals` (an object of symbol
-to decimals), `fiat.aggregatorUrls` (an array of additional LI.FI-shaped
-endpoints), `fiat.veloraUrl` (the independent fallback root, or `null` to
-disable it), `fiat.veloraPartner` (optional Velora project label), and
-`fiat.chainKeys` (an object of operator aliases to numeric chain ids, merged
-over the built-in map). Environment overrides are
+`fiat.maxSourceDeviationBps` (1000), `fiat.assetDecimals` (optional fiat symbol
+to decimals; empty by default), `fiat.aggregatorUrls` (an array of additional
+LI.FI-shaped endpoints), `fiat.veloraUrl` (the independent fallback root, or
+`null` to disable it), `fiat.veloraPartner` (optional Velora project label),
+and `fiat.chainKeys` (operator aliases to numeric chain ids; empty by default).
+Environment overrides are
 `CHAIN_FIAT_FETCH_TIMEOUT_MS`, `CHAIN_FIAT_MAX_DEVIATION_BPS`,
 `CHAIN_FIAT_ASSET_DECIMALS`, `CHAIN_FIAT_AGGREGATOR_URLS`,
 `CHAIN_FIAT_VELORA_URL`, `CHAIN_FIAT_VELORA_PARTNER`, and
@@ -973,12 +975,15 @@ Amounts are integer strings in the source asset's smallest unit: 100,000,000
 sats for 1 BTC, 10,000,000 for 10 USDC. A fiat quote (BTC/AUD, AUD/BTC, ...)
 needs no chain or address and returns `executable: false`: it is an indicative
 AUD reference from one or more configured venues, not an on-chain route. Its
-`venues` field says which ones priced its two legs. For an on-chain quote, pass
-both chains (numeric ids or a known key such as `ethereum` or `arbitrum`), the
-token addresses (or tickers LI.FI knows), the decimals and a sender address.
-Unknown chain keys fail closed because the route cannot be checked against
-them. Asset identity is chain plus the lowercase token address when an address
-is supplied; fiat and ticker references use chain plus symbol. An address is
+`venues` field says which ones priced its two legs. Omitting a chain treats that
+side as a fiat-book symbol, so a symbol-only ERC-20 pair uses the same bid/ask,
+spread, freshness and AUD valuation rules as BTC. For an on-chain quote, pass
+both chains (numeric ids, or aliases configured in `fiat.chainKeys`), the token
+addresses or tickers the provider knows, and a sender address. Decimals are
+optional on-chain because the provider returns them; they are required for a
+fiat quote. Unknown chain keys fail closed because the route cannot be checked
+against them. Asset identity is chain plus the lowercase token address when an
+address is supplied; fiat and ticker references use chain plus symbol. An address is
 never matched to a ticker by symbol alone. The zero address is the explicit
 native sentinel: all zero-address references on one chain are the same native
 asset, while a ticker-only native is a separate representation and is not
