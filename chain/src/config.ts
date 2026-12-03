@@ -151,7 +151,10 @@ export interface FiatConfig {
   spreadBps: number;
   /** a price older than this is not quoted */
   maxAgeMs: number;
-  /** Expected decimals by symbol; known symbols reject a mismatched request. */
+  /**
+   * Optional operator-supplied decimals by symbol for fiat quotes. No token or
+   * chain metadata is bundled: on-chain quotes use the provider's token data.
+   */
   assetDecimals: Record<string, number>;
   /** A single price feed must answer within this bound. */
   fetchTimeoutMs: number;
@@ -169,7 +172,7 @@ export interface FiatConfig {
   veloraUrl: string | null;
   /** Optional Velora partner label. */
   veloraPartner: string | null;
-  /** Operator-provided chain keys, merged over the built-in registry. */
+  /** Operator-provided chain keys; no chain keys are bundled. */
   chainKeys: Record<string, number>;
   /** The live AUD venues, in display priority order. */
   venues: FiatVenueConfig[];
@@ -226,16 +229,7 @@ export function defaultConfig(): ChainConfig {
       base: "AUD",
       spreadBps: 50,
       maxAgeMs: 120_000,
-      assetDecimals: {
-        aud: 2,
-        btc: 8,
-        eth: 18,
-        usdc: 6,
-        usdt: 6,
-        wbtc: 8,
-        dai: 18,
-        usds: 18,
-      },
+      assetDecimals: {},
       fetchTimeoutMs: 4_000,
       maxSourceDeviationBps: 1_000,
       rateLimitPerMinute: 60,

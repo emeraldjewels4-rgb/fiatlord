@@ -181,12 +181,12 @@ Options:
   --hex                Print a bitcoin transaction as raw hex.
   --from <code>        Asset to sell, e.g. BTC, USDC or AUD.
   --to <code>          Asset to buy, e.g. AUD, ETH or USDC.
-  --from-chain <id>    LI.FI chain id/key for --from (default: fiat for AUD).
-  --to-chain <id>      LI.FI chain id/key for --to (default: fiat for AUD).
+  --from-chain <id>    LI.FI chain id/key for --from (default: fiat book).
+  --to-chain <id>      LI.FI chain id/key for --to (default: fiat book).
   --from-token <addr>  LI.FI token address (default: the code).
   --to-token <addr>    LI.FI token address (default: the code).
-  --from-decimals <n>  Decimals of --from (default: 2 for AUD).
-  --to-decimals <n>    Decimals of --to (default: 2 for AUD).
+  --from-decimals <n>  Optional on-chain; required for fiat (AUD defaults to 2).
+  --to-decimals <n>    Optional on-chain; required for fiat (AUD defaults to 2).
   --from-address <a>   Sender wallet; required for an on-chain route.
   --to-address <a>     Recipient (default: the sender).
   --slippage <n>       Slippage tolerance, e.g. 0.005.

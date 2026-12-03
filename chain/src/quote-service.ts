@@ -121,7 +121,7 @@ export interface QuoteServiceOptions {
   rules: FiatRules;
   /** Known decimals by symbol; absent symbols are trusted to the caller. */
   assetDecimals?: Record<string, number>;
-  /** Operator chain-key aliases, merged over the built-in registry. */
+  /** Operator chain-key aliases; no chain keys are bundled. */
   chainKeys?: Readonly<Record<string, number>>;
   metrics?: QuoteMetrics;
   now?: () => number;
@@ -152,6 +152,14 @@ function isFiatChain(chain: number | string): boolean {
 
 function isAddress(value: string): boolean {
   return /^0x[0-9a-fA-F]{40}$/.test(value);
+}
+
+/** Fiat quotes cannot defer decimals to a provider; fail before pricing. */
+function fiatDecimals(asset: { symbol: string; decimals?: number }, side: string): number {
+  if (asset.decimals === undefined) {
+    throw new ChainError(`${side}Decimals is required for a fiat quote`, "bad_request");
+  }
+  return asset.decimals;
 }
 
 /**
@@ -186,10 +194,10 @@ function routeMismatch(
   if (!isAddress(quote.fromToken.address) || !isAddress(quote.toToken.address)) {
     problems.push("the route token is not a 20-byte EVM address");
   }
-  if (request.from.decimals !== quote.fromToken.decimals) {
+  if (request.from.decimals !== undefined && request.from.decimals !== quote.fromToken.decimals) {
     problems.push(`fromDecimals is ${request.from.decimals} but ${quote.fromToken.symbol} has ${quote.fromToken.decimals}`);
   }
-  if (request.to.decimals !== quote.toToken.decimals) {
+  if (request.to.decimals !== undefined && request.to.decimals !== quote.toToken.decimals) {
     problems.push(`toDecimals is ${request.to.decimals} but ${quote.toToken.symbol} has ${quote.toToken.decimals}`);
   }
   if (quote.fromAmount !== request.amount) {
@@ -253,7 +261,7 @@ export class QuoteService {
       ["to", request.to],
     ] as const) {
       const configured = this.assetDecimals[asset.symbol.trim().toLowerCase()];
-      if (configured !== undefined && configured !== asset.decimals) {
+      if (configured !== undefined && asset.decimals !== undefined && configured !== asset.decimals) {
         throw new ChainError(
           `${side}Decimals is ${asset.decimals} but the configured ${asset.symbol} decimals are ${configured}`,
           "bad_request",
@@ -473,7 +481,9 @@ export class QuoteService {
           "same ticker on two chains cannot be priced by the fiat book; an aggregator route is required",
         );
       } else if (priced(fromCode) && priced(toCode)) {
-        const inHuman = fromSmallestUnits(request.amount, request.from.decimals);
+        const fromDecimals = fiatDecimals(request.from, "from");
+        const toDecimals = fiatDecimals(request.to, "to");
+        const inHuman = fromSmallestUnits(request.amount, fromDecimals);
         const fiat = quoteFiatSwap({
           from: request.from.symbol,
           to: request.to.symbol,
@@ -484,18 +494,18 @@ export class QuoteService {
         });
 
         if (fiat) {
-          const outUnits = toSmallestUnits(fiat.amountOut, request.to.decimals);
+          const outUnits = toSmallestUnits(fiat.amountOut, toDecimals);
           if (outUnits > 0n) {
             // The fiat rule floors the output in the destination's smallest
             // unit. Report that same amount everywhere, so a display field or
             // rate never claims a fraction the quote cannot pay.
-            const amountOutHuman = fromSmallestUnits(outUnits, request.to.decimals);
+            const amountOutHuman = fromSmallestUnits(outUnits, toDecimals);
             const inputAud = fromCode === AUD
               ? null
-              : audValue(book, fromCode, request.amount, request.from.decimals, "bid", this.rules, now);
+              : audValue(book, fromCode, request.amount, fromDecimals, "bid", this.rules, now);
             const outputAud = toCode === AUD
               ? null
-              : audValue(book, toCode, outUnits, request.to.decimals, "last", this.rules, now);
+              : audValue(book, toCode, outUnits, toDecimals, "last", this.rules, now);
             const fiatInput: Valuation = fromCode === AUD
               ? { value: inHuman, basis: "aud" }
               : {
