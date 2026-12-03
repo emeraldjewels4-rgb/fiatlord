@@ -543,8 +543,8 @@ build answered. `GET /api/version` does. Production currently answers:
 ```
 
 That is the 30 November 2026 hub build, not current `main`. A host built from
-current `main` answers
-`{"ok":true,"worker":"6c6268d1010a","assets":"3cf4bdcd06c0","db":"bound"}`.
+the source in this checkout answers its own worker id, printed by
+`node build/worker-id.mjs`, with assets `3cf4bdcd06c0` and `db: "bound"`.
 
 - `worker` is sha256 of `build/site-fiatlord.worker.js` with that value zeroed
   out, so it moves with any edit to the worker and can be recomputed from a
@@ -570,14 +570,17 @@ hash: a deploy uploads the file verbatim, so there is nothing to inject one at.
 > **Production warning (30 November 2026).** The live host is a separately built
 > hub build, not `main`: worker `19ca0fd6378c`, assets `42bd57698900`, `db`
 > `bound`. It serves the 20,756-byte hub shell and its `/api/networks` proxy.
-> Current `main` computes worker `6c6268d1010a` and assets `3cf4bdcd06c0`, serves
-> a 3,372-byte shell, and has neither the hub nor the `/api/networks` route. The
-> live worker id is in no commit in this repository's history, so the source for
-> that build cannot be reproduced from `main`.
+> Current `main` serves a 3,372-byte shell and the same allowlisted
+> `/api/networks` proxy, so that path no longer distinguishes `main` from the
+> hub. Its worker id moves with the source (`node build/worker-id.mjs`); do not
+> expect the old `6c6268d1010a` value. The live hub worker id is still in no
+> commit in this repository's history, so its exact source cannot be reproduced
+> from `main`.
 >
 > **Do not redeploy current `main` unchanged.** That would replace the live hub
-> with the smaller shell and remove `/api/networks`. Recover or commit the hub
-> source first, or make a deliberate rollback and record it here.
+> with the smaller shell even though the proxy route remains. Recover or commit
+> the hub source and assets first, or make a deliberate rollback and record it
+> here.
 
 #### Recovery and rollback: the hub build or current main
 
@@ -586,7 +589,7 @@ The warning above has two outcomes, and they are not interchangeable:
 | Destination | Source | `/api/version` | Shell | `/api/networks` | `check_live.py` |
 | --- | --- | --- | --- | --- | --- |
 | Restore the 30 November hub | production deployment history | worker `19ca0fd6378c`, assets `42bd57698900`, `db: "bound"` | 20,756 bytes | 400 JSON | exit 3 (known exception) |
-| Deliberately roll back to `main` | this checkout at `main` | worker `6c6268d1010a`, assets `3cf4bdcd06c0`, `db: "bound"` | 3,372 bytes | 501 JSON | exit 0 |
+| Deliberately roll back to `main` | this checkout at `main` | worker from `node build/worker-id.mjs`, assets `3cf4bdcd06c0`, `db: "bound"` | 3,372 bytes | 400 JSON | exit 0 |
 
 The hub's worker source is not in this repository, so nothing here can rebuild
 it: `git checkout` and `build/make_site_fiatlord.py` produce the `main` row, not
@@ -624,13 +627,13 @@ done
 $PY build/check_live.py; echo "check_live exit=$?"
 ```
 
-On the hub, `/api/networks` answers 400 with
-`{"ok":false,"error":"Add the fiatgod.x10.mx API endpoint first."}`. That 400 is
-the hub proxy answering without its upstream configured, not proof that the
-route is healthy; on `main` the same path answers 501 with
-`CoinSpot signing is not available on this host`. The shell size is the quickest
-way to tell which page tree is live: 20,756 bytes is the hub, 3,372 bytes is
-`main`.
+Both builds answer `/api/networks` without an endpoint as 400 with
+`{"ok":false,"error":"Add the fiatgod.x10.mx API endpoint first."}`. That 400 only
+says the proxy is present and refuses an empty endpoint; it is not proof that the
+upstream is healthy. The proxy also refuses a non-default port and encoded
+dot-segment traversal in the endpoint path with a 400 before it contacts the
+upstream. The shell size is the quickest way to tell which page tree
+is live: 20,756 bytes is the hub, 3,372 bytes is `main`.
 
 The loops above stop when the mirror reports `written` or `fresh` and the cold
 read reports `stored`; a first `pending` or `source: "none"` is the write still
@@ -665,9 +668,9 @@ source or build artifact, do not deploy it on faith: `node build/worker-id.mjs
 
 ##### Deliberately roll back to current main
 
-This is the explicit choice to replace the hub. It removes `/api/networks`,
-shrinks the page from 20,756 to 3,372 bytes, and changes both version ids. Do it
-only when that loss is intended.
+This is the explicit choice to replace the hub. It keeps the allowlisted
+`/api/networks` proxy, shrinks the page from 20,756 to 3,372 bytes, and changes
+both version ids. Do it only when that loss of the hub shell is intended.
 
 1. Start from the branch that should be live, and refuse to continue if it is
    not clean or not current:
@@ -682,11 +685,11 @@ only when that loss is intended.
 2. Confirm the worker source and staged tree before publishing:
 
    ```
-   node build/worker-id.mjs --check     # expect: worker id 6c6268d1010a current
+   node build/worker-id.mjs --check     # prints the current source id
    $PY build/make_site_fiatlord.py --check
    ```
 
-   The check must report all 280 worker checks passing and the manifest still
+   The check must report every worker check passing and the manifest still
    routing `/api/coinspot/prices` to `site-fiatlord.worker.js`. Stop on any
    fault; do not stage over it.
 
@@ -702,10 +705,10 @@ only when that loss is intended.
    bring-your-own-Cloudflare-account variant and still carries
    `REPLACE_WITH_DATABASE_ID`.
 
-4. Run the preflight block again after the rollout settles. Expect worker
-   `6c6268d1010a`, assets `3cf4bdcd06c0`, the 3,372-byte shell, the 501
-   `/api/networks` answer, `check_live.py` exit 0, and production still
-   `published`.
+4. Run the preflight block again after the rollout settles. Expect the worker
+   id printed by `node build/worker-id.mjs`, assets `3cf4bdcd06c0`, the
+   3,372-byte shell, the 400 `/api/networks` answer, `check_live.py` exit 0, and
+   production still `published`.
 
 If the `main` deploy or its post-check fails, restore the hub receipt from the
 previous subsection rather than leaving a half-published mix of the two builds.

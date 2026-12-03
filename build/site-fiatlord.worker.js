@@ -27,6 +27,11 @@
 // snapshot is kept in module scope and mirrored into D1 instead.
 // /api/version is the one other answer: it reports which worker and which page
 // this host is running, so a deployment can be compared with a clone in one call.
+// /api/networks is a narrow proxy for the fiatgod.x10.mx API: the endpoint must
+// be an HTTPS /api/ path on that exact host, and only authorization is forwarded.
+// A missing or invalid endpoint is a JSON 400 with a sentence the page can show;
+// the observed upstream 404 is passed through unchanged so a dead endpoint looks
+// like an upstream failure rather than a missing route here.
 
 let lastSnapshot = null; // { prices, fetchedAt }
 
@@ -242,8 +247,19 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "6c6268d1010a";
+const WORKER_ID = "d52591d322b7";
 const VERSION_PATH = "/api/version";
+
+const NETWORKS_PATH = "/api/networks";
+const NETWORKS_HOST = "fiatgod.x10.mx";
+const NETWORKS_TIMEOUT_MS = 8_000;
+const NETWORKS_ERRORS = {
+  endpoint: "Add the fiatgod.x10.mx API endpoint first.",
+  allowlist: "Only https://fiatgod.x10.mx endpoints can be loaded.",
+  port: "Only the default https port on fiatgod.x10.mx can be loaded.",
+  path: "The endpoint must be an /api/ path on fiatgod.x10.mx.",
+  traversal: "The endpoint path must not contain encoded traversal.",
+};
 
 function toNumber(value) {
   const n = typeof value === "number" ? value : Number(value);
@@ -269,15 +285,126 @@ function normalise(upstream) {
   return Object.keys(prices).length > 0 ? prices : null;
 }
 
-function json(body, status = 200) {
+function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
+      ...headers,
     },
   });
 }
+
+// `new URL()` collapses dot segments, including percent-encoded ones, before
+// this route can inspect them. Keep the raw path so `/api/foo/%2e%2e/admin`
+// cannot be normalized into an allowed `/api/admin` endpoint. Query strings are
+// deliberately excluded: encoded data there is not a path traversal.
+function rawNetworkPath(endpoint) {
+  const scheme = endpoint.indexOf("://");
+  const rest = scheme < 0 ? endpoint : endpoint.slice(scheme + 3);
+  const start = rest.search(/[/?#\\]/);
+  if (start < 0) return "/";
+  const tail = rest.slice(start).replace(/\\/g, "/");
+  if (tail.startsWith("?") || tail.startsWith("#")) return "/";
+  return tail.split(/[?#]/, 1)[0] || "/";
+}
+
+function hasEncodedPathTraversal(pathname) {
+  let value = pathname.replace(/\\/g, "/");
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (value.split("/").some((part) => part === "." || part === "..")) return true;
+    let decoded;
+    try {
+      decoded = decodeURIComponent(value);
+    } catch {
+      return true;
+    }
+    if (decoded === value) return false;
+    value = decoded.replace(/\\/g, "/");
+  }
+  return true;
+}
+
+async function networksRoute(request) {
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    return json({ ok: false, error: "method not allowed" }, 405, {
+      allow: "GET, HEAD, OPTIONS",
+    });
+  }
+
+  const endpoint = new URL(request.url).searchParams.get("endpoint");
+  if (!endpoint) {
+    return json({ ok: false, error: NETWORKS_ERRORS.endpoint }, 400);
+  }
+
+  let target;
+  try {
+    target = new URL(endpoint);
+  } catch {
+    return json({ ok: false, error: NETWORKS_ERRORS.allowlist }, 400);
+  }
+  if (
+    target.protocol !== "https:" ||
+    target.hostname !== NETWORKS_HOST ||
+    target.username !== "" ||
+    target.password !== ""
+  ) {
+    return json({ ok: false, error: NETWORKS_ERRORS.allowlist }, 400);
+  }
+  if (target.port !== "") {
+    return json({ ok: false, error: NETWORKS_ERRORS.port }, 400);
+  }
+  const rawPath = rawNetworkPath(endpoint);
+  if (!target.pathname.startsWith("/api/") || !rawPath.startsWith("/api/")) {
+    return json({ ok: false, error: NETWORKS_ERRORS.path }, 400);
+  }
+  if (hasEncodedPathTraversal(rawPath) || hasEncodedPathTraversal(target.pathname)) {
+    return json({ ok: false, error: NETWORKS_ERRORS.traversal }, 400);
+  }
+
+  const headers = { accept: "application/json" };
+  // The page may hold an optional API key; forward it and nothing else. Cookies
+  // and arbitrary caller headers must not cross this origin boundary.
+  const authorization = request.headers.get("authorization");
+  if (authorization) headers.authorization = authorization;
+
+  let upstream;
+  try {
+    upstream = await fetch(target, {
+      method: "GET",
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(NETWORKS_TIMEOUT_MS),
+    });
+  } catch {
+    return json(
+      { ok: false, error: "The fiatgod.x10.mx API endpoint did not answer." },
+      502,
+    );
+  }
+
+  // A redirect could leave the allowlisted host (or change scheme). Refusing it
+  // is safer than resolving one hop and having to re-check every later hop.
+  if (upstream.status >= 300 && upstream.status < 400) {
+    return json(
+      { ok: false, error: "The fiatgod.x10.mx API endpoint redirected; refusing to follow." },
+      502,
+    );
+  }
+
+  const responseHeaders = new Headers();
+  const contentType = upstream.headers.get("content-type");
+  if (contentType) responseHeaders.set("content-type", contentType);
+  responseHeaders.set("cache-control", "no-store");
+  return new Response(method === "HEAD" ? null : upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: responseHeaders,
+  });
+}
+
 
 async function fetchUpstream() {
   for (const url of UPSTREAMS) {
@@ -528,6 +655,13 @@ export default {
     if (path === PRICES_PATH || path === `${PRICES_PATH}/`) {
       try {
         return await pricesRoute(request, env, ctx);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === NETWORKS_PATH || path === `${NETWORKS_PATH}/`) {
+      try {
+        return await networksRoute(request);
       } catch {
         return json({ ok: false, error: "internal error" }, 500);
       }

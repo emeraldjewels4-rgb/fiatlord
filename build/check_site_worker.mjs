@@ -144,9 +144,11 @@ function fetching(handler) {
 // The worker schedules its D1 mirror through ctx.waitUntil. The test holds those
 // promises instead of settling them inside call(), because whether the answer
 // arrived before the mirror finished is exactly what the latency checks measure.
-async function call(worker, path, { method = "GET", env = host({}), ctx } = {}) {
+async function call(worker, path, { method = "GET", env = host({}), ctx, body, headers = {} } = {}) {
+  const init = { method, headers };
+  if (body !== undefined) init.body = typeof body === "string" ? body : JSON.stringify(body);
   const response = await worker.fetch(
-    new Request(`https://fiatlord.example${path}`, { method }),
+    new Request(`https://fiatlord.example${path}`, init),
     env,
     ctx,
   );
@@ -1006,6 +1008,214 @@ const CHECKED_TICKER = {
 
   const post = await call(worker, "/api/version", { method: "POST" });
   eq("version keeps the method refusal", post.response.status, 405);
+}
+
+// --- /api/networks proxy -----------------------------------------------------
+
+{
+  // The shell used to pre-fill a dead endpoint, so these three sentences are the
+  // page's whole error surface. They are checked by value, not shape: a changed
+  // sentence is a changed product message.
+  const worker = await load();
+  let upstream = 0;
+  const restore = fetching(async () => {
+    upstream += 1;
+    return ticker({ ok: true });
+  });
+
+  for (const [name, path, message] of [
+    [
+      "no endpoint",
+      "/api/networks",
+      "Add the fiatgod.x10.mx API endpoint first.",
+    ],
+    [
+      "trailing slash",
+      "/api/networks/",
+      "Add the fiatgod.x10.mx API endpoint first.",
+    ],
+    [
+      "unrelated query",
+      "/api/networks?chain=0x1",
+      "Add the fiatgod.x10.mx API endpoint first.",
+    ],
+    [
+      "bad scheme",
+      "/api/networks?endpoint=http%3A%2F%2Ffiatgod.x10.mx%2Fapi%2Fnetworks",
+      "Only https://fiatgod.x10.mx endpoints can be loaded.",
+    ],
+    [
+      "lookalike host",
+      "/api/networks?endpoint=https%3A%2F%2Ffiatgod.x10.mx.evil.example%2Fapi%2Fnetworks",
+      "Only https://fiatgod.x10.mx endpoints can be loaded.",
+    ],
+    [
+      "embedded credentials",
+      "/api/networks?endpoint=https%3A%2F%2Fuser%3Apass%40fiatgod.x10.mx%2Fapi%2Fnetworks",
+      "Only https://fiatgod.x10.mx endpoints can be loaded.",
+    ],
+    [
+      "non-443 port",
+      "/api/networks?endpoint=" +
+        encodeURIComponent("https://fiatgod.x10.mx:8443/api/networks"),
+      "Only the default https port on fiatgod.x10.mx can be loaded.",
+    ],
+    [
+      "encoded traversal",
+      "/api/networks?endpoint=" +
+        encodeURIComponent("https://fiatgod.x10.mx/api/foo/%2e%2e/admin"),
+      "The endpoint path must not contain encoded traversal.",
+    ],
+    [
+      "double-encoded traversal",
+      "/api/networks?endpoint=" +
+        encodeURIComponent("https://fiatgod.x10.mx/api/foo/%252e%252e/admin"),
+      "The endpoint path must not contain encoded traversal.",
+    ],
+    [
+      "encoded slash traversal",
+      "/api/networks?endpoint=" +
+        encodeURIComponent("https://fiatgod.x10.mx/api/foo%2f..%2fadmin"),
+      "The endpoint path must not contain encoded traversal.",
+    ],
+    [
+      "non-api path",
+      "/api/networks?endpoint=https%3A%2F%2Ffiatgod.x10.mx%2Fweb9999%2Fnetworks.json",
+      "The endpoint must be an /api/ path on fiatgod.x10.mx.",
+    ],
+  ]) {
+    const { response, body: text } = await call(worker, path);
+    const body = jsonBody(`networks ${name}`, response, text);
+    eq(`networks ${name} status`, response.status, 400);
+    eq(`networks ${name} ok`, body.ok, false);
+    eq(`networks ${name} message`, body.error, message);
+    eq(`networks ${name} cache`, response.headers.get("cache-control"), "no-store");
+  }
+  eq("networks refusals never call upstream", upstream, 0);
+  restore();
+}
+
+{
+  // A valid endpoint is proxied with only accept and authorization. The upstream
+  // 404 is passed through as HTML, which is what the live host answered and what
+  // lets the page distinguish a dead API from a wrong route here.
+  const worker = await load();
+  const seen = [];
+  const restore = fetching(async (url, init) => {
+    seen.push({
+      url: String(url),
+      accept: init?.headers?.accept,
+      authorization: init?.headers?.authorization,
+      cookie: init?.headers?.cookie,
+      redirect: init?.redirect,
+    });
+    return new Response("<html>not found</html>", {
+      status: 404,
+      headers: { "content-type": "text/html; charset=iso-8859-1" },
+    });
+  });
+  const path = "/api/networks?endpoint=" +
+    encodeURIComponent("https://fiatgod.x10.mx:443/api/networks?chain=0x1");
+  const { response, body } = await call(worker, path, {
+    headers: { authorization: "Bearer test-key", cookie: "session=secret" },
+  });
+  restore();
+
+  eq("networks proxy status", response.status, 404);
+  eq("networks proxy passes the body", body, "<html>not found</html>");
+  eq("networks proxy passes content type", response.headers.get("content-type"),
+    "text/html; charset=iso-8859-1");
+  eq("networks proxy keeps no-store", response.headers.get("cache-control"), "no-store");
+  eq("networks proxy calls the endpoint", seen[0]?.url,
+    "https://fiatgod.x10.mx/api/networks?chain=0x1");
+  eq("networks proxy asks for JSON", seen[0]?.accept, "application/json");
+  eq("networks proxy forwards authorization", seen[0]?.authorization, "Bearer test-key");
+  eq("networks proxy does not forward cookies", seen[0]?.cookie, undefined);
+  eq("networks proxy refuses to follow redirects", seen[0]?.redirect, "manual");
+}
+
+{
+  // Encoded dots in the query are data, not traversal: the raw-path gate must
+  // not turn a legitimate filter value into a refusal.
+  const worker = await load();
+  const endpoint = "https://fiatgod.x10.mx/api/networks?filter=%2e%2e";
+  let seen = null;
+  const restore = fetching(async (url) => {
+    seen = String(url);
+    return new Response("{}", {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  });
+  const { response } = await call(worker, "/api/networks?endpoint=" +
+    encodeURIComponent(endpoint));
+  restore();
+
+  eq("networks allows encoded data in the query", response.status, 200);
+  eq("networks keeps the query unchanged", seen, endpoint);
+}
+
+{
+  const worker = await load();
+  const restore = fetching(async () => {
+    throw new Error("offline");
+  });
+  const path = "/api/networks?endpoint=" +
+    encodeURIComponent("https://fiatgod.x10.mx/api/networks");
+  const { response, body: text } = await call(worker, path);
+  restore();
+
+  const body = jsonBody("networks offline", response, text);
+  eq("networks transport failure status", response.status, 502);
+  eq("networks transport failure ok", body.ok, false);
+  check("networks transport failure names the endpoint",
+    String(body.error).includes("did not answer"), JSON.stringify(body.error));
+  eq("networks transport failure cache", response.headers.get("cache-control"), "no-store");
+}
+
+{
+  const worker = await load();
+  const path = "/api/networks?endpoint=" +
+    encodeURIComponent("https://fiatgod.x10.mx/api/networks");
+
+  let restore = fetching(async () => new Response(null, {
+    status: 302,
+    headers: { location: "https://evil.example/api/networks" },
+  }));
+  const redirected = await call(worker, path);
+  restore();
+
+  eq("networks redirect is refused", redirected.response.status, 502);
+  const redirectedBody = jsonBody("networks redirect", redirected.response, redirected.body);
+  check("networks redirect says why",
+    String(redirectedBody.error).includes("refusing to follow"),
+    JSON.stringify(redirectedBody.error));
+
+  const seen = [];
+  restore = fetching(async (url, init) => {
+    seen.push({ url: String(url), accept: init?.headers?.accept });
+    return new Response("<html>not found</html>", {
+      status: 404,
+      headers: { "content-type": "text/html; charset=iso-8859-1" },
+    });
+  });
+  const head = await call(worker, path, { method: "HEAD" });
+  const options = await call(worker, "/api/networks", { method: "OPTIONS" });
+  restore();
+  eq("networks HEAD keeps the upstream status", head.response.status, 404);
+  eq("networks HEAD sends no body", head.body, "");
+  eq("networks HEAD keeps no-store", head.response.headers.get("cache-control"), "no-store");
+  eq("networks HEAD asks upstream once", seen.length, 1);
+  eq("networks OPTIONS without an endpoint status", options.response.status, 400);
+  const optionsBody = jsonBody("networks OPTIONS", options.response, options.body);
+  eq("networks OPTIONS keeps the message", optionsBody.error,
+    "Add the fiatgod.x10.mx API endpoint first.");
+
+  const missing = await call(worker, "/api/networks/foo");
+  const post = await call(worker, path, { method: "POST" });
+  eq("networks POST status", post.response.status, 405);
+  eq("networks POST allow", post.response.headers.get("allow"), "GET, HEAD, OPTIONS");
+  eq("networks subpath keeps the generic 501", missing.response.status, 501);
 }
 
 // --- unimplemented /api paths -----------------------------------------------
