@@ -77,6 +77,38 @@ test("rejects an invalid LVR fee wallet even when fees are disabled", async () =
   );
 });
 
+test("rejects fee policy fields because the policy is compiled", async () => {
+  for (const fees of [
+    { activationHeight: 1 },
+    { perAsset: "1.00" },
+    { evm: { defaultBps: 25, assetBps: { dai: 25 } } },
+  ]) {
+    const path = await writeConfig({
+      chainId: "loveriver-entangle-test-1",
+      fees,
+    });
+    assert.throws(
+      () => loadConfig(path, {}),
+      /fee policy is compiled into the chain binary/,
+    );
+  }
+});
+
+test("rejects fee policy environment overrides", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1" });
+  for (const [name, value] of [
+    ["CHAIN_FEES_ACTIVATION_HEIGHT", "1"],
+    ["CHAIN_FEES_PER_ASSET", "1.00"],
+    ["CHAIN_FEES_EVM_DEFAULT_BPS", "25"],
+    ["CHAIN_FEES_EVM_ASSET_BPS", JSON.stringify({ dai: 25 })],
+  ] as const) {
+    assert.throws(
+      () => loadConfig(path, { [name]: value }),
+      /fee policy is compiled into the chain binary/,
+    );
+  }
+});
+
 test("rejects an invalid LVR burn address", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",

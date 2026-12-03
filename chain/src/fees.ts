@@ -10,8 +10,11 @@
 import type { FeesConfig } from "./config.ts";
 import { ChainError } from "./errors.ts";
 
-export const DEFAULT_FEE_PER_ASSET = "0.66";
-export const DEFAULT_EVM_FEE_BPS = 10;
+// Fee policy is deliberately compiled, not read from config or the environment.
+// Changing a rate is a code change that goes through review and a release.
+export const LVR_FEE_PER_ASSET = "0.66";
+export const LVR_FEE_ACTIVATION_HEIGHT = 0;
+export const EVM_FEE_BPS = 10;
 export const MAX_FEE_BPS = 9_999;
 const BPS_SCALE = 10_000n;
 
@@ -28,9 +31,9 @@ export function parseAssetAmount(text: string, decimals: number): bigint {
   return BigInt(match[1]!) * 10n ** BigInt(decimals) + BigInt(fraction || "0");
 }
 
-/** The configured LVR protocol fee in the asset's smallest unit. */
-export function feeUnits(config: FeesConfig, decimals: number): bigint {
-  return parseAssetAmount(config.perAsset || DEFAULT_FEE_PER_ASSET, decimals);
+/** The compiled LVR protocol fee in the asset's smallest unit. */
+export function feeUnits(decimals: number): bigint {
+  return parseAssetAmount(LVR_FEE_PER_ASSET, decimals);
 }
 
 /** Case-insensitive fee-wallet lookup. */
@@ -39,13 +42,9 @@ export function feeWalletFor(config: FeesConfig, asset: string): string | null {
   return config.wallets[asset.toLowerCase()] ?? config.wallets[asset.toUpperCase()] ?? null;
 }
 
-/** The basis-point rate for an EVM asset, with a per-asset override. */
-export function evmFeeBps(config: FeesConfig, asset: string): number {
-  return (
-    config.evm.assetBps[asset.toLowerCase()] ??
-    config.evm.assetBps[asset.toUpperCase()] ??
-    config.evm.defaultBps
-  );
+/** The compiled EVM desk-fee rate; every asset uses the same basis points. */
+export function evmFeeBps(): number {
+  return EVM_FEE_BPS;
 }
 
 export interface AssetFee {
@@ -71,7 +70,7 @@ export function assetFee(
   }
   const wallet = feeWalletFor(config, asset);
   if (!wallet) return null;
-  const bps = evmFeeBps(config, asset);
+  const bps = evmFeeBps();
   if (!Number.isInteger(bps) || bps < 0 || bps > MAX_FEE_BPS) {
     throw new ChainError(`the EVM fee for ${asset} must be an integer between 0 and ${MAX_FEE_BPS} bps`, "bad_fee");
   }

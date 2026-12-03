@@ -50,7 +50,7 @@ import {
   readFeeWallet,
   setFeeWalletToken,
 } from "./fee-wallet.ts";
-import { feeUnits, feeWalletFor } from "./fees.ts";
+import { feeUnits, feeWalletFor, LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
 
 const VERSION = "0.1.0";
 
@@ -244,9 +244,7 @@ Environment:
   CHAIN_P2P_DENY, CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_LOG_LEVEL,
   CHAIN_FIAT_ENABLED, CHAIN_FIAT_SPREAD_BPS, CHAIN_FIAT_MAX_AGE_MS,
   CHAIN_FIAT_AGGREGATOR_URL, CHAIN_FIAT_VENUES (JSON list),
-  CHAIN_FEES_ENABLED, CHAIN_FEES_ACTIVATION_HEIGHT, CHAIN_FEES_PER_ASSET,
-  CHAIN_FEES_EVM_DEFAULT_BPS, CHAIN_FEES_EVM_ASSET_BPS (JSON object),
-  CHAIN_FEES_DIR, CHAIN_FEES_WALLETS (JSON object),
+  CHAIN_FEES_ENABLED, CHAIN_FEES_DIR, CHAIN_FEES_WALLETS (JSON object),
   CHAIN_FEES_BURN_ADDRESSES (JSON object),
   ORDISCAN_API_KEY, ORD_SERVER_URL, BLINK_API_KEY, BLINK_API_URL,
   MONERO_RPC_URL,
@@ -589,8 +587,8 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   ]);
 
   const surcharge =
-    config.fees.enabled && status.height + 1 >= config.fees.activationHeight
-      ? feeUnits(config.fees, DECIMALS)
+    config.fees.enabled && status.height + 1 >= LVR_FEE_ACTIVATION_HEIGHT
+      ? feeUnits(DECIMALS)
       : 0n;
   const surchargeWallet = surcharge > 0n ? feeWalletFor(config.fees, "lvr") : null;
   if (surcharge > 0n && !surchargeWallet) {

@@ -716,33 +716,33 @@ curl 'http://127.0.0.1:8600/metrics'
 
 The LVR protocol surcharge is a fixed amount of LVR. EVM desk fees are a
 **basis-point share of the source amount**, rounded down to the source asset's
-smallest unit. The default EVM rate is `10` bps (0.10%), with per-asset
-overrides. Every asset has its own fee wallet and is burned in place; nothing is
-converted between assets first.
+smallest unit. The compiled EVM rate is `10` bps (0.10%) for every asset; there
+are no per-asset overrides. Every asset has its own fee wallet and is burned in
+place; nothing is converted between assets first.
 
 ```json
 "fees": {
   "enabled": false,
-  "activationHeight": 0,
-  "perAsset": "0.66",
-  "evm": {
-    "defaultBps": 10,
-    "assetBps": { "usdc": 10, "dai": 10 }
-  },
   "dir": "./fee-wallets",
   "wallets": { "lvr": "<LVR address>", "usdc": "0x..." },
   "burnAddresses": { "lvr": "<burn address>" }
 }
 ```
 
-`perAsset` is the fixed LVR protocol fee. The feature is off by default. When
-`fees.enabled` is true and a block reaches `fees.activationHeight`, the LVR
-state transition deducts `perAsset` LVR from the sender **on top of the
+The policy values are compiled, not configurable. The LVR protocol fee is
+`0.66` LVR at compiled activation height `0`; the EVM desk rate is `10` bps for
+every asset with no per-asset overrides. `fees.activationHeight`, `fees.perAsset`
+and `fees.evm` are rejected in the config file, and
+`CHAIN_FEES_ACTIVATION_HEIGHT`, `CHAIN_FEES_PER_ASSET`,
+`CHAIN_FEES_EVM_DEFAULT_BPS` and `CHAIN_FEES_EVM_ASSET_BPS` are rejected in the
+environment. Changing a rate requires a reviewed code change and a release.
+
+When `fees.enabled` is true and a block reaches the compiled activation height,
+the LVR state transition deducts `0.66` LVR from the sender **on top of the
 transaction's own network fee** and credits it to `fees.wallets.lvr`. The miner
 still receives the transaction fee and block reward; only the surcharge goes to
 the fee wallet. This changes the state root, so every node on the chain must run
-the same fee configuration and activation height. Set the activation height
-above the current tip when enabling it on an existing chain.
+the same compiled fee policy.
 
 For EVM quotes and swaps, the quote carries a `serviceFee` object (`asset`,
 integer `amount`, `wallet`, and the `bps` rate) when that asset has a configured
@@ -754,8 +754,8 @@ is no separate fee transaction and no fee is sent before the swap. A
 fee-enabled swap refuses a quote whose route does not confirm the exact amount
 and rate; if the provider cannot include it, the quote is not executable. A
 quote without a configured wallet has no `serviceFee`, so existing desks are
-unchanged. `CHAIN_FEES_EVM_DEFAULT_BPS` and `CHAIN_FEES_EVM_ASSET_BPS` (JSON
-object) override the EVM desk rates from the environment.
+unchanged. The EVM rate is compiled at `10` bps; config and environment cannot
+override it.
 
 Create one wallet per asset and keep the key file private:
 

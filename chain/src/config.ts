@@ -13,7 +13,6 @@ import { resolve } from "node:path";
 import { isAddress } from "ethers";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
-import { DEFAULT_EVM_FEE_BPS, MAX_FEE_BPS } from "./fees.ts";
 import { isUnitString, parseUnits } from "./units.ts";
 
 export interface GenesisAllocation {
@@ -70,23 +69,13 @@ export interface MempoolConfig {
 }
 
 /**
- * Fee collection. One receiving wallet per asset. The LVR protocol fee is a
- * fixed amount in LVR units; EVM desk fees are a basis-point share of the
- * source amount, rounded down to that asset's smallest unit.
+ * Fee collection. One receiving wallet per asset. The LVR protocol amount and
+ * activation height, and the EVM basis-point rate, are compiled constants in
+ * `fees.ts`; only the enabled switch, destinations and wallet directory belong
+ * to deployment config.
  */
 export interface FeesConfig {
   enabled: boolean;
-  /** Block height at which the LVR protocol fee starts. */
-  activationHeight: number;
-  /** Fixed LVR protocol fee, in whole LVR units. */
-  perAsset: string;
-  /** EVM desk-fee policy. */
-  evm: {
-    /** Default fee in basis points, applied when the asset has no override. */
-    defaultBps: number;
-    /** Per-asset overrides in basis points, keyed by lower-case symbol. */
-    assetBps: Record<string, number>;
-  };
   /** Receiving address by lower-case asset symbol. */
   wallets: Record<string, string>;
   /** Monthly burn destination by lower-case asset symbol. */
@@ -220,9 +209,6 @@ export function defaultConfig(): ChainConfig {
     mempool: { maxTransactions: 5000, maxBlockTransactions: 500 },
     fees: {
       enabled: false,
-      activationHeight: 0,
-      perAsset: "0.66",
-      evm: { defaultBps: DEFAULT_EVM_FEE_BPS, assetBps: {} },
       wallets: {},
       burnAddresses: {},
       dir: "./fee-wallets",
@@ -292,6 +278,7 @@ export function loadConfig(
     }
   }
 
+  rejectFeePolicyOverrides(raw);
   const merged = mergeConfig(defaultConfig(), raw) as ChainConfig;
   normalizeGenesisTimestamp(merged);
   applyEnvOverrides(merged, env);
@@ -335,6 +322,18 @@ function normalizeGenesisTimestamp(config: ChainConfig): void {
   );
 }
 
+function rejectFeePolicyOverrides(raw: unknown): void {
+  if (!isPlainObject(raw) || !isPlainObject(raw.fees)) return;
+  for (const field of ["activationHeight", "perAsset", "evm"]) {
+    if (Object.prototype.hasOwnProperty.call(raw.fees, field)) {
+      throw new ChainError(
+        `fees.${field} is not configurable; fee policy is compiled into the chain binary`,
+        "config_invalid",
+      );
+    }
+  }
+}
+
 function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
   if (env.CHAIN_DATA_DIR) config.dataDir = env.CHAIN_DATA_DIR;
 
@@ -358,37 +357,23 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
   if (env.CHAIN_MINE !== undefined) config.mining.enabled = env.CHAIN_MINE === "1" || env.CHAIN_MINE === "true";
   if (env.CHAIN_MINER_KEY !== undefined && env.CHAIN_MINER_KEY !== "") config.mining.minerKey = env.CHAIN_MINER_KEY;
 
-  if (!isPlainObject(config.fees)) return;
-  if (env.CHAIN_FEES_ENABLED !== undefined) {
-    config.fees.enabled = env.CHAIN_FEES_ENABLED === "1" || env.CHAIN_FEES_ENABLED === "true";
-  }
-  if (env.CHAIN_FEES_ACTIVATION_HEIGHT !== undefined) {
-    config.fees.activationHeight = readEnvInt(
-      "CHAIN_FEES_ACTIVATION_HEIGHT",
-      env.CHAIN_FEES_ACTIVATION_HEIGHT,
-    );
-  }
-  if (env.CHAIN_FEES_PER_ASSET !== undefined) config.fees.perAsset = env.CHAIN_FEES_PER_ASSET;
-  if (!isPlainObject(config.fees.evm)) {
-    config.fees.evm = { defaultBps: DEFAULT_EVM_FEE_BPS, assetBps: {} };
-  }
-  if (env.CHAIN_FEES_EVM_DEFAULT_BPS !== undefined) {
-    config.fees.evm.defaultBps = readEnvInt(
-      "CHAIN_FEES_EVM_DEFAULT_BPS",
-      env.CHAIN_FEES_EVM_DEFAULT_BPS,
-    );
-  }
-  if (env.CHAIN_FEES_EVM_ASSET_BPS !== undefined) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(env.CHAIN_FEES_EVM_ASSET_BPS);
-    } catch (error) {
+  const lockedFeeEnv = [
+    "CHAIN_FEES_ACTIVATION_HEIGHT",
+    "CHAIN_FEES_PER_ASSET",
+    "CHAIN_FEES_EVM_DEFAULT_BPS",
+    "CHAIN_FEES_EVM_ASSET_BPS",
+  ];
+  for (const name of lockedFeeEnv) {
+    if (env[name] !== undefined) {
       throw new ChainError(
-        `CHAIN_FEES_EVM_ASSET_BPS is not valid JSON: ${(error as Error).message}`,
+        `${name} is not configurable; fee policy is compiled into the chain binary`,
         "config_invalid",
       );
     }
-    (config.fees.evm as { assetBps?: unknown }).assetBps = parsed;
+  }
+  if (!isPlainObject(config.fees)) return;
+  if (env.CHAIN_FEES_ENABLED !== undefined) {
+    config.fees.enabled = env.CHAIN_FEES_ENABLED === "1" || env.CHAIN_FEES_ENABLED === "true";
   }
   if (env.CHAIN_FEES_DIR !== undefined) config.fees.dir = env.CHAIN_FEES_DIR;
   if (env.CHAIN_FEES_WALLETS !== undefined) {
@@ -614,29 +599,6 @@ export function validateConfig(config: ChainConfig): void {
 
   if (!isPlainObject(config.fees)) fail("fees must be an object");
   if (typeof config.fees.enabled !== "boolean") fail("fees.enabled must be a boolean");
-  if (!Number.isInteger(config.fees.activationHeight) || config.fees.activationHeight < 0) {
-    fail("fees.activationHeight must be a non-negative integer");
-  }
-  if (!/^\d+(?:\.\d{1,18})?$/.test(config.fees.perAsset) || Number(config.fees.perAsset) <= 0) {
-    fail("fees.perAsset must be a positive decimal string with at most 18 decimal places");
-  }
-  if (!isPlainObject(config.fees.evm)) fail("fees.evm must be an object");
-  if (
-    !Number.isInteger(config.fees.evm.defaultBps) ||
-    config.fees.evm.defaultBps < 0 ||
-    config.fees.evm.defaultBps > MAX_FEE_BPS
-  ) {
-    fail(`fees.evm.defaultBps must be an integer from 0 to ${MAX_FEE_BPS}`);
-  }
-  if (!isPlainObject(config.fees.evm.assetBps)) fail("fees.evm.assetBps must be an object");
-  for (const [asset, bps] of Object.entries(config.fees.evm.assetBps)) {
-    if (!/^[a-z0-9]{1,16}$/i.test(asset)) {
-      fail("fees.evm.assetBps keys must be 1-16 letter/number characters");
-    }
-    if (!Number.isInteger(bps) || bps < 0 || bps > MAX_FEE_BPS) {
-      fail(`fees.evm.assetBps.${asset} must be an integer from 0 to ${MAX_FEE_BPS}`);
-    }
-  }
   if (typeof config.fees.dir !== "string" || config.fees.dir.trim().length === 0) {
     fail("fees.dir must be a non-empty path");
   }

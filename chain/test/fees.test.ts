@@ -14,7 +14,7 @@ import {
   readFeeWallet,
   setFeeWalletToken,
 } from "../src/fee-wallet.ts";
-import { assetFee, evmFeeBps, feeUnits, feeWalletFor } from "../src/fees.ts";
+import { assetFee, EVM_FEE_BPS, evmFeeBps, feeUnits, feeWalletFor } from "../src/fees.ts";
 import { Mempool } from "../src/mempool.ts";
 import { State } from "../src/state.ts";
 import type { FeePolicy } from "../src/state.ts";
@@ -39,25 +39,22 @@ function headerFor(miner: string, height = 1): Block["header"] {
   };
 }
 
-test("the LVR protocol fee is a fixed 0.66 LVR", () => {
-  const fees = { ...defaultConfig().fees, enabled: true };
-  assert.equal(feeUnits(fees, 8), 66_000_000n);
-  assert.equal(feeUnits(fees, 6), 660_000n);
-  assert.equal(feeUnits(fees, 0), 0n, "a fee below one whole unit is zero at zero decimals");
+test("the LVR protocol fee is a compiled 0.66 LVR", () => {
+  assert.equal(feeUnits(8), 66_000_000n);
+  assert.equal(feeUnits(6), 660_000n);
+  assert.equal(feeUnits(0), 0n, "a fee below one whole unit is zero at zero decimals");
 });
 
-test("EVM fees are basis points of the source amount", () => {
+test("EVM fees use the compiled basis-point rate for every asset", () => {
   const wallet = "0x00000000000000000000000000000000000000aa";
   const daiWallet = "0x00000000000000000000000000000000000000bb";
   const fees = {
     ...defaultConfig().fees,
     enabled: true,
-    evm: { defaultBps: 10, assetBps: { dai: 25 } },
     wallets: { usdc: wallet, dai: daiWallet },
   };
 
-  assert.equal(evmFeeBps(fees, "USDC"), 10);
-  assert.equal(evmFeeBps(fees, "DAI"), 25);
+  assert.equal(evmFeeBps(), EVM_FEE_BPS);
   assert.equal(
     feeWalletFor(fees, "USDC"),
     wallet,
@@ -66,13 +63,13 @@ test("EVM fees are basis points of the source amount", () => {
     asset: "usdc",
     amount: "10000",
     wallet,
-    bps: 10,
+    bps: EVM_FEE_BPS,
   });
   assert.deepEqual(assetFee(fees, "DAI", 10_000_000n), {
     asset: "dai",
-    amount: "25000",
+    amount: "10000",
     wallet: daiWallet,
-    bps: 25,
+    bps: EVM_FEE_BPS,
   });
   assert.equal(assetFee(fees, "USDC", 999n), null, "a fee that floors to zero is no fee");
   assert.equal(assetFee({ ...fees, wallets: {} }, "USDC", 10_000_000n), null, "no wallet means no collectable fee");

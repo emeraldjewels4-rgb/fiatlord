@@ -33,12 +33,6 @@
   },
   "fees": {
     "enabled": false,
-    "activationHeight": 0,
-    "perAsset": "0.66",
-    "evm": {
-      "defaultBps": 10,
-      "assetBps": {}
-    },
     "dir": "./fee-wallets",
     "wallets": {},
     "burnAddresses": {}

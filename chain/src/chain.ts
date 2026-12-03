@@ -28,7 +28,7 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { State } from "./state.ts";
 import type { FeePolicy } from "./state.ts";
-import { feeUnits } from "./fees.ts";
+import { feeUnits, LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
 import { DECIMALS } from "./units.ts";
 import { BlockStore } from "./store.ts";
 import { txHash } from "./tx.ts";
@@ -231,13 +231,13 @@ export class Chain {
   /** The protocol fee in force for a block at `height`; null before activation. */
   feePolicyAt(height: number): FeePolicy | null {
     const fees = this.config.fees;
-    if (!fees.enabled || height < fees.activationHeight) return null;
+    if (!fees.enabled || height < LVR_FEE_ACTIVATION_HEIGHT) return null;
     const wallet = fees.wallets.lvr;
     if (!wallet) return null;
     return {
       wallet,
-      surcharge: feeUnits(fees, DECIMALS),
-      activationHeight: fees.activationHeight,
+      surcharge: feeUnits(DECIMALS),
+      activationHeight: LVR_FEE_ACTIVATION_HEIGHT,
       burnAddress: fees.burnAddresses.lvr,
     };
   }
