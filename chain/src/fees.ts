@@ -50,10 +50,13 @@ export interface AssetFee {
 export function assetFee(
   config: FeesConfig,
   asset: string,
-  decimals: number,
+  decimals: number | undefined,
 ): AssetFee | null {
   const wallet = feeWalletFor(config, asset);
   if (!wallet) return null;
+  if (decimals === undefined) {
+    throw new ChainError(`decimals are required to charge the ${asset} service fee`, "bad_request");
+  }
   return {
     asset: asset.toLowerCase(),
     amount: feeUnits(config, decimals).toString(),

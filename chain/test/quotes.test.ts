@@ -4,6 +4,7 @@ import { defaultConfig } from "../src/config.ts";
 import type { FiatPriceBook, FiatRules } from "../src/fiat.ts";
 import type { Aggregator, AggregatorQuote } from "../src/lifi.ts";
 import { fiatPriceSource } from "../src/prices.ts";
+import { parseQuoteQuery } from "../src/quote-request.ts";
 import { QuoteService } from "../src/quote-service.ts";
 import type { QuoteRequest } from "../src/quote-service.ts";
 
@@ -291,6 +292,45 @@ test("BTC into AUD is quoted from the fiat book without an on-chain route", asyn
   assert.ok(outcome.best.valueInAud !== null && Math.abs(outcome.best.valueInAud - 90_000) < 1e-9);
 });
 
+test("a symbol-only ERC-20 pair is quoted from the fiat book without calling the aggregator", async () => {
+  let aggregatorCalls = 0;
+  const service = new QuoteService({
+    aggregator: {
+      source: "lifi",
+      async quote() {
+        aggregatorCalls += 1;
+        throw new Error("aggregator must not be called for a symbol-only quote");
+      },
+    },
+    prices: async () => book([
+      { code: "usdc", bid: 1.5, ask: 1.51, last: 1.505 },
+      { code: "eth", bid: 3_800, ask: 4_000, last: 3_900 },
+    ]),
+    rules: RULES,
+    now: () => NOW,
+  });
+
+  const request = parseQuoteQuery(new URLSearchParams(
+    "from=USDC&to=ETH&amount=1000000&fromDecimals=6&toDecimals=18",
+  ));
+  assert.equal(request.from.chain, "fiat");
+  assert.equal(request.to.chain, "fiat");
+
+  const outcome = await service.quote(request);
+  assert.equal(aggregatorCalls, 0, "a fiat-only request must not reach the aggregator");
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+
+  assert.equal(outcome.best.source, "fiat");
+  assert.equal(outcome.best.venue, "coinspot");
+  assert.equal(outcome.best.executable, false);
+  assert.equal(outcome.bestExecutable, null);
+  // 1 USDC at A$1.50 bid, less 0.5%, bought at ETH's A$4,000 ask.
+  assert.equal(outcome.best.amountOut, "373125000000000");
+  assert.deepEqual(outcome.quotes.map((quote) => quote.source), ["fiat"]);
+  assert.deepEqual(outcome.warnings, []);
+});
+
 test("a fiat quote reports the output it can actually pay after flooring", async () => {
   const service = new QuoteService({
     aggregator: null,
@@ -438,6 +478,25 @@ test("a route that disagrees with the requested decimals is refused", async () =
   );
 });
 
+test("an on-chain route uses provider token metadata when decimals are omitted", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote()),
+    prices: async () => new Map(),
+    rules: RULES,
+    now: () => NOW,
+  });
+
+  const outcome = await service.quote({
+    ...USDC_TO_ETH,
+    from: { ...USDC_TO_ETH.from, decimals: undefined },
+    to: { ...USDC_TO_ETH.to, decimals: undefined },
+  });
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.equal(outcome.best.amountInHuman, 10);
+  assert.equal(outcome.best.amountOutHuman, 0.995);
+});
+
 test("a route for another chain is refused", async () => {
   const service = new QuoteService({
     aggregator: aggregator(lifiQuote({ fromChainId: 10 })),
@@ -528,18 +587,17 @@ test("an executable route may pay the explicitly requested recipient", async () 
   if (outcome.ok) assert.equal(outcome.best.executable, true);
 });
 
-test("a known chain key is resolved before the route is checked", async () => {
+test("no chain key is bundled; an unconfigured key is refused", async () => {
   const service = new QuoteService({
     aggregator: aggregator(lifiQuote()),
     prices: async () => new Map(),
     rules: RULES,
     now: () => NOW,
   });
-  const outcome = await service.quote({
-    ...USDC_TO_ETH,
-    from: { ...USDC_TO_ETH.from, chain: "ethereum" },
-  });
-  assert.equal(outcome.ok, true);
+  await assert.rejects(
+    service.quote({ ...USDC_TO_ETH, from: { ...USDC_TO_ETH.from, chain: "ethereum" } }),
+    /fromChain "ethereum" cannot be matched to a numeric chain id/,
+  );
 });
 
 test("a configured chain key resolves before the route is checked", async () => {
