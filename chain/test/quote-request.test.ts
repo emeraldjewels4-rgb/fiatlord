@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ChainError } from "../src/errors.ts";
-import { chainIdOf, validateQuoteRequest } from "../src/quote-request.ts";
+import { chainIdOf, parseQuoteQuery, validateQuoteRequest } from "../src/quote-request.ts";
 import type { AssetRef, QuoteRequest } from "../src/quote-request.ts";
 
 const USDC: AssetRef = {
@@ -55,6 +55,45 @@ test("decimals must be an integer from 0 to 36", () => {
 
   assert.doesNotThrow(() =>
     validateQuoteRequest(request({ from: { decimals: 0 }, to: { decimals: 36 } })),
+  );
+});
+
+test("on-chain decimals are optional and come from the provider", () => {
+  assert.doesNotThrow(() =>
+    validateQuoteRequest(request({
+      from: { decimals: undefined },
+      to: { decimals: undefined },
+    })),
+  );
+
+  const parsed = parseQuoteQuery(new URLSearchParams(
+    "from=USDC&to=ETH&fromChain=1&toChain=1&amount=1000000",
+  ));
+  assert.equal(parsed.from.decimals, undefined);
+  assert.equal(parsed.to.decimals, undefined);
+});
+
+test("a symbol-only token pair uses the fiat book like BTC", () => {
+  const parsed = parseQuoteQuery(new URLSearchParams(
+    "from=USDC&to=ETH&amount=1000000&fromDecimals=6&toDecimals=18",
+  ));
+  assert.equal(parsed.from.chain, "fiat");
+  assert.equal(parsed.to.chain, "fiat");
+  assert.equal(parsed.from.token, "USDC");
+  assert.equal(parsed.to.token, "ETH");
+});
+
+test("fiat quotes still require decimals for the non-AUD side", () => {
+  rejectsBadRequest(
+    () => validateQuoteRequest(request({
+      from: { symbol: "BTC", chain: "fiat", token: "BTC", decimals: undefined },
+      to: { symbol: "AUD", chain: "fiat", token: "AUD", decimals: 2 },
+    })),
+    /^fromDecimals is required for a fiat quote$/,
+  );
+  rejectsBadRequest(
+    () => parseQuoteQuery(new URLSearchParams("from=BTC&to=AUD&amount=100000000")),
+    /^fromDecimals is required for a fiat quote$/,
   );
 });
 

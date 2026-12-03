@@ -5,8 +5,11 @@
  * same way whether it arrived over HTTP or was built by a caller. Amounts are
  * integer strings in the source asset's smallest unit, so no decimal point is
  * ever guessed at. `fromChain`/`toChain` are aggregator chain ids or keys;
- * omitting both sides' chains means an AUD-only quote from the fiat book. Decimals are
- * required for a token and default to 2 for AUD.
+ * omitting a chain treats that asset as a fiat-book symbol, so a symbol-only
+ * quote uses the same bid/ask, spread and freshness rules as BTC. On-chain
+ * decimals are optional: the provider returns the token metadata, so the desk
+ * does not carry a token or chain registry. Fiat quotes still require decimals
+ * for every non-AUD side because the local book cannot infer them.
  */
 
 import { ChainError } from "./errors.ts";
@@ -26,50 +29,10 @@ export function isEvmAddress(value: string): boolean {
   return EVM_ADDRESS.test(value);
 }
 
-/** Common EVM chain keys. Unknown keys cannot be checked against a route. */
-const CHAIN_IDS: Record<string, number> = {
-  ethereum: 1,
-  mainnet: 1,
-  optimism: 10,
-  cronos: 25,
-  rootstock: 30,
-  telos: 40,
-  bsc: 56,
-  gnosis: 100,
-  polygon: 137,
-  fantom: 250,
-  moonbeam: 1284,
-  base: 8453,
-  arbitrum: 42161,
-  avalanche: 43114,
-  linea: 59144,
-  scroll: 534352,
-  zksync: 324,
-  mode: 34443,
-  blast: 81457,
-  sepolia: 11155111,
-  celo: 42220,
-  mantle: 5000,
-  unichain: 130,
-  worldchain: 480,
-  sonic: 146,
-  berachain: 80094,
-  ink: 57073,
-  soneium: 1868,
-  aurora: 1313161554,
-  metis: 1088,
-  polygonzkevm: 1101,
-  kava: 2222,
-  zetachain: 7000,
-  moonriver: 1285,
-  fuse: 122,
-  wemix: 1116,
-};
-
 /**
- * Resolve a numeric id or a known chain key to a numeric EVM chain id.
- * `overrides` lets a deployment add or replace keys without editing the built-in
- * map; an override is still checked against the route before execution.
+ * Resolve a numeric id or a deployment-provided chain key to a numeric EVM
+ * chain id. No chain keys are bundled; the provider route is authoritative and
+ * an unknown key cannot be checked against it.
  */
 export function chainIdOf(
   chain: number | string,
@@ -83,7 +46,7 @@ export function chainIdOf(
   }
   if (overrides[trimmed] !== undefined) return overrides[trimmed]!;
   const alias = Object.entries(overrides).find(([key]) => key.trim().toLowerCase() === trimmed);
-  return alias?.[1] ?? CHAIN_IDS[trimmed] ?? null;
+  return alias?.[1] ?? null;
 }
 
 export interface AssetRef {
@@ -93,7 +56,8 @@ export interface AssetRef {
   chain: number | string;
   /** Aggregator token address, or the ticker when the provider accepts it */
   token: string;
-  decimals: number;
+  /** Optional on-chain metadata; the provider supplies it when omitted. */
+  decimals?: number;
 }
 
 export interface QuoteRequest {
@@ -165,7 +129,29 @@ function validateAssetRef(asset: AssetRef, label: string): void {
   if (asset.token.startsWith("0x") && !isEvmAddress(asset.token)) {
     throw new ChainError(`${label}.token is not a 20-byte EVM address`, "bad_request");
   }
-  requireDecimals(asset.decimals, `${label}.decimals`);
+  if (asset.decimals !== undefined) {
+    requireDecimals(asset.decimals, `${label}.decimals`);
+  }
+}
+
+/**
+ * The local fiat book converts units itself, so every non-AUD side of a fiat
+ * quote must carry its decimals. An entirely on-chain route does not: the
+ * provider returns the token decimals with the route.
+ */
+function requireFiatDecimals(request: Pick<QuoteRequest, "from" | "to">): void {
+  const fromFiat = request.from.chain === FIAT_CHAIN;
+  const toFiat = request.to.chain === FIAT_CHAIN;
+  if (!fromFiat && !toFiat) return;
+  for (const [side, asset] of [
+    ["from", request.from],
+    ["to", request.to],
+  ] as const) {
+    if (asset.symbol === AUD_SYMBOL) continue;
+    if (asset.decimals === undefined) {
+      throw new ChainError(`${side}Decimals is required for a fiat quote`, "bad_request");
+    }
+  }
 }
 
 /**
@@ -208,6 +194,7 @@ export function validateQuoteRequest(
 ): void {
   validateAssetRef(request.from, "from");
   validateAssetRef(request.to, "to");
+  requireFiatDecimals(request);
   validateAmount(request.amount, "amount must be a positive integer");
   if (sameAsset(request.from, request.to, chainKeys)) {
     throw new ChainError("from and to are the same asset", "bad_request");
@@ -263,19 +250,15 @@ function asset(
   params: URLSearchParams,
   side: "from" | "to",
   symbol: string,
-  otherSideIsAud: boolean,
 ): AssetRef {
   const isAud = symbol === AUD_SYMBOL;
 
   const rawChain = params.get(`${side}Chain`);
+  // No chain means the fiat book, exactly like BTC/AUD. A caller that wants an
+  // on-chain route must opt in by naming the chain.
   const chain = rawChain !== null && rawChain.trim().length > 0
     ? rawChain.trim()
-    : isAud || otherSideIsAud
-      ? FIAT_CHAIN
-      : null;
-  if (chain === null) {
-    throw new ChainError(`${side}Chain is required for ${symbol}`, "bad_request");
-  }
+    : FIAT_CHAIN;
   // Keep a numeric chain numeric end to end; a named key stays a key for
   // chainIdOf to resolve (or reject) against the aggregator route.
   const normalizedChain: number | string = /^\d+$/.test(chain) ? Number(chain) : chain;
@@ -284,24 +267,27 @@ function asset(
   const token = rawToken !== null && rawToken.trim().length > 0 ? rawToken.trim() : symbol;
 
   const rawDecimals = params.get(`${side}Decimals`);
-  const decimals = requireDecimals(
-    rawDecimals === null || rawDecimals.trim().length === 0
-      ? isAud
-        ? 2
-        : null
-      : Number(rawDecimals),
-    `${side}Decimals`,
-  );
+  const decimals = rawDecimals !== null && rawDecimals.trim().length > 0
+    ? requireDecimals(Number(rawDecimals), `${side}Decimals`)
+    : isAud
+      ? 2
+      : undefined;
 
-  return { symbol, chain: normalizedChain, token, decimals };
+  return {
+    symbol,
+    chain: normalizedChain,
+    token,
+    ...(decimals !== undefined ? { decimals } : {}),
+  };
 }
 
 export function parseQuoteQuery(params: URLSearchParams): QuoteRequest {
   strictParams(params);
   const fromSymbol = required(params, "from").toUpperCase();
   const toSymbol = required(params, "to").toUpperCase();
-  const from = asset(params, "from", fromSymbol, toSymbol === AUD_SYMBOL);
-  const to = asset(params, "to", toSymbol, fromSymbol === AUD_SYMBOL);
+  const from = asset(params, "from", fromSymbol);
+  const to = asset(params, "to", toSymbol);
+  requireFiatDecimals({ from, to });
 
   const rawAmount = required(params, "amount");
   // 78 digits covers a uint256 and keeps a huge string from becoming a slow

@@ -278,9 +278,15 @@ test("the query parser defaults AUD to the fiat book and two decimals", () => {
   assert.equal(request.to.decimals, 2);
   assert.equal(request.amount, 100_000_000n);
 
+  const tokenPair = parseQuoteQuery(
+    new URLSearchParams("from=USDC&to=ETH&amount=1000000&fromDecimals=6&toDecimals=18"),
+  );
+  assert.equal(tokenPair.from.chain, "fiat");
+  assert.equal(tokenPair.to.chain, "fiat");
+
   assert.throws(
     () => parseQuoteQuery(new URLSearchParams("from=USDC&to=ETH&amount=1")),
-    /fromChain is required/,
+    /fromDecimals is required for a fiat quote/,
   );
   assert.throws(
     () => parseQuoteQuery(new URLSearchParams("from=BTC&to=AUD&amount=1&fromDecimals=8&slippage=2")),
