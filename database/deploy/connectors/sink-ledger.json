@@ -1,0 +1,20 @@
+{
+  "name": "jdbc-sink-ledger-1",
+  "config": {
+    "connector.class": "io.confluent.connect.jdbc.JdbcSinkConnector",
+    "connection.url": "jdbc:mysql://HOST:3306/fiatgodx_scan",
+    "connection.user": "scan",
+    "connection.password": "PASSWORD",
+    "insert.mode": "insert",
+    "topics": "fiatgodx.ledger_entries",
+    "transforms": "unwrap,route,stripPrefix",
+    "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+    "transforms.unwrap.delete.handling.mode": "drop",
+    "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
+    "transforms.route.regex": "(fiatgodx\\.)?(.+)",
+    "transforms.route.replacement": "$2",
+    "transforms.stripPrefix.type": "org.apache.kafka.connect.transforms.RegexRouter",
+    "transforms.stripPrefix.regex": "fiatgodx\\.",
+    "transforms.stripPrefix.replacement": ""
+  }
+}

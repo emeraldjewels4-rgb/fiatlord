@@ -40,8 +40,8 @@ set -a
 . "$CONFIG"
 set +a
 
-if [[ -z "${MYSQL_HOST:-}" || -z "${MYSQL_USER:-}" ]]; then
-    log "ERROR MYSQL_HOST/MYSQL_USER not configured in $CONFIG"
+if [[ -z "${RECON_HOST:-}" || -z "${RECON_TOKEN:-}" ]]; then
+    log "ERROR RECON_HOST/RECON_TOKEN not configured in $CONFIG"
     exit "$EXIT_HARNESS"
 fi
 

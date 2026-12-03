@@ -1,0 +1,14 @@
+# /etc/logrotate.d/recon-wrapper
+# Install: cp deploy/logrotate.d/recon-wrapper /etc/logrotate.d/recon-wrapper
+#          chmod 0644 /etc/logrotate.d/recon-wrapper
+
+/var/log/recon.log {
+    daily
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 root adm
+    sharedscripts
+}

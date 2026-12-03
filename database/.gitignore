@@ -1,12 +1,4 @@
-# Secrets and local state
+# Ignore secrets and build artifacts
 deploy/secrets.env
-.env
-
-# Build artifacts
 dist/
-node_modules/
-target/
-*.class
-__pycache__/
-*.pyc
-.pytest_cache/
+node_modules

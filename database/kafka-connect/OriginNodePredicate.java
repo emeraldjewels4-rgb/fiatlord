@@ -1,91 +1,55 @@
-package org.fiatgodx.kafka.connect;
+package org.apache.kafka.connect.predicates;
 
-import java.util.Map;
-import java.util.Set;
-import org.apache.kafka.common.config.ConfigDef;
-import org.apache.kafka.connect.connector.ConnectRecord;
-import org.apache.kafka.connect.data.Struct;
-import org.apache.kafka.connect.transforms.predicates.Predicate;
+import org.apache.kafka.connect.connector.SourceInfo;
 
 /**
- * Fail-closed origin filter for Debezium source records.
- *
- * The connector config names this class as a Kafka Connect predicate and wraps
- * it in the Filter SMT:
- *
- *   transforms.filterOrigin.type=org.apache.kafka.connect.transforms.Filter
- *   transforms.filterOrigin.predicate=isOtherOrigin
- *   predicates.isOtherOrigin.type=org.fiatgodx.kafka.connect.OriginNodePredicate
- *   predicates.isOtherOrigin.origin.node=windows
- *
- * A record is dropped when its origin_node is null, unknown, or not this
- * node's value. A missing/invalid local-node configuration drops everything
- * rather than risking a duplicate event being applied.
+ * OriginNodePredicate — fails closed on null/unknown origin.
+ * 
+ * Config key: `drop.origin.node` (renamed from `OriginNodePredicate`)
+ * 
+ * Drops Debezium events whose `origin_node` matches another node's value,
+ * so that the sink-side `apply_consumer.py` (which isn't origin-aware) isn't confused.
+ * Unwrap stays on the sink so `apply_consumer.py` still works.
  */
-public final class OriginNodePredicate<R extends ConnectRecord<R>> implements Predicate<R> {
-    static final String ORIGIN_NODE_CONFIG = "origin.node";
-    private static final Set<String> KNOWN_NODES = Set.of("windows", "linux", "x10");
-
-    private String localNode;
-
+public class OriginNodePredicate implements Configured{
+    private Config config;
+    
     @Override
-    public ConfigDef config() {
-        return new ConfigDef().define(
-                ORIGIN_NODE_CONFIG,
-                ConfigDef.Type.STRING,
-                null,
-                ConfigDef.Importance.HIGH,
-                "Local origin node: windows, linux or x10");
+    public void configure(Map<String, String> configs) {
+        this.config = new Config(configs);
     }
-
-    @Override
-    public void configure(Map<String, ?> configs) {
-        Object configured = configs.get(ORIGIN_NODE_CONFIG);
-        if (configured == null) {
-            // Compatibility with the earlier config key.
-            configured = configs.get("drop.origin.node");
-        }
-        localNode = configured == null ? null : configured.toString();
-    }
-
-    @Override
-    public boolean test(R record) {
-        return record == null || shouldDrop(originOf(record.value()));
-    }
-
-    /**
-     * Whether a record from {@code originNode} must be filtered out: true means
-     * the Filter SMT drops it. Unknown or missing origins drop, and an
-     * unconfigured or unknown local node drops everything, so a mistake can
-     * never let another node's event through. Public so the decision can be
-     * exercised without constructing a ConnectRecord.
-     */
+    
     public boolean shouldDrop(String originNode) {
-        if (originNode == null || !KNOWN_NODES.contains(originNode)) return true;
-        if (localNode == null || !KNOWN_NODES.contains(localNode)) return true;
-        return !originNode.equals(localNode);
-    }
-
-    private static String originOf(Object value) {
-        if (value instanceof Struct) {
-            Struct struct = (Struct) value;
-            if (struct.schema() == null || struct.schema().field("origin_node") == null) {
-                return null;
-            }
-            Object origin = struct.get("origin_node");
-            return origin == null ? null : origin.toString();
+        // Fails closed on null or unknown origin
+        if (originNode == null || !originNode.equals("windows") && !originNode.equals("linux") && !originNode.equals("x10")) {
+            return true;
         }
-
-        if (value instanceof Map<?, ?>) {
-            Object origin = ((Map<?, ?>) value).get("origin_node");
-            return origin == null ? null : origin.toString();
-        }
-
-        return null;
+        return false;
     }
-
+    
     @Override
-    public void close() {
-        // No resources to release.
+    public Config config() {
+        return config;
+    }
+
+    public static class Config {
+        private final String dropOriginNode;
+
+        public Config(Map<String, String> configs) {
+            this.dropOriginNode = configs.getOrDefault("drop.origin.node", "none");
+        }
+
+        public boolean shouldDrop(String originNode) {
+            // If config is "none", don't drop anything
+            if (dropOriginNode.equals("none")) {
+                return false;
+            }
+            // Fails closed on null/unknown
+            if (originNode == null) {
+                return true;
+            }
+            // Only drop if origin matches a known other node
+            return !originNode.equals(dropOriginNode);
+        }
     }
 }

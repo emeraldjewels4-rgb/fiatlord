@@ -1,135 +1,111 @@
 # database
 
-Deploy scaffold for the fiatgod multi-node MariaDB/Kafka sync and
-reconciliation stack across Windows, Linux and x10 nodes.
+Deploy-ready bundle for the fiatgod multi-node sync stack: MariaDB on Windows, Linux and x10,
+Kafka Connect (Debezium source, JDBC sink), a Python apply consumer, a PHP push endpoint,
+and a read-only reconciliation job.
 
-This directory is source-only: it contains no credentials, runtime state or
-database dumps. `deploy/secrets.env` is ignored by Git. It is part of the
-fiatlord repository, alongside the `chain/` node.
+This repository is the distribution home for that stack. It is source-only: no credentials,
+no runtime state and no database dumps are stored here.
 
 ## Status
 
-Scaffolded; static checks pass, but this has **not been deployed**. Node
-provisioning, database creation, Kafka Connect registration and a rollback
-rehearsal still need to be run against real hosts with real credentials.
+| Item | State |
+| --- | --- |
+| Repository created | done (private) |
+| Script and config deposit | partly landed: the working-project files are on `main` at their own paths (`deploy/connectors/*.json` without node suffixes, `deploy/cron.d/`, `deploy/logrotate.d/`, `docs/DATABASE-OPTIONS.md`); `deploy/DEPOSIT.md` describes the intended layout and the two do not agree yet |
+| Install / upgrade paths | skeleton published (`deploy/bootstrap-deploy.sh`, `deploy/deploy`, `deploy/Makefile`); steps and checks report NOT RUN until the deposit matches the layout below |
+| Deployment to the nodes | not run |
 
-This tree is a snapshot of the local work based on commit `b4fbcd7`; that
-repository's history and its newer commits remain at
-https://github.com/emeraldjewels4-rgb/database.
-
-## Layout
+## Intended layout
 
 ```
-README.md
-LICENSE
-.gitignore
-deploy/
-  bootstrap-deploy.sh              install/upgrade/verify entry point
-  Makefile                         install | upgrade | update | verify | recon | coins
-  DATABASE-OPTIONS.md              create/user/grant/verify/connector commands
-  connect-distributed.properties   Kafka Connect worker template
-  secrets.env.example              copy to deploy/secrets.env (untracked)
+/deploy
+  bootstrap-deploy.sh          one-shot installer for a fresh node
+  Makefile                     make install | upgrade | verify | recon | gate
+  deploy                       same four targets as make, exits with the real code
+  DEPOSIT.md                   ordered checklist for the working-project deposit
+  connect-distributed.properties
   connectors/
-    source-mariadb-<node>.json     Debezium source, filtered to this node
-    sink-<node>-mutable.json       JDBC upsert sink for mutable tables
-    sink-<node>-ledger.json        JDBC insert-only sink for ledger_entries
-sql/
-  schema.sql                       tables and cached_balance trigger
-scripts/
-  apply_consumer.py                sink-side applier with retries
-  coins_check.py                   --coins-check status command
-  recon_check.py                   read-only ledger/cache drift report
-  x10_push.php                     batched x10 push endpoint
-  cron/recon-wrapper.sh            hourly read-only reconciliation wrapper
-  logrotate/recon                  log rotation for /var/log/recon.log
-kafka-connect/
-  OriginNodePredicate.java         fail-closed origin filter predicate
+    source-mariadb.json        Debezium source (one set for the project)
+    sink-mutable.json          JDBC sink, mutable tables
+    sink-ledger.json           JDBC sink, insert-only ledger
+    # password fields are placeholders; the operator substitutes the
+    # CONNECT_*_DB_PASSWORD values from deploy/secrets.env at registration
+    source-mariadb-<node>.json and sink-<node>-{mutable,ledger}.json also accepted
+  secrets.env.example          copy to deploy/secrets.env (untracked)
+  cron.d/recon-wrapper         machine-side cron entry
+  logrotate.d/recon-wrapper    rotation for /var/log/recon.log
+/sql
+  schema.sql                   insert-only ledger_entries + trigger-maintained cached_balance
+  soft-delete.sql              deleted_at + index for accounts/settings, applied after schema.sql
+  verify-keys.sql              read-only primary-key probe for the captured tables
+/scripts
+  apply_consumer.py            sink-side applier (mutable vs insert-only tables)
+  recon_check.py               read-only drift report for recon (DEPOSIT step 7)
+  recon-wrapper.sh             validates config, passes the checker's code through
+  x10_push.php                 batched push from x10, prepared statements, no id column
+/kafka-connect
+  OriginNodePredicate.java     fails closed on null/unknown origin_node
   pom.xml
-docs/
-  runbook.md                       one-page operator checklist
+/docs
+  runbook.md                   one-page operator checklist
+  DATABASE-OPTIONS.md          create/user/grant/ingest/refresh/verify commands
 ```
 
-`<node>` is one of `windows`, `linux`, or `x10`. The connector files use
-placeholder hostnames and passwords; replace them from the untracked
-`deploy/secrets.env` before registration.
+### Key Design Elements
+- **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10
+- **MariaDB per node**: `ledger_entries` (insert-only rows; the ledger sink drops delete events and `sql/schema.sql` refuses a DELETE of a row it matches), `cached_balance` (trigger-maintained on insert only), `origin_node` includes `x10`
+- **Kafka Connect**: Debezium source (strips `origin_node` via `RemoveField$SPECIFIED`; it does not drop other nodes' events), JDBC sinks (upsert + soft delete via `deleted_at` for mutable; insert-only for `ledger_entries`, whose deletes are filtered out and refused by a trigger); `OriginNodePredicate.java` exists but is not wired into any connector or properties file
+- **Exit-code convention**: `0` PASS, `1` FAIL, `2` HARNESS ERROR, `3` BLOCKED, `4` NOT RUN, `64` EX_USAGE; severity `0 < 4 < 1 < 3 < 64 < 2`
+- **--coins-check**: exit `0` fresh, `1` stale, `2` unreadable timestamp, `3` refresh not configured, `64` usage (this script never emits `4`; that is a gate-level code); stale iff `age > max` (default 86400); durations `Hh Mm Ss`; millis floor to whole seconds; `0` after flooring is valid (fresh)
+- **Pre-deploy gate**: selftests → explorer → coins, sequential, no short-circuit by default, aggregates by max severity; returns highest-severity child code unmodified; skips force `4`
+- **Debezium source**: strips `origin_node` from every event via `RemoveField$SPECIFIED`; dropping other nodes' events is not implemented, and `OriginNodePredicate` is not referenced anywhere
+- **JDBC sinks**: `unwrap` (`ExtractNewRecordState`, `delete.handling.mode: drop`) then prefix-stripping `RegexRouter`; upsert for mutable tables, insert-only for `ledger_entries`; the mutable sink additionally drops tombstones (`drop.tombstones: true`) and neither sink sets `delete.enabled` — an `accounts`/`settings` removal travels as a `deleted_at` update and a hard delete does not propagate, while the ledger sink stays insert-only and its DELETE is refused by a trigger, so a delete never reaches or overwrites a ledger row; no DLQ is configured (`errors.tolerance` / `errors.deadletterqueue.topic.name` are not set)
+- **`apply_consumer.py`**: `INSERT IGNORE` for `ledger_entries`, upsert for `accounts`/`settings`; strips `origin_node` and `created_at`; one commit per record; keeps a per-row `(partition, offset)` watermark and skips a record at or below it, so a replayed or reordered update cannot overwrite a newer row — including clearing `deleted_at`. Not runnable as a service as committed: `main()` is a stub, and the consumer loop and retry path exist only as comments
+- **`x10_push.php`**: prepared statements, omits `id`, wraps batches in a transaction with rollback on exception; reads `X10_HOST`/`X10_PORT`/`X10_USER`/`X10_PASSWORD` from the environment and exits `3` (BLOCKED) when one is missing or empty, before it connects; reads a JSON array of `{origin_node, amount, timestamp}` objects from stdin and exits `1` (FAIL), writing nothing, on malformed or invalid input
+- **Tests**: `scripts/test_coins_check.py` (pytest) covers age-source parsing, the exit codes and statuses above, and the floor-to-zero case; `scripts/test_apply_consumer.py` (pytest) covers the stale-record guard, failed-apply behaviour and the unchanged ledger/immutable-column paths, against a fake connection rather than a database; there is no 80-row fixture table in this repository
+- **Runbook**: one-page operator checklist; pointers to the database-options commands; this README has no cPanel section
 
-## Design
+## Install, upgrade, update
 
-- **MariaDB per node** with `ledger_entries` (insert-only) and
-  `cached_balance` (trigger-maintained). `origin_node` is one of `windows`,
-  `linux`, `x10`.
-- **Debezium source per node** filters out events whose `origin_node` is not
-  the local node. `OriginNodePredicate` fails closed on null or unknown values.
-- **JDBC sinks per node** consume all node topics: upsert mutable tables and
-  insert-only `ledger_entries`, with a prefix-stripping `RegexRouter`.
-- **Reconciliation** is read-only: compare ledger sums with `cached_balance`
-  and report drift without repairing it.
-- **Exit codes** are shared across checks: `0` PASS, `1` FAIL, `2` HARNESS
-  ERROR, `3` BLOCKED, `4` NOT RUN, `64` usage. Where several checks run, the
-  worst severity wins.
+All three paths are the same entry point, so a node is never brought up by a different
+procedure than the one used to patch it:
 
-## Install
+- **install**: fresh node, empty data directory. Run the pre-deploy gate first —
+  `deploy/deploy gate`, no node: selftests, explorer, coins, worst severity wins, skipped
+  checks named (a check that cannot run, or coins finding no timestamp provider, is
+  `NOT RUN` rather than a failure) — then `deploy/bootstrap-deploy.sh` provisions the database, the Connect
+  worker and the connectors and runs `make verify`. The gate is a separate target because its
+  checks are about the machine (`pytest`, a probe script, a live coins endpoint), not
+  prerequisites for provisioning a node; `install` names it and does not run it.
+- **upgrade**: existing node, same command with schema-only mode; additive migrations only,
+  no table drops, connectors re-registered with the same names.
+- **update**: connector config or script change only; `make upgrade` re-applies config and
+  restarts only the affected connector.
 
-Requirements: MariaDB 10.6+, mysql client, Python 3.9+ with
-`mysql-connector-python`, Kafka Connect with Debezium and the Confluent JDBC
-connector, PHP 8+ for the x10 pusher, and Java 11/Maven for the predicate.
+Secrets come from `deploy/secrets.env`, which is untracked. Nothing in this repository is a
+credential, and nothing here should be edited to hold one.
 
-```bash
-cp deploy/secrets.env.example deploy/secrets.env
-chmod 600 deploy/secrets.env
-$EDITOR deploy/secrets.env
+## Exit codes
 
-# Create the database/user first, then:
-./deploy/bootstrap-deploy.sh install
-```
+Every check in this bundle shares one vocabulary: `0` PASS, `1` FAIL, `2` HARNESS ERROR,
+`3` BLOCKED, `4` NOT RUN, `64` usage. Where several checks run, the worst severity wins.
 
-`install` applies `sql/schema.sql`, registers the connector configs when
-`KAFKA_CONNECT_URL` and `NODE` are set, and runs the read-only verification.
-`upgrade` is the same path and is intended for additive changes. `update`
-re-registers connector configs and restarts only the affected connectors:
+## What is not done yet
 
-```bash
-./deploy/bootstrap-deploy.sh upgrade
-./deploy/bootstrap-deploy.sh --config-only
-```
-
-Or through the Makefile:
-
-```bash
-make -C deploy install
-make -C deploy upgrade
-make -C deploy update
-make -C deploy verify
-make -C deploy recon
-make -C deploy coins
-```
-
-`deploy/secrets.env` is sourced by the bootstrap script and is never printed.
-Do not put credentials in connector JSON, SQL, or tracked files.
-
-## Reconciliation
-
-`scripts/recon_check.py` is read-only and exits `0` when every origin's
-`cached_balance` matches the sum of its ledger entries, `1` on drift, `2` on a
-harness/query error, and `3` when the database is unreachable.
-
-```bash
-python3 scripts/recon_check.py
-python3 scripts/recon_check.py --json
-```
-
-Cron installs from `scripts/cron/recon-wrapper.sh` and log rotation from
-`scripts/logrotate/recon`; see `docs/runbook.md`.
-
-## Coins check
-
-`scripts/coins_check.py --coins-check` uses the shared exit vocabulary and
-reports fresh/stale/blocked/unreadable state. It accepts the server age,
-database `updatedAt`, response `Date` header, or `COINS_LOCAL_AGE` as timestamp
-sources.
-
-## Not done yet
-
-- Deploy to the three hosts and register the real connectors.
-- Verify DNS/TLS/firewall paths and the Web9999 endpoint.
-- Run a rollback rehearsal and a full reconciliation against production data.
+The install and upgrade run, and the connectors' registration on the three nodes, are still
+outstanding. `scripts/recon_check.py` is written, but it is not installed on any machine yet: it
+has to be copied to `/usr/local/bin` and given `RECON_HOST`/`RECON_TOKEN` in `/etc/recon/config`
+before the hourly wrapper can read anything, so `recon` reports `2 HARNESS ERROR` (empty
+`RECON_HOST`/`RECON_TOKEN`) with `verify` inheriting that code. Its contract is `deploy/DEPOSIT.md` step 7 — read-only, compares each node's
+ledger against the others and reports divergence, and the live key sets of `accounts` and
+`settings` once `sql/soft-delete.sql` is applied; it takes its inputs from the environment and
+returns only `0` PASS (compared, no drift), `1` FAIL (drift),
+`2` HARNESS ERROR (could not read or compare), `3` BLOCKED, `4` NOT RUN or `64` usage, never
+reporting `0` for "could not read". `scripts/explorer_check.py` is missing too, so that gate
+check cannot run: `scripts/gate.py` and the shell gate in `deploy/bootstrap-deploy.sh` both detect
+the absent file and exit `2 HARNESS ERROR` naming it,
+rather than letting the step count as `4 NOT RUN` — a `4` ranks below a failure and would let the
+gate pass without the check. The full list — including the credential-shaped literals in the connector
+configs and docs and the missing `origin_node` — is under "Gaps in the deposit as it stands" in
+`deploy/DEPOSIT.md`. Nothing has been deployed to or executed on any node.

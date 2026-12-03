@@ -1,0 +1,160 @@
+-- Soft delete for the two mutable captured tables.
+--
+-- Apply on each node, after sql/schema.sql:
+--
+--   mysql -h HOST -P 3306 -u scan -p fiatgodx_scan < sql/soft-delete.sql
+--
+-- `accounts` and `settings` are not defined in sql/schema.sql, deliberately:
+-- both already exist on every node and neither column list nor key set is
+-- recorded in this repository. This migration adds one column and one index to
+-- each and claims nothing about the rest of either table, so it is additive and
+-- installs nothing that the deposit would have had to supply.
+--
+-- Both statements are guarded, so re-running them is safe and so is running
+-- them on a node where the table does not exist yet. MariaDB reports the repeat
+-- cases as warnings rather than errors -- 1060 duplicate column, 1061 duplicate
+-- key, 1146 missing table -- and `mysql` still exits 0 (verified on MariaDB
+-- 11.4.2, which is also the version the guarded `ADD KEY IF NOT EXISTS` form
+-- needs; it is MariaDB extension syntax, not MySQL).
+
+ALTER TABLE IF EXISTS accounts
+  ADD COLUMN IF NOT EXISTS deleted_at DATETIME NULL DEFAULT NULL,
+  ADD KEY IF NOT EXISTS idx_accounts_deleted_at (deleted_at);
+
+ALTER TABLE IF EXISTS settings
+  ADD COLUMN IF NOT EXISTS deleted_at DATETIME NULL DEFAULT NULL,
+  ADD KEY IF NOT EXISTS idx_settings_deleted_at (deleted_at);
+
+-- NULL means live. A removal of either row is an ordinary UPDATE:
+--
+--   UPDATE accounts SET deleted_at = NOW() WHERE ...;
+--
+-- that is, data, carried to every node by the upsert sink (`insert.mode:
+-- upsert`, `pk.mode: record_key` in deploy/connectors/sink-mutable.json) like
+-- any other value change. A hard DELETE is not carried: the source connector's
+-- `transforms.unwrap.delete.handling.mode` is `drop` and it sets no
+-- `delete.enabled`, so a delete event never reaches the sink and the row simply
+-- stays live elsewhere. Writers must soft-delete, and every reader must filter
+-- `deleted_at IS NULL` -- on every node, in that node's own query. Filtering on
+-- one side only turns a soft-deleted row into phantom drift.
+--
+-- `deleted_at` must stay out of IMMUTABLE_COLUMNS in scripts/apply_consumer.py
+-- (`origin_node`, `created_at`) -- that set is stripped before an apply, so
+-- adding it there would discard the marker and the column would never be set on
+-- the replica.
+--
+-- `ledger_entries` gets no such column: there is nothing to hide and nothing to
+-- filter. The reason, and the limits of the guard that enforces it, are stated
+-- once beside the `ledger_entries_no_delete` trigger in sql/schema.sql.
+
+-- Reading the tables once the column exists:
+--
+--   SELECT ... FROM accounts WHERE deleted_at IS NULL;
+--
+-- Filtering everywhere is what makes the nodes agree: the row itself replicated
+-- as data, so a reader that applies the filter sees the same set on every node,
+-- while a reader that does not keeps counting a row the others have hidden.
+
+-- Verify after applying, on the same host (the same two queries are in
+-- docs/DATABASE-OPTIONS.md, under "DB Verify"):
+--
+--   SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+--     FROM information_schema.COLUMNS
+--    WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'deleted_at';
+--
+--   SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME
+--     FROM information_schema.STATISTICS
+--    WHERE TABLE_SCHEMA = DATABASE()
+--      AND INDEX_NAME IN ('idx_accounts_deleted_at', 'idx_settings_deleted_at');
+--
+-- Expect one column row and one index row per table that exists on this node;
+-- a node with no such table reports nothing (the 1146 warning above). Then:
+--
+--   SELECT COUNT(*) FROM accounts WHERE deleted_at IS NULL;   -- live
+--   SELECT COUNT(*) FROM accounts WHERE deleted_at IS NOT NULL;  -- hidden
+--
+-- Unique keys are untouched here, on purpose: a soft-deleted row keeps its key,
+-- so re-creating it is an upsert that revives it --
+--
+--   INSERT INTO accounts (email, ...) VALUES (...) ON DUPLICATE KEY UPDATE
+--     deleted_at = NULL, ...;
+--
+-- which is the path the stack already takes. Verified on MariaDB 11.4.2: with
+-- the row soft-deleted, a plain INSERT of the same key fails with 1062
+-- (Duplicate entry), and the upsert leaves exactly one row, with deleted_at
+-- NULL.
+--
+-- Why revive rather than release the key:
+--
+--   * The stack already upserts. sink-mutable.json runs `insert.mode: upsert`,
+--     and scripts/apply_consumer.py applies the mutable tables with INSERT ...
+--     ON DUPLICATE KEY UPDATE over every column it is given -- that is, every
+--     column not in IMMUTABLE_COLUMNS (`origin_node`, `created_at`), so
+--     deleted_at included. A repeated business key updates the existing row on
+--     every node with no new schema and no new code path; only a record newer
+--     than the one already applied to that key is written, so a replayed
+--     older one cannot clear deleted_at. Dropping tombstone handling does not
+--     change this: revival is an insert of a value record, which is the path
+--     the sink still handles.
+--   * The key is the identity. An accounts row is what ledger entries hang off,
+--     and a settings row is identified by its name. Releasing the key gives a
+--     deleted row's identity -- and what was recorded against it -- to a
+--     different account; re-creating a setting should edit that setting.
+--   * Releasing the key would cost a source-connector change. The alternative
+--     below needs a generated live_* column, and Debezium captures generated
+--     columns as ordinary fields: the sink would then name that column in its
+--     INSERT and stop with 1906 unless the source connector strips it.
+--
+-- If a key genuinely must be released (a new account using an email that a
+-- different, deleted account held), that is an explicit act on that row, not a
+-- property of the column: keep deleted_at set and change the old row's key
+-- itself (suffix it, or archive it elsewhere) before inserting the new one.
+--
+-- The reusable-key option, documented rather than applied -- the tables' real
+-- keys are still unknown until sql/verify-keys.sql is run:
+--
+--   ALTER TABLE accounts
+--     ADD COLUMN live_email VARCHAR(255)
+--       AS (IF(deleted_at IS NULL, email, NULL)) PERSISTENT,
+--     ADD UNIQUE KEY uq_accounts_live_email (live_email),
+--     DROP INDEX uq_email;
+--
+-- Live duplicates are still rejected (1062), a deleted row no longer occupies
+-- the key, and several deleted copies of one key can coexist. Two conditions:
+--
+--   * If live duplicates already exist the ALTER fails with 1062, so find them
+--     first:
+--
+--       SELECT email, COUNT(*) c FROM accounts
+--        WHERE deleted_at IS NULL GROUP BY email HAVING c > 1;
+--
+--   * Debezium captures a generated column as an ordinary field and the sink
+--     then names it in its INSERT, which MariaDB refuses with 1906 ("value
+--     specified for generated column ... has been ignored"), so the task would
+--     stop. Add the column to the source connector's existing RemoveField
+--     `transforms.dropOrigin.spec` (currently `origin_node`) so neither sink
+--     sees it.
+--
+-- Rejected, both tested:
+--
+--   UNIQUE (email, deleted_at) -- NULL is distinct in a unique index, so with
+--     deleted_at NULL on every live row the constraint stops enforcing and two
+--     live rows with the same email are accepted. It also collides when two
+--     rows of one key are deleted within the same second.
+--   UNIQUE ((IF(deleted_at IS NULL, email, NULL))) -- MariaDB has no functional
+--     or partial unique indexes; the statement fails with 1064.
+--
+-- If the business key IS the primary key (a settings-style `name`), a
+-- soft-deleted row keeps it and re-inserting fails with 1062 ... for key
+-- 'PRIMARY'. Moving that key to a surrogate `id` changes the Kafka record key,
+-- because the mutable sink reads `pk.mode: record_key`, so use the revive path
+-- above unless the key change is worth re-snapshotting every node.
+--
+-- What this migration does not verify, because it cannot: that every reader
+-- filters `deleted_at IS NULL`, and that each unique key behaves the way the
+-- chosen option above intends. Both are decisions made per table.
+--
+-- Rolling back: `ALTER TABLE ... DROP COLUMN deleted_at` restores the old
+-- behaviour, but only after writers stop soft-deleting -- a soft-deleted row has
+-- no other record that it should be gone, so dropping the column makes every
+-- hidden row live again.

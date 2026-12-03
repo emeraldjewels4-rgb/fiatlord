@@ -1,0 +1,20 @@
+{
+  "name": "mariadb-source-1",
+  "config": {
+    "connector.class": "io.debezium.connector.mysql.MySqlConnector",
+    "database.hostname": "HOST",
+    "database.port": 3306,
+    "database.user": "scan",
+    "database.password": "PLACEHOLDER",
+    "database.database": "fiatgodx_scan",
+    "database.server.id": "10063",
+    "database.server.name": "fiatgodx",
+    "plugin.name": "mysql",
+    "tombstones.on.delete": "false",
+    "transforms": "dropOrigin",
+    "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
+    "transforms.dropOrigin.spec": "origin_node",
+    "database.history.kafka.bootstrap.servers": "localhost:9072",
+    "database.history.kafka.topic": "schema-changes-fiatgodx"
+  }
+}

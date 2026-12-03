@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# deploy/deploy -- the Makefile's target set, with the documented exit code.
+#
+#   deploy/deploy install NODE=<node>
+#   deploy/deploy upgrade NODE=<node>
+#   deploy/deploy verify  NODE=<node>
+#   deploy/deploy recon   NODE=<node>
+#   deploy/deploy gate            (no node: the gate checks the machine)
+#
+# make(1) exits 0 on success and 2 on any failing recipe, so `make install` can
+# never return 3, 4 or 64. This maps the same target names onto
+# deploy/bootstrap-deploy.sh and execs it: one process, so the documented code
+# simply is the exit status. Nothing is recorded, read back or reconciled.
+#
+# Validation stays where it is owned. The target, the node name and the usage
+# text all belong to bootstrap-deploy.sh, which returns 64 for a bad invocation,
+# so this file deliberately keeps no target list of its own to drift from it.
+#
+# Nobody has to stop using make: deploy/Makefile still runs the same targets,
+# exits 0 or 2, and prints the real code.
+
+set -u
+
+DEPLOY_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+target=${1:-}
+[ -n "$target" ] && shift
+
+node=
+for arg in "$@"; do
+  case $arg in
+    NODE=*) node=${arg#NODE=} ;;
+    -h|--help)
+      exec "$DEPLOY_DIR/bootstrap-deploy.sh" --help
+      ;;
+    *)
+      printf '%s: unexpected argument %s\n' "${0##*/}" "$arg" >&2
+      exit 64
+      ;;
+  esac
+done
+
+exec "$DEPLOY_DIR/bootstrap-deploy.sh" "$target" "$node"
