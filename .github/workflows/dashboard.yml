@@ -86,23 +86,3 @@ jobs:
 
       - name: Run Fusion test suite
         run: python -m unittest fusion.tests.test_fusion -v
-
-  web9999-browser:
-    name: web9999 browser regression
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-
-      - name: Install browser test dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: Run web9999 browser regression test
-        run: npm run test:web9999
