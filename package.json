@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:web9999": "playwright test web9999.spec.mjs"
+    "test:web9999": "playwright test web9999.spec.mjs",
+    "test:mining": "playwright test mining.spec.mjs",
+    "test:web": "playwright test web9999.spec.mjs mining.spec.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2"

@@ -54,6 +54,30 @@ jobs:
       - name: Line endings in the working tree
         run: git status --short
 
+  php-regression:
+    name: PHP live-origin regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The live-origin test skips when php is absent. Install it explicitly so
+      # the Host/X-Forwarded-* cases run here instead of becoming a green skip.
+      - name: Install PHP CLI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends php-cli
+
+      - name: Verify PHP is available
+        run: php -v
+
+      - name: Run live-origin regression
+        run: python3 -m unittest database.deploy.test_live_origin -v
+
   fusion:
     name: Fusion language tests
     runs-on: ubuntu-latest
@@ -86,3 +110,55 @@ jobs:
 
       - name: Run web9999 browser regression test
         run: npm run test:web9999
+
+  playwright-browser:
+    name: Playwright browser specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install browser test dependencies
+        run: npm ci --no-audit --no-fund
+
+      # --with-deps installs Chromium's shared libraries as well as the browser,
+      # so both Playwright specs can launch on a bare ubuntu-latest runner.
+      - name: Install Chromium and its system dependencies
+        run: npx playwright install --with-deps chromium
+
+      # test:web runs web9999.spec.mjs and mining.spec.mjs. The list reporter
+      # prints every test and assertion result even when a spec fails.
+      - name: Run both Playwright specs
+        run: npm run test:web -- --reporter=list
+
+  chain:
+    name: Chain typecheck and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: chain/package-lock.json
+
+      - name: Install chain dependencies
+        working-directory: chain
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck chain
+        working-directory: chain
+        run: npm run typecheck
+
+      # node --test runs the RPC suite, including the /api/mining node cases,
+      # alongside the browser specs in this workflow.
+      - name: Run chain tests
+        working-directory: chain
+        run: npm test

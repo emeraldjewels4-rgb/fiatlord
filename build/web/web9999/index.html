@@ -99,6 +99,10 @@
       ul.links a:hover { border-color: var(--accent); }
       footer { margin-top: 34px; color: var(--dim); font-size: 12px; }
       .err { border: 1px solid var(--bad); color: var(--bad); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+      #live-state { display: inline-block; margin: 0 0 14px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; }
+      #live-state[data-tone="ok"] { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--line)); }
+      #live-state[data-tone="warn"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+      #live-state[data-tone="bad"] { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
       .space { display: grid; gap: 14px; margin-top: 12px; padding: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
       .space-top { display: flex; flex-wrap: wrap; align-items: stretch; gap: 14px; }
       .space-button {
@@ -131,6 +135,7 @@
       </header>
 
       <div id="error" class="err" hidden></div>
+      <div id="live-state" class="note" role="status" aria-live="polite" data-tone="warn">connecting to live updates…</div>
 
       <section class="grid" aria-live="polite">
         <div class="card"><div class="k">Chain</div><div class="v" id="chain-id">—</div></div>
@@ -304,6 +309,7 @@
 
       <ul class="links">
         <li><a href="/">Dashboard</a></li>
+        <li><a href="/mining/">Mining</a></li>
         <li><a href="/scan/">Explorer</a></li>
         <li><a href="/exchange/">Exchange</a></li>
         <li><a href="/zipchain/">ZipChain</a></li>
@@ -325,6 +331,7 @@
       </footer>
     </main>
 
+    <script src="/live.js"></script>
     <script type="module">
       const $ = (id) => document.getElementById(id);
       const num = (value) => (typeof value === 'number' ? value.toLocaleString('en-US') : null);
@@ -439,21 +446,36 @@
         }
       }
 
+      function applyStatus(status) {
+        if (!status || status.ok !== true || !status.chain) {
+          const box = $('error');
+          box.hidden = false;
+          box.textContent = `web9999 cannot read its API: ${status?.error || 'the API did not answer'}`;
+          renderDatabaseError(new Error(status?.error || 'the API did not answer'));
+          return;
+        }
+        $('chain-id').textContent = `${status.chain.name} · ${status.chain.id}`;
+        $('chain-head').textContent = num(status.chain.head) ?? '—';
+        const explorer = (status.databases || []).find((row) => row.indexed_to != null);
+        $('indexed').textContent = explorer ? num(explorer.indexed_to) : '—';
+        const lag = $('lag');
+        lag.textContent = status.index_lag_blocks == null ? '—' : num(status.index_lag_blocks);
+        lag.style.color = status.index_lag_blocks > 500 ? 'var(--warn)' : 'inherit';
+
+        renderDatabases(status.databases || []);
+        $('error').hidden = true;
+      }
+
+      function applyMarketCount(markets) {
+        if (Array.isArray(markets.coins)) $('markets').textContent = num(markets.coins.length);
+      }
+
       async function loadStatus() {
         try {
           const response = await fetch('/api/web9999/', { headers: { Accept: 'application/json' } });
           const status = await readJson(response, 'the API');
           if (!status.ok) throw new Error(status.error || `the API answered ${response.status}`);
-
-          $('chain-id').textContent = `${status.chain.name} · ${status.chain.id}`;
-          $('chain-head').textContent = num(status.chain.head) ?? '—';
-          const explorer = (status.databases || []).find((row) => row.indexed_to != null);
-          $('indexed').textContent = explorer ? num(explorer.indexed_to) : '—';
-          const lag = $('lag');
-          lag.textContent = status.index_lag_blocks == null ? '—' : num(status.index_lag_blocks);
-          lag.style.color = status.index_lag_blocks > 500 ? 'var(--warn)' : 'inherit';
-
-          renderDatabases(status.databases || []);
+          applyStatus(status);
         } catch (error) {
           const box = $('error');
           box.hidden = false;
@@ -465,8 +487,7 @@
 
         try {
           const answer = await fetch('/api/markets', { headers: { Accept: 'application/json' } });
-          const markets = await readJson(answer, '/api/markets');
-          if (Array.isArray(markets.coins)) $('markets').textContent = num(markets.coins.length);
+          applyMarketCount(await readJson(answer, '/api/markets'));
         } catch {
           $('markets').textContent = 'unavailable';
         }
@@ -652,15 +673,11 @@
         return `${rate.toFixed(0)} H/s`;
       }
 
-      async function loadMonero() {
+      function applyMonero(payload) {
         const body = $('monero').querySelector('tbody');
         const status = $('monero-status');
         try {
-          const response = await fetch('/api/monero/stats.php', {
-            headers: { Accept: 'application/json' },
-          });
-          const payload = await readJson(response, '/api/monero/stats.php');
-          if (!payload.ok) throw new Error(payload.error || `the API answered ${response.status}`);
+          if (!payload.ok) throw new Error(payload.error || 'the Monero API did not answer');
 
           const chain = payload.chain || {};
           const coin = payload.coin || {};
@@ -714,6 +731,17 @@
           body.appendChild(tr);
           $('xmr-price').textContent = '—';
           status.textContent = 'unavailable';
+        }
+      }
+
+      async function loadMonero() {
+        try {
+          const response = await fetch('/api/monero/stats.php', {
+            headers: { Accept: 'application/json' },
+          });
+          applyMonero(await readJson(response, '/api/monero/stats.php'));
+        } catch (error) {
+          applyMonero({ ok: false, error: String(error?.message ?? error) });
         }
       }
 
@@ -773,16 +801,12 @@
        * table and an uncreated table look identical on screen otherwise, and only
        * one of them is a deployment step someone forgot.
        */
-      async function loadCoinsDb() {
+      function applyCoinsDb(payload) {
         const body = $('coins-db').querySelector('tbody');
         const status = $('coins-status');
         const count = $('coins-count');
         try {
-          const response = await fetch('/api/web9999/coins', {
-            headers: { Accept: 'application/json' },
-          });
-          const payload = await readJson(response, '/api/web9999/coins');
-          if (!payload.ok) throw new Error(payload.error || `the API answered ${response.status}`);
+          if (!payload.ok) throw new Error(payload.error || 'the coin API did not answer');
 
           if (payload.needs_schema) {
             body.replaceChildren();
@@ -823,6 +847,17 @@
           body.appendChild(tr);
           count.textContent = '—';
           status.textContent = 'unavailable';
+        }
+      }
+
+      async function loadCoinsDb() {
+        try {
+          const response = await fetch('/api/web9999/coins', {
+            headers: { Accept: 'application/json' },
+          });
+          applyCoinsDb(await readJson(response, '/api/web9999/coins'));
+        } catch (error) {
+          applyCoinsDb({ ok: false, error: String(error?.message ?? error) });
         }
       }
 
@@ -1104,11 +1139,41 @@
         ui.next.style.cursor = ui.next.disabled ? 'default' : 'pointer';
       }
 
-      async function loadMarkets() {
+      function applyMarkets(payload, coinsPayload, resetPage = false) {
         const body = $('markets-table').querySelector('tbody');
         const status = $('markets-status');
         try {
           marketsState.readingsError = null;
+          if (!payload?.ok) {
+            throw new Error(payload?.error || 'the market API did not answer');
+          }
+
+          marketsState.coins = Array.isArray(payload.coins) ? payload.coins : [];
+          marketsState.source = payload.source ?? 'market API';
+          marketsState.when =
+            typeof payload.ts === 'number' ? new Date(payload.ts * 1000).toLocaleTimeString() : '—';
+          const readings = marketStatsIndex(
+            Array.isArray(coinsPayload?.coins) ? coinsPayload.coins : [],
+          );
+          marketsState.stats = readings.index;
+          marketsState.chains = readings.chains;
+          if (resetPage) marketsState.page = 1;
+          renderMarkets();
+        } catch (error) {
+          body.replaceChildren();
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 7;
+          td.className = 'no';
+          td.textContent = 'the market list did not answer: ' + (error?.message ?? error);
+          tr.appendChild(td);
+          body.appendChild(tr);
+          status.textContent = 'unavailable';
+        }
+      }
+
+      async function loadMarkets() {
+        try {
           const [response, coinsPayload] = await Promise.all([
             fetch('/api/markets', { headers: { Accept: 'application/json' } }),
             // Routed through readJson like the three reads above. response.json() on a 200 that carries
@@ -1128,32 +1193,9 @@
                 return null;
               }),
           ]);
-          const payload = await readJson(response, '/api/markets');
-          if (!payload.ok) {
-            throw new Error(payload.error || 'the API answered ' + response.status);
-          }
-
-          marketsState.coins = Array.isArray(payload.coins) ? payload.coins : [];
-          marketsState.source = payload.source ?? 'market API';
-          marketsState.when =
-            typeof payload.ts === 'number' ? new Date(payload.ts * 1000).toLocaleTimeString() : '—';
-          const readings = marketStatsIndex(
-            Array.isArray(coinsPayload?.coins) ? coinsPayload.coins : [],
-          );
-          marketsState.stats = readings.index;
-          marketsState.chains = readings.chains;
-          marketsState.page = 1;
-          renderMarkets();
+          applyMarkets(await readJson(response, '/api/markets'), coinsPayload, true);
         } catch (error) {
-          body.replaceChildren();
-          const tr = document.createElement('tr');
-          const td = document.createElement('td');
-          td.colSpan = 7;
-          td.className = 'no';
-          td.textContent = 'the market list did not answer: ' + (error?.message ?? error);
-          tr.appendChild(td);
-          body.appendChild(tr);
-          status.textContent = 'unavailable';
+          applyMarkets({ ok: false, error: String(error?.message ?? error) }, null, true);
         }
       }
 
@@ -1448,11 +1490,40 @@
         render();
       })();
 
+      /* ------------------------------------------------------------ live feed */
+
+      // Connection, watchdog, reconnect backoff and offline/hidden-tab handling
+      // are shared with /mining/ in /live.js. Only the snapshot application and
+      // the page's wording remain here.
+      const live = window.FatlordLive.start({
+        url: '/live.php?topics=status,markets,coins',
+        staleMs: 45_000,
+        offlineText: 'offline — showing the last snapshot',
+        reconnectText: (delay) => `reconnecting in ${Math.ceil(delay / 1000)}s — showing the last snapshot`,
+        onState(text, tone) {
+          const badge = $('live-state');
+          if (!badge) return;
+          badge.textContent = text;
+          badge.dataset.tone = tone;
+        },
+        onSnapshot(snapshot) {
+          const topics = snapshot.topics || {};
+          // Coins first: the market table uses that reading for its host-stats column.
+          if (topics.coins) applyCoinsDb(topics.coins);
+          if (topics.status) applyStatus(topics.status);
+          if (topics.markets) {
+            applyMarketCount(topics.markets);
+            applyMarkets(topics.markets, topics.coins ?? null, false);
+          }
+        },
+      });
+
       loadStatus();
       loadChains();
       loadMonero();
       loadCoinsDb();
       loadMarkets();
+      live.connect();
     </script>
   </body>
 </html>

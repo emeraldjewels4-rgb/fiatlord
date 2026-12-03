@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const pageHtml = await readFile(path.join(root, 'build/web/web9999/index.html'), 'utf8');
+const liveJs = await readFile(path.join(root, 'build/web/live.js'), 'utf8');
 const origin = 'http://web9999.test';
 
 /**
@@ -27,6 +28,9 @@ async function openPage(page) {
     const { pathname } = url;
     if (pathname === '/' || pathname === '/index.html') {
       return route.fulfill({ status: 200, contentType: 'text/html', body: pageHtml });
+    }
+    if (pathname === '/live.js') {
+      return route.fulfill({ status: 200, contentType: 'text/javascript', body: liveJs });
     }
     if (pathname === '/chains.json') {
       return route.fulfill({ status: 404, contentType: 'text/html', body: 'not found' });

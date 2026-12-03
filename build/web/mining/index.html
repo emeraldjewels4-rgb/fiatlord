@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Loveriver Entangle · Mining</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%23020617'/%3E%3Cpath%20d='M8%2024%2016%208l8%2016z'%20fill='none'%20stroke='%23f97316'%20stroke-width='2.5'%20stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #06070b;
+        --panel: #0e1118;
+        --line: #1f2430;
+        --ink: #e9eef8;
+        --dim: #8c96a8;
+        --accent: #f97316;
+        --accent-2: #7c5cff;
+        --good: #3ddc84;
+        --warn: #f0b429;
+        --bad: #ff6b6b;
+      }
+      * { box-sizing: border-box; }
+      html, body { min-height: 100%; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main {
+        position: relative;
+        z-index: 1;
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 34px 20px 70px;
+      }
+      header { margin-bottom: 24px; }
+      .tag {
+        display: inline-block;
+        padding: 3px 9px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        color: var(--dim);
+        font-size: 12px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      h1 { margin: 12px 0 8px; font-size: clamp(30px, 6vw, 50px); letter-spacing: -0.035em; }
+      h1 span { color: var(--accent); }
+      h2 { margin: 30px 0 10px; font-size: 14px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+      p.lede { max-width: 70ch; margin: 0; color: var(--dim); }
+      .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin: 22px 0; }
+      .card { padding: 14px 16px; background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--line); border-radius: 12px; }
+      .card .k { color: var(--dim); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; }
+      .card .v { margin-top: 6px; font-size: 22px; font-variant-numeric: tabular-nums; }
+      .card .v.small { font-size: 16px; }
+      .notice { padding: 14px 16px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; background: var(--panel); color: var(--dim); }
+      .notice strong { color: var(--ink); }
+      .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
+      input[type="search"] {
+        flex: 1 1 240px; min-width: 180px; padding: 9px 11px; font: inherit; color: inherit;
+        background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+      }
+      .scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--panel) 92%, transparent); }
+      table { width: 100%; border-collapse: collapse; min-width: 760px; }
+      th, td { padding: 10px 12px; text-align: left; border-top: 1px solid var(--line); font-size: 14px; vertical-align: top; }
+      thead th { border-top: 0; color: var(--dim); font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+      .note { color: var(--dim); font-size: 13px; }
+      #live { padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; }
+      #live[data-tone="ok"] { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--line)); }
+      #live[data-tone="warn"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+      #live[data-tone="bad"] { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
+      .badge { display: inline-block; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; white-space: nowrap; }
+      .badge.pow { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--line)); }
+      .badge.market { color: var(--dim); }
+      .old { color: var(--warn); }
+      .no { color: var(--bad); }
+      ul.links { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; padding: 0; margin: 30px 0 0; }
+      ul.links a {
+        display: block; padding: 9px 14px; border: 1px solid var(--line); border-radius: 10px;
+        color: var(--ink); text-decoration: none; background: var(--panel);
+      }
+      ul.links a:hover { border-color: var(--accent); }
+      footer { margin-top: 34px; color: var(--dim); font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <span class="tag">network telemetry · chain data</span>
+        <h1>Loveriver <span>Entangle</span> Mining</h1>
+        <p class="lede">
+          Network proof-of-work telemetry from this host's chain database: hashrate,
+          difficulty, block height and mempool for every network it tracks. Nothing
+          on this page mines.
+        </p>
+      </header>
+
+      <section class="grid" aria-live="polite">
+        <div class="card"><div class="k">PoW networks</div><div class="v" id="pow-count">—</div></div>
+        <div class="card"><div class="k">Bitcoin hashrate</div><div class="v" id="btc-hashrate">—</div></div>
+        <div class="card"><div class="k">Monero hashrate</div><div class="v" id="xmr-hashrate">—</div></div>
+        <div class="card"><div class="k">Telemetry</div><div class="v" id="feed">reading…</div></div>
+      </section>
+
+      <div class="notice">
+        <strong>Network mining telemetry, not browser mining.</strong>
+        This page reads the host's stored chain readings for network hashrate,
+        difficulty, block height, mempool and reading age. It never asks for a key,
+        signs, or submits a share. No local miner endpoint is exposed by this host,
+        so no local hashrate or worker count is claimed.
+      </div>
+
+      <h2>Network mining telemetry</h2>
+      <div class="bar">
+        <input id="search" type="search" placeholder="Search networks by name or symbol" aria-label="Search networks" />
+        <span class="note" id="status">reading /api/web9999/coins…</span>
+        <span class="note" id="live" role="status" aria-live="polite" data-tone="warn">connecting…</span>
+      </div>
+      <div class="scroll">
+        <table id="coins">
+          <thead>
+            <tr><th>Network</th><th>Blocks</th><th>Difficulty</th><th>Hashrate</th><th>Mempool</th><th>Reading</th></tr>
+          </thead>
+          <tbody><tr><td colspan="6" class="note">reading…</td></tr></tbody>
+        </table>
+      </div>
+
+      <h2>Host chain status</h2>
+      <div class="grid">
+        <div class="card"><div class="k">Chain head</div><div class="v" id="chain-head">—</div></div>
+        <div class="card"><div class="k">Index lag</div><div class="v" id="index-lag">—</div></div>
+        <div class="card"><div class="k">Chain</div><div class="v" id="chain-name">—</div></div>
+        <div class="card"><div class="k">Local miner</div><div class="v small" id="local-miner">not exposed</div></div>
+      </div>
+      <p class="note">
+        This host publishes chain and network readings, not a local miner endpoint.
+        Run <span class="mono">node src/cli.ts node --mine</span> on the miner host
+        for local mining. This page will not guess a worker, hashrate or share.
+      </p>
+
+      <ul class="links">
+        <li><a href="/">web9999</a></li>
+        <li><a href="/">Dashboard</a></li>
+        <li><a href="/scan/">Explorer</a></li>
+        <li><a href="/api/web9999/coins" class="mono">/api/web9999/coins</a></li>
+        <li><a href="/api/web9999/" class="mono">/api/web9999/</a></li>
+      </ul>
+
+      <footer>
+        Hashrate, difficulty, block height and mempool are the host's stored
+        readings from each network, not a browser miner. A network with no hashrate
+        or difficulty is shown as unavailable rather than estimated.
+      </footer>
+    </main>
+
+    <script src="/live.js"></script>
+    <script type="module">
+      const $ = (id) => document.getElementById(id);
+
+      /* -------------------------------------------------------------- coins */
+
+      const LANES = new Map([
+        ['BTC', 'SHA-256d'],
+        ['BCH', 'SHA-256d'],
+        ['BSV', 'SHA-256d'],
+        ['XEC', 'SHA-256d'],
+        ['LTC', 'Scrypt'],
+        ['DOGE', 'Scrypt'],
+        ['DASH', 'X11'],
+        ['ZEC', 'Equihash'],
+        ['GRS', 'Groestl'],
+        ['XMR', 'RandomX'],
+        ['LVR', 'LVR PoW'],
+      ]);
+
+      const coins = [];
+      let query = '';
+
+      function laneFor(symbol) {
+        return LANES.get(String(symbol ?? '').toUpperCase()) ?? null;
+      }
+
+      function hashrate(value) {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '—';
+        const units = ['H/s', 'kH/s', 'MH/s', 'GH/s', 'TH/s', 'PH/s', 'EH/s', 'ZH/s'];
+        let amount = value;
+        let index = 0;
+        while (amount >= 1000 && index < units.length - 1) {
+          amount /= 1000;
+          index += 1;
+        }
+        return `${amount.toLocaleString('en-US', {
+          maximumFractionDigits: amount < 10 ? 2 : amount < 100 ? 1 : 0,
+        })} ${units[index]}`;
+      }
+
+      function count(value) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+        return value.toLocaleString('en-US', {
+          maximumFractionDigits: Math.abs(value) < 1000 ? 2 : 0,
+        });
+      }
+
+      function ageOf(coin) {
+        if (typeof coin.age_seconds === 'number' && Number.isFinite(coin.age_seconds)) {
+          return Math.max(0, coin.age_seconds);
+        }
+        if (typeof coin.read_at === 'number' && Number.isFinite(coin.read_at)) {
+          return Math.max(0, Date.now() / 1000 - coin.read_at);
+        }
+        return null;
+      }
+
+      function ageText(seconds) {
+        if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return '—';
+        if (seconds < 60) return `${Math.round(seconds)}s`;
+        if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+        if (seconds < 86_400) return `${(seconds / 3600).toFixed(1)}h`;
+        return `${(seconds / 86_400).toFixed(1)}d`;
+      }
+
+      function cell(text, className = '') {
+        const td = document.createElement('td');
+        td.textContent = text;
+        if (className) td.className = className;
+        return td;
+      }
+
+      function render() {
+        const body = $('coins').querySelector('tbody');
+        const needle = query.trim().toLowerCase();
+        const matches = needle
+          ? coins.filter((coin) =>
+              `${coin.name ?? ''} ${coin.symbol ?? ''} ${coin.chain ?? ''}`
+                .toLowerCase()
+                .includes(needle),
+            )
+          : coins;
+        const ordered = [...matches].sort((a, b) => {
+          const left = typeof a.hashrate === 'number' && a.hashrate > 0 ? a.hashrate : -1;
+          const right = typeof b.hashrate === 'number' && b.hashrate > 0 ? b.hashrate : -1;
+          return right - left;
+        });
+
+        if (ordered.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 6;
+          td.className = 'note';
+          td.textContent = coins.length === 0 ? 'no networks returned' : 'no networks match that search';
+          tr.appendChild(td);
+          body.replaceChildren(tr);
+          return;
+        }
+
+        body.replaceChildren(
+          ...ordered.map((coin) => {
+            const tr = document.createElement('tr');
+
+            const network = document.createElement('td');
+            network.textContent = coin.name ?? coin.chain ?? '—';
+            const below = document.createElement('div');
+            below.className = 'note mono';
+            const lane = laneFor(coin.symbol);
+            below.textContent = `${coin.symbol ?? ''}${lane ? ` · ${lane}` : ''}`;
+            network.appendChild(below);
+
+            const blocks = cell(count(coin.blocks), 'mono');
+            const difficulty = cell(count(coin.difficulty), 'mono');
+            const rate = cell(hashrate(coin.hashrate), 'mono');
+            if (typeof coin.hashrate === 'number' && coin.hashrate > 0) {
+              rate.title = `${coin.hashrate} H/s`;
+            } else {
+              rate.classList.add('no');
+            }
+            const mempool = cell(count(coin.mempool), 'mono');
+            const age = ageOf(coin);
+            const reading = cell(ageText(age), 'mono');
+            if (age !== null && age > 3600) reading.classList.add('old');
+            if (typeof coin.read_at === 'number') {
+              reading.title = new Date(coin.read_at * 1000).toISOString();
+            }
+
+            tr.append(network, blocks, difficulty, rate, mempool, reading);
+            return tr;
+          }),
+        );
+      }
+
+      function applyCoins(payload) {
+        const status = $('status');
+        try {
+          if (!payload?.ok) throw new Error(payload?.error || 'the coins API did not answer');
+          const next = Array.isArray(payload.coins) ? payload.coins : [];
+          coins.splice(0, coins.length, ...next);
+
+          const pow = coins.filter(
+            (coin) => typeof coin.hashrate === 'number' && Number.isFinite(coin.hashrate) && coin.hashrate > 0,
+          );
+          const btc = coins.find((coin) => String(coin.symbol ?? '').toUpperCase() === 'BTC');
+          const xmr = coins.find((coin) => String(coin.symbol ?? '').toUpperCase() === 'XMR');
+          const ages = coins.map(ageOf).filter((age) => typeof age === 'number');
+          const oldest = ages.length > 0 ? Math.max(...ages) : null;
+
+          $('pow-count').textContent = count(pow.length);
+          $('btc-hashrate').textContent = hashrate(btc?.hashrate);
+          $('xmr-hashrate').textContent = hashrate(xmr?.hashrate);
+
+          if (payload.stale === true || (oldest !== null && oldest > 300)) {
+            $('feed').textContent = oldest === null ? 'stale · unknown age' : `stale · ${ageText(oldest)}`;
+          } else if (oldest === null) {
+            $('feed').textContent = 'no reading time';
+          } else {
+            $('feed').textContent = 'current';
+          }
+
+          status.textContent = `${coins.length} network${coins.length === 1 ? '' : 's'} from /api/web9999/coins`;
+          render();
+        } catch (error) {
+          coins.splice(0, coins.length);
+          $('pow-count').textContent = '—';
+          $('btc-hashrate').textContent = '—';
+          $('xmr-hashrate').textContent = '—';
+          $('feed').textContent = 'unavailable';
+          status.textContent = error?.message ?? 'the coins feed did not answer';
+          render();
+        }
+      }
+
+      async function loadCoins() {
+        try {
+          const response = await fetch('/api/web9999/coins', { headers: { Accept: 'application/json' } });
+          const text = await response.text();
+          if (!response.ok) throw new Error(`/api/web9999/coins answered HTTP ${response.status}`);
+          applyCoins(JSON.parse(text));
+        } catch (error) {
+          applyCoins({ ok: false, error: String(error?.message ?? error) });
+        }
+      }
+
+      $('search').addEventListener('input', (event) => {
+        query = event.target.value;
+        render();
+      });
+
+      /* --------------------------------------------------------- host status */
+
+      function applyStatus(status) {
+        $('chain-head').textContent = Number.isFinite(status?.chain?.head)
+          ? status.chain.head.toLocaleString('en-US')
+          : '—';
+        $('index-lag').textContent = Number.isFinite(status?.index_lag_blocks)
+          ? status.index_lag_blocks.toLocaleString('en-US')
+          : '—';
+        $('chain-name').textContent = status?.chain?.name ?? '—';
+      }
+
+      async function loadStatus() {
+        try {
+          const response = await fetch('/api/web9999/', { headers: { Accept: 'application/json' } });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          applyStatus(await response.json());
+        } catch {
+          applyStatus(null);
+        }
+      }
+
+      /* ------------------------------------------------------------ live feed */
+
+      // The connection, watchdog, reconnect backoff and offline/hidden-tab
+      // handling are shared with /web9999/ in /live.js. This page supplies only
+      // the snapshot application and its own offline wording.
+      const live = window.FatlordLive.start({
+        url: '/live.php?topics=status,coins',
+        staleMs: 45_000,
+        offlineText: 'offline — last snapshot',
+        reconnectText: (delay) => `reconnecting in ${Math.ceil(delay / 1000)}s — last snapshot`,
+        telemetryStale: (snapshot) => snapshot.topics?.coins?.stale === true,
+        telemetryStaleText: 'stream live · telemetry stale',
+        onState(text, tone) {
+          const badge = $('live');
+          badge.textContent = text;
+          badge.dataset.tone = tone;
+        },
+        onSnapshot(snapshot) {
+          if (snapshot.topics?.coins) applyCoins(snapshot.topics.coins);
+          if (snapshot.topics?.status) applyStatus(snapshot.topics.status);
+        },
+      });
+
+      loadCoins();
+      loadStatus();
+      live.connect();
+    </script>
+  </body>
+</html>
