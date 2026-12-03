@@ -1,0 +1,74 @@
+# A three-node chain on one Docker network.
+#
+#   cd chain
+#   mkdir -p deploy/keys
+#   docker run --rm -v "$PWD/deploy/keys:/keys" loveriver-entangle:local \
+#     wallet new --out /keys/node1.json
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#
+# node1 mines with deploy/keys/node1.json; node2 and node3 only validate and
+# relay. Point more servers at node1's port 20100 and they join the same chain.
+
+name: loveriver-entangle
+
+x-node: &node
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  image: loveriver-entangle:local
+  restart: unless-stopped
+  networks:
+    - chain
+  stop_grace_period: 30s
+
+services:
+  node1:
+    <<: *node
+    container_name: loveriver-entangle-node1
+    command: ["node"]
+    environment:
+      CHAIN_P2P_PEERS: "node2:20100,node3:20100"
+      CHAIN_MINE: "1"
+      CHAIN_MINER_KEY: "/run/secrets/miner.json"
+      CHAIN_RPC_HOST: "0.0.0.0"
+    volumes:
+      - node1-data:/data
+      - ./keys/node1.json:/run/secrets/miner.json:ro
+    ports:
+      - "20100:20100"
+      - "8545:8545"
+
+  node2:
+    <<: *node
+    container_name: loveriver-entangle-node2
+    command: ["node"]
+    environment:
+      CHAIN_P2P_PEERS: "node1:20100,node3:20100"
+      CHAIN_RPC_HOST: "0.0.0.0"
+    volumes:
+      - node2-data:/data
+    ports:
+      - "20101:20100"
+      - "8546:8545"
+
+  node3:
+    <<: *node
+    container_name: loveriver-entangle-node3
+    command: ["node"]
+    environment:
+      CHAIN_P2P_PEERS: "node1:20100,node2:20100"
+      CHAIN_RPC_HOST: "0.0.0.0"
+    volumes:
+      - node3-data:/data
+    ports:
+      - "20102:20100"
+      - "8547:8545"
+
+networks:
+  chain:
+    driver: bridge
+
+volumes:
+  node1-data:
+  node2-data:
+  node3-data:

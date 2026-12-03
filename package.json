@@ -1,0 +1,12 @@
+{
+  "name": "fiatlord-web-tests",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:web9999": "playwright test web9999.spec.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
+  }
+}

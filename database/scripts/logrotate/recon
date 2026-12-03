@@ -1,0 +1,14 @@
+# /etc/logrotate.d/recon
+# Install: cp scripts/logrotate/recon /etc/logrotate.d/recon
+#          chmod 0644 /etc/logrotate.d/recon
+
+/var/log/recon.log {
+    daily
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 root adm
+    sharedscripts
+}

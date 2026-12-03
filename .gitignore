@@ -1,13 +1,20 @@
 # Whitelist only: this repo is public and sits inside a workspace that also
 # holds key material, payout ledgers and build output. Nothing is added unless
 # it is listed below. `*` ignores every file and directory; the `!` lines are
-# the complete set of dashboard sources and nothing else.
+# the complete set of tracked sources — dashboard, chain, database and the
+# root docs — and nothing else.
 *
 !/.gitignore
 !/.gitattributes
+!/README.md
+!/COINS.md
+!/RECOVERY.md
 !/RUNBOOK.md
 !/wrangler.jsonc
 !/check_sources.py
+!/package.json
+!/package-lock.json
+!/web9999.spec.mjs
 
 # CI.
 !/.github/
@@ -15,6 +22,7 @@
 !/.github/check_shell_bytes.py
 !/.github/workflows/dashboard.yml
 !/.github/workflows/live-check.yaml
+!/.github/workflows/chain-ci.yml
 
 # Directories must be unignored before any file inside them can be.
 !/build/
@@ -66,3 +74,21 @@
 /fusion/__pycache__/
 /fusion/tests/__pycache__/
 /fusion/**/*.pyc
+
+# The chain: a self-contained Node project with its own lockfile, tests and
+# deploy files. It has no runtime dependencies, but node_modules, chain data,
+# wallets and logs still stay out of the repo even though the directory is in.
+!/chain/
+!/chain/**
+/chain/node_modules/
+/chain/data/
+/chain/keys/
+/chain/deploy/keys/
+/chain/.env
+/chain/*.log
+
+# The database pipeline: the MariaDB/Kafka sync and reconciliation scaffold.
+# It is source-only; its own .gitignore keeps deploy/secrets.env and local
+# build state out of the repository.
+!/database/
+!/database/**

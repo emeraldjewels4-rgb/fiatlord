@@ -1,0 +1,1188 @@
+# Loveriver Entangle chain
+
+A complete, self-contained proof-of-work blockchain node: consensus, peer
+network, HTTP API, block explorer, wallet CLI, and the files to run it on a VPS.
+It needs **no runtime dependencies for the chain itself** — Node.js 24 runs
+the TypeScript sources directly — so deploying a node is `git clone` plus a
+service. The optional `swap` command loads [ethers](https://ethers.org/) for
+EVM signing, and the optional `db` command loads the SQL Server driver for
+read-only database queries; `npm install` provides both, and the node runs
+without either.
+
+> **Status: experimental.** This is a working chain, not an audited one. It has
+> no economic security budget, no light clients and no exchange trading or
+> custody integration.
+> Do not treat its coins as valuable.
+
+## External Bitcoin software
+
+This repository does not vendor, build or execute Bitcoin Core,
+btc-rpc-explorer, p2pool, ord or other external Bitcoin projects. The optional
+integrations are thin clients that call only documented read-only APIs; they do
+not download or run code from those repositories. Treat every external response
+as untrusted data.
+
+## What is here
+
+| Layer | What it does | Source |
+| --- | --- | --- |
+| Consensus | SHA-256 proof of work, 15s target, difficulty retarget every 20 blocks (no proportional clamp), halving every 2,000,000 blocks | `src/block.ts` |
+| Transactions | ed25519 signatures, account model with per-sender nonces, fees, 8 decimals | `src/tx.ts` |
+| State | Balances and nonces, deterministic state root over the sorted account list | `src/state.ts` |
+| Chain | Genesis bootstrap, append-only store, heaviest-work reorg with full validation, restart replay | `src/chain.ts`, `src/store.ts` |
+| Mempool | Fee ordering, nonce sequencing, replacement by higher fee | `src/mempool.ts` |
+| Miner | Builds from the mempool, searches nonces, submits and broadcasts | `src/miner.ts` |
+| P2P | TCP, newline-delimited JSON, handshake on chain id + genesis, locator sync, relay | `src/p2p.ts` |
+| API | JSON endpoints plus a self-contained explorer page at `/` | `src/rpc.ts`, `src/explorer.ts` |
+| CLI | Run a node, mine, create wallets, send transfers, read status, quote fiat and on-chain trades | `src/cli.ts` |
+| Ordinals CLI | Read-only Ordiscan lookups from the command line; outside the chain entirely | `src/ordiscan.ts` |
+| Bitcoin DB | Fixed read-only SQL Server queries over a BitcoinDatabaseGenerator database | `src/bitcoin-db.ts` |
+
+### Module API
+
+- `encoding.ts` — `Json`, `canonicalJson`, `compactObject`
+- `crypto.ts` — `generateKeyPair`, `encodePrivateKey`, `decodePrivateKey`,
+  `parsePrivateKeyObject`, `addressFromPublicKey`, `sign`, `verify`,
+  `sha256Hex`, `doubleSha256Hex`, `merkleRoot`, base58 encode/decode
+- `block.ts` — `targetFromDifficulty`, `difficultyTargetHex`, `headerWork`,
+  `blockHash`, `headerHasher`, `computeMerkleRoot`, `nextDifficulty`,
+  `blockRewardAt`, `validateBlock`, `parseBlock`
+- `state.ts` — `State` with `accounts`, `get`, `balance`, `nonce`, `credit`,
+  `applyTx`, `applyBlock`, `root`, `topAccounts`, `totalSupply`
+- `units.ts` — `DECIMALS`, `UNIT`, `parseAmount`, `formatAmount`
+- `log.ts` — `createLogger(level, scope)`, `loggerFor(scope)`, `Logger`
+- `ordiscan.ts` — `OrdiscanClient`, `createOrdiscanClient` (CLI only, never the node)
+- `rune-etch.ts` — `parseRuneName`, `formatRuneName`, `minimumRuneAtHeight`, `runeUnlockHeight`, `preflightRuneEtch`, `encodeEtching`, `planRuneEtch`, `witnessCommitsToRune` (Rune preflight and commit/reveal helpers)
+- [ord etch path](docs/ord-etch-path.md) — reference source map for ord's Rune commit/reveal, taproot and Runestone path
+- `bitcoin-address.ts` — `electrumScripthash` (mainnet base58check and bech32 address decoding)
+- `blk-dat.ts` — `scanBlkBlocks`, `scanBlkTransactions`, `listBlkBlocks`, `listBlkTransactions` (read-only Bitcoin Core blk*.dat scanner)
+- `bitcoin-db.ts` — `BitcoinDbClient`, `createBitcoinDbClient`, `sqlServerConfig` (read-only SQL Server client for BitcoinDatabaseGenerator output, CLI only)
+- `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
+- `btc-rpc-explorer.ts` — `BtcRpcExplorerClient`, `createBtcRpcExplorerClient` (read-only btc-rpc-explorer JSON API, CLI only)
+- `read-only-json.ts` — `ReadOnlyJsonClient`, `ReadOnlyJsonProfile` (shared read-only requests, timeout, JSON and HTTP error handling)
+- `bisq-markets.ts` — `BisqMarketsClient`, `createBisqMarketsClient` (read-only public Bisq Markets REST API, CLI only)
+- `p2pool.ts` — `P2PoolClient`, `createP2PoolClient` (read-only p2pool local web API, CLI only)
+- `ord.ts` — `OrdClient`, `createOrdClient` (read-only ord JSON API, CLI only)
+- `blink.ts` — `BlinkClient`, `createBlinkClient` (read-only Blink GraphQL API, CLI only)
+- `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
+- `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bitcoin, Bisq, p2pool, ord, Monero and Blink; CLI only)
+- `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
+- `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
+- `abort.ts` — `raceWithSignal` (one waiter's cancellation does not cancel a shared fetch)
+- `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask, outlier and spread helpers
+- `prices.ts` — `fiatPriceSource`, per-venue sources and `mergePriceBooks`
+- `generic-venue.ts` — `fetchGenericPrices` (config-mapped JSON AUD ticker)
+- `btcmarkets.ts` — `fetchBtcMarketsPrices` (BTC Markets AUD market list and bulk tickers)
+- `independentreserve.ts` — `fetchIndependentReservePrices` (targeted Independent Reserve AUD summaries)
+- `lifi.ts` — `LifiClient`, aggregator request/quote types, single-flight and short quote cache
+- `velora.ts` — `VeloraClient` (formerly ParaSwap Market API), independent same-chain route fallback
+- `aggregators.ts` — `FallbackAggregator` for an ordered route-provider list
+- `quote-service.ts` — `QuoteService`, `createQuoteService` and quote outcome types
+- `quote-request.ts` — `AssetRef`, `QuoteRequest`, `parseQuoteQuery`, `validateQuoteRequest`, `assetIdentity`, `chainIdOf` and `NATIVE_TOKEN_ADDRESS`
+- `quote-guard.ts` — `QuoteGuard` (per-client rate, concurrency, deadline and URL caps)
+- `quote-valuation.ts` — `audValue`, `valued`, `usdBridge`, `ValueBasis` and `Valuation`
+- `quote-ranking.ts` — `rankQuotes` and `RankableQuote`/`RankedQuotes` types
+- `quote-provenance.ts` — `quotePriceSources`
+- `quote-http.ts` — `quoteHttpResponse` (shared 200/502 outcome mapping)
+- `quote-metrics.ts` — `QuoteMetrics` process-lifetime counters and timings
+- `quote-server.ts` — `startQuoteServer`
+
+## Quickstart
+
+Requires Node.js 24 or newer.
+
+```bash
+cd chain
+npm install                    # typecheck/tests and the swap command; a node runs without it
+
+node src/cli.ts wallet new --out keys/node1.json
+node src/cli.ts mine --key keys/node1.json
+```
+
+That starts a node on `0.0.0.0:20100` (P2P) and `0.0.0.0:8545` (API), mining
+with the new key and storing data in `./data`. Open <http://127.0.0.1:8545/> for
+the explorer.
+
+Run a second node on the same machine that follows the first:
+
+```bash
+node src/cli.ts wallet new --out keys/node2.json
+CHAIN_DATA_DIR=./data2 \
+CHAIN_P2P_PORT=20200 \
+CHAIN_RPC_PORT=8546 \
+CHAIN_P2P_PEERS=127.0.0.1:20100 \
+node src/cli.ts node
+```
+
+Wallet verbs talk to a running node:
+
+```bash
+node src/cli.ts wallet balance --key keys/node1.json
+node src/cli.ts wallet send --key keys/node1.json \
+  --to <address> --amount 1.5 --fee 0.001
+node src/cli.ts status
+```
+
+## Consensus rules
+
+- **Genesis.** Block 0 is derived from `chain.config.json`: chain id, timestamp
+  (ISO-8601 or epoch milliseconds), difficulty, reward schedule and allocations.
+  Every node must share it byte for byte; a node refuses to start against a data
+  directory from another genesis.
+- **Block hash.** SHA-256 over the canonical header. A block is valid when its
+  hash is numerically below `2^256 / difficulty`.
+- **Difficulty.** Retargets every `genesis.retargetInterval` blocks from the
+  wall-clock time the window took, scaled by expected/actual time with no
+  proportional clamp, and floored at `genesis.minDifficulty`. There is no 4x
+  guard: a window that was 40x too fast raises difficulty 40x. Every node must
+  run the same rule, so changing it is a hard fork.
+- **Timestamps.** A block must be later than the median of the previous 11 and
+  no more than two minutes in the future.
+- **State.** Transactions execute in order; each must carry the sender's next
+  nonce and cover `amount + fee`. The miner receives the subsidy plus fees. The
+  state root in the header must match the state those transactions produce.
+- **Reorgs.** A branch is adopted only when it carries strictly more cumulative
+  work; every block in it is revalidated, state is replayed from the fork point,
+  and the block file is rewritten atomically.
+
+Rewards start at 50 LVR and halve every 2,000,000 blocks. One LVR is
+100,000,000 units; the API and wallet always speak integer units.
+
+## API
+
+Read endpoints are public and `no-store`. Writes are a signed transaction and,
+when the operator allows it, one mining round.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/` | Explorer page |
+| GET | `/health` | Liveness probe |
+| GET | `/api/status` | Height, tip, difficulty, supply, peers, mempool |
+| GET | `/api/blocks?limit=20&from=N` | Recent blocks, or ascending from a height |
+| GET | `/api/block/:heightOrHash` | One block with its transactions |
+| GET | `/api/tx/:hash` | A confirmed or pending transaction |
+| GET | `/api/transactions?limit=20` | Latest transactions |
+| GET | `/api/account/:address` | Balance and nonce |
+| GET | `/api/accounts?limit=50` | Richest accounts |
+| GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`) |
+| GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`) |
+| GET | `/api/mempool` | Pending transactions |
+| GET | `/api/peers` | Connected peers |
+| POST | `/api/tx` | Submit a signed transaction |
+| POST | `/api/mine` | Mine one block (requires `rpc.mineEnabled`) |
+
+The list endpoints clamp nothing: `limit` accepts any positive integer and
+returns as many rows as exist.
+
+`POST /api/tx` takes the same JSON the wallet signs:
+
+```json
+{
+  "version": 1, "from": "fl…", "to": "fl…",
+  "amount": "150000000", "fee": "100000",
+  "nonce": 3, "timestamp": 1764547200000,
+  "publicKey": "…", "signature": "…"
+}
+```
+
+## Bitcoin Ordinals (Ordiscan CLI)
+
+Ordinals data lives on Bitcoin and is unrelated to this chain. The CLI can read
+it from [Ordiscan](https://ordiscan.com/docs/api) without involving the node,
+the ledger or a wallet:
+
+```bash
+export ORDISCAN_API_KEY=...            # https://ordiscan.com/docs/api
+node src/cli.ts ordiscan inscription b61b0172…i0
+node src/cli.ts ordiscan address bc1p… --page 1
+node src/cli.ts ordiscan runes bc1p…
+node src/cli.ts ordiscan rune UNCOMMON•GOODS
+node src/cli.ts ordiscan tx <bitcoin-txid> --out ordinals/tx.json
+```
+
+Each command makes one `GET https://api.ordiscan.com/v1/…` request with the key
+in a bearer header and prints the `data` payload as JSON. The free tier allows
+1,000 requests a month at 100 a minute; the client does not retry, poll or
+cache. The key is read from `ORDISCAN_API_KEY`, never printed and never written
+to disk. `ORDISCAN_API_BASE` exists for testing against a local stub.
+
+The node itself never calls Ordiscan: an API key belongs to an operator, not to
+a server that also answers public traffic.
+
+## Rune etch preflight (offline)
+
+`rune preflight` applies the protocol checks that do not need a wallet or a
+Bitcoin node: the name's sliding minimum at the expected reveal height, its
+unlock height on the selected network, and a positive non-overflowing supply
+(`premine + cap × amount`). It prints a JSON report with `ok`, per-check
+booleans, the computed minimum and supply, and any errors. It does not build,
+sign or fund a commit/reveal, broadcast, or run an indexer.
+
+```bash
+node src/cli.ts rune preflight \
+  --rune BUFFRUNE --network mainnet --height 1050000 \
+  --premine 1000 --cap 100 --amount 1
+```
+
+`--height` is the block height at which the reveal is expected to confirm.
+`--network` is `mainnet` (default), `testnet`, `signet` or `regtest`. The other
+optional flags are `--divisibility`, `--symbol` and `--turbo`.
+
+`rune plan` builds and signs the commit/reveal transactions offline; it never
+broadcasts. It reads the taproot and funding keys from files:
+
+```bash
+node src/cli.ts rune plan \
+  --rune BUFFRUNE --internal-key internal.key \
+  --funding-txid <txid> --funding-vout 0 --funding-amount 100000 \
+  --funding-key funding.key --change-script 0014... \
+  --sighash single --fee-rate 2
+```
+
+`--sighash` accepts `default`, `all`, `none`, `single`, or one of those with
+`|anyonecanpay`. Non-default types append the sighash byte to the reveal
+signature, producing a 65-byte witness item and pricing its extra virtual size
+into the reveal fee. The plan is JSON with hex-encoded keys, scripts and
+witnesses.
+
+## Bitcoin RPC (read-only)
+
+`https://bitcoin-mainnet-electrs.gateway.tatum.io` is **Electrum JSON-RPC over
+POST**, not Esplora REST: a GET is refused with 405, and `server.version`
+answers `electrs/0.12.1`. The CLI is a thin read-only client for it:
+
+```bash
+export BITCOIN_RPC_URL=https://bitcoin-mainnet-electrs.gateway.tatum.io
+export TATUM_API_KEY=...              # optional; raises the request limit
+
+node src/cli.ts bitcoin tip
+node src/cli.ts bitcoin header 978274
+node src/cli.ts bitcoin tx <bitcoin-txid>
+node src/cli.ts bitcoin tx <bitcoin-txid> --hex
+node src/cli.ts bitcoin fees --blocks 6
+node src/cli.ts bitcoin scripthash <hex>
+node src/cli.ts bitcoin balance <scripthash>
+node src/cli.ts bitcoin utxos <scripthash>
+node src/cli.ts bitcoin history <scripthash>
+```
+
+`balance`, `utxos` and `history` take a raw Electrum **scripthash**
+(`sha256(scriptPubKey)`, byte-reversed, hex). The client validates the
+64-character hex value and lowercases it; Bitcoin addresses are not accepted at
+the wire boundary. Use `electrumScripthash` from `bitcoin-address.ts` if you
+need to derive one from a mainnet address.
+
+Without a key the gateway allows **5 requests a minute**, so a 429 is reported,
+never retried. Most commands make one request; `bitcoin scripthash` makes three
+(balance, UTXOs and history) and reports the UTXO and history counts.
+`TATUM_API_KEY` or `BITCOIN_API_KEY` is sent as `x-api-key`; `--rpc-url`
+overrides the host for one command. `bitcoin tip` computes the display hash from the raw header
+(double SHA-256, byte-reversed), so it needs no extra request.
+
+These are **lookups only**. Nothing signs or broadcasts, and the node never
+calls this endpoint: Bitcoin data cannot affect this chain's consensus.
+
+## Bitcoin Core blk*.dat (read-only)
+
+The CLI can inspect a local Bitcoin Core datadir without RPC, .NET, SQL Server
+or a separate index. It reads `<datadir>/blocks/blkNNNNN.dat` directly:
+
+```bash
+node src/cli.ts bitcoin blocks --datadir ~/.bitcoin --limit 20
+node src/cli.ts bitcoin transactions --datadir ~/.bitcoin --limit 100
+```
+
+`blocks` lists each block's file, offset, size, hash, header fields and txids.
+`transactions` lists each txid with its block hash, file, block offset,
+transaction offset and serialized size. Both default to 100 rows; `--limit`
+accepts 1 to 1,000,000. The scanner stops at zero padding, rejects unknown
+network magic or truncated records, and handles SegWit witness data; txids
+exclude witness data as required. It is read-only and does not open LevelDB,
+wallets or indexes, call RPC, validate proof of work or merkle roots, execute
+scripts, sign, or broadcast.
+
+## BitcoinDatabaseGenerator SQL Server (read-only)
+
+BitcoinDatabaseGenerator writes a fixed schema to SQL Server. The optional
+`db` command reads a database generated elsewhere; it does not create or modify
+the schema, import blocks, or connect to Bitcoin Core. The schema is documented
+in the [BitcoinDatabaseGenerator wiki](https://github.com/ladimolnar/BitcoinDatabaseGenerator/wiki/Database-schema).
+
+```bash
+export BITCOIN_DB_SERVER='localhost\SQLEXPRESS'   # default: localhost
+export BITCOIN_DB_DATABASE=Bitcoin
+export BITCOIN_DB_USER=bitcoin_reader
+export BITCOIN_DB_PASSWORD=...
+# Optional: BITCOIN_DB_PORT=1433, BITCOIN_DB_ENCRYPT=true,
+# BITCOIN_DB_TRUST_SERVER_CERTIFICATE=true, BITCOIN_DB_INSTANCE=SQLEXPRESS,
+# BITCOIN_DB_CONNECT_TIMEOUT_MS=10000, BITCOIN_DB_REQUEST_TIMEOUT_MS=15000
+
+node src/cli.ts db blocks --limit 20
+node src/cli.ts db block 840000
+node src/cli.ts db block <64-character-block-hash>
+node src/cli.ts db transactions 840000 --limit 50
+node src/cli.ts db transaction <txid>
+```
+
+`db blocks` returns the latest blocks by descending `BlockId`; `db block`
+returns the block plus its `View_BlockAggregated` row; `db transactions`
+returns transactions in one block; and `db transaction` returns the transaction
+plus its inputs, outputs and `View_TransactionAggregated` row. Row limits are
+1 to 1,000 and default to 100. `--db-server` and `--db-database` override the
+environment for one command; the CLI reads credentials only from the environment.
+
+The client maps just the documented tables (`Block`, `BitcoinTransaction`,
+`TransactionInput`, `TransactionInputSource`, `TransactionOutput`) and the two
+aggregate views. Hashes are returned as the lower-case hex stored by the
+generator, which already uses display order, and output scripts are returned as
+hex. It issues only fixed, parameterized `SELECT` statements and has no
+arbitrary-SQL, write, DDL or stored-procedure path. The connection requests
+read-only routing (`readOnlyIntent`), but SQL Server permissions are still the
+enforcement boundary: use a login that has only `SELECT` rights on this
+database.
+
+## Bitcoin explorer (btc-rpc-explorer)
+
+[btc-rpc-explorer](https://github.com/janoside/btc-rpc-explorer) is a separate,
+self-hosted Bitcoin Core explorer. This repository does not bundle or launch
+it; the CLI can read a running instance's JSON API for blocks, headers,
+transactions, addresses and fee estimates. The explorer still needs its own
+Bitcoin Core RPC connection and is independent of this chain.
+
+The default base is the explorer's normal local bind, `http://127.0.0.1:3002`.
+Point `BITCOIN_EXPLORER_URL` (or `--explorer-url`) at the UI root if it runs
+elsewhere. A non-root `BTCEXP_BASEURL` is supported: give the same prefix, for
+example `http://127.0.0.1:3002/btc/`, and the client appends `/api/...`.
+
+A protected instance can use HTTP Basic authentication. Set
+`BITCOIN_EXPLORER_PASSWORD` to the explorer's `BTCEXP_BASIC_AUTH_PASSWORD`;
+btc-rpc-explorer accepts any username, so `BITCOIN_EXPLORER_USERNAME` is
+optional and defaults to `btc-rpc-explorer`. Set both when a reverse proxy
+requires a specific username. Credentials are read only from the environment:
+they are never accepted in `BITCOIN_EXPLORER_URL` or `--explorer-url`, and the
+client sends them only in the `Authorization` header. Setting a username
+without a password is an error.
+
+```bash
+export BITCOIN_EXPLORER_URL=http://127.0.0.1:3002
+export BITCOIN_EXPLORER_PASSWORD=...   # only for a protected instance
+# export BITCOIN_EXPLORER_USERNAME=... # optional; defaults to btc-rpc-explorer
+node src/cli.ts bitcoin explorer tip
+node src/cli.ts bitcoin explorer block 840000
+node src/cli.ts bitcoin explorer header 840000
+node src/cli.ts bitcoin explorer tx <bitcoin-txid>
+node src/cli.ts bitcoin explorer address <bitcoin-address>
+node src/cli.ts bitcoin explorer fees
+```
+
+The client calls the explorer's public `/api/blocks/tip`, `/api/block/...`,
+`/api/block/header/...`, `/api/tx/...`, `/api/address/...` and
+`/api/mempool/fees` routes. It is read-only, sends no credentials unless the
+environment variables above are set, and never signs or broadcasts. URLs with
+embedded credentials are refused rather than logged; use the environment
+variables instead.
+
+## Bisq Markets (read-only)
+
+[Bisq](https://bisq.network/) is a decentralized, non-custodial Bitcoin
+exchange. Its trading daemon uses a local gRPC API and needs a running daemon
+with an API password; this repository does not embed that daemon. The CLI
+instead reads Bisq's public markets REST API for market metadata, tickers,
+depth, open offers, completed trades, HLOC history and statistics:
+
+```bash
+export BISQ_MARKETS_URL=https://markets.bisq.network/api  # default
+node src/cli.ts bisq markets
+node src/cli.ts bisq currencies
+node src/cli.ts bisq ticker btc_aud
+node src/cli.ts bisq depth btc_aud
+node src/cli.ts bisq offers btc_aud
+node src/cli.ts bisq trades btc_aud --limit 20
+node src/cli.ts bisq hloc btc_aud
+node src/cli.ts bisq stats
+node src/cli.ts bisq overview
+node src/cli.ts bisq overview --currency usd --limit 10
+```
+
+Market identifiers are `base_quote` pairs such as `btc_aud`; `BTC_AUD` is
+accepted and normalized. `--bisq-url` overrides the API root for one command.
+`trades` accepts `--limit` from 1 to 1000.
+
+`bisq overview` joins `/markets` and `/ticker` into one cross-currency snapshot.
+`/markets` already carries the base and quote currency metadata, so the overview
+makes no separate `/currencies` request. Each row carries that metadata,
+last/bid/ask, high/low, both volumes and a `spreadBps` value. It defaults to
+fiat-quoted BTC markets, sorts by quote volume, and accepts `--currency <code>`
+to keep one quote currency. `--limit` defaults to 50 and is capped at 500.
+Markets with only one side remain listed with `twoSided: false` and a null
+spread; the join never invents the missing side.
+
+This is market data only: it does not create or take offers, sign a trade, or
+touch a wallet. Bisq tickers can legitimately have `null` buy/sell sides, so
+this is not wired into the executable fiat quote desk as a two-sided venue.
+
+## p2pool monitoring (read-only)
+
+[p2pool](https://github.com/p2pool/p2pool) is a peer-to-peer Bitcoin mining
+pool with its own share chain. This repository does not join that share chain,
+submit shares or mine Bitcoin. The CLI reads the JSON monitoring endpoints of
+a p2pool node's built-in web server, which normally binds
+`http://127.0.0.1:9332`:
+
+```bash
+export P2POOL_URL=http://127.0.0.1:9332  # default
+node src/cli.ts p2pool global-stats
+node src/cli.ts p2pool local-stats
+node src/cli.ts p2pool rate
+node src/cli.ts p2pool users
+node src/cli.ts p2pool peer-addresses
+node src/cli.ts p2pool recent-blocks
+node src/cli.ts p2pool fee
+node src/cli.ts p2pool current-payouts
+node src/cli.ts p2pool uptime
+```
+
+`--p2pool-url` overrides the web root for one command. The client only calls
+p2pool's documented `/global_stats`, `/local_stats`, `/rate`, `/users`,
+`/peer_addresses`, `/recent_blocks`, `/fee`, `/current_payouts` and `/uptime`
+monitoring paths. It has no wallet, share-submission or Bitcoin RPC access.
+
+## ord indexer (read-only)
+
+[ord](https://github.com/ordinals/ord) is a separate Rust indexer for Bitcoin
+ordinals and runes. This repository does not build, update or embed that
+index; the CLI reads the JSON API of a running `ord server`:
+
+```bash
+export ORD_SERVER_URL=http://127.0.0.1:8080  # set this to your ord server
+node src/cli.ts ord status
+node src/cli.ts ord blockcount
+node src/cli.ts ord blocks
+node src/cli.ts ord block 840000
+node src/cli.ts ord tx <bitcoin-txid>
+node src/cli.ts ord decode <bitcoin-txid>
+node src/cli.ts ord address <bitcoin-address>
+node src/cli.ts ord rune UNCOMMONGOODS
+node src/cli.ts ord runes
+node src/cli.ts ord runes 1
+node src/cli.ts ord inscription <inscription-id>
+node src/cli.ts ord output <txid:vout>
+```
+
+`ord server` listens on port 80 by default; a common local setup is
+`ord server --http-port 8080`. Point `ORD_SERVER_URL` (or `--ord-url`) at that
+root. Address data needs `--index-addresses`; rune data needs `--index-runes`.
+
+This is a lookup client only. It calls `/status`, `/blockcount`, `/blocks`,
+`/block/...`, `/tx/...`, `/decode/...`, `/address/...`, `/rune/...`, `/runes`,
+`/inscription/...` and `/output/...`; it never inscribes, etches, mints, signs,
+broadcasts or updates the index. It does not replace the Rune preflight, which
+remains offline and requires no ord server.
+
+## Blink wallet (read-only)
+
+[Blink](https://github.com/GaloyMoney/blink) is a custodial Bitcoin and
+Lightning wallet with a public GraphQL API. This repository does not create a
+Blink account, create invoices, send payments, convert balances or modify
+account data. The CLI sends only these queries against a running Blink API:
+
+```bash
+export BLINK_API_KEY=blink_...          # READ scope is enough
+# export BLINK_API_URL=https://api.staging.blink.sv/graphql  # signet
+node src/cli.ts blink account
+node src/cli.ts blink transactions --limit 20
+node src/cli.ts blink transactions --limit 20 --cursor <pageInfo.endCursor>
+node src/cli.ts blink transactions --limit 20 --all
+node src/cli.ts blink transactions --limit 20 --all --pages 5
+node src/cli.ts blink auth
+node src/cli.ts blink price USD
+```
+
+The production default is `https://api.blink.sv/graphql`; `BLINK_API_URL` or
+`--blink-url` selects staging or a self-hosted endpoint. `account`,
+`transactions` and `auth` need a READ-scoped API key in `BLINK_API_KEY`.
+`price` is public and does not send the key.
+
+The account query returns wallet IDs, currencies and balances. The transaction
+query returns up to 100 signed settlement entries; pass its `pageInfo.endCursor`
+back through `--cursor` to read the next page. `--all` follows that cursor until
+`hasNextPage` is false and returns one merged `edges` array with the final
+`pageInfo` and a `pages` count. Its safety cap defaults to 20 pages; `--pages n`
+changes it up to 100, and reaching the cap with more pages left is an explicit
+error rather than a silent truncation. A starting `--cursor` is honored.
+
+Automatic paging retries a failed page up to twice (three attempts) on HTTP 429
+or 5xx, so a transient rate limit does not abandon the whole history. It honors
+`Retry-After` in either delta-seconds or HTTP-date form. A requested delay over
+2 seconds is not waited out: the error is returned with its `retryAfterMs`.
+Otherwise the client waits the requested delay, or 250 ms then 500 ms with no
+header, and never sleeps longer than 2 seconds. A single `transactions` page,
+`account`, `auth` and `price` are not retried, and neither are other 4xx
+responses or GraphQL errors.
+
+`auth` shows the scopes on the key. The client has no `mutation` operation at
+all: it cannot send, receive, create an invoice, convert or change account
+settings. Use a READ-only key so the credential cannot do those things either.
+
+## Monero daemon (read-only)
+
+[Monero](https://github.com/monero-project/monero) is a separate privacy-focused
+network. This repository does not run monerod, use Monero wallets, sign or
+submit transactions, or mine. The CLI reads a running daemon's public chain and
+peer information:
+
+```bash
+export MONERO_RPC_URL=http://127.0.0.1:18081  # default
+export MONERO_RPC_URL=http://127.0.0.1:18089  # restricted RPC, if enabled
+node src/cli.ts monero info
+node src/cli.ts monero height
+node src/cli.ts monero header 3000000
+node src/cli.ts monero block 3000000
+node src/cli.ts monero block <block-hash>
+node src/cli.ts monero fees
+node src/cli.ts monero mempool
+node src/cli.ts monero peers
+```
+
+`--monero-url` overrides the daemon root for one command; a URL ending in
+`/json_rpc` is accepted. The client only calls `get_info`, `get_block_count`,
+`get_block_header_by_height`, `get_block`, `get_fee_estimate`,
+`/get_transaction_pool_stats` and `/get_peer_list`. It never calls the Monero
+wallet RPC and cannot spend, transfer, mine or change daemon settings.
+
+## Unified data hub (read-only)
+
+`hub` joins the optional read-only sources into one normalized snapshot. Each
+source is captured independently, so a missing p2pool node or ord index does
+not suppress Bitcoin, Bisq, Monero or Blink data:
+
+```bash
+node src/cli.ts hub
+node src/cli.ts hub --limit 10 --blocks 6
+```
+
+Bitcoin uses the Tatum Electrum gateway by default (`TATUM_API_KEY` raises its
+rate limit); `BITCOIN_RPC_URL` points it at another Electrum server. The
+snapshot includes the tip and fee estimate, the joined Bisq market overview,
+p2pool global statistics, ord status, Monero daemon info and the public Blink
+BTC price. Every source reports `ok`, `data` and `latencyMs`, or an isolated
+error code and message.
+
+This is a read-only aggregation. It does not place offers, submit shares, sign,
+broadcast or mutate a wallet. The later dashboard can serve the same shape from
+D1 or web9999 without duplicating the source clients.
+
+`hub-server` exposes the same snapshot over HTTP without running a chain node:
+
+```bash
+node src/cli.ts hub-server --host 127.0.0.1 --port 8700
+```
+
+- `GET /api/hub` returns the full `HubSnapshot`.
+- `GET /api/hub/health` returns only `asOf`, `ok`, `latencyMs` and any source
+  error, without source payload data.
+- `GET /api/hub/health/:source` returns one source's health from the cached
+  snapshot; add `?fresh=1` to capture that source live.
+- `GET /api/hub/sources/:source` returns one source result from the cached
+  snapshot; add `?fresh=1` to capture that source live.
+
+Cached responses include `x-hub-snapshot-age-ms` and
+`x-hub-snapshot-stale`. If a refresh fails after the five-second cache expires,
+the last successful snapshot is served for up to another 30 seconds with
+`x-hub-snapshot-stale: true`; after that the request returns 500. The extra
+window is configurable as `snapshotStaleMs` on the server options. After a failed
+refresh, stale reads continue for a short cooldown (one second by default,
+configurable as `snapshotRetryCooldownMs`) without retrying the upstream
+capture for every request.
+
+A full capture is abandoned after 20 seconds by default, so one hung source
+cannot hold both `/api/hub` and `/api/hub/health` indefinitely. A timed-out
+capture is never cached, even if it resolves later. The limit is configurable
+as `snapshotTimeoutMs`.
+
+Successful aggregations return 200 even when individual sources fail; the
+per-source error stays in the payload. Responses use `Cache-Control: no-store`
+and never expose request headers or credentials. Unknown sources return 404 and
+non-GET requests return 405.
+
+## Fiat quotes (AUD)
+
+The node can quote a trade instead of only serving chain data. One request is
+priced against every venue it has: LI.FI for an executable on-chain route,
+Velora as an independent same-chain executable fallback, and a live AUD book
+merged from the venues in `fiat.venues` for a fiat reference, including
+Bitcoin. LI.FI is the only cross-chain provider; if it is unavailable, a
+cross-chain request returns no executable route rather than pretending the
+same-chain fallback can bridge. The rules are fixed and visible in the answer:
+
+- **Base AUD.** Every price is AUD per unit; no FX lookup is hidden in a quote.
+- **Sell at the bid, buy at the ask.** The side you could actually trade.
+- **Independent, configurable fiat venues.** The shipped list has CoinSpot,
+  Kraken, BTC Markets and a targeted Independent Reserve AVAX fallback; add,
+  remove or replace entries in `fiat.venues` without touching code. BTC Markets
+  adds the wider AUD altcoin list, including AVAX, and Independent Reserve keeps
+  AVAX quotable if BTC Markets is down or rate-limited.
+  Each venue is cached and fetched independently with a short failure backoff,
+  one feed failing still leaves the others quoting with a `warnings` entry (or
+  the last still-fresh book while it is inside `fiat.maxAgeMs`), and
+  `priceSources` names the venues that actually priced the requested pair (or
+  the USDT/USDC bridge used for a USD valuation). A venue more than
+  `fiat.maxSourceDeviationBps` (1000 = 10%) from the median of three or more
+  fresh quotes is treated as a bad print, ignored for best bid/ask selection,
+  and named in `warnings`; set it to 0 to disable the guard.
+- **0.5% desk spread** (`fiat.spreadBps`, 50 bps), applied to the output and
+  floored in the destination's smallest unit.
+- **Best of the venues.** Every answer is returned, `best` is the highest
+  output, and `bestExecutable` is the best of the routes that can actually be
+  sent. In the fiat book a sale takes the highest bid and a purchase the lowest
+  ask across all configured venues. Nothing is averaged, and a worse venue
+  never wins.
+- **Fresh and two-sided only.** A price older than `fiat.maxAgeMs` (120 s), or
+  one missing a bid or ask, is ignored. A feed gets `fiat.fetchTimeoutMs`
+  (4000 ms) to answer; a failed refresh is backed off for five seconds. If
+  nothing can quote, the answer is `ok: false` with the reasons -- never a
+  made-up price.
+- **Known decimals are enforced.** `fiat.assetDecimals` maps symbols to their
+  expected smallest-unit scale (AUD 2, BTC 8, ETH 18, USDC/USDT 6 by default).
+  A request whose decimals disagree with a configured symbol is rejected before
+  pricing; a symbol absent from the map is trusted to the caller. Amounts must
+  fit in `uint256`.
+- **Values say where they came from.** `valueInBasis`/`valueOutBasis` are a
+  configured venue's `name` for a listed coin (whichever supplied the winning
+  side), `lifi-usd` for a token none lists (LI.FI's USD price converted at the
+  best USDT/AUD or USDC/AUD in the fiat book), or `aud` for the fiat side.
+  `feesIncluded` is true for an aggregator output (its fees are already
+  deducted) and false for the fiat reference, which is gross of exchange
+  trading fees. `fxBridge` is `usdt` or `usdc` when a `lifi-usd` valuation used
+  that bridge.
+- **Quotes expire.** Every quote carries `expiresAt`, derived from the oldest
+  source price that produced it plus `fiat.maxAgeMs` (the answer timestamp is
+  used for an aggregator route), and the top-level success repeats the best
+  quote's expiry. Refresh before execution; `swap` refuses an expired quote.
+  A price that is 119 seconds old on a 120-second rule therefore gets one
+  second of life, not a fresh two minutes.
+- **Routes are checked, not trusted.** An executable route must spend exactly
+  the requested amount, match both chain ids and decimals, identify the same
+  tokens, and send output to the requested recipient (the sender by default).
+  Chain keys are resolved through a bundled common-key map plus
+  `fiat.chainKeys` (or `CHAIN_FIAT_CHAIN_KEYS` JSON); an unknown key or a
+  non-numeric route cannot be checked and is refused. A route with a missing
+  recipient or a guaranteed minimum above its expected output is refused.
+- **One answer, one contract.** Fiat-only requests use the fiat book; on-chain
+  requests use the aggregator chain (LI.FI first, then Velora by default).
+  LI.FI is the only cross-chain provider: Velora is same-chain only, so a LI.FI
+  outage leaves a cross-chain request with no executable route.
+  `fiat.aggregatorUrls` adds up to five additional LI.FI-compatible quote
+  endpoints; `FallbackAggregator` tries LI.FI, its configured mirrors, then
+  Velora, preferring a later provider that returns a sendable transaction over
+  a non-executable reference. Embedders can pass arbitrary `Aggregator`
+  implementations instead. A provider outage is a warning if a fiat reference
+  still answers, and a no-quote otherwise.
+- **Disconnects stop the work.** Both HTTP surfaces listen for a closed
+  response, abort the request signal, and pass it through the quote service,
+  aggregator and price feeds; a caller that goes away does not leave an
+  unbounded background quote running.
+
+`quote` runs the desk without starting a node:
+
+```bash
+# One bitcoin into AUD at the best bid across the configured venues.
+node src/cli.ts quote --from BTC --to AUD --amount 100000000 --from-decimals 8
+
+# USDC is quoted by whatever configured venue carries an AUD line for it.
+node src/cli.ts quote --from USDC --to AUD --amount 10000000 --from-decimals 6
+
+# AVAX is quoted from BTC Markets, with Independent Reserve as a fallback.
+node src/cli.ts quote --from AVAX --to AUD --amount 1000000000000000000 --from-decimals 18
+
+# 10 USDC on Polygon into ETH on Ethereum through LI.FI.
+node src/cli.ts quote --from USDC --to ETH \
+  --from-chain 137 --to-chain 1 --from-decimals 6 --to-decimals 18 \
+  --amount 10000000 --from-address 0xYourAddress
+```
+
+`quote-server` runs the same desk as a standalone HTTP service, with no chain
+node:
+
+```bash
+node src/cli.ts quote-server --host 127.0.0.1 --port 8600
+curl 'http://127.0.0.1:8600/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8'
+curl 'http://127.0.0.1:8600/metrics'
+```
+
+### Fee wallets
+
+Fees are a fixed amount of **each asset's own unit**, not an AUD equivalent.
+The default is `0.66`, so a transfer pays 0.66 LVR, a USDC swap pays 0.66
+USDC, and a BTC trade would quote 0.66 BTC. Every asset has its own fee wallet
+and is burned in place; nothing is converted between assets first.
+
+```json
+"fees": {
+  "enabled": false,
+  "activationHeight": 0,
+  "perAsset": "0.66",
+  "dir": "./fee-wallets",
+  "wallets": { "lvr": "<LVR address>" },
+  "burnAddresses": { "lvr": "<burn address>" }
+}
+```
+
+The feature is off by default. When `fees.enabled` is true and a block reaches
+`fees.activationHeight`, the LVR state transition deducts `perAsset` LVR from
+the sender **on top of the transaction's own network fee** and credits it to
+`fees.wallets.lvr`. The miner still receives the transaction fee and block
+reward; only the surcharge goes to the fee wallet. This changes the state root,
+so every node on the chain must run the same fee configuration and activation
+height. Set the activation height above the current tip when enabling it on an
+existing chain.
+
+For EVM quotes and swaps, the quote carries a `serviceFee` object
+(`asset`, integer `amount`, `wallet`) when that asset has a configured wallet.
+An executable `swap` signs a separate transfer of that amount before the swap:
+native value for the native asset, or an ERC-20 `transfer` for a token. The
+result includes the signed `fee` transaction, and `--broadcast` sends it before
+the swap. A quote without a configured wallet has no `serviceFee`, so existing
+desks are unchanged.
+
+Create one wallet per asset and keep the key file private:
+
+```bash
+node src/cli.ts fee-wallet new --asset LVR
+node src/cli.ts fee-wallet new --asset USDC
+node src/cli.ts fee-wallet list
+node src/cli.ts fee-wallet show --asset LVR
+```
+
+Add the resulting addresses to `fees.wallets` (lowercase asset keys) and to
+the deployed node's config. For LVR, set `fees.burnAddresses.lvr` to the same
+address you burn to: the state transition leaves that address uncredited, so
+the burn actually removes the coins from total supply. Transfers to any other
+address are credited normally. To burn a wallet's whole balance and delete its
+key:
+
+```bash
+node src/cli.ts fee-wallet burn --asset LVR --rpc http://127.0.0.1:8545
+node src/cli.ts fee-wallet burn --asset USDC --evm-rpc https://your-evm-rpc \
+  --token 0xYourToken --burn-address 0x000000000000000000000000000000000000dEaD
+```
+
+The key is deleted only after the burn confirms. `--keep-key` retains it. For
+the twelve-times-a-year schedule, run the bulk burn monthly from cron (or a
+systemd timer); it burns every local fee wallet, continues past a failed asset,
+and exits non-zero if any row failed so monitoring can alert:
+
+```cron
+0 3 1 * * cd /srv/loveriver-entangle && node src/cli.ts fee-wallet burn-all \
+  --rpc http://127.0.0.1:8545 --evm-rpc https://your-evm-rpc >> fee-burn.log 2>&1
+```
+
+LVR and EVM wallets can be created and burned by this project. BTC and AUD
+cannot: there is no Bitcoin transaction signer and no fiat custody here. Their
+fee addresses can still be configured for disclosure, but burning them needs
+the operator's own wallet. A missing burn address fails that asset's burn and
+leaves its key in place.
+
+### Provider support contract
+
+LI.FI is the primary provider. Velora (formerly ParaSwap) is a real second
+provider with its own price and transaction-building API, not another LI.FI
+endpoint. It is enabled by default at `https://api.velora.xyz`, needs no API
+key, and is used for same-chain requests when LI.FI fails or returns an
+indicative route. Velora's Market API is same-chain only, so a LI.FI outage
+removes cross-chain executable quotes; the independent fallback preserves the
+common same-chain case only.
+
+Velora uses its own mixed-case native-asset sentinel,
+`0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`. The adapter translates the
+zero-address native token to that value in both directions and restores the
+original sentinel in normalized quotes. When the output recipient differs from
+the sender, the swap request uses `includeContractMethods` set to
+`simpleSwap,multiSwap,megaSwap`, because the receiver needs a method that
+carries a beneficiary.
+
+That is the full guarantee: there is no second bridge provider. A cross-chain
+request with LI.FI down returns `ok: false` with both provider failures, not an
+indicative or fabricated executable route.
+
+A provider is usable only after its response is normalized to
+`AggregatorQuote`, because `QuoteService` checks every executable route before
+returning it: exact input amount, both chain ids and token decimals, token
+identity, recipient, and a guaranteed minimum that does not exceed the expected
+output. A vendor response that cannot supply those fields cannot be
+safety-checked, so the desk must not present it as executable.
+
+Another aggregator is supported through the `Aggregator` interface: write an
+adapter that translates its request and response into `AggregatorRequest` and
+`AggregatorQuote`, preserve the route fields above, then pass it to
+`createQuoteService` (or wrap it in `FallbackAggregator`). Do not point
+`fiat.aggregatorUrls` at a non-LI.FI API; those URLs must return the LI.FI
+quote shape. Set `fiat.veloraUrl` to `null` (or `CHAIN_FIAT_VELORA_URL=off`) to
+disable the independent fallback.
+
+The node's RPC serves the same request at `GET /api/fiat/quote?...` when
+`fiat.enabled` is on (or `CHAIN_FIAT_ENABLED=1`). It is off by default, so a
+node that does not quote makes no outbound calls. `CHAIN_FIAT_SPREAD_BPS`,
+`CHAIN_FIAT_MAX_AGE_MS`, `CHAIN_FIAT_AGGREGATOR_URL` and `CHAIN_FIAT_VENUES`
+(JSON) override the rest. `LIFI_API_KEY` raises LI.FI's rate limit but is not
+required.
+
+The public quote surfaces accept only the documented query keys, once each.
+Unknown or duplicated parameters are a 400 before any pricing. Both endpoints
+share the same admission rules: `fiat.rateLimitPerMinute` (60) per client,
+`fiat.maxConcurrentQuotes` (8), `fiat.requestTimeoutMs` (10,000) and
+`fiat.maxUrlLength` (8,192). A busy or rate-limited caller gets 429; a deadline
+is 504; both responses are `no-store`, carry an `x-request-id`, and the quote
+servers terminate connections before waiting for shutdown. The corresponding
+environment variables are `CHAIN_FIAT_RATE_LIMIT`, `CHAIN_FIAT_MAX_CONCURRENT`,
+`CHAIN_FIAT_REQUEST_TIMEOUT_MS` and `CHAIN_FIAT_MAX_URL_LENGTH`.
+
+Additional quote settings: `fiat.fetchTimeoutMs` (4000),
+`fiat.maxSourceDeviationBps` (1000), `fiat.assetDecimals` (an object of symbol
+to decimals), `fiat.aggregatorUrls` (an array of additional LI.FI-shaped
+endpoints), `fiat.veloraUrl` (the independent fallback root, or `null` to
+disable it), `fiat.veloraPartner` (optional Velora project label), and
+`fiat.chainKeys` (an object of operator aliases to numeric chain ids, merged
+over the built-in map). Environment overrides are
+`CHAIN_FIAT_FETCH_TIMEOUT_MS`, `CHAIN_FIAT_MAX_DEVIATION_BPS`,
+`CHAIN_FIAT_ASSET_DECIMALS`, `CHAIN_FIAT_AGGREGATOR_URLS`,
+`CHAIN_FIAT_VELORA_URL`, `CHAIN_FIAT_VELORA_PARTNER`, and
+`CHAIN_FIAT_CHAIN_KEYS` (JSON).
+
+### Quote metrics
+
+Both quote surfaces keep process-lifetime counters and expose them as JSON:
+the standalone server at `GET /metrics`, and a `fiat.enabled` node at
+`GET /api/fiat/metrics`. The snapshot has `counts` (for example
+`quote_request`, `quote_success`, `quote_failure`, `fiat_cache_hit`,
+`fiat_cache_miss`, `fiat_feed_success`, `fiat_feed_failure`,
+`fiat_feed_backoff`, `fiat_feed_stale`, `fiat_all_failed`, `fiat_outlier`,
+`lifi_cache_hit`, `lifi_cache_miss`, `lifi_single_flight`, `lifi_success`,
+`lifi_failure`, `velora_request`, `velora_success`, `velora_failure`,
+`price_failure`, `aggregator_failure`, `http_quote_ok` and
+`http_quote_failure`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
+total, average and max). Counters are event names only, never symbols, routes or
+request ids, so cardinality stays bounded. They reset when the process restarts;
+they are not a persistent metrics store.
+
+### Venue configuration
+
+`fiat.venues` is the source of truth. Each entry has a unique `name` (the label
+reported in `priceSources` and warnings), a `kind`, and a public ticker `url`.
+The shipped list is:
+
+```json
+"venues": [
+  { "name": "coinspot", "kind": "coinspot", "url": "https://www.coinspot.com.au/pubapi/v2/latest" },
+  { "name": "kraken", "kind": "kraken", "url": "https://api.kraken.com/0/public" },
+  { "name": "btcmarkets", "kind": "btcmarkets", "url": "https://api.btcmarkets.net" },
+  {
+    "name": "independentreserve",
+    "kind": "independentreserve",
+    "url": "https://api.independentreserve.com",
+    "symbols": ["avax"]
+  }
+]
+```
+
+If your config already has an explicit `venues` list, add the BTC Markets and
+Independent Reserve entries there too; the default only fills a missing or
+empty list. `symbols` is required for `independentreserve` and keeps that API
+to one request per listed pair; extend it with other lower-case codes if you
+want the same fallback for more coins.
+
+Swap any entry for another URL with the same shape, or add a JSON ticker
+that exposes a price map or array with `kind: "generic"` and a mapping:
+
+```json
+{
+  "name": "my-venue",
+  "kind": "generic",
+  "url": "https://prices.example/aud.json",
+  "mapping": {
+    "prices": "data.prices",
+    "bid": "buy",
+    "ask": "sell",
+    "last": "last",
+    "quotePrefix": "AUD/",
+    "quoteSuffix": "/AUD",
+    "aliases": { "XBT": "BTC" }
+  }
+}
+```
+
+`prices` is a dot path to an object map or an array; omit it when the response
+root is the map (`"prices": ""` is the same). For an object map the key is the
+code; for an array, `mapping.code` names the code field (default `code`). `bid`,
+`ask` and `last` default to fields of those names, and `last` falls back to the
+bid/ask midpoint. `quotePrefix` and `quoteSuffix` strip a quote side such as
+`AUD/` from `AUD/BTC` or `/AUD` from `BTC/AUD`, and `aliases` renames raw
+symbols (`XBT` to `BTC`) before the book lookup. Only two-sided entries with a
+positive, ordered bid/ask are loaded; a missing side is never filled from the
+last trade.
+
+The generic adapter reads one unauthenticated `GET` returning a single JSON
+document; a venue that needs an API key, a POST body or per-symbol requests still
+needs a named adapter. Venue names must be unique, lowercase labels. `aud`,
+`fiat` and `lifi-usd` are reserved because they already name a side or a
+valuation basis in the answer.
+
+Use `CHAIN_FIAT_VENUES` to set the list from the environment as JSON. The shipped
+`chain.config.json` lists its venues directly. The legacy
+`fiat.pricesUrl`/`fiat.krakenUrl` (and `CHAIN_FIAT_PRICES_URL`/`CHAIN_FIAT_KRAKEN_URL`)
+remain as fallbacks for older configs when `venues` is empty, and BTC Markets
+and Independent Reserve are still added as the third and fourth default venues;
+when a venue list is present those fields are not read. The URL env vars also update the first matching
+CoinSpot/Kraken adapter when a list is present. An empty list falls back to the
+default venue list. `fiat.enabled` only gates the node's `/api/fiat/quote`
+endpoint; the standalone `quote` and `quote-server` commands still run when it is
+false.
+
+Amounts are integer strings in the source asset's smallest unit: 100,000,000
+sats for 1 BTC, 10,000,000 for 10 USDC. A fiat quote (BTC/AUD, AUD/BTC, ...)
+needs no chain or address and returns `executable: false`: it is an indicative
+AUD reference from one or more configured venues, not an on-chain route. Its
+`venues` field says which ones priced its two legs. For an on-chain quote, pass
+both chains (numeric ids or a known key such as `ethereum` or `arbitrum`), the
+token addresses (or tickers LI.FI knows), the decimals and a sender address.
+Unknown chain keys fail closed because the route cannot be checked against
+them. Asset identity is chain plus the lowercase token address when an address
+is supplied; fiat and ticker references use chain plus symbol. An address is
+never matched to a ticker by symbol alone. The zero address is the explicit
+native sentinel: all zero-address references on one chain are the same native
+asset, while a ticker-only native is a separate representation and is not
+guessed to be native.
+
+Coverage and limits:
+
+- LI.FI reaches its supported EVM chains (64 at the time of writing); a chain
+  it does not support, or a token with no route, returns no quote.
+- Fiat coverage is the union of the configured venues' AUD pairs. BTC Markets
+  supplies AVAX/AUD and other altcoin AUD lines, and the default Independent
+  Reserve entry repeats AVAX as a fallback. A pair none lists honestly returns
+  no quote rather than an invented one.
+- Native Bitcoin is not an EVM asset, so BTC is quoted from the configured AUD
+  book, not swapped on-chain here. Moving BTC into an EVM token needs a
+  Bitcoin-capable bridge, which this desk does not pretend to be.
+- Best-of-venues means best of the answers available now, not a promise that a
+  token always has one. A quote is never invented to fill a gap.
+- The public endpoints bound request rate, concurrency, total wait and URL
+  size. These are local protections, not a substitute for a reverse proxy or
+  an account system in front of a busy deployment.
+- The `swap` command executes EVM routes with a local key. A fiat reference
+  still needs an account on each venue named in `venues` and is gross of their
+  trading fees; native Bitcoin is still a quote, not a fill.
+
+## Executing a swap
+
+`swap` takes the same quote flags plus an EVM JSON-RPC endpoint and a key file.
+It fetches a fresh quote, checks the best executable route, signs it, and stops
+there. `--broadcast` is the only way it sends anything.
+
+```bash
+# Sign only; prints the raw transaction and hash.
+node src/cli.ts swap --from USDC --to ETH \
+  --from-chain 137 --to-chain 1 --from-decimals 6 --to-decimals 18 \
+  --amount 10000000 --slippage 0.005 \
+  --evm-rpc https://polygon-rpc.example \
+  --evm-key ./keys/evm.json
+
+# The same, sent and confirmed.
+node src/cli.ts swap --from USDC --to ETH \
+  --from-chain 137 --to-chain 1 --from-decimals 6 --to-decimals 18 \
+  --amount 10000000 --slippage 0.005 \
+  --evm-rpc https://polygon-rpc.example \
+  --evm-key ./keys/evm.json --broadcast
+```
+
+`--evm-key` points at a file containing a 32-byte hex key, or JSON with a
+`privateKey` field. The key is never accepted as a command-line argument; a
+key-shaped value is refused and redacted from errors. The file must be
+owner-only (`chmod 600`); group- or world-readable files are refused.
+`--from-address` defaults to the key's address. `--wait`
+(seconds, default 120) and `--poll` (ms, default 1500) control receipt waiting;
+`--no-approve` refuses an ERC-20 approval instead of preparing one. The result
+includes a `quote` summary (source, venue, symbols, recipient, amount in/out/min
+and AUD valuations), so the signed transaction can be checked against its terms.
+
+Before signing, the executor requires an executable route and checks the source
+and destination chain ids, sender, recipient, input amount, both tokens, native
+value, quote age (120 s), token balance and allowance. Both chain ids must be
+numeric. The recipient must match `--to-address` or the key's address; the
+router calldata itself cannot be generically verified. It verifies the hash the
+RPC reports and the receipt against the locally signed transaction. Nonce, gas
+and fees come from the RPC (EIP-1559 with a legacy fallback); the gas limit
+includes a 20% buffer. An ERC-20 input is approved for
+the exact amount first, with a reset-to-zero step for tokens that require it.
+With `--broadcast`, the approval is confirmed before the swap is sent. A
+reverted transaction is an error that includes its hash; an unconfirmed one is
+returned as pending.
+
+This is a real transaction: you pay gas and the route can revert. Start with a
+small amount, use a dedicated key, and verify the router and recipient. It only
+executes EVM routes; fiat references and native Bitcoin remain quotes, not
+fills.
+
+## Running on a VPS
+
+### Script (Ubuntu 22.04/24.04, Debian 12)
+
+```bash
+sudo REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git \
+     BRANCH=main \
+     PEERS=<known-peer-ip>:20100 \
+     bash chain/deploy/bootstrap-vps.sh
+```
+
+It installs Node 24, creates the `loveriver-entangle` service user, clones the repo to
+`/opt/loveriver-entangle`, generates a wallet in `/etc/loveriver-entangle/miner.json`,
+writes `/etc/loveriver-entangle.env`, installs and starts the systemd unit, opens
+20100/tcp, and prints the node's address. Re-running it updates the code and
+keeps the wallet and chain data.
+
+The API stays on loopback. To publish the explorer, put nginx or Caddy in front
+of `127.0.0.1:8545`; never expose the unauthenticated API directly, especially
+not with `CHAIN_RPC_MINE=1`.
+
+### Deploying changes from your workstation
+
+The bootstrap can be driven from your machine over SSH, so an update does not
+need a login to the VPS:
+
+```bash
+./chain/deploy/deploy-remote.sh root@203.0.113.10
+```
+
+Run it from a clean checkout. It pushes the current branch to `origin`, checks
+that the remote branch points at that exact commit, then streams the
+`deploy/bootstrap-vps.sh` from that commit over SSH in update-only mode. The
+server fetches the commit, reinstalls the systemd unit, restarts the service and
+waits for `/health`. The wallet, env file, chain data, service user and firewall
+are left alone, so custom peers and ports survive a deploy. If the unit install,
+restart or health check fails, the bootstrap restores the previous commit and
+unit, restarts, and health-checks that instead. The first install still uses the
+bootstrap command above.
+
+Use `--branch NAME` to deploy another branch, `--identity FILE` and `--port` for
+SSH, and `--no-sudo` when the SSH login is root. `--no-push` requires the branch
+to already be on `origin`; `--dry-run` prints the remote command without
+connecting. The script uses your ssh-agent/SSH config and normal Git
+credentials; it stores no credentials in the repository. It refuses tracked
+working-tree changes because those are not part of the commit being deployed.
+The remote bootstrap runs non-interactively, so use root SSH or passwordless
+`sudo`. The server's `origin` must contain the branch being pushed. This wrapper
+assumes the standard install paths from the bootstrap above; a host installed
+with custom `INSTALL_DIR`, `ENV_FILE` or `NODE_USER` should be updated manually
+with the bootstrap's matching environment variables.
+
+The install is deliberately split by ownership: the code in
+`/opt/loveriver-entangle` is read-only to the service, `/etc/loveriver-entangle` is
+`root:loveriver-entangle 0750` with the wallet at `0640` (the service can read its key but
+not rewrite it), and only `/var/lib/loveriver-entangle` is writable. The unit
+enforces the same split with `ProtectSystem=strict` and `ReadWritePaths`. If you
+change `CHAIN_DATA_DIR`, change `ReadWritePaths` to match or the node will fail
+to start.
+
+### Windows Server (scheduled task)
+
+No Docker or WSL: an elevated PowerShell installs the node as an at-startup
+scheduled task, generates or keeps the wallet, and keeps the API on loopback.
+
+```powershell
+git clone https://github.com/emeraldjewels4-rgb/fiatlord.git C:\loveriver-entangle
+cd C:\loveriver-entangle
+powershell -ExecutionPolicy Bypass -File .\chain\deploy\windows\install-service.ps1 -Mine -OpenFirewall
+```
+
+Full options, logs, upgrades, NSSM alternative and uninstall steps:
+[`deploy/windows/README.md`](deploy/windows/README.md).
+
+### Docker
+
+```bash
+cd chain
+mkdir -p deploy/keys
+docker build -t loveriver-entangle:local .
+docker run --rm -v "$PWD/deploy/keys:/keys" loveriver-entangle:local \
+  wallet new --out /keys/node1.json
+docker compose -f deploy/docker-compose.yml up -d
+```
+
+That brings up three nodes on one network: `node1` mines, `node2` and `node3`
+validate and relay. The explorer is on ports 8545, 8546 and 8547.
+
+The key is bind-mounted read-only into the container, which runs as the image's
+`loveriver-entangle` user, so the file has to be readable by that uid. Generating it with
+the `docker run` command above does that; a key written by a host `node`
+process is usually owned by your login and will fail with `wallet_unreadable`.
+In that case run `sudo chown 100:101 deploy/keys/node1.json` (check the image's
+ids with `docker run --rm loveriver-entangle:local id`).
+
+### Manual systemd install
+
+```bash
+sudo useradd --system --create-home loveriver-entangle
+sudo git clone --depth 1 https://github.com/emeraldjewels4-rgb/fiatlord.git /opt/loveriver-entangle
+sudo mkdir -p /var/lib/loveriver-entangle /etc/loveriver-entangle
+sudo node /opt/loveriver-entangle/chain/src/cli.ts wallet new --out /etc/loveriver-entangle/miner.json
+sudo install -m 0644 /opt/loveriver-entangle/chain/deploy/loveriver-entangle.service /etc/systemd/system/
+sudo cp /opt/loveriver-entangle/chain/deploy/loveriver-entangle.env.example /etc/loveriver-entangle.env
+sudo systemctl daemon-reload && sudo systemctl enable --now loveriver-entangle
+```
+
+## Operating a node
+
+```bash
+systemctl status loveriver-entangle
+journalctl -u loveriver-entangle -f
+curl -s http://127.0.0.1:8545/api/status | jq
+```
+
+- **Backups.** Copy `/var/lib/loveriver-entangle` while stopped, or at least copy
+  `blocks.jsonl`; the chain can always be re-synced from peers, so the wallet
+  file matters most. Keep a copy of `/etc/loveriver-entangle/miner.json` off the
+  server.
+- **Upgrades.** From your workstation, run
+  `chain/deploy/deploy-remote.sh user@host` (see above). Alternatively,
+  `git -C /opt/loveriver-entangle pull && systemctl restart loveriver-entangle`.
+  Data files are plain JSON and survive restarts; the node replays every block
+  through the state machine on start.
+- **Peers.** Add `CHAIN_P2P_PEERS=host:port,host:port` and restart. Inbound
+  nodes connect on their own; no discovery protocol is implemented. To refuse a
+  peer, list its node id or IP in `CHAIN_P2P_DENY` (or `p2p.deny` in the
+  config): denied addresses are never dialled and denied node ids are dropped
+  during the handshake. Node ids are self-claimed, so an IP entry is the
+  stronger ban.
+- **Monitoring.** `/health` for liveness, `/api/status` for height and peers.
+  Alert when height stops advancing or `peers` is 0.
+- **Logs.** One line per event on stderr; raise detail with
+  `CHAIN_LOG_LEVEL=debug`.
+
+## Limits worth knowing
+
+- The whole chain is held in memory and replayed at startup; this is fine for a
+  young chain and will need snapshots before it grows large.
+- Mining is single-threaded JavaScript. One CPU per node is the practical shape.
+- There is no peer discovery, no light client and no encrypted transport; run
+  peers on a private network or tunnel them if that matters to you.
+- The API has no authentication or rate limiting. It is meant to sit behind a
+  reverse proxy, and only the transaction endpoint needs to be public.
+- Reorgs replay state from the fork point, so a deep reorg is slow by design.
+
+## Development
+
+```bash
+cd chain
+npm install
+npm run typecheck
+npm test
+bash deploy/smoke-test.sh     # real node, real blocks, real transfer
+```
+
+The smoke test starts a node on temporary ports, mines blocks, sends a transfer
+with the wallet CLI and checks the recipient's balance, then stops the node.
+
+The test suite runs real sockets and a real HTTP server on ephemeral ports:
+consensus and state, mempool ordering, two-node sync and relay, reorgs, and the
+API. CI runs the same commands plus a Docker build on every change under
+`chain/`.

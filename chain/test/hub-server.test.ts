@@ -1,0 +1,415 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { HubHealthSnapshot, HubSourceHealth } from "../src/hub-server.ts";
+import { startHubServer } from "../src/hub-server.ts";
+import { ChainError } from "../src/errors.ts";
+import type { HubSnapshot, HubSourceName } from "../src/data-hub.ts";
+
+const HASH = "a".repeat(64);
+
+const SNAPSHOT: HubSnapshot = {
+  asOf: "2026-12-02T12:00:00.000Z",
+  sources: {
+    bitcoin: {
+      ok: true,
+      data: {
+        tip: { height: 840_000, hash: HASH },
+        fees: { blocks: 2, btcPerKB: 0.0001, satPerVByte: 10 },
+      },
+      latencyMs: 12,
+    },
+    bisq: { ok: true, data: [], latencyMs: 5 },
+    p2pool: {
+      ok: false,
+      error: { code: "p2pool_unreachable", message: "p2pool is offline" },
+      latencyMs: 7,
+    },
+    ord: { ok: true, data: { chain: "mainnet" }, latencyMs: 4 },
+    monero: { ok: true, data: { height: 3_000_000 }, latencyMs: 3 },
+    blink: { ok: true, data: { price: 1 }, latencyMs: 2 },
+  },
+};
+
+test("hub HTTP adapter exposes snapshot, source and health routes", async () => {
+  let snapshots = 0;
+  const captures: HubSourceName[] = [];
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        return SNAPSHOT;
+      },
+      captureSource: async <T extends HubSourceName>(source: T) => {
+        captures.push(source);
+        return { asOf: SNAPSHOT.asOf, result: SNAPSHOT.sources[source] };
+      },
+    },
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    const root = await fetch(`${base}/`);
+    assert.equal(root.status, 200);
+    const rootBody = (await root.json()) as {
+      service: string;
+      endpoints: Record<string, string>;
+    };
+    assert.equal(rootBody.service, "unified-data-hub");
+    assert.match(rootBody.endpoints["GET /api/hub"]!, /HubSnapshot/);
+
+    const liveness = await fetch(`${base}/health`);
+    assert.equal(liveness.status, 200);
+    assert.deepEqual(await liveness.json(), { status: "ok" });
+
+    const hub = await fetch(`${base}/api/hub`);
+    assert.equal(hub.status, 200);
+    assert.equal(hub.headers.get("cache-control"), "no-store");
+    assert.equal(hub.headers.get("x-hub-snapshot-stale"), "false");
+    assert.equal(Number(hub.headers.get("x-hub-snapshot-age-ms")) >= 0, true);
+    assert.match(hub.headers.get("content-type") ?? "", /application\/json/);
+    assert.deepEqual(await hub.json(), SNAPSHOT);
+
+    const health = await fetch(`${base}/api/hub/health`);
+    assert.equal(health.status, 200);
+    const healthBody = (await health.json()) as HubHealthSnapshot;
+    assert.deepEqual(healthBody, {
+      asOf: SNAPSHOT.asOf,
+      sources: {
+        bitcoin: { ok: true, latencyMs: 12 },
+        bisq: { ok: true, latencyMs: 5 },
+        p2pool: {
+          ok: false,
+          latencyMs: 7,
+          error: { code: "p2pool_unreachable", message: "p2pool is offline" },
+        },
+        ord: { ok: true, latencyMs: 4 },
+        monero: { ok: true, latencyMs: 3 },
+        blink: { ok: true, latencyMs: 2 },
+      },
+    });
+    assert.equal("data" in healthBody.sources.bitcoin, false);
+
+    const bitcoinHealth = await fetch(`${base}/api/hub/health/bitcoin`);
+    assert.equal(bitcoinHealth.status, 200);
+    assert.deepEqual(await bitcoinHealth.json(), {
+      asOf: SNAPSHOT.asOf,
+      source: "bitcoin",
+      ok: true,
+      latencyMs: 12,
+    });
+
+    const p2poolHealth = await fetch(`${base}/api/hub/health/p2pool`);
+    assert.equal(p2poolHealth.status, 200);
+    const p2poolHealthBody = (await p2poolHealth.json()) as HubSourceHealth & {
+      asOf: string;
+      source: string;
+    };
+    assert.deepEqual(p2poolHealthBody, {
+      asOf: SNAPSHOT.asOf,
+      source: "p2pool",
+      ok: false,
+      latencyMs: 7,
+      error: { code: "p2pool_unreachable", message: "p2pool is offline" },
+    });
+
+    const bitcoinSource = await fetch(`${base}/api/hub/sources/bitcoin`);
+    assert.equal(bitcoinSource.status, 200);
+    assert.deepEqual(await bitcoinSource.json(), SNAPSHOT.sources.bitcoin);
+
+    const p2poolSource = await fetch(`${base}/api/hub/sources/p2pool`);
+    assert.equal(p2poolSource.status, 200);
+    assert.deepEqual(await p2poolSource.json(), SNAPSHOT.sources.p2pool);
+
+    const missingSource = await fetch(`${base}/api/hub/sources/nope`);
+    assert.equal(missingSource.status, 404);
+    assert.deepEqual(await missingSource.json(), {
+      error: "unknown hub source",
+      code: "not_found",
+      source: "nope",
+    });
+
+    const missingHealth = await fetch(`${base}/api/hub/health/nope`);
+    assert.equal(missingHealth.status, 404);
+
+    const post = await fetch(`${base}/api/hub`, { method: "POST" });
+    assert.equal(post.status, 405);
+    assert.deepEqual(await post.json(), {
+      error: "method not allowed",
+      code: "bad_request",
+    });
+
+    // The full, health and per-source routes all share the default cached capture.
+    assert.equal(snapshots, 1);
+    assert.deepEqual(captures, []);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("per-source routes use the cached snapshot unless fresh=1", async () => {
+  let snapshots = 0;
+  const captures: HubSourceName[] = [];
+  const freshAsOf = "2026-12-02T12:00:01.000Z";
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        return SNAPSHOT;
+      },
+      captureSource: async <T extends HubSourceName>(source: T) => {
+        captures.push(source);
+        return { asOf: freshAsOf, result: SNAPSHOT.sources[source] };
+      },
+    },
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    const source = await fetch(`${base}/api/hub/sources/bitcoin`);
+    assert.equal(source.status, 200);
+    assert.deepEqual(await source.json(), SNAPSHOT.sources.bitcoin);
+
+    const health = await fetch(`${base}/api/hub/health/p2pool`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), {
+      asOf: SNAPSHOT.asOf,
+      source: "p2pool",
+      ok: false,
+      latencyMs: 7,
+      error: { code: "p2pool_unreachable", message: "p2pool is offline" },
+    });
+
+    assert.equal(snapshots, 1);
+    assert.deepEqual(captures, []);
+
+    const freshSource = await fetch(`${base}/api/hub/sources/bitcoin?fresh=1`);
+    assert.equal(freshSource.status, 200);
+    assert.deepEqual(await freshSource.json(), SNAPSHOT.sources.bitcoin);
+
+    const freshHealth = await fetch(`${base}/api/hub/health/bitcoin?fresh=1`);
+    assert.equal(freshHealth.status, 200);
+    assert.deepEqual(await freshHealth.json(), {
+      asOf: freshAsOf,
+      source: "bitcoin",
+      ok: true,
+      latencyMs: 12,
+    });
+
+    assert.equal(snapshots, 1);
+    assert.deepEqual(captures, ["bitcoin", "bitcoin"]);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("hub HTTP adapter coalesces full and health snapshots and expires the cache", async () => {
+  let snapshots = 0;
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        return SNAPSHOT;
+      },
+      captureSource: async () => {
+        throw new Error("captureSource should not be called");
+      },
+    },
+    snapshotCacheMs: 40,
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    const [hub, health] = await Promise.all([
+      fetch(`${base}/api/hub`),
+      fetch(`${base}/api/hub/health`),
+    ]);
+    assert.equal(hub.status, 200);
+    assert.equal(health.status, 200);
+    assert.equal(snapshots, 1);
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const refreshed = await fetch(`${base}/api/hub/health`);
+    assert.equal(refreshed.status, 200);
+    assert.equal(snapshots, 2);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("hub HTTP adapter serves a bounded stale snapshot after a failed refresh", async () => {
+  let snapshots = 0;
+  let fail = false;
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        if (fail) throw new Error("snapshot failed");
+        return SNAPSHOT;
+      },
+      captureSource: async () => {
+        throw new Error("captureSource should not be called");
+      },
+    },
+    snapshotCacheMs: 20,
+    snapshotStaleMs: 200,
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    const fresh = await fetch(`${base}/api/hub`);
+    assert.equal(fresh.status, 200);
+    assert.equal(fresh.headers.get("x-hub-snapshot-stale"), "false");
+
+    fail = true;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const stale = await fetch(`${base}/api/hub/health`);
+    assert.equal(stale.status, 200);
+    assert.equal(stale.headers.get("x-hub-snapshot-stale"), "true");
+    assert.equal(Number(stale.headers.get("x-hub-snapshot-age-ms")) >= 20, true);
+    assert.equal(((await stale.json()) as HubHealthSnapshot).asOf, SNAPSHOT.asOf);
+
+    await new Promise((resolve) => setTimeout(resolve, 230));
+    const expired = await fetch(`${base}/api/hub`);
+    assert.equal(expired.status, 500);
+    assert.equal(snapshots, 3);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("hub HTTP adapter reuses stale data during the refresh cooldown", async () => {
+  let snapshots = 0;
+  let fail = false;
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        if (fail) throw new Error("snapshot failed");
+        return SNAPSHOT;
+      },
+      captureSource: async () => {
+        throw new Error("captureSource should not be called");
+      },
+    },
+    snapshotCacheMs: 20,
+    snapshotStaleMs: 2_000,
+    snapshotRetryCooldownMs: 300,
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    assert.equal((await fetch(`${base}/api/hub`)).status, 200);
+    fail = true;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const firstStale = await fetch(`${base}/api/hub/health`);
+    assert.equal(firstStale.status, 200);
+    assert.equal(firstStale.headers.get("x-hub-snapshot-stale"), "true");
+    assert.equal(snapshots, 2);
+
+    for (const path of ["/api/hub", "/api/hub/health", "/api/hub/sources/bitcoin"]) {
+      const response = await fetch(`${base}${path}`);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("x-hub-snapshot-stale"), "true");
+    }
+    assert.equal(snapshots, 2);
+
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const afterCooldown = await fetch(`${base}/api/hub/health`);
+    assert.equal(afterCooldown.status, 200);
+    assert.equal(afterCooldown.headers.get("x-hub-snapshot-stale"), "true");
+    assert.equal(snapshots, 3);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("hub HTTP adapter times out one hung capture for both routes without caching it", async () => {
+  let snapshots = 0;
+  let firstSignal: AbortSignal | undefined;
+  let resolveFirst!: (value: HubSnapshot) => void;
+  const first = new Promise<HubSnapshot>((resolve) => {
+    resolveFirst = resolve;
+  });
+  const server = await startHubServer({
+    hub: {
+      snapshot: async (signal) => {
+        snapshots += 1;
+        if (snapshots === 1) firstSignal = signal;
+        return snapshots <= 2 ? first : SNAPSHOT;
+      },
+      captureSource: async () => {
+        throw new Error("captureSource should not be called");
+      },
+    },
+    snapshotCacheMs: 1_000,
+    snapshotStaleMs: 0,
+    snapshotTimeoutMs: 20,
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    const requests = ["/api/hub", "/api/hub/health"].map((path) =>
+      fetch(`${base}${path}`, { signal: AbortSignal.timeout(1_000) }),
+    );
+    const responses = await Promise.all(requests);
+    assert.deepEqual(responses.map((response) => response.status), [500, 500]);
+    assert.ok(snapshots <= 2);
+    assert.equal(firstSignal?.aborted, true);
+    assert.equal((firstSignal?.reason as ChainError).code, "hub_snapshot_timeout");
+
+    // The abandoned capture resolving later must not populate the cache.
+    resolveFirst(SNAPSHOT);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const retry = await fetch(`${base}/api/hub`);
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), SNAPSHOT);
+    assert.equal(snapshots, 3);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("hub HTTP adapter reports failed snapshots without caching them", async () => {
+  let snapshots = 0;
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        throw new Error("snapshot failed");
+      },
+      captureSource: async () => {
+        throw new Error("captureSource should not be called");
+      },
+    },
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    for (const path of ["/api/hub", "/api/hub/health"]) {
+      const response = await fetch(`${base}${path}`);
+      assert.equal(response.status, 500);
+      assert.deepEqual(await response.json(), {
+        error: "internal error",
+        code: "internal_error",
+      });
+    }
+    assert.equal(snapshots, 2);
+  } finally {
+    await server.stop();
+  }
+});

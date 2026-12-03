@@ -1,0 +1,372 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { configuredFiatVenues, loadConfig } from "../src/config.ts";
+import { fiatPriceSource } from "../src/prices.ts";
+import { tempDir } from "./helpers.ts";
+
+async function writeConfig(body: unknown): Promise<string> {
+  const directory = await tempDir();
+  const path = join(directory, "chain.config.json");
+  await writeFile(path, JSON.stringify(body), "utf8");
+  return path;
+}
+
+test("reads an ISO-8601 genesis timestamp as epoch milliseconds", async () => {
+  const directory = await tempDir();
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    dataDir: directory,
+    genesis: { timestamp: "2026-12-01T00:00:00.000Z" },
+  });
+
+  const config = loadConfig(path, {});
+  assert.equal(config.genesis.timestamp, 1796083200000);
+});
+
+test("rejects a genesis timestamp that is not a date", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    genesis: { timestamp: "someday" },
+  });
+
+  assert.throws(() => loadConfig(path, {}), /genesis\.timestamp/);
+});
+
+test("the shipped config loads and pins the documented genesis instant", () => {
+  const config = loadConfig("chain.config.json", {});
+
+  assert.equal(config.chainId, "loveriver-entangle-1");
+  assert.equal(config.genesis.timestamp, 1796083200000);
+  assert.equal(config.p2p.port, 20100);
+  assert.equal(config.rpc.port, 8545);
+  assert.equal(config.mining.enabled, false);
+  assert.deepEqual(
+    config.fiat.venues.map((venue) => venue.kind),
+    ["coinspot", "kraken", "btcmarkets", "independentreserve"],
+  );
+});
+
+test("environment overrides win over the file", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1" });
+  const config = loadConfig(path, {
+    CHAIN_P2P_PORT: "21000",
+    CHAIN_RPC_PORT: "8600",
+    CHAIN_MINE: "1",
+    CHAIN_P2P_PEERS: "10.0.0.1:20100, 10.0.0.2:20100",
+    CHAIN_P2P_DENY: "127.0.0.1, aaaabbbbccccdddd",
+  });
+
+  assert.equal(config.p2p.port, 21000);
+  assert.equal(config.rpc.port, 8600);
+  assert.equal(config.mining.enabled, true);
+  assert.deepEqual(config.p2p.peers, ["10.0.0.1:20100", "10.0.0.2:20100"]);
+  assert.deepEqual(config.p2p.deny, ["127.0.0.1", "aaaabbbbccccdddd"]);
+});
+
+test("fiat venues come from config instead of a fixed pair", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: {
+      venues: [
+        { name: "alpha", kind: "coinspot", url: "https://alpha.test/latest" },
+        {
+          name: "beta",
+          kind: "generic",
+          url: "https://beta.test/ticker",
+          mapping: { prices: "data", bid: "buy", ask: "sell", last: "last" },
+        },
+      ],
+    },
+  });
+
+  const config = loadConfig(path, {});
+  assert.deepEqual(
+    config.fiat.venues.map((venue) => [venue.name, venue.kind, venue.url]),
+    [
+      ["alpha", "coinspot", "https://alpha.test/latest"],
+      ["beta", "generic", "https://beta.test/ticker"],
+    ],
+  );
+  assert.equal(config.fiat.venues[1]!.mapping?.ask, "sell");
+});
+
+test("chain key aliases are configurable from the file and environment", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { chainKeys: { custom: 777 } },
+  });
+  assert.equal(loadConfig(path, {}).fiat.chainKeys.custom, 777);
+  assert.equal(
+    loadConfig(path, { CHAIN_FIAT_CHAIN_KEYS: JSON.stringify({ custom: 888 }) }).fiat.chainKeys.custom,
+    888,
+  );
+});
+
+test("a config with only the legacy URLs still has all default venues", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: {
+      pricesUrl: "https://legacy-coinspot.test/latest",
+      krakenUrl: "https://legacy-kraken.test/0/public",
+    },
+  });
+
+  const config = loadConfig(path, {});
+  assert.deepEqual(
+    config.fiat.venues.map((venue) => [venue.name, venue.kind, venue.url]),
+    [
+      ["coinspot", "coinspot", "https://legacy-coinspot.test/latest"],
+      ["kraken", "kraken", "https://legacy-kraken.test/0/public"],
+      ["btcmarkets", "btcmarkets", "https://api.btcmarkets.net"],
+      ["independentreserve", "independentreserve", "https://api.independentreserve.com"],
+    ],
+  );
+});
+
+test("an explicit venue list does not pick up the BTC Markets or Independent Reserve defaults", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: {
+      venues: [
+        { name: "coinspot", kind: "coinspot", url: "https://coinspot.test/latest" },
+        { name: "kraken", kind: "kraken", url: "https://kraken.test/0/public" },
+      ],
+    },
+  });
+
+  const config = loadConfig(path, {});
+  const kinds = configuredFiatVenues(config.fiat).map((venue) => venue.kind);
+  assert.deepEqual(kinds, ["coinspot", "kraken"]);
+  assert.equal(kinds.includes("btcmarkets"), false);
+  assert.equal(kinds.includes("independentreserve"), false);
+});
+
+test("AVAX reaches the book through the default venue fallback", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1" });
+  const config = loadConfig(path, {});
+  const fetchImpl = async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes("coinspot.com.au")) {
+      return new Response(
+        JSON.stringify({ status: "ok", prices: { btc: { bid: "90000", ask: "90100" } } }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("AssetPairs")) {
+      return new Response(
+        JSON.stringify({
+          error: [],
+          result: { XBTAUD: { quote: "ZAUD", wsname: "XBT/AUD" } },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("Ticker")) {
+      return new Response(
+        JSON.stringify({ error: [], result: { XBTAUD: { a: ["90100"], b: ["90000"], c: ["90050"] } } }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("GetMarketSummary")) {
+      return new Response(
+        JSON.stringify({
+          PrimaryCurrencyCode: "Avax",
+          CurrentHighestBidPrice: 9.7,
+          CurrentLowestOfferPrice: 9.95,
+          LastPrice: 9.8,
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/v3/markets/tickers")) {
+      return new Response(
+        JSON.stringify([{ marketId: "AVAX-AUD", bestBid: "9.8", bestAsk: "9.92", lastPrice: "9.82" }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/v3/markets")) {
+      return new Response(
+        JSON.stringify([{ marketId: "AVAX-AUD", baseAssetName: "AVAX", quoteAssetName: "AUD", status: "Online" }]),
+        { status: 200 },
+      );
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+
+  const source = fiatPriceSource(config.fiat, fetchImpl, () => 1_000);
+  const result = await source();
+  assert.ok(!(result instanceof Map));
+  assert.equal(result.book.get("avax")?.[0]?.source, "btcmarkets");
+  assert.deepEqual(result.warnings, []);
+});
+
+test("CHAIN_FIAT_VENUES replaces the list and legacy URL env still updates a matching adapter", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { venues: [{ name: "old", kind: "coinspot", url: "https://old.test/latest" }] },
+  });
+
+  const fromEnv = loadConfig(path, {
+    CHAIN_FIAT_VENUES: JSON.stringify([
+      { name: "new", kind: "generic", url: "https://new.test/ticker" },
+    ]),
+  });
+  assert.deepEqual(fromEnv.fiat.venues.map((venue) => venue.name), ["new"]);
+
+  const fromLegacyEnv = loadConfig(path, {
+    CHAIN_FIAT_PRICES_URL: "https://replacement.test/latest",
+  });
+  assert.equal(fromLegacyEnv.fiat.venues[0]!.url, "https://replacement.test/latest");
+});
+
+test("rejects a duplicate or unsupported fiat venue", async () => {
+  const duplicate = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: {
+      venues: [
+        { name: "one", kind: "coinspot", url: "https://one.test/latest" },
+        { name: "one", kind: "generic", url: "https://one.test/ticker" },
+      ],
+    },
+  });
+  assert.throws(() => loadConfig(duplicate, {}), /duplicate name one/);
+
+  const unsupported = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { venues: [{ name: "one", kind: "unknown", url: "https://one.test" }] },
+  });
+  assert.throws(
+    () => loadConfig(unsupported, {}),
+    /kind must be coinspot, kraken, btcmarkets, independentreserve or generic/,
+  );
+
+  const reserved = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { venues: [{ name: "aud", kind: "coinspot", url: "https://aud.test/latest" }] },
+  });
+  assert.throws(() => loadConfig(reserved, {}), /name aud is reserved/);
+});
+
+test("Independent Reserve requires its symbol list", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: {
+      venues: [
+        { name: "ir", kind: "independentreserve", url: "https://api.independentreserve.com" },
+      ],
+    },
+  });
+  assert.throws(() => loadConfig(path, {}), /symbols is required for independentreserve/);
+});
+
+test("asset decimals must be known symbols with valid decimal counts", async () => {
+  const badSymbol = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { assetDecimals: { "not a symbol": 8 } },
+  });
+  assert.throws(() => loadConfig(badSymbol, {}), /assetDecimals keys/);
+
+  const badDecimals = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { assetDecimals: { btc: 37 } },
+  });
+  assert.throws(() => loadConfig(badDecimals, {}), /assetDecimals\.btc must be an integer from 0 to 36/);
+});
+
+test("additional aggregator endpoints are bounded and must be HTTP URLs", async () => {
+  const bad = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { aggregatorUrls: ["ftp://aggregator.test"] },
+  });
+  assert.throws(() => loadConfig(bad, {}), /aggregatorUrls\[0\] must be an http\(s\) URL/);
+
+  const tooMany = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { aggregatorUrls: Array.from({ length: 6 }, (_, index) => `https://a${index}.test`) },
+  });
+  assert.throws(() => loadConfig(tooMany, {}), /at most 5 URLs/);
+});
+
+test("the independent Velora fallback is configurable and can be disabled", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1" });
+  assert.equal(loadConfig(path, {}).fiat.veloraUrl, "https://api.velora.xyz");
+  assert.equal(loadConfig(path, { CHAIN_FIAT_VELORA_URL: "off" }).fiat.veloraUrl, null);
+  assert.equal(loadConfig(path, { CHAIN_FIAT_VELORA_URL: "" }).fiat.veloraUrl, null);
+
+  const custom = loadConfig(path, {
+    CHAIN_FIAT_VELORA_URL: "https://velora.test",
+    CHAIN_FIAT_VELORA_PARTNER: "fiat-desk",
+  });
+  assert.equal(custom.fiat.veloraUrl, "https://velora.test");
+  assert.equal(custom.fiat.veloraPartner, "fiat-desk");
+
+  const invalid = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { veloraUrl: "ftp://velora.test" },
+  });
+  assert.throws(() => loadConfig(invalid, {}), /veloraUrl must be an http\(s\) URL or null/);
+});
+
+test("a malformed fiat object is a config error, not a crash", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1", fiat: null });
+  assert.throws(() => loadConfig(path, { CHAIN_FIAT_PRICES_URL: "https://legacy.test/latest" }), /fiat must be an object/);
+});
+
+test("a malformed venue is a config error even with a legacy URL env", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { venues: [null] },
+  });
+  assert.throws(
+    () => loadConfig(path, { CHAIN_FIAT_PRICES_URL: "https://legacy.test/latest" }),
+    /fiat\.venues\[0\] must be an object/,
+  );
+});
+
+test("an explicit venue list does not require the unused legacy URLs", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: {
+      venues: [{ name: "only", kind: "generic", url: "https://only.test/ticker" }],
+      pricesUrl: "",
+      krakenUrl: "",
+    },
+  });
+  const config = loadConfig(path, {});
+  assert.equal(config.fiat.venues[0]!.url, "https://only.test/ticker");
+});
+
+test("CHAIN_FIAT_VENUES reaches the price source", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1" });
+  const config = loadConfig(path, {
+    CHAIN_FIAT_VENUES: JSON.stringify([
+      { name: "env-venue", kind: "generic", url: "https://env.test/ticker" },
+    ]),
+  });
+  const source = fiatPriceSource(
+    config.fiat,
+    async () =>
+      new Response(JSON.stringify({ btc: { bid: "90000", ask: "90100" } }), { status: 200 }),
+    () => 1_000,
+  );
+
+  const result = await source();
+  assert.ok(!(result instanceof Map));
+  assert.equal(result.book.get("btc")?.[0]?.source, "env-venue");
+});
+
+test("rejects malformed CHAIN_FIAT_VENUES JSON", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1" });
+  assert.throws(
+    () => loadConfig(path, { CHAIN_FIAT_VENUES: "not json" }),
+    /CHAIN_FIAT_VENUES is not valid JSON/,
+  );
+});
+
+test("rejects an empty peer deny entry", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1", p2p: { deny: [""] } });
+
+  assert.throws(() => loadConfig(path, {}), /p2p\.deny/);
+});

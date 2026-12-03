@@ -99,6 +99,23 @@
       ul.links a:hover { border-color: var(--accent); }
       footer { margin-top: 34px; color: var(--dim); font-size: 12px; }
       .err { border: 1px solid var(--bad); color: var(--bad); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+      .space { display: grid; gap: 14px; margin-top: 12px; padding: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+      .space-top { display: flex; flex-wrap: wrap; align-items: stretch; gap: 14px; }
+      .space-button {
+        appearance: none; border: 1px solid var(--accent); border-radius: 12px;
+        background: #17122e; color: var(--ink); padding: 16px 20px; min-width: 220px;
+        font: inherit; font-size: 16px; letter-spacing: 0.08em; text-transform: uppercase;
+        cursor: pointer;
+      }
+      .space-button:hover { background: #1d1740; }
+      .space-button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+      .space-button .nonce {
+        display: block; margin-top: 4px; color: var(--accent); letter-spacing: 0.16em;
+        font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      .space-grid { flex: 1 1 420px; display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+      .space-grid .card { padding: 10px 12px; }
+      .space-grid .v { font-size: 18px; }
     </style>
   </head>
   <body>
@@ -141,6 +158,36 @@
             address and a balance; it never sees a key.
           </div>
         </div>
+      </div>
+
+      <h2>Space bar · simulated block press</h2>
+      <div class="space">
+        <div class="space-top">
+          <button class="space-button" id="space-press" type="button">
+            Press space
+            <span class="nonce">0000000 = ²</span>
+          </button>
+          <div class="space-grid" aria-live="polite">
+            <div class="card"><div class="k">Block</div><div class="v" id="space-block">0</div></div>
+            <div class="card"><div class="k">Harvest</div><div class="v" id="space-harvest">0</div></div>
+            <div class="card"><div class="k">Energy (sim)</div><div class="v" id="space-energy">0 J</div></div>
+            <div class="card"><div class="k">Appraised (sim)</div><div class="v" id="space-value">0.00</div></div>
+            <div class="card"><div class="k">Networks</div><div class="v" id="space-networks">—</div></div>
+          </div>
+        </div>
+        <p class="note" id="space-status">
+          Press the space bar or the button. The display code is 0000000 = ²; the rule is block² × 5.
+          This is a local simulation: it creates no real electricity, currency or blockchain block.
+        </p>
+        <div class="scroll">
+          <table id="space-ledger">
+            <thead>
+              <tr><th>Block</th><th>Hash</th><th>Harvest</th><th>Energy</th><th>Appraised</th></tr>
+            </thead>
+            <tbody><tr><td colspan="5" class="note">no simulated blocks yet</td></tr></tbody>
+          </table>
+        </div>
+        <p class="note" id="space-domain">Served from —</p>
       </div>
 
       <h2>
@@ -1282,6 +1329,124 @@
             $('wallet-status').textContent = `sign-in did not finish: ${error?.message ?? error}`;
           });
       });
+
+      // Space bar simulation. This is deliberately local: pressing space advances
+      // a display-only block counter and writes only to localStorage. It never
+      // sends a transaction, mines a real block, or produces physical energy.
+      (() => {
+        const STORAGE_KEY = 'web9999-space-v1';
+        const pressButton = $('space-press');
+        const ledger = $('space-ledger').querySelector('tbody');
+        const state = { block: 0, head: '', harvest: 0, energy: 0, value: 0, rows: [] };
+
+        try {
+          const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+          if (saved && typeof saved === 'object') Object.assign(state, saved);
+        } catch {
+          // Storage can be unavailable in private browsing; the simulator still works.
+        }
+        if (!Array.isArray(state.rows)) state.rows = [];
+
+        // Each press reads and advances state only after the previous hash resolves,
+        // so two quick inputs become consecutive blocks instead of the same block.
+        let pressQueue = Promise.resolve();
+
+        const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+        async function hash(value) {
+          if (globalThis.crypto?.subtle) {
+            const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+            return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+          }
+          let result = 2166136261;
+          for (let index = 0; index < value.length; index += 1) {
+            result = Math.imul(result ^ value.charCodeAt(index), 16777619);
+          }
+          return (result >>> 0).toString(16).padStart(8, '0').repeat(4);
+        }
+
+        function render() {
+          $('space-block').textContent = number.format(state.block);
+          $('space-harvest').textContent = number.format(state.harvest);
+          $('space-energy').textContent = `${number.format(state.energy)} J`;
+          $('space-value').textContent = number.format(state.value);
+          $('space-status').textContent = state.head
+            ? `Block ${state.block} · ${state.head.slice(0, 16)}… · simulated only`
+            : 'Press the space bar or the button. The display code is 0000000 = ²; the rule is block² × 5. This is a local simulation: it creates no real electricity, currency or blockchain block.';
+
+          if (state.rows.length === 0) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 5;
+            cell.className = 'note';
+            cell.textContent = 'no simulated blocks yet';
+            row.append(cell);
+            ledger.replaceChildren(row);
+            return;
+          }
+          ledger.replaceChildren(...state.rows.map((entry) => {
+            const row = document.createElement('tr');
+            for (const value of [entry.block, entry.hash.slice(0, 16), entry.harvest, `${entry.energy} J`, entry.value]) {
+              const cell = document.createElement('td');
+              cell.textContent = String(value);
+              row.append(cell);
+            }
+            return row;
+          }));
+        }
+
+        function press() {
+          const next = pressQueue.then(async () => {
+            const block = state.block + 1;
+            const harvest = block * block * 5;
+            const energy = harvest * 5;
+            const value = harvest / 100;
+            const digest = await hash(`${state.head}|${block}|0000000|²`);
+            state.block = block;
+            state.head = digest;
+            state.harvest += harvest;
+            state.energy += energy;
+            state.value += value;
+            state.rows.unshift({ block, hash: digest, harvest, energy, value });
+            state.rows = state.rows.slice(0, 5);
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+            } catch {
+              // The display still advances when storage is unavailable.
+            }
+            render();
+          });
+          // Keep the queue usable after a failed hash, and handle the rejection here
+          // so rapid callers do not produce an unhandled promise rejection.
+          pressQueue = next.catch(() => undefined);
+          return next;
+        }
+
+        pressButton.addEventListener('click', () => { press(); });
+        document.addEventListener('keydown', (event) => {
+          if (event.code !== 'Space' || event.repeat) return;
+          const target = event.target;
+          if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName))) return;
+          event.preventDefault();
+          press();
+        });
+
+        const updateNetworks = () => {
+          const names = new Set();
+          for (const row of document.querySelectorAll('#chains tbody tr')) {
+            // Status rows (reading, missing file, request failed) span the table with
+            // one cell. Only a complete five-column row is a real network.
+            if (row.querySelectorAll('td').length !== 5) continue;
+            const name = row.querySelector('td')?.textContent?.trim();
+            if (name) names.add(name);
+          }
+          $('space-networks').textContent = names.size ? String(names.size) : '—';
+        };
+        new MutationObserver(updateNetworks).observe($('chains').querySelector('tbody'), { childList: true, subtree: true });
+        updateNetworks();
+        $('space-domain').textContent = `Served from ${location.hostname || 'this file'} · network count comes from the same chains.json table above.`;
+        render();
+      })();
 
       loadStatus();
       loadChains();

@@ -1,0 +1,72 @@
+{
+  "chainId": "loveriver-entangle-1",
+  "dataDir": "./data",
+  "genesis": {
+    "timestamp": "2026-12-01T00:00:00.000Z",
+    "difficulty": 500000,
+    "blockReward": "5000000000",
+    "blockTimeMs": 15000,
+    "retargetInterval": 20,
+    "minDifficulty": 1000,
+    "halvingInterval": 2000000,
+    "allocations": []
+  },
+  "p2p": {
+    "host": "0.0.0.0",
+    "port": 20100,
+    "peers": [],
+    "maxPeers": 32,
+    "deny": []
+  },
+  "rpc": {
+    "host": "0.0.0.0",
+    "port": 8545,
+    "mineEnabled": false
+  },
+  "mining": {
+    "enabled": false,
+    "minerKey": null
+  },
+  "mempool": {
+    "maxTransactions": 5000,
+    "maxBlockTransactions": 500
+  },
+  "fees": {
+    "enabled": false,
+    "activationHeight": 0,
+    "perAsset": "0.66",
+    "dir": "./fee-wallets",
+    "wallets": {},
+    "burnAddresses": {}
+  },
+  "fiat": {
+    "enabled": false,
+    "base": "AUD",
+    "spreadBps": 50,
+    "maxAgeMs": 120000,
+    "aggregatorUrl": "https://li.quest/v1",
+    "venues": [
+      {
+        "name": "coinspot",
+        "kind": "coinspot",
+        "url": "https://www.coinspot.com.au/pubapi/v2/latest"
+      },
+      {
+        "name": "kraken",
+        "kind": "kraken",
+        "url": "https://api.kraken.com/0/public"
+      },
+      {
+        "name": "btcmarkets",
+        "kind": "btcmarkets",
+        "url": "https://api.btcmarkets.net"
+      },
+      {
+        "name": "independentreserve",
+        "kind": "independentreserve",
+        "url": "https://api.independentreserve.com",
+        "symbols": ["avax"]
+      }
+    ]
+  }
+}

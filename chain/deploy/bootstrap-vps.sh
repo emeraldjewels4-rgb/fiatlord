@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+#
+# Turn a fresh Ubuntu 22.04/24.04 or Debian 12 VPS into a Loveriver Entangle node.
+#
+#   sudo REPO_URL=https://github.com/you/fiatlord.git \
+#        PEERS=203.0.113.10:20100 \
+#        bash chain/deploy/bootstrap-vps.sh
+#
+# Safe to re-run: the wallet, env file and data directory are only created when
+# missing, and code is fast-forwarded to the branch. Options, all optional:
+#
+#   REPO_URL   git remote to clone            (default: this repository)
+#   BRANCH     branch to run                  (default: main)
+#   NODE_USER  unprivileged service account   (default: loveriver-entangle)
+#   INSTALL_DIR checkout                      (default: /opt/loveriver-entangle)
+#   DATA_DIR   chain data                     (default: /var/lib/loveriver-entangle)
+#   P2P_PORT   peer port                      (default: 20100)
+#   RPC_PORT   API port                       (default: 8545)
+#   MINER      1 to mine, 0 to follow only    (default: 1)
+#   PEERS      comma-separated host:port list (default: none)
+#   EXPOSE_RPC 1 to open the API in ufw       (default: 0, loopback only)
+#
+# For a code-only update of an existing install (used by deploy-remote.sh):
+#
+#   UPDATE_ONLY=1 BRANCH=... EXPECTED_COMMIT=... \
+#     sudo bash chain/deploy/bootstrap-vps.sh
+#
+# UPDATE_ONLY skips package installation, user/data/wallet setup, firewall
+# changes and env rewriting, so custom ports and peers survive. EXPECTED_COMMIT
+# makes the checkout fail closed if origin moved.
+
+set -euo pipefail
+
+REPO_URL="${REPO_URL:-https://github.com/emeraldjewels4-rgb/fiatlord.git}"
+BRANCH="${BRANCH:-main}"
+NODE_USER="${NODE_USER:-loveriver-entangle}"
+INSTALL_DIR="${INSTALL_DIR:-/opt/loveriver-entangle}"
+DATA_DIR="${DATA_DIR:-/var/lib/loveriver-entangle}"
+CONF_DIR="${CONF_DIR:-/etc/loveriver-entangle}"
+ENV_FILE="${ENV_FILE:-/etc/loveriver-entangle.env}"
+P2P_PORT="${P2P_PORT:-20100}"
+RPC_PORT="${RPC_PORT:-8545}"
+MINER="${MINER:-1}"
+PEERS="${PEERS:-}"
+EXPOSE_RPC="${EXPOSE_RPC:-0}"
+UPDATE_ONLY="${UPDATE_ONLY:-0}"
+EXPECTED_COMMIT="${EXPECTED_COMMIT:-}"
+# deploy-remote.sh checks this marker before streaming an update. Keep it in
+# sync with the remote interface: an older bootstrap must not be run with flags
+# it would ignore and then perform a full reinstall.
+REMOTE_DEPLOY_PROTOCOL=1
+
+log() { printf '\n==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+PREVIOUS_COMMIT=""
+PREVIOUS_BRANCH=""
+UPDATE_APPLIED=0
+
+env_value() {
+  sed -n "s/^$1=//p" "${ENV_FILE}" | tail -n 1
+}
+
+health_port() {
+  local configured
+  configured="$(env_value CHAIN_RPC_PORT)"
+  if [[ "${configured}" =~ ^[0-9]+$ ]]; then
+    printf '%s' "${configured}"
+  else
+    printf '%s' "${RPC_PORT}"
+  fi
+}
+
+health_ok() {
+  local port
+  port="$(health_port)"
+  for _ in $(seq 1 30); do
+    if curl -fsS "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+restore_previous_checkout() {
+  [[ "${UPDATE_ONLY}" == "1" && -n "${PREVIOUS_COMMIT}" ]] || return 0
+  set +e
+  printf '\n==> update failed; restoring %s\n' "${PREVIOUS_COMMIT}"
+  local restored=1
+  if [[ -n "${PREVIOUS_BRANCH}" ]] \
+    && git -C "${INSTALL_DIR}" checkout --force "${PREVIOUS_BRANCH}" \
+    && git -C "${INSTALL_DIR}" reset --hard "${PREVIOUS_COMMIT}"; then
+    restored=0
+  fi
+  if (( restored != 0 )); then
+    git -C "${INSTALL_DIR}" checkout --force "${PREVIOUS_COMMIT}" && restored=0
+  fi
+  if (( restored != 0 )); then
+    printf 'could not restore %s; leaving the checkout for inspection\n' "${PREVIOUS_COMMIT}" >&2
+    return 1
+  fi
+  chown -R "${NODE_USER}:${NODE_USER}" "${INSTALL_DIR}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle.service" /etc/systemd/system/loveriver-entangle.service
+  systemctl daemon-reload
+  systemctl restart loveriver-entangle
+  if health_ok; then
+    printf 'Previous checkout restored; the node is healthy again.\n'
+  else
+    printf 'Previous checkout restored, but the node still does not answer. Check:\n  journalctl -u loveriver-entangle -n 80 --no-pager\n'
+  fi
+}
+
+rollback_on_exit() {
+  local status=$?
+  if [[ "${UPDATE_APPLIED}" == "1" ]]; then
+    trap - EXIT
+    restore_previous_checkout
+  fi
+  exit "${status}"
+}
+
+case "${UPDATE_ONLY}" in 0|1) ;; *) die "UPDATE_ONLY must be 0 or 1" ;; esac
+
+[[ "${EUID}" -eq 0 ]] || die "run as root: sudo bash chain/deploy/bootstrap-vps.sh"
+
+if [[ "${UPDATE_ONLY}" == "1" ]]; then
+  trap rollback_on_exit EXIT
+  for tool in git node systemctl curl; do
+    command -v "${tool}" >/dev/null 2>&1 || die "UPDATE_ONLY needs ${tool} on the server"
+  done
+  [[ -d "${INSTALL_DIR}/.git" ]] || die "no git checkout at ${INSTALL_DIR}; run the full bootstrap first"
+  [[ -f "${ENV_FILE}" ]] || die "no ${ENV_FILE}; run the full bootstrap first"
+  [[ -f "${CONF_DIR}/miner.json" ]] || die "no ${CONF_DIR}/miner.json; run the full bootstrap first"
+  [[ "$(node -p 'Number(process.versions.node.split(".")[0])')" -ge 22 ]] || die "UPDATE_ONLY needs Node.js 22 or newer"
+else
+  command -v apt-get >/dev/null 2>&1 || die "this script supports Ubuntu/Debian only"
+
+  log "installing base packages"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq ca-certificates curl git ufw >/dev/null
+
+  if ! command -v node >/dev/null 2>&1 || [[ "$(node -p 'Number(process.versions.node.split(".")[0])')" -lt 22 ]]; then
+    log "installing Node.js 24"
+    curl -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null
+    apt-get install -y -qq nodejs >/dev/null
+  fi
+  log "node $(node --version)"
+fi
+
+if ! id -u "${NODE_USER}" >/dev/null 2>&1; then
+  if [[ "${UPDATE_ONLY}" == "1" ]]; then
+    die "service user ${NODE_USER} does not exist; run the full bootstrap first"
+  fi
+  log "creating service user ${NODE_USER}"
+  useradd --system --create-home --shell /usr/sbin/nologin "${NODE_USER}"
+fi
+
+log "fetching origin/${BRANCH}"
+if [[ "${UPDATE_ONLY}" == "0" ]]; then
+  mkdir -p "$(dirname "${INSTALL_DIR}")"
+fi
+if [[ -d "${INSTALL_DIR}/.git" ]]; then
+  if [[ "${UPDATE_ONLY}" == "1" ]]; then
+    PREVIOUS_COMMIT="$(git -C "${INSTALL_DIR}" rev-parse HEAD)"
+    PREVIOUS_BRANCH="$(git -C "${INSTALL_DIR}" symbolic-ref --quiet --short HEAD || true)"
+  fi
+  # `--add` appends on every run, so only add the path the first time.
+  SAFE_DIRECTORIES="$(git config --global --get-all safe.directory || true)"
+  if ! grep -Fxq "${INSTALL_DIR}" <<<"${SAFE_DIRECTORIES}"; then
+    git config --global --add safe.directory "${INSTALL_DIR}"
+  fi
+  git -C "${INSTALL_DIR}" fetch --depth 1 origin "${BRANCH}"
+  FETCHED_COMMIT="$(git -C "${INSTALL_DIR}" rev-parse --verify 'FETCH_HEAD^{commit}')"
+  if [[ -n "${EXPECTED_COMMIT}" && "${FETCHED_COMMIT}" != "${EXPECTED_COMMIT}" ]]; then
+    die "origin/${BRANCH} is ${FETCHED_COMMIT}, expected ${EXPECTED_COMMIT}; nothing was checked out"
+  fi
+  if [[ "${UPDATE_ONLY}" == "1" ]]; then
+    UPDATE_APPLIED=1
+  fi
+  git -C "${INSTALL_DIR}" checkout "${BRANCH}"
+  git -C "${INSTALL_DIR}" reset --hard "${FETCHED_COMMIT}"
+  if [[ -n "${EXPECTED_COMMIT}" ]]; then
+    ACTUAL_COMMIT="$(git -C "${INSTALL_DIR}" rev-parse HEAD)"
+    [[ "${ACTUAL_COMMIT}" == "${EXPECTED_COMMIT}" ]] || die "checkout is ${ACTUAL_COMMIT}, expected ${EXPECTED_COMMIT}"
+  fi
+else
+  [[ "${UPDATE_ONLY}" == "1" ]] && die "no git checkout at ${INSTALL_DIR}; run the full bootstrap first"
+  git clone --depth 1 --branch "${BRANCH}" "${REPO_URL}" "${INSTALL_DIR}"
+fi
+chown -R "${NODE_USER}:${NODE_USER}" "${INSTALL_DIR}"
+
+if [[ "${UPDATE_ONLY}" == "0" ]]; then
+  log "preparing data and config directories"
+  mkdir -p "${DATA_DIR}" "${CONF_DIR}"
+  chown -R "${NODE_USER}:${NODE_USER}" "${DATA_DIR}"
+  chmod 750 "${DATA_DIR}"
+
+  # The service user has to traverse the config directory and read its key, so
+  # the directory is root-owned but group-readable by the service group. Without
+  # the group bit the unit starts as the service user and cannot reach miner.json.
+  chown "root:${NODE_USER}" "${CONF_DIR}"
+  chmod 750 "${CONF_DIR}"
+fi
+
+if [[ ! -f "${CONF_DIR}/miner.json" ]]; then
+  if [[ "${UPDATE_ONLY}" == "1" ]]; then
+    die "no ${CONF_DIR}/miner.json; run the full bootstrap first"
+  fi
+  log "generating a wallet for this node"
+  ( cd "${INSTALL_DIR}/chain" && node src/cli.ts wallet new --out "${CONF_DIR}/miner.json" )
+else
+  log "keeping the existing wallet at ${CONF_DIR}/miner.json"
+fi
+
+if [[ "${UPDATE_ONLY}" == "0" ]]; then
+  # Also repairs an install made by an older version of this script, where the
+  # wallet was 0600 inside a directory the service user could not enter. Updates
+  # leave an existing wallet's ownership and mode alone.
+  chown "root:${NODE_USER}" "${CONF_DIR}/miner.json"
+  chmod 640 "${CONF_DIR}/miner.json"
+fi
+
+ADDRESS="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).address)' "${CONF_DIR}/miner.json")"
+
+if [[ "${UPDATE_ONLY}" == "1" ]]; then
+  [[ -f "${ENV_FILE}" ]] || die "UPDATE_ONLY needs ${ENV_FILE}; run the full bootstrap first"
+  log "keeping ${ENV_FILE}"
+else
+  log "writing ${ENV_FILE}"
+  cat > "${ENV_FILE}" <<EOF
+CHAIN_CONFIG=${INSTALL_DIR}/chain/chain.config.json
+CHAIN_DATA_DIR=${DATA_DIR}
+CHAIN_P2P_HOST=0.0.0.0
+CHAIN_P2P_PORT=${P2P_PORT}
+CHAIN_P2P_PEERS=${PEERS}
+CHAIN_RPC_HOST=127.0.0.1
+CHAIN_RPC_PORT=${RPC_PORT}
+CHAIN_RPC_MINE=0
+CHAIN_MINE=${MINER}
+CHAIN_MINER_KEY=${CONF_DIR}/miner.json
+CHAIN_LOG_LEVEL=info
+EOF
+  chmod 600 "${ENV_FILE}"
+  chown root:root "${ENV_FILE}"
+fi
+
+# The service reads these from the env file, so use the file rather than the
+# bootstrap defaults for the health check and summary (important on updates).
+ENV_RPC_PORT="$(env_value CHAIN_RPC_PORT)"
+if [[ "${ENV_RPC_PORT}" =~ ^[0-9]+$ ]]; then RPC_PORT="${ENV_RPC_PORT}"; fi
+ENV_P2P_PORT="$(env_value CHAIN_P2P_PORT)"
+if [[ "${ENV_P2P_PORT}" =~ ^[0-9]+$ ]]; then P2P_PORT="${ENV_P2P_PORT}"; fi
+ENV_MINER="$(env_value CHAIN_MINE)"
+if [[ "${ENV_MINER}" == "0" || "${ENV_MINER}" == "1" ]]; then MINER="${ENV_MINER}"; fi
+
+log "installing systemd unit"
+install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle.service" /etc/systemd/system/loveriver-entangle.service
+systemctl daemon-reload
+systemctl enable loveriver-entangle >/dev/null
+systemctl restart loveriver-entangle
+
+if [[ "${UPDATE_ONLY}" == "0" ]]; then
+  log "configuring the firewall"
+  ufw allow 22/tcp >/dev/null 2>&1 || true
+  ufw allow "${P2P_PORT}/tcp" >/dev/null
+  if [[ "${EXPOSE_RPC}" == "1" ]]; then
+    ufw allow "${RPC_PORT}/tcp" >/dev/null
+  fi
+  ufw --force enable >/dev/null
+fi
+
+log "waiting for the node"
+if ! health_ok; then
+  printf '\nThe service did not answer yet. Check:\n  journalctl -u loveriver-entangle -n 80 --no-pager\n'
+  exit 1
+fi
+if [[ "${UPDATE_ONLY}" == "1" ]]; then
+  UPDATE_APPLIED=0
+  trap - EXIT
+fi
+
+FIREWALL_NOTE=" (open in ufw)"
+WALLET_NOTE="(root:${NODE_USER}, 0640)"
+if [[ "${UPDATE_ONLY}" == "1" ]]; then
+  FIREWALL_NOTE=""
+  WALLET_NOTE="(unchanged)"
+fi
+
+cat <<EOF
+
+============================================================
+Loveriver Entangle node is running.
+
+  address      ${ADDRESS}
+  p2p          ********:${P2P_PORT}${FIREWALL_NOTE}
+  api          http://127.0.0.1:${RPC_PORT}/api/status (loopback only)
+  data         ${DATA_DIR}
+  wallet       ${CONF_DIR}/miner.json ${WALLET_NOTE}
+  mining       ${MINER}
+
+  systemctl status loveriver-entangle
+  journalctl -u loveriver-entangle -f
+  curl -s http://127.0.0.1:${RPC_PORT}/api/status
+
+Fund the address above, or let it mine its own block rewards.
+Back up ${CONF_DIR}/miner.json: it is the only copy of this node's key.
+
+To join this chain from another VPS, run the same script with:
+  PEERS=<this-server-public-ip>:${P2P_PORT}
+============================================================
+EOF

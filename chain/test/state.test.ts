@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { generateKeyPair } from "../src/crypto.ts";
+import { State } from "../src/state.ts";
+import { createTransaction } from "../src/tx.ts";
+import type { Block } from "../src/types.ts";
+
+const ZERO = "0".repeat(64);
+
+function headerFor(miner: string, height = 1): Block["header"] {
+  return {
+    version: 1,
+    chainId: "test",
+    height,
+    prevHash: ZERO,
+    merkleRoot: ZERO,
+    stateRoot: ZERO,
+    timestamp: Date.now(),
+    difficulty: 1,
+    nonce: 0,
+    miner,
+  };
+}
+
+test("applies a transfer and pays the miner reward plus fees", () => {
+  const sender = generateKeyPair();
+  const recipient = generateKeyPair();
+  const miner = generateKeyPair();
+
+  const state = State.fromAllocations([{ address: sender.address, amount: "1000000" }]);
+  const tx = createTransaction(
+    { to: recipient.address, amount: 250_000n, fee: 10_000n, nonce: 0, timestamp: Date.now() },
+    sender.privateKey,
+  );
+
+  const applied = state.applyBlock({ header: headerFor(miner.address), transactions: [tx] }, 5_000_000_000n);
+
+  assert.equal(applied.fees, 10_000n);
+  assert.equal(applied.state.balance(sender.address), 740_000n);
+  assert.equal(applied.state.balance(recipient.address), 250_000n);
+  assert.equal(applied.state.balance(miner.address), 5_000_010_000n);
+  assert.equal(applied.state.nonce(sender.address), 1);
+  assert.deepEqual(applied.state.get(sender.address), { balance: 740_000n, nonce: 1 });
+  assert.equal(applied.state.totalSupply(), 5_001_000_000n);
+  assert.equal(state.balance(sender.address), 1_000_000n, "the original state is untouched");
+});
+
+test("rejects a block whose transactions overspend", () => {
+  const sender = generateKeyPair();
+  const recipient = generateKeyPair();
+  const miner = generateKeyPair();
+
+  const state = State.fromAllocations([{ address: sender.address, amount: "1000" }]);
+  const tx = createTransaction(
+    { to: recipient.address, amount: 2_000n, fee: 0n, nonce: 0, timestamp: Date.now() },
+    sender.privateKey,
+  );
+
+  assert.throws(
+    () => state.applyBlock({ header: headerFor(miner.address), transactions: [tx] }, 1n),
+    /insufficient funds/,
+  );
+});
+
+test("state roots are deterministic and order independent", () => {
+  const alice = generateKeyPair();
+  const bob = generateKeyPair();
+
+  const one = State.fromAllocations([
+    { address: alice.address, amount: "100" },
+    { address: bob.address, amount: "250" },
+  ]);
+  const two = State.fromAllocations([
+    { address: bob.address, amount: "250" },
+    { address: alice.address, amount: "100" },
+  ]);
+
+  assert.equal(one.root(), two.root());
+  assert.match(one.root(), /^[0-9a-f]{64}$/);
+
+  two.credit(alice.address, 1n);
+  assert.notEqual(one.root(), two.root());
+});
+
+test("accounts are ranked by balance and zero balances are not listed as holders", () => {
+  const alice = generateKeyPair();
+  const bob = generateKeyPair();
+  const state = State.fromAllocations([
+    { address: alice.address, amount: "100" },
+    { address: bob.address, amount: "900" },
+  ]);
+
+  const top = state.topAccounts(10);
+  assert.equal(top.length, 2);
+  assert.equal(top[0]!.address, bob.address);
+  assert.equal(top[1]!.address, alice.address);
+});

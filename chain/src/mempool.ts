@@ -1,0 +1,191 @@
+/**
+ * Pending transactions.
+ *
+ * A sender's transactions can only enter a block in nonce order, and only if
+ * the running balance still covers them, so selection walks each sender's queue
+ * from its next nonce and picks the highest fee on offer at every step. Replacing
+ * a pending transaction is allowed only by paying a higher fee for the same nonce.
+ */
+
+import { ChainError } from "./errors.ts";
+import type { State } from "./state.ts";
+import { parseSignedTx, txHash, validateTransaction } from "./tx.ts";
+import type { SignedTx } from "./types.ts";
+import { parseUnits } from "./units.ts";
+
+export interface MempoolEntry {
+  hash: string;
+  tx: SignedTx;
+  receivedAt: number;
+  size: number;
+}
+
+interface SenderQueue {
+  sender: string;
+  transactions: SignedTx[];
+  nextNonce: number;
+  remaining: bigint;
+}
+
+export class Mempool {
+  private readonly entries = new Map<string, MempoolEntry>();
+  private readonly maxTransactions: number;
+
+  constructor(maxTransactions: number) {
+    this.maxTransactions = maxTransactions;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  has(hash: string): boolean {
+    return this.entries.has(hash);
+  }
+
+  get(hash: string): MempoolEntry | undefined {
+    return this.entries.get(hash);
+  }
+
+  all(): MempoolEntry[] {
+    return [...this.entries.values()].sort((a, b) => b.receivedAt - a.receivedAt);
+  }
+
+  /** Adds a transaction after validating it against the tip state. */
+  add(tx: SignedTx, state: State): MempoolEntry {
+    const hash = txHash(tx);
+    if (this.entries.has(hash)) {
+      throw new ChainError("transaction is already in the mempool", "duplicate_transaction");
+    }
+
+    // Later nonces are accepted so a wallet can send two transfers quickly;
+    // selection still runs a sender's queue in order from its next nonce.
+    validateTransaction(tx, state, { allowFutureNonce: true });
+    this.releaseConflicts(tx);
+
+    if (this.entries.size >= this.maxTransactions) {
+      throw new ChainError(
+        `mempool is full (${this.maxTransactions} transactions)`,
+        "mempool_full",
+      );
+    }
+
+    const entry: MempoolEntry = {
+      hash,
+      tx,
+      receivedAt: Date.now(),
+      size: JSON.stringify(tx).length,
+    };
+    this.entries.set(hash, entry);
+    return entry;
+  }
+
+  /** Drops a pending transaction with the same sender and nonce when the new fee is higher. */
+  private releaseConflicts(incoming: SignedTx): void {
+    const incomingFee = parseUnits(incoming.fee);
+    for (const [hash, entry] of this.entries) {
+      if (entry.tx.from !== incoming.from || entry.tx.nonce !== incoming.nonce) continue;
+      if (parseUnits(entry.tx.fee) >= incomingFee) {
+        throw new ChainError(
+          "a transaction with this nonce and an equal or higher fee is already pending",
+          "replacement_too_cheap",
+        );
+      }
+      this.entries.delete(hash);
+    }
+  }
+
+  remove(hash: string): boolean {
+    return this.entries.delete(hash);
+  }
+
+  /** Called after a block is accepted, so mined transactions do not linger. */
+  removeIncluded(transactions: readonly SignedTx[]): void {
+    for (const tx of transactions) this.entries.delete(txHash(tx));
+  }
+
+  /** Drops transactions whose nonce has already been used on the canonical chain. */
+  purge(state: State): number {
+    let dropped = 0;
+    for (const [hash, entry] of this.entries) {
+      if (entry.tx.nonce < state.nonce(entry.tx.from)) {
+        this.entries.delete(hash);
+        dropped += 1;
+      }
+    }
+    return dropped;
+  }
+
+  /**
+   * Picks the highest-fee transactions that can execute in order on `state`.
+   * Returns at most `limit` transactions.
+   */
+  selectForBlock(
+    state: State,
+    limit: number,
+    protocolFee = 0n,
+    burnAddress?: string,
+  ): SignedTx[] {
+    const queues = new Map<string, SenderQueue>();
+    for (const entry of this.entries.values()) {
+      const sender = entry.tx.from;
+      let queue = queues.get(sender);
+      if (!queue) {
+        queue = {
+          sender,
+          transactions: [],
+          nextNonce: state.nonce(sender),
+          remaining: state.balance(sender),
+        };
+        queues.set(sender, queue);
+      }
+      queue.transactions.push(entry.tx);
+    }
+
+    for (const queue of queues.values()) {
+      queue.transactions.sort((a, b) => a.nonce - b.nonce);
+    }
+
+    const selected: SignedTx[] = [];
+    while (selected.length < limit) {
+      let best: { queue: SenderQueue; tx: SignedTx; fee: bigint; cost: bigint } | null = null;
+
+      for (const queue of queues.values()) {
+        while (queue.transactions.length > 0 && queue.transactions[0]!.nonce < queue.nextNonce) {
+          queue.transactions.shift();
+        }
+        const head = queue.transactions[0];
+        if (!head || head.nonce !== queue.nextNonce) continue;
+
+        const surcharge = burnAddress !== undefined && head.to === burnAddress ? 0n : protocolFee;
+        const cost = parseUnits(head.amount) + parseUnits(head.fee) + surcharge;
+        if (cost > queue.remaining) {
+          // This sender cannot afford the next nonce, so nothing after it can run either.
+          queue.transactions.length = 0;
+          continue;
+        }
+
+        const fee = parseUnits(head.fee);
+        const better =
+          !best ||
+          fee > best.fee ||
+          (fee === best.fee && txHash(head) < txHash(best.tx));
+        if (better) best = { queue, tx: head, fee, cost };
+      }
+
+      if (!best) break;
+
+      selected.push(best.tx);
+      best.queue.transactions.shift();
+      best.queue.nextNonce += 1;
+      best.queue.remaining -= best.cost;
+    }
+
+    return selected;
+  }
+}
+
+/** Validate untrusted JSON as a signed transaction without touching state. */
+export function parseTransactionInput(input: unknown): SignedTx {
+  return parseSignedTx(input);
+}

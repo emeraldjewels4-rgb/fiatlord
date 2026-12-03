@@ -1,0 +1,29 @@
+{
+  "name": "loveriver-entangle",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A self-contained proof-of-work blockchain node: consensus, P2P, JSON-RPC, wallet CLI and VPS deploy files.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/cli.ts node",
+    "node": "node src/cli.ts node",
+    "mine": "node src/cli.ts mine",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "test:watch": "node --test --watch test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/mssql": "^12.3.2",
+    "@types/node": "^24.10.1",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@noble/curves": "1.2.0",
+    "ethers": "^6.17.0",
+    "mssql": "^12.8.4"
+  }
+}
