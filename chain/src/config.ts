@@ -185,6 +185,8 @@ export interface ChainConfig {
 
 const CHAIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const PEER_PATTERN = /^[A-Za-z0-9._-]+:\d{1,5}$/;
+/** Fee assets that do not use an EVM address. BTC and AUD are disclosure-only. */
+const NON_EVM_FEE_ASSETS = new Set(["lvr", "btc", "aud"]);
 
 export function defaultConfig(): ChainConfig {
   return {
@@ -602,8 +604,10 @@ export function validateConfig(config: ChainConfig): void {
   ] as const) {
     if (!isPlainObject(value)) fail(`fees.${field} must be an object`);
     for (const [asset, address] of Object.entries(value)) {
-      if (!/^[a-z0-9]{1,16}$/i.test(asset)) {
-        fail(`fees.${field} keys must be 1-16 letter/number characters`);
+      // Runtime lookup accepts an all-lowercase or all-uppercase key. Reject
+      // mixed case here so a key like `LvR` cannot skip the LVR address check.
+      if (!/^(?:[a-z0-9]{1,16}|[A-Z0-9]{1,16})$/.test(asset)) {
+        fail(`fees.${field} keys must be lowercase or uppercase asset codes`);
       }
       if (typeof address !== "string" || address.trim().length === 0) {
         fail(`fees.${field}.${asset} must be a non-empty address`);
@@ -611,13 +615,7 @@ export function validateConfig(config: ChainConfig): void {
       // LVR uses the chain's own address format; BTC and AUD are disclosure-only
       // here. Every other configured fee asset is an EVM asset, so an EVM typo
       // must fail at load time rather than when a swap tries to use it.
-      const normalizedAsset = asset.toLowerCase();
-      if (
-        normalizedAsset !== "lvr" &&
-        normalizedAsset !== "btc" &&
-        normalizedAsset !== "aud" &&
-        !isAddress(address)
-      ) {
+      if (!NON_EVM_FEE_ASSETS.has(asset.toLowerCase()) && !isAddress(address)) {
         fail(`fees.${field}.${asset} must be a valid EVM address`);
       }
     }
