@@ -131,7 +131,40 @@ test("the aggregator quote pays the desk spread and is the best executable route
   assert.equal(outcome.best.fxBridge, undefined);
 });
 
-test("a quote exposes the per-asset service fee when a fee wallet is configured", async () => {
+test("a quote exposes the basis-point service fee when the route includes it", async () => {
+  const feeWallet = "0x00000000000000000000000000000000000000aa";
+  const service = new QuoteService({
+    aggregator: aggregator(
+      lifiQuote({
+        serviceFee: { asset: "usdc", amount: 10_000n, wallet: feeWallet, bps: 10 },
+      }),
+    ),
+    prices: async () => book([
+      { code: "usdc", bid: 1.5, ask: 1.51, last: 1.505 },
+      { code: "eth", bid: 3_800, ask: 4_000, last: 3_900 },
+    ]),
+    rules: RULES,
+    now: () => NOW,
+    fees: {
+      ...defaultConfig().fees,
+      enabled: true,
+      wallets: { usdc: feeWallet },
+    },
+  });
+
+  const outcome = await service.quote(USDC_TO_ETH);
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.deepEqual(outcome.best.serviceFee, {
+    asset: "usdc",
+    amount: "10000",
+    wallet: feeWallet,
+    bps: 10,
+  });
+  assert.equal(outcome.best.executable, true);
+});
+
+test("a fee-enabled route without the confirmed fee is not executable", async () => {
   const service = new QuoteService({
     aggregator: aggregator(lifiQuote()),
     prices: async () => book([
@@ -150,11 +183,9 @@ test("a quote exposes the per-asset service fee when a fee wallet is configured"
   const outcome = await service.quote(USDC_TO_ETH);
   assert.equal(outcome.ok, true);
   if (!outcome.ok) return;
-  assert.deepEqual(outcome.best.serviceFee, {
-    asset: "usdc",
-    amount: "660000",
-    wallet: "0x00000000000000000000000000000000000000aa",
-  });
+  assert.equal(outcome.best.executable, false);
+  assert.equal(outcome.best.serviceFee, undefined);
+  assert.match(outcome.best.note ?? "", /did not include the configured USDC service fee atomically/);
 });
 
 test("a better CoinSpot reference wins but is marked as not executable", async () => {

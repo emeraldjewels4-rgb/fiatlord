@@ -167,7 +167,7 @@ test("signs an executable quote without broadcasting it", async () => {
   });
 });
 
-test("a configured per-asset fee signs a separate transfer before the swap", async () => {
+test("a configured basis-point fee is included in the route, not signed separately", async () => {
   const context = rpc();
   const feeWallet = "0x00000000000000000000000000000000000000aa";
   const result = await executeSwap(
@@ -177,22 +177,58 @@ test("a configured per-asset fee signs a separate transfer before the swap", asy
         enabled: true,
         wallets: { usdc: feeWallet },
       },
+      quote: quote({
+        serviceFee: { asset: "usdc", amount: "10000", wallet: feeWallet, bps: 10 },
+      }),
     }),
   );
 
-  assert.ok(result.fee);
-  const feeTx = Transaction.from(result.fee.rawTransaction);
-  assert.equal(feeTx.to, getAddress(USDC));
-  assert.equal(feeTx.nonce, 5);
-  assert.equal(feeTx.value, 0n);
-
-  const erc20 = new Interface(["function transfer(address,uint256) returns (bool)"]);
-  const [to, amount] = erc20.decodeFunctionData("transfer", feeTx.data);
-  assert.equal(getAddress(to), getAddress(feeWallet));
-  assert.equal(amount, 660_000n);
-
+  assert.equal("fee" in result, false);
   assert.ok(result.swap);
-  assert.equal(result.swap.nonce, 6);
+  assert.equal(result.swap.nonce, 5);
+  assert.equal(context.calls.some((call) => call.method === "eth_sendRawTransaction"), false);
+});
+
+test("a fee-enabled swap refuses a quote that did not include the fee", async () => {
+  const context = rpc();
+  await assert.rejects(
+    executeSwap(
+      swapOptions(context, {
+        fees: {
+          ...defaultConfig().fees,
+          enabled: true,
+          wallets: { usdc: "0x00000000000000000000000000000000000000aa" },
+        },
+      }),
+    ),
+    /does not include the configured service fee atomically/,
+  );
+  assert.equal(context.calls.some((call) => call.method === "eth_estimateGas"), false);
+});
+
+test("a swap refuses a quote fee when fees are disabled", async () => {
+  const context = rpc();
+  const fee = {
+    asset: "usdc",
+    amount: "10000",
+    wallet: "0x00000000000000000000000000000000000000aa",
+    bps: 10,
+  };
+
+  await assert.rejects(
+    executeSwap(
+      swapOptions(context, {
+        fees: { ...defaultConfig().fees, enabled: false },
+        quote: quote({ serviceFee: fee }),
+      }),
+    ),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "swap_fee_not_configured");
+      assert.match((error as Error).message, /includes a service fee but none is configured/);
+      return true;
+    },
+  );
+  assert.equal(context.calls.length, 0);
 });
 
 test("an ERC-20 without allowance gets an exact approval plan, not a swap", async () => {
@@ -485,6 +521,28 @@ test("a quote past its expiresAt is not signed even if asOf looks young", async 
     /quote has expired/,
   );
   assert.equal(context.calls.some((call) => call.method === "eth_estimateGas"), false);
+});
+
+test("a fee-bearing quote that expires is not broadcast or charged", async () => {
+  const context = rpc();
+  await assert.rejects(
+    executeSwap(
+      swapOptions(context, {
+        broadcast: true,
+        quote: quote({
+          expiresAt: Date.now() - 1,
+          serviceFee: {
+            asset: "usdc",
+            amount: "10000",
+            wallet: "0x00000000000000000000000000000000000000aa",
+            bps: 10,
+          },
+        }),
+      }),
+    ),
+    /quote has expired/,
+  );
+  assert.equal(context.calls.length, 0, "an expired quote is rejected before any RPC request");
 });
 
 test("a native-input route signs exactly the requested value", async () => {

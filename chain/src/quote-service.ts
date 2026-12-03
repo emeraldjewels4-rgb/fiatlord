@@ -84,7 +84,7 @@ export interface SourceQuote {
   venues?: string[];
   /** Unix ms after which the quote must be refreshed before execution. */
   expiresAt: number;
-  /** The fixed per-asset service fee, when a fee wallet is configured. */
+  /** The basis-point EVM service fee, when a fee wallet is configured. */
   serviceFee?: AssetFee;
   note?: string;
 }
@@ -137,6 +137,8 @@ export interface CreateQuoteServiceOptions {
   fetchImpl?: FetchLike;
   now?: () => number;
   apiKey?: string | null;
+  /** Registered LI.FI integrator id; required when a service fee is enabled. */
+  lifiIntegrator?: string | null;
   log?: Logger;
   metrics?: QuoteMetrics;
   chainKeys?: Readonly<Record<string, number>>;
@@ -278,7 +280,7 @@ export class QuoteService {
     const fromCode = request.from.symbol.toLowerCase();
     const toCode = request.to.symbol.toLowerCase();
     const serviceFee = this.feeConfig
-      ? assetFee(this.feeConfig, request.from.symbol, request.from.decimals)
+      ? assetFee(this.feeConfig, request.from.symbol, request.amount)
       : null;
 
     if (wantsAggregator && !request.fromAddress) {
@@ -315,6 +317,16 @@ export class QuoteService {
               fromAddress: request.fromAddress,
               toAddress: request.toAddress,
               slippage: request.slippage,
+              ...(serviceFee
+                ? {
+                    fee: {
+                      asset: serviceFee.asset,
+                      amount: BigInt(serviceFee.amount),
+                      wallet: serviceFee.wallet,
+                      bps: serviceFee.bps,
+                    },
+                  }
+                : {}),
             }, options)
             .then((quote) => ({ quote, error: null as string | null }))
             .catch((error: unknown) => ({ quote: null, error: errorMessage(error) }))
@@ -399,10 +411,25 @@ export class QuoteService {
 
         const usedBridge =
           inputValue.basis === "lifi-usd" || outputValue.basis === "lifi-usd";
+        const feeIncluded =
+          serviceFee !== null &&
+          quote.serviceFee !== undefined &&
+          quote.serviceFee.amount === BigInt(serviceFee.amount) &&
+          quote.serviceFee.asset.toLowerCase() === serviceFee.asset.toLowerCase() &&
+          quote.serviceFee.wallet.toLowerCase() === serviceFee.wallet.toLowerCase() &&
+          quote.serviceFee.bps === serviceFee.bps;
+        const executable =
+          isSendableTransaction(quote.transactionRequest) &&
+          (serviceFee === null || feeIncluded);
+        const note = serviceFee !== null && !feeIncluded
+          ? `the route did not include the configured ${serviceFee.asset.toUpperCase()} service fee atomically; this quote cannot be executed without it.`
+          : !isSendableTransaction(quote.transactionRequest)
+            ? `${quote.tool} returned no usable transaction to send; this quote cannot be executed as-is.`
+            : undefined;
         quotes.push({
           source: quote.source,
           venue: quote.tool,
-          executable: isSendableTransaction(quote.transactionRequest),
+          executable,
           amountIn: quote.fromAmount.toString(),
           amountOut: net.toString(),
           amountOutMin: netMin.toString(),
@@ -430,10 +457,8 @@ export class QuoteService {
           toChainId: quote.toChainId,
           toAddress: quote.toAddress,
           approvalAddress: quote.approvalAddress,
-          ...(serviceFee ? { serviceFee } : {}),
-          ...(isSendableTransaction(quote.transactionRequest)
-            ? {}
-            : { note: `${quote.tool} returned no usable transaction to send; this quote cannot be executed as-is.` }),
+          ...(serviceFee && feeIncluded ? { serviceFee } : {}),
+          ...(note ? { note } : {}),
         });
       }
     }
@@ -512,7 +537,6 @@ export class QuoteService {
               durationSec: 0,
               asOf: now,
               transactionRequest: null,
-              ...(serviceFee ? { serviceFee } : {}),
               note: `Indicative AUD reference using ${venues.join(" and ") || "the fiat book"}; an account on each venue may be required and the output is gross of trading fees. Not an on-chain route.`,
             });
           } else {
@@ -574,11 +598,13 @@ function defaultAggregator(
   options: CreateQuoteServiceOptions,
 ): Aggregator {
   const apiKey = options.apiKey ?? process.env.LIFI_API_KEY ?? null;
+  const integrator = options.lifiIntegrator ?? process.env.LIFI_INTEGRATOR ?? null;
   const lifi = (baseUrl: string): LifiClient =>
     new LifiClient({
       baseUrl,
       fetchImpl: options.fetchImpl,
       apiKey,
+      integrator,
       log: options.log,
       metrics: options.metrics,
     });

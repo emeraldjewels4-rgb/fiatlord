@@ -9,7 +9,7 @@ import {
   listFeeWallets,
   readFeeWallet,
 } from "../src/fee-wallet.ts";
-import { assetFee, feeUnits, feeWalletFor } from "../src/fees.ts";
+import { assetFee, evmFeeBps, feeUnits, feeWalletFor } from "../src/fees.ts";
 import { Mempool } from "../src/mempool.ts";
 import { State } from "../src/state.ts";
 import type { FeePolicy } from "../src/state.ts";
@@ -34,26 +34,43 @@ function headerFor(miner: string, height = 1): Block["header"] {
   };
 }
 
-test("the fixed fee is 0.66 of each asset's own unit", () => {
+test("the LVR protocol fee is a fixed 0.66 LVR", () => {
   const fees = { ...defaultConfig().fees, enabled: true };
   assert.equal(feeUnits(fees, 8), 66_000_000n);
   assert.equal(feeUnits(fees, 6), 660_000n);
   assert.equal(feeUnits(fees, 0), 0n, "a fee below one whole unit is zero at zero decimals");
+});
 
-  const withWallet = {
-    ...fees,
-    wallets: { usdc: "0x00000000000000000000000000000000000000aa" },
+test("EVM fees are basis points of the source amount", () => {
+  const wallet = "0x00000000000000000000000000000000000000aa";
+  const daiWallet = "0x00000000000000000000000000000000000000bb";
+  const fees = {
+    ...defaultConfig().fees,
+    enabled: true,
+    evm: { defaultBps: 10, assetBps: { dai: 25 } },
+    wallets: { usdc: wallet, dai: daiWallet },
   };
+
+  assert.equal(evmFeeBps(fees, "USDC"), 10);
+  assert.equal(evmFeeBps(fees, "DAI"), 25);
   assert.equal(
-    feeWalletFor(withWallet, "USDC"),
-    "0x00000000000000000000000000000000000000aa",
+    feeWalletFor(fees, "USDC"),
+    wallet,
   );
-  assert.deepEqual(assetFee(withWallet, "USDC", 6), {
+  assert.deepEqual(assetFee(fees, "USDC", 10_000_000n), {
     asset: "usdc",
-    amount: "660000",
-    wallet: "0x00000000000000000000000000000000000000aa",
+    amount: "10000",
+    wallet,
+    bps: 10,
   });
-  assert.equal(assetFee(fees, "USDC", 6), null, "no wallet means no collectable fee");
+  assert.deepEqual(assetFee(fees, "DAI", 10_000_000n), {
+    asset: "dai",
+    amount: "25000",
+    wallet: daiWallet,
+    bps: 25,
+  });
+  assert.equal(assetFee(fees, "USDC", 999n), null, "a fee that floors to zero is no fee");
+  assert.equal(assetFee({ ...fees, wallets: {} }, "USDC", 10_000_000n), null, "no wallet means no collectable fee");
 });
 
 test("an active protocol fee is deducted and credited to the fee wallet", () => {

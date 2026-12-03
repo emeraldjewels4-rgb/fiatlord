@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
+import { DEFAULT_EVM_FEE_BPS, MAX_FEE_BPS } from "./fees.ts";
 import { isUnitString, parseUnits } from "./units.ts";
 
 export interface GenesisAllocation {
@@ -68,15 +69,23 @@ export interface MempoolConfig {
 }
 
 /**
- * Fee collection. One receiving wallet per asset; the fee is charged in the
- * asset's own units (0.66 means 0.66 LVR, 0.66 BTC, 0.66 USDC, and so on).
+ * Fee collection. One receiving wallet per asset. The LVR protocol fee is a
+ * fixed amount in LVR units; EVM desk fees are a basis-point share of the
+ * source amount, rounded down to that asset's smallest unit.
  */
 export interface FeesConfig {
   enabled: boolean;
   /** Block height at which the LVR protocol fee starts. */
   activationHeight: number;
-  /** Fixed fee per asset, in whole asset units. */
+  /** Fixed LVR protocol fee, in whole LVR units. */
   perAsset: string;
+  /** EVM desk-fee policy. */
+  evm: {
+    /** Default fee in basis points, applied when the asset has no override. */
+    defaultBps: number;
+    /** Per-asset overrides in basis points, keyed by lower-case symbol. */
+    assetBps: Record<string, number>;
+  };
   /** Receiving address by lower-case asset symbol. */
   wallets: Record<string, string>;
   /** Monthly burn destination by lower-case asset symbol. */
@@ -207,6 +216,7 @@ export function defaultConfig(): ChainConfig {
       enabled: false,
       activationHeight: 0,
       perAsset: "0.66",
+      evm: { defaultBps: DEFAULT_EVM_FEE_BPS, assetBps: {} },
       wallets: {},
       burnAddresses: {},
       dir: "./fee-wallets",
@@ -362,6 +372,27 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
     );
   }
   if (env.CHAIN_FEES_PER_ASSET !== undefined) config.fees.perAsset = env.CHAIN_FEES_PER_ASSET;
+  if (!isPlainObject(config.fees.evm)) {
+    config.fees.evm = { defaultBps: DEFAULT_EVM_FEE_BPS, assetBps: {} };
+  }
+  if (env.CHAIN_FEES_EVM_DEFAULT_BPS !== undefined) {
+    config.fees.evm.defaultBps = readEnvInt(
+      "CHAIN_FEES_EVM_DEFAULT_BPS",
+      env.CHAIN_FEES_EVM_DEFAULT_BPS,
+    );
+  }
+  if (env.CHAIN_FEES_EVM_ASSET_BPS !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(env.CHAIN_FEES_EVM_ASSET_BPS);
+    } catch (error) {
+      throw new ChainError(
+        `CHAIN_FEES_EVM_ASSET_BPS is not valid JSON: ${(error as Error).message}`,
+        "config_invalid",
+      );
+    }
+    (config.fees.evm as { assetBps?: unknown }).assetBps = parsed;
+  }
   if (env.CHAIN_FEES_DIR !== undefined) config.fees.dir = env.CHAIN_FEES_DIR;
   if (env.CHAIN_FEES_WALLETS !== undefined) {
     let parsed: unknown;
@@ -591,6 +622,23 @@ export function validateConfig(config: ChainConfig): void {
   }
   if (!/^\d+(?:\.\d{1,18})?$/.test(config.fees.perAsset) || Number(config.fees.perAsset) <= 0) {
     fail("fees.perAsset must be a positive decimal string with at most 18 decimal places");
+  }
+  if (!isPlainObject(config.fees.evm)) fail("fees.evm must be an object");
+  if (
+    !Number.isInteger(config.fees.evm.defaultBps) ||
+    config.fees.evm.defaultBps < 0 ||
+    config.fees.evm.defaultBps > MAX_FEE_BPS
+  ) {
+    fail(`fees.evm.defaultBps must be an integer from 0 to ${MAX_FEE_BPS}`);
+  }
+  if (!isPlainObject(config.fees.evm.assetBps)) fail("fees.evm.assetBps must be an object");
+  for (const [asset, bps] of Object.entries(config.fees.evm.assetBps)) {
+    if (!/^[a-z0-9]{1,16}$/i.test(asset)) {
+      fail("fees.evm.assetBps keys must be 1-16 letter/number characters");
+    }
+    if (!Number.isInteger(bps) || bps < 0 || bps > MAX_FEE_BPS) {
+      fail(`fees.evm.assetBps.${asset} must be an integer from 0 to ${MAX_FEE_BPS}`);
+    }
   }
   if (typeof config.fees.dir !== "string" || config.fees.dir.trim().length === 0) {
     fail("fees.dir must be a non-empty path");

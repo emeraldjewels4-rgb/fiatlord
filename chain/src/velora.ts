@@ -122,6 +122,12 @@ export class VeloraClient implements Aggregator {
     request: AggregatorRequest,
     signal?: AbortSignal,
   ): Promise<AggregatorQuote> {
+    if (request.fee) {
+      throw new ChainError(
+        "Velora cannot settle a service fee in the source asset atomically",
+        "fee_unsupported",
+      );
+    }
     const fromChain = request.fromChainId ?? chainIdOf(request.fromChain);
     const toChain = request.toChainId ?? chainIdOf(request.toChain);
     if (fromChain === null || toChain === null) {

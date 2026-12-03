@@ -30,6 +30,14 @@ export interface TokenRef {
   priceUSD: number | null;
 }
 
+/** A basis-point service fee requested from the aggregator in the source asset. */
+export interface AggregatorFee {
+  asset: string;
+  amount: bigint;
+  wallet: string;
+  bps: number;
+}
+
 export interface AggregatorRequest {
   fromChain: number | string;
   toChain: number | string;
@@ -48,6 +56,8 @@ export interface AggregatorRequest {
   fromAddress: string;
   toAddress?: string;
   slippage?: number;
+  /** Settle this basis-point fee atomically from the source amount. */
+  fee?: AggregatorFee;
 }
 
 export interface AggregatorQuote {
@@ -68,6 +78,8 @@ export interface AggregatorQuote {
   /** The route's output recipient, when the provider names one. */
   toAddress?: string | null;
   transactionRequest: Record<string, unknown> | null;
+  /** The fee the provider confirmed as included in the route, if requested. */
+  serviceFee?: AggregatorFee;
 }
 
 export interface Aggregator {
@@ -81,6 +93,8 @@ export interface Aggregator {
 export interface LifiOptions {
   baseUrl?: string;
   apiKey?: string | null;
+  /** Registered LI.FI integrator id; required to settle distribution fees. */
+  integrator?: string | null;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   /** Short cache for identical quotes; 0 disables it. */
@@ -170,6 +184,93 @@ function transactionRequest(value: unknown): Record<string, unknown> | null {
   return record && isSendableTransaction(record) ? record : null;
 }
 
+function sameTokenAddress(a: string, b: string): boolean {
+  const left = a.toLowerCase();
+  const right = b.toLowerCase();
+  const native = new Set(["0x0000000000000000000000000000000000000000", "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"]);
+  return left === right || (native.has(left) && native.has(right));
+}
+
+/**
+ * LI.FI takes distribution fees as a decimal fraction of the source amount.
+ * Basis points map exactly: 10 bps is 0.001. Verify that the requested amount
+ * is the floored bps share before sending it, so a malformed request cannot
+ * claim one rate while asking the provider for another amount.
+ */
+function feePercentage(fee: AggregatorFee, fromAmount: bigint): string {
+  if (!Number.isInteger(fee.bps) || fee.bps <= 0 || fee.bps > 9_999) {
+    throw new ChainError("the service fee must be between 1 and 9999 bps", "lifi_fee_invalid");
+  }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(fee.wallet)) {
+    throw new ChainError("the service-fee receiver is not an EVM address", "lifi_fee_invalid");
+  }
+  if (fromAmount <= 0n) {
+    throw new ChainError("the source amount must be positive", "lifi_fee_invalid");
+  }
+  const expected = (fromAmount * BigInt(fee.bps)) / 10_000n;
+  if (fee.amount !== expected) {
+    throw new ChainError(
+      `the service fee amount ${fee.amount} does not match ${fee.bps} bps of ${fromAmount}`,
+      "lifi_fee_invalid",
+    );
+  }
+  const fraction = fee.bps.toString().padStart(4, "0").replace(/0+$/, "");
+  return `0.${fraction}`;
+}
+
+function distributionFee(
+  value: unknown,
+  fromToken: TokenRef,
+  requested: AggregatorFee,
+): AggregatorFee {
+  const costs = Array.isArray(value) ? value.map(jsonObject) : [];
+  const distributions = costs.filter((cost) => cost?.name === "Distributions");
+  if (distributions.length === 0) {
+    throw new ChainError(
+      "LI.FI did not include the requested service fee in the route",
+      "lifi_fee_missing",
+    );
+  }
+  if (distributions.length !== 1) {
+    throw new ChainError(
+      "LI.FI returned an ambiguous service-fee distribution",
+      "lifi_fee_mismatch",
+    );
+  }
+  const distribution = distributions[0]!;
+  const token = jsonObject(distribution.token);
+  const split = jsonObject(distribution.feeSplit);
+  const recipients = Array.isArray(split?.recipients)
+    ? split.recipients.map(jsonObject)
+    : [];
+  const recipient = recipients.find(
+    (entry) =>
+      entry?.type === "DISTRIBUTION" &&
+      typeof entry.walletAddress === "string" &&
+      sameTokenAddress(entry.walletAddress, requested.wallet),
+  );
+  const total = integer(distribution.amount);
+  const amount = integer(recipient?.fee);
+  if (
+    distribution.included !== true ||
+    !token ||
+    Number(token.chainId) !== fromToken.chainId ||
+    typeof token.address !== "string" ||
+    !sameTokenAddress(token.address, fromToken.address) ||
+    total === null ||
+    total !== requested.amount ||
+    amount === null ||
+    amount !== requested.amount ||
+    requested.asset.toLowerCase() !== fromToken.symbol.toLowerCase()
+  ) {
+    throw new ChainError(
+      "LI.FI returned a different service fee than requested",
+      "lifi_fee_mismatch",
+    );
+  }
+  return requested;
+}
+
 function feeUsd(estimate: Record<string, unknown> | null): number {
   let total = 0;
   for (const key of ["feeCosts", "gasCosts"]) {
@@ -188,6 +289,7 @@ export class LifiClient implements Aggregator {
   readonly source = "lifi";
   private readonly baseUrl: string;
   private readonly apiKey: string | null;
+  private readonly integrator: string | null;
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
   private readonly cacheTtlMs: number;
@@ -203,6 +305,7 @@ export class LifiClient implements Aggregator {
   constructor(options: LifiOptions = {}) {
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.apiKey = options.apiKey ?? null;
+    this.integrator = options.integrator?.trim() || null;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
@@ -216,6 +319,12 @@ export class LifiClient implements Aggregator {
     options: { signal?: AbortSignal } = {},
   ): Promise<AggregatorQuote> {
     options.signal?.throwIfAborted();
+    if (request.fee && !this.integrator) {
+      throw new ChainError(
+        "LI.FI needs a registered integrator id to settle the service fee; set LIFI_INTEGRATOR",
+        "lifi_integrator_missing",
+      );
+    }
     const key = this.cacheKey(request);
     const at = this.now();
     this.pruneCache(at);
@@ -293,6 +402,9 @@ export class LifiClient implements Aggregator {
       request.fromAddress,
       request.toAddress ?? "",
       request.slippage ?? null,
+      request.fee?.wallet ?? "",
+      request.fee?.amount.toString() ?? "",
+      request.fee?.bps ?? "",
     ]);
   }
 
@@ -309,6 +421,14 @@ export class LifiClient implements Aggregator {
     url.searchParams.set("fromAddress", request.fromAddress);
     if (request.toAddress) url.searchParams.set("toAddress", request.toAddress);
     if (request.slippage !== undefined) url.searchParams.set("slippage", String(request.slippage));
+    if (this.integrator) url.searchParams.set("integrator", this.integrator);
+    if (request.fee) {
+      url.searchParams.set("distributionFees[0][receiver]", request.fee.wallet);
+      url.searchParams.set(
+        "distributionFees[0][percentage]",
+        feePercentage(request.fee, request.fromAmount),
+      );
+    }
 
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.apiKey) headers["x-lifi-api-key"] = this.apiKey;
@@ -367,6 +487,9 @@ export class LifiClient implements Aggregator {
       throw new ChainError("LI.FI quote carried an unusable output amount", "lifi_invalid_response");
     }
 
+    const serviceFee = request.fee
+      ? distributionFee(estimate.feeCosts, fromToken, request.fee)
+      : undefined;
     const duration = Number(estimate.executionDuration);
     const request_ = transactionRequest(root.transactionRequest);
     const rawApproval = estimate.approvalAddress;
@@ -395,6 +518,7 @@ export class LifiClient implements Aggregator {
       approvalAddress: approval,
       toAddress,
       transactionRequest: request_,
+      ...(serviceFee ? { serviceFee } : {}),
     };
   }
 }
