@@ -115,6 +115,41 @@ test("accepts valid EVM fee and burn addresses", async () => {
   );
 });
 
+test("preserves a checksummed EVM fee address", async () => {
+  const address = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: { wallets: { usdc: address } },
+  });
+
+  const config = loadConfig(path, {});
+  assert.equal(config.fees.wallets.usdc, address);
+});
+
+test("rejects an EVM fee address with a bad checksum", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: { wallets: { usdc: "0x5AAeb6053F3E94C9b9A09f33669435E7Ef1BeAed" } },
+  });
+
+  assert.throws(
+    () => loadConfig(path, {}),
+    /fees\.wallets\.usdc must be a valid EVM address/,
+  );
+});
+
+test("rejects mixed-case fee asset keys", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: { wallets: { LvR: generateKeyPair().address } },
+  });
+
+  assert.throws(
+    () => loadConfig(path, {}),
+    /fees\.wallets keys must be lowercase or uppercase asset codes/,
+  );
+});
+
 test("rejects an invalid EVM fee wallet", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
