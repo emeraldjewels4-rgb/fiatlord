@@ -34,6 +34,20 @@ test("serves status, the explorer, mining and block lookup", async () => {
     assert.equal(status.mempool, 0);
     assert.equal(status.peers, 0);
 
+    const mining = await getJson<{
+      miner: { configured: boolean; running: boolean; address: string | null };
+      chain: { chainId: string; height: number; head: string; difficulty: number };
+      mempool: { size: number };
+    }>(`${base}/api/mining`);
+    assert.equal(mining.miner.configured, true);
+    assert.equal(mining.miner.running, false);
+    assert.equal(mining.miner.address, wallet.address);
+    assert.equal(mining.chain.chainId, config.chainId);
+    assert.equal(mining.chain.height, 0);
+    assert.equal(mining.chain.head, node.chain.bestHash);
+    assert.equal(mining.chain.difficulty, config.genesis.difficulty);
+    assert.equal(mining.mempool.size, 0);
+
     const health = await getJson<{ status: string }>(`${base}/health`);
     assert.equal(health.status, "ok");
 
@@ -57,6 +71,31 @@ test("serves status, the explorer, mining and block lookup", async () => {
     const page = await fetch(`${base}/`);
     assert.equal(page.status, 200);
     assert.match(await page.text(), /explorer/);
+  } finally {
+    await node.stop();
+  }
+});
+
+test("mining status stays read-only when no miner is configured", async () => {
+  const config = await testConfig();
+  const node = await startNode({ config, mine: false, nodeId: "ffffffffffffffff", log: silentLogger });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+
+  try {
+    const mining = await getJson<{
+      miner: { configured: boolean; running: boolean; address: string | null };
+      chain: { height: number; head: string };
+      mempool: { size: number };
+    }>(`${base}/api/mining`);
+    assert.equal(mining.miner.configured, false);
+    assert.equal(mining.miner.running, false);
+    assert.equal(mining.miner.address, null);
+    assert.equal(mining.chain.height, node.chain.height);
+    assert.equal(mining.chain.head, node.chain.bestHash);
+    assert.equal(mining.mempool.size, 0);
+
+    const post = await fetch(`${base}/api/mining`, { method: "POST" });
+    assert.equal(post.status, 404, "the mining snapshot must not accept a request that could change state");
   } finally {
     await node.stop();
   }
