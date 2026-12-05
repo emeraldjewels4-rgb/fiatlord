@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import io
 import unittest
+from pathlib import Path
 
 from fusion import run_source
+from fusion.ast_nodes import ArrayLiteral, Let, Literal, ObjectLiteral
 from fusion.errors import FusionRuntimeError, FusionSyntaxError
+from fusion.lexer import Lexer
+from fusion.parser import Parser
 
 
 class FusionTest(unittest.TestCase):
@@ -12,6 +16,38 @@ class FusionTest(unittest.TestCase):
         output = io.StringIO()
         run_source(source, output=output)
         return output.getvalue()
+
+    def test_upgrade_policy_example_parses_without_running(self) -> None:
+        """The planner's exported policy is data, so this test parses it only."""
+        source = (Path(__file__).resolve().parents[1] / "examples" / "upgrade_policy.fusion").read_text(
+            encoding="utf-8"
+        )
+        program = Parser(Lexer(source).tokenize()).parse()
+
+        self.assertEqual(len(program.body), 1)
+        statement = program.body[0]
+        self.assertIsInstance(statement, Let)
+        self.assertTrue(statement.const)
+        self.assertEqual(statement.name, "upgrade_policy")
+        self.assertIsInstance(statement.value, ObjectLiteral)
+        self.assertEqual(
+            [key for key, _ in statement.value.pairs],
+            [
+                "planner",
+                "version",
+                "height",
+                "autoApply",
+                "boundary",
+                "activated",
+                "ready",
+                "pending",
+                "blocked",
+                "next",
+                "note",
+            ],
+        )
+        for _, value in statement.value.pairs:
+            self.assertIsInstance(value, (Literal, ArrayLiteral, ObjectLiteral))
 
     def test_both_syntaxes_and_comments(self) -> None:
         source = """
