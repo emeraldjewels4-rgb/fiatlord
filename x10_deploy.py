@@ -8,9 +8,9 @@
 
 Every action is recorded in the site database's web9999_deploys table, so it
 keeps the history of what was uploaded, when, and with which hash. The top-level
-build/web/*.php files, the pages listed in PAGES and the API source tree are
-managed; nothing else in public_html is touched. API changes are staged and
-swapped as one directory.
+build/web/*.php files, the shared assets listed in ASSETS, the pages listed in
+PAGES and the API source tree are managed; nothing else in public_html is
+touched. API changes are staged and swapped as one directory.
 
 Credentials come from .env (X10_CPANEL_TOKEN and the X10_DB_* set).
 """
@@ -58,6 +58,21 @@ PAGES = (
         "remote_dir": _derived(REMOTE_DIR, "web9999"),
         "local": os.path.join(WEB, "web9999", "index.html"),
         "url": "/",
+    },
+    {
+        "file": "mining/index.html",
+        "remote_dir": _derived(REMOTE_DIR, "mining"),
+        "local": os.path.join(WEB, "mining", "index.html"),
+        "url": "/mining/",
+    },
+)
+
+# Shared browser files that live at the document root, next to live.php.
+ASSETS = (
+    {
+        "file": "live.js",
+        "local": os.path.join(WEB, "live.js"),
+        "url": "/live.js",
     },
 )
 
@@ -151,6 +166,17 @@ def managed_files():
             remote_file=os.path.basename(page["file"]),
             url=page["url"],
         )
+    for asset in ASSETS:
+        if not os.path.isfile(asset["local"]):
+            raise SystemExit(
+                f"no {asset['local']}: both pages load {asset['url']}, so nothing runs without it"
+            )
+        out[asset["file"]] = dict(
+            _read(asset["local"]),
+            remote_dir=REMOTE_DIR,
+            remote_file=os.path.basename(asset["file"]),
+            url=asset["url"],
+        )
     return out
 
 
@@ -216,6 +242,7 @@ def push(force=False):
         if row and row["state"] == "same" and not force:
             print(f"  {name}: already up to date")
             continue
+        ensure_remote_dir(info["remote_dir"])
         call(
             "Fileman",
             "save_file_content",
@@ -378,15 +405,17 @@ def pull():
     return 0
 
 
-def probe(url, body=None):
+def probe(url, body=None, limit=400):
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content-Type": "application/json"} if data else {}
     request = urllib.request.Request(url, data=data, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=25) as response:
-            return response.status, response.read(400).decode("utf-8", "replace")
+            raw = response.read() if limit is None else response.read(limit)
+            return response.status, raw.decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read(400).decode("utf-8", "replace")
+        raw = exc.read() if limit is None else exc.read(limit)
+        return exc.code, raw.decode("utf-8", "replace")
 
 
 def verify():
@@ -400,6 +429,12 @@ def verify():
             continue
         status, _ = probe(f"{LIVE}{page['url']}")
         print(f"  {page['file']}: GET {page['url']} {status}")
+        ok = ok and status == 200
+    for asset in ASSETS:
+        if not os.path.isfile(asset["local"]):
+            continue
+        status, _ = probe(f"{LIVE}{asset['url']}")
+        print(f"  {asset['file']}: GET {asset['url']} {status}")
         ok = ok and status == 200
     status, body = probe(f"{LIVE}/x10_status.php")
     print(f"  status endpoint: {status} {body[:80]}")

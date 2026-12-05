@@ -60,6 +60,13 @@
 !/build/web/web9999/
 !/build/web/web9999/index.html
 
+# The shared SSE client deployed at /live.js by x10_deploy.ASSETS.
+!/build/web/live.js
+
+# The mining view deployed at /mining/ by x10_deploy.PAGES.
+!/build/web/mining/
+!/build/web/mining/index.html
+
 # The maintenance pipeline, and the tests that hold its review and drift paths to
 # drafting only. A test file on its own is not coverage: each one imports the module
 # it covers, so a clone without these four would stop at collection. Credentials are
