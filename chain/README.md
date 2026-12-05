@@ -884,6 +884,38 @@ still receives the transaction fee and block reward; only the surcharge goes to
 the fee wallet. This changes the state root, so every node on the chain must run
 the same compiled fee policy.
 
+### The LVR fee fork
+
+`src/lvr-fork.ts` schedules one consensus change. From block `LVR_FORK_HEIGHT`
+(`1_000_000`) a header must carry version `2` and the hash of the split fee
+policy; before it, a header must carry version `1`. Both versions are rejected at
+the wrong height, so the boundary is one block wide.
+
+- **Why that height.** `chain.config.json` launches with genesis
+  `2026-12-01T00:00:00Z` and a 15 s block target, so `1_000_000` is about 173 days
+  of continuous mining -- late May 2027 at the earliest, later whenever blocks run
+  slow -- and half the `2_000_000`-block first halving. The value is compiled so
+  two nodes in the same release cannot disagree about it; changing it is a
+  release, not a config edit.
+- **The fee does not grow.** Version 1 adds `0.66` LVR on top of the sender's
+  network fee. Version 2 stops doing that and makes the network fee itself the
+  protocol fee, with `LVR_MINIMUM_FEE` at the same `0.66` LVR. The transaction
+  pays the same amount, once, and it is split instead of surcharged.
+- **The split.** 80% to the block's miner, 20% to the treasury (`8_000` and
+  `2_000` basis points; the treasury share is floored and the remainder never
+  leaves the fee). Both bps and the treasury address are inside the policy hash,
+  so a header commits to the exact rates it was mined under.
+- **The treasury is a precondition.** At and after the fork the chain needs
+  `fees.wallets.lvr`, because the header commits to its address; without it the
+  node refuses blocks with `missing_fee_treasury` instead of falling back to the
+  surcharge. Enabling that wallet is part of shipping the fork.
+
+The fork is inert on every chain this repository builds in a test -- reaching it
+would take months of mining -- so `test/lvr-fork.test.ts` builds the boundary by
+hand: version-1 history up to one block before the fork, then the fork block and
+the block before it, each checked for the right version, the right policy hash,
+and rejection of the other version.
+
 For EVM quotes and swaps, the quote carries a `serviceFee` object (`asset`,
 integer `amount`, `wallet`, and the `bps` rate) when that asset has a configured
 wallet. The amount is `floor(fromAmount * bps / 10000)` in the source asset's
