@@ -14,9 +14,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { blockHash, mineHeaderSync, nextDifficulty, validateBlock } from "../src/block.ts";
+import {
+  blockHash,
+  blockRewardAt,
+  mineHeaderSync,
+  nextDifficulty,
+  validateBlock,
+} from "../src/block.ts";
 import type { ChainConfig } from "../src/config.ts";
-import { EMPTY_MERKLE_ROOT, generateKeyPair, sha256Hex, ZERO_HASH } from "../src/crypto.ts";
+import {
+  EMPTY_MERKLE_ROOT,
+  generateKeyPair,
+  merkleRoot,
+  sha256Hex,
+  ZERO_HASH,
+} from "../src/crypto.ts";
 import { parseAssetAmount } from "../src/fees.ts";
 import {
   blockVersionAt,
@@ -30,7 +42,9 @@ import {
   lvrFeePolicyHash,
   lvrFeeSplit,
 } from "../src/lvr-fork.ts";
-import type { Block, BlockHeader } from "../src/types.ts";
+import { State } from "../src/state.ts";
+import { createTransaction, txHash } from "../src/tx.ts";
+import type { Block, BlockHeader, SignedTx } from "../src/types.ts";
 import { DECIMALS } from "../src/units.ts";
 import { openChain, testConfig } from "./helpers.ts";
 
@@ -200,6 +214,121 @@ test("the chain's fee policy is the surcharge before the fork and the split afte
     assert.equal(at?.mode, "split");
     assert.equal(at?.mode === "split" ? at.treasury : null, treasury.address);
     assert.equal(at?.mode === "split" ? at.minimumFee : null, LVR_MINIMUM_FEE_PLACEHOLDER);
+  } finally {
+    await chain.close();
+  }
+});
+
+/**
+ * A block at `height` carrying `transactions`, mined and ready to validate.
+ * `stateRoot` is supplied by the caller because it is the state after the block.
+ */
+function blockAt(
+  history: readonly Block[],
+  config: ChainConfig,
+  height: number,
+  transactions: readonly SignedTx[],
+  stateRoot: string,
+  fields: Partial<BlockHeader>,
+): Block {
+  const parent = history[history.length - 1]!;
+  const difficulty = nextDifficulty(history, config);
+  const header = mineHeaderSync(
+    {
+      version: blockVersionAt(height),
+      chainId: config.chainId,
+      height,
+      prevHash: blockHash(parent.header),
+      merkleRoot: merkleRoot(transactions.map((tx) => txHash(tx))),
+      stateRoot,
+      timestamp: parent.header.timestamp + BLOCK_MS,
+      difficulty,
+      nonce: 0,
+      miner: miner.address,
+      ...fields,
+    },
+    difficulty,
+  );
+  return { header, transactions: [...transactions] };
+}
+
+/**
+ * The state transition the fork exists for. The boundary test above proves a
+ * version-2 header is accepted; this proves the fee it carries is actually
+ * divided, and that dividing it creates and destroys nothing.
+ *
+ * The block is mined at `LVR_FORK_HEIGHT_PLACEHOLDER` against a real version-1
+ * history, validated, and then applied to a funded state with a signed transfer
+ * whose fee is exactly the policy minimum.
+ */
+test("a real version-2 block splits its fee 80/20 with nothing created or lost", async () => {
+  const config = await forkConfig();
+  const chain = await openChain(config);
+  try {
+    const height = LVR_FORK_HEIGHT_PLACEHOLDER;
+    const policy = chain.feePolicyAt(height);
+    assert.equal(policy?.mode, "split");
+    if (policy?.mode !== "split") throw new Error("the fork height did not produce a split policy");
+
+    const sender = generateKeyPair();
+    const recipient = generateKeyPair();
+    const blockMiner = generateKeyPair();
+    const starting = 1_000_000_000n; // 10 LVR
+    const amount = 500_000_000n; // 5 LVR
+    const fee = LVR_MINIMUM_FEE_PLACEHOLDER; // 0.66 LVR, the policy minimum
+
+    const state = State.fromAllocations([{ address: sender.address, amount: starting.toString() }]);
+    const tx = createTransaction(
+      { to: recipient.address, amount, fee, nonce: 0, timestamp: Date.now() },
+      sender.privateKey,
+    );
+
+    const history = historyEndingAt(height - 1, config);
+    // The header's state root is the state after the block, so apply first, then
+    // rebuild the header with the root it produced and check the result again.
+    const draft = blockAt(history, config, height, [tx], state.root(), {
+      version: LVR_BLOCK_VERSION,
+      feePolicyHash: policy.policyHash,
+      miner: blockMiner.address,
+    });
+    const reward = blockRewardAt(config, height);
+    const first = state.applyBlock(draft, reward, policy);
+
+    const block = blockAt(history, config, height, [tx], first.state.root(), {
+      version: LVR_BLOCK_VERSION,
+      feePolicyHash: policy.policyHash,
+      miner: blockMiner.address,
+    });
+    assert.doesNotThrow(() => validateBlock(block, history, config));
+
+    const applied = state.applyBlock(block, reward, policy);
+    const treasuryShare = (fee * BigInt(policy.treasuryBps)) / 10_000n;
+    const minerShare = fee - treasuryShare;
+
+    // The fee is divided once: 80% to the miner, 20% to the treasury, no dust.
+    assert.equal(applied.fees, fee);
+    assert.equal(applied.surcharge, 0n, "a version-2 block charges no surcharge");
+    assert.equal(applied.treasury, treasuryShare);
+    assert.equal(minerShare, (fee * BigInt(policy.minerBps)) / 10_000n);
+    assert.equal(minerShare + applied.treasury, fee);
+    assert.equal(minerShare, treasuryShare * 4n, "80/20 exactly at the minimum fee");
+
+    // Every account moved by exactly the split and nothing else.
+    assert.equal(applied.state.balance(sender.address), starting - amount - fee);
+    assert.equal(applied.state.balance(recipient.address), amount);
+    assert.equal(applied.state.balance(blockMiner.address), reward + minerShare);
+    assert.equal(applied.state.balance(treasury.address), treasuryShare);
+
+    // Supply is conserved: the only new value is the block reward.
+    const total = [...applied.state.accounts.values()].reduce(
+      (sum, account) => sum + account.balance,
+      0n,
+    );
+    assert.equal(total, starting + reward);
+
+    // Applying the same block twice from the same state is deterministic.
+    const again = state.applyBlock(block, reward, policy);
+    assert.equal(again.state.root(), applied.state.root());
   } finally {
     await chain.close();
   }
