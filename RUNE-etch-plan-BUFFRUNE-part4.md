@@ -4,42 +4,83 @@ Part 4 of 6: the runbook, steps 0 through 4. Previous is [part 3](RUNE-etch-plan
 
 ## 6. Runbook — ordered, one gate per step
 
-**Execution path:** `ord wallet etch` (ord's reference implementation). Every step below assumes ord; no third-party etching service is used. The parameters, fees, and byte figures are unchanged.
+**Execution path:** `ord wallet batch --batch etch.yaml` — ord's reference implementation, and the only subcommand that etches a rune. There is no `ord wallet etch`.
 
-Command template (add `--dry-run` to build and review without broadcasting):
+What `batch` does with an etching (`src/wallet/batch/plan.rs`, `Plan::inscribe`): it builds **both** transactions up front, signs both, imports a recovery descriptor for the commit output, broadcasts the **commit**, then calls `wait_for_maturation` — which waits for the commit to reach six confirmations and broadcasts the saved **reveal** itself. One command, two transactions, about an hour apart.
+
+The `inscriptions:` list is **not** optional even though this etch inscribes nothing: `File::load` rejects an empty list ("batchfile must contain at least one inscription"), and the **first entry** is what carries the rune commitment — `inscriptions()` passes the rune to entry 0 only. One empty entry is enough, and it is the mechanism, not a workaround.
+
+### The batchfile — `etch.yaml`
+
+```yaml
+mode: separate-outputs
+postage: 1000
+
+inscriptions:
+  -
+
+etching:
+  rune: BUFFRUNE
+  divisibility: 0
+  premine: 999999999
+  supply: 9999999999
+  symbol: ᚱ
+  terms:
+    amount: 9000
+    cap: 1000000
+  turbo: false
+```
+
+| Key | Why this value |
+|---|---|
+| `mode` | Required. `separate-outputs` puts each inscription on its own postage-sized output; with a single entry `shared-output` behaves the same. |
+| `postage` | Sats locked in the inscription output, which is your own change address. Recoverable, not a fee. Must clear dust (330 for P2TR); 1,000 is comfortable. Omit it and ord uses its 10,000 default. |
+| `inscriptions: -` | One empty inscription. Required, and the rune commitment rides on entry 0. |
+| `rune` | `BUFFRUNE`. Spacers are written as `•` (e.g. `THE•BEST•RUNE`); this name has none. |
+| `divisibility` | `0`, so `premine` and `supply` are whole units. At 0 ord **omits the tag entirely** (`(divisibility > 0).then_some(...)`) — that is why the payload is 24 bytes, not 26. |
+| `premine` | `999999999`, delivered to your change address by the reveal. |
+| `supply` | `9999999999`. Must equal `premine + terms.cap × terms.amount`; ord enforces this and refuses otherwise. |
+| `symbol` | `ᚱ` (U+16B1). Exactly one code point. |
+| `terms.amount` / `terms.cap` | `9000` per mint, `1,000,000` mints. |
+| `turbo` | `false`. Opting in is irreversible and not needed here. |
+
+Command template (add `--dry-run` to build both transactions and print them without broadcasting):
 
 ```
-ord wallet etch --fee-rate <RATE> --chain main \
-  --rune BUFFRUNE --symbol ᚱ --divisibility 0 \
-  --premine 999999999 --supply 9999999999 \
-  --amount 9000 --cap 1000000
+ord --index-runes wallet batch --fee-rate <RATE> --batch etch.yaml --dry-run
 ```
+
+`--index-runes` is a prerequisite, not decoration: `check_etching` refuses to etch unless the wallet has a rune index. On an index that was never built with it, the first run spends a while indexing — do that before the dry run, not during it.
 
 If a gate fails, stop there. Every step after a failed gate spends more fee for nothing.
 
 | Step | Action | Gate before you continue |
 |---|---|---|
-| 0 | Confirm the name is free | indexer returns 0 matches for `BUFFRUNE` |
-| 1 | Lock the parameters | supply identity = 9,999,999,999 exactly |
-| 2 | Fund a taproot address | balance ≥ etch fee + ~1,000 sats postage |
-| 3 | Build the etch, read the review screen | every field matches §1 |
-| 4 | Sign + broadcast the **commit** | commit txid exists, commitment output is P2TR |
+| 0 | Confirm the name is free | dry run does not refuse the rune |
+| 1 | Lock the parameters in `etch.yaml` | supply identity = 9,999,999,999 exactly |
+| 2 | Fund a taproot address | balance ≥ fee ceiling + ~11,000 sats of postage |
+| 3 | Dry run, read the two transactions | two txids, both PSBTs, fee under the ceiling |
+| 4 | Broadcast the **commit** | commit txid exists, commitment output is P2TR |
 | 5 | **Wait 6 blocks** | commit shows 6 confirmations |
-| 6 | Broadcast the **reveal** | reveal spends the commit outpoint and is mined |
+| 6 | Reveal broadcast | ord sends it itself; reveal spends the commit outpoint |
 | 7 | Confirm the rune exists | explorer shows rune ID, premine, terms |
 | 8 | Logo (separate transaction) | inscription confirmed, submission acknowledged |
 
 ### Step 0 — Confirm the name is still free
 
-**Do:** query the public indexer (`open-api.unisat.io/v1/indexer/runes/info-list?rune=BUFFRUNE`, no key needed), your wallet's rune-name screen, or Ordiscan's checker.
+**Do:** the authoritative check is the dry run in Step 3, because ord implements the protocol rule inside `check_etching`. It refuses in three cases that matter here:
 
-**Gate:** zero results. Anything else means the name is taken — stop and switch to `BUFFRUNES` or `FREEBUFF`.
+- `rune \`BUFFRUNE\` has already been etched` — `wallet.get_rune` found it.
+- `rune \`BUFFRUNE\` is reserved` — `Rune::is_reserved`.
+- `rune is less than minimum for next block` — `Rune::minimum_at_height(reveal_height)`. This is the real availability rule: short names unlock over time.
 
-**Why this one expires:** a commit broadcast against a name someone else revealed first is a wasted fee. The check also cannot see a competitor's broadcast-but-unrevealed commit, so it only tells you the name was free as of the last confirmed block.
+**Gate:** the dry run reaches Step 3's output instead of stopping on one of those lines.
+
+A public indexer (`open-api.unisat.io/v1/indexer/runes/info-list?rune=BUFFRUNE`, no key) or Ordiscan is a cheap pre-check before you spend an hour indexing, but it is not the gate — it does not know about a competitor's broadcast-but-unrevealed commit. Nothing does, which is why the rule is expressed as a minimum value rather than a lock.
 
 ### Step 1 — Lock the parameters
 
-**Do:** these are the values you will pass as flags to `ord wallet etch` in Step 3. Write them down before you start.
+**Do:** the values live in `etch.yaml` now, not on the command line. Write the file once, then read it back before every run.
 
 | Field | Value |
 |---|---|
@@ -49,64 +90,82 @@ If a gate fails, stop there. Every step after a failed gate spends more fee for 
 | Premine | `999999999` |
 | Amount per mint | `9000` |
 | Mint cap | `1000000` |
+| Supply | `9999999999` |
 | Mint start / end height | none / none |
-| Turbo | off |
+| Turbo | `false` |
 
-**Gate:** `999,999,999 + (9,000 × 1,000,000) = 9,999,999,999`. If the wallet displays a different total supply, a field is wrong. Fixing it now is free; after the reveal it is permanent.
+**Gate:** `999,999,999 + (9,000 × 1,000,000) = 9,999,999,999`. ord re-checks this and refuses with `\`supply\` not equal to \`premine\` + \`terms.cap\` * \`terms.amount\``, so a wrong number fails loudly rather than etching a wrong supply. Do not rely on that — read the file.
 
 ### Step 2 — Fund a taproot address
 
-**Do:** send ~3,000 sats to a taproot (`bc1p…`) address in the wallet you will etch from. Use the same wallet for commit and reveal — the reveal has to spend the commit's output.
+**Do:** send sats to a taproot (`bc1p…`) address in the wallet you will etch from. Use the same wallet for commit and reveal — the reveal has to spend the commit's output, and `batch` signs the reveal against the commit it just built.
 
-**Gate:** confirmed balance ≥ your chosen fee rate from §4 plus ~1,000 sats postage.
+**Gate:** confirmed balance ≥ the fee ceiling from Step 3 plus ~11,000 sats that end up locked in outputs rather than spent: 1,000 postage, 10,000 for the premine output (`TARGET_POSTAGE`). At 2 sat/vB that is ~12,000 sats; fund 20,000 and stop thinking about it.
 
-**Stop if** the address starts `bc1q…` or is legacy. The commitment must be a pay-to-taproot output; a non-taproot funding address cannot produce one.
+**Stop if** the address starts `bc1q…` or is legacy. The commitment must be a pay-to-taproot output.
 
-### Step 3 — Build the etch, then read the review screen
+### Step 3 — Dry run, then read the two transactions
 
-**Do:** build and review without broadcasting (dry run):
-
-```
-ord wallet etch --dry-run --fee-rate 2 --chain main \
-  --rune BUFFRUNE --symbol ᚱ --divisibility 0 \
-  --premine 999999999 --supply 9999999999 \
-  --amount 9000 --cap 1000000
-```
-
-(Use `--commit-fee-rate` too if you want the commit at a different rate; default is the same as `--fee-rate`.) ord prints the commit and reveal PSBTs, the fee, and the vsize — compare to §4 (154 / 203 vB). Do not sign yet.
-
-**Verify field by field:** name exactly `BUFFRUNE` with no spacers · symbol exactly one code point · divisibility `0` · premine `999999999` · amount `9000` · cap `1000000` · total supply `9999999999` · fee rate what you intended, fee at the rate you intended times roughly 357 vB, with 400–450 vB the sane upper bound from §4.
-
-You should see **two** transactions named in the flow: a commit and a reveal. A wallet offering a single-transaction etch is not doing the Runes commit protocol — stop.
-
-### Step 4 — Sign and broadcast the commit
-
-**Do:** sign and broadcast the commit (ord then waits 6 blocks and broadcasts the reveal automatically):
+**Do:**
 
 ```
-ord wallet etch --fee-rate 2 --chain main \
-  --rune BUFFRUNE --symbol ᚱ --divisibility 0 \
-  --premine 999999999 --supply 9999999999 \
-  --amount 9000 --cap 1000000
+ord --index-runes wallet batch --fee-rate 2 --batch etch.yaml --dry-run
 ```
 
-ord signs with the wallet, broadcasts the commit, records the pending etching, and prints the commit txid. Keep the terminal open. To gate manually after the commit, interrupt (Ctrl-C) — the pending etching is saved; resume later with `ord wallet resume`.
+`--dry-run` builds the commit and the reveal, calls `wallet_process_psbt` on the commit, and returns without signing or broadcasting anything. It prints a JSON summary naming both transactions, carrying both PSBTs, a `total_fees` figure in sats, and `reveal_broadcast: false`.
 
-**Verify:** you get a txid back and it appears in a mempool explorer · exactly one output is `bc1p…` (that is the commitment output) · note its `txid:vout`.
+**It does not print a vsize.** That is why the old 154 / 203 comparison was never actually available on this path — there is nothing in the output to compare against. The fee ceiling below is the replacement.
 
-**The commitment payload — read the caveat before you rely on this.** The commit's taproot leaf must carry a data push of the name's value: the integer `22,625,212,692` encoded little-endian, with trailing zero bytes trimmed. Applying that rule gives 5 bytes, `14 59 91 44 05`. Both halves of the rule are ord's own code rather than my paraphrase: `Rune::commitment()` serialises the value with `to_le_bytes()`, strips trailing zero bytes, and returns what remains.
+**What the dry run proves by itself:** before returning, `create_batch_transactions` runs `Runestone::decipher` on the reveal it built and asserts the result equals the etching you asked for. A dry run that succeeds is ord's own confirmation that the 24-byte payload encodes exactly the rune, premine, symbol and terms in the YAML. You do not have to check the hex by hand to trust the encoding.
 
-**Separate the two claims that were tangled together here.** The *number* `22,625,212,692` is now checked — the derivation below reproduces it from ord's own name encoding, so it is arithmetic you can redo rather than a figure to accept. The *bytes appearing in a real commit transaction* are still unobserved: nobody has inspected a wallet's tapscript for this name. That second claim is about your wallet, not about the protocol. A mismatch is not evidence your wallet is wrong, and it is not a reason to abort a correct etch.
+**Gates — structural, all pass/fail:**
+
+| Check | Pass condition |
+|---|---|
+| Two transactions | `commit` and `reveal` are both present and are **different** txids |
+| Both PSBTs | `commit_psbt` and `reveal_psbt` are both non-empty base64 |
+| Nothing sent | `reveal_broadcast` is `false`; neither txid appears in a mempool explorer |
+| Reveal spends the commit | reveal input 0 is the commit outpoint — this is how you identify the commitment output |
+| Commitment output type | that outpoint's address is `bc1p…` |
+| Fee ceiling | `total_fees ≤ 600 × fee_rate`, and `≥ 300 × fee_rate` |
+| Implied size | `total_fees ÷ fee_rate` lands ~380–460 vB for this etch |
+
+**Do not count `bc1p…` outputs.** A taproot wallet's change address is also `bc1p…`, so the commit normally has **two**: the commitment and the change. The one that matters is the one the reveal spends (`vin[0]`), and its address is taproot. "Exactly one bc1p output" is the wrong test and will fail a correct build.
+
+**Do not gate on `total_fees ÷ fee_rate` equalling a specific number either.** The canonical reveal carries **four** outputs, not three: the inscription postage output, the premine output, the runestone `OP_RETURN`, and change — `create_batch_transactions` pushes a postage output for the empty inscription before the premine output. That is ~43 vB more than a three-output reveal, and it is the shape the wallet ships. The ceiling catches a real mistake; an exact equality catches a correct build.
+
+**Verify field by field before you sign** — the parameters ord will encode are the ones in the file, so this is a check on the file: name exactly `BUFFRUNE` with no spacers · symbol exactly one code point · divisibility `0` · premine `999999999` · amount `9000` · cap `1000000` · supply `9999999999` · turbo off · fee rate what you intended.
+
+You should see **two** transactions named in the flow. A wallet offering a single-transaction etch is not doing the Runes commit protocol — stop.
+
+### Step 4 — Broadcast the commit
+
+**Do:** the same command without `--dry-run`:
+
+```
+ord --index-runes wallet batch --fee-rate 2 --batch etch.yaml
+```
+
+ord signs the commit and the reveal, imports a recovery descriptor for the commit output (skip with `--no-backup` at your peril — it is what lets you recover the commit output if the reveal never lands), broadcasts the **commit**, locks its output, saves the pending etching, and then waits. Leave the terminal open: it polls for the commit's six confirmations, then broadcasts the saved reveal and prints the rune's location.
+
+**If you interrupt it (Ctrl-C), nothing is lost.** The etching is saved; resume with `ord wallet resume`. Do not re-run `batch` with the same file — `check_etching` will stop you with `rune \`BUFFRUNE\` has pending etching, resume with \`ord wallet resume\``, which is a feature.
+
+**Verify:** you get a commit txid back and it appears in a mempool explorer · the output the reveal spends is `bc1p…` · note its `txid:vout`.
+
+**The commitment payload — read the caveat before you rely on this.** The commitment must appear in the reveal's tapscript, as a data push of the name's value: the integer `22,625,212,692` encoded little-endian with trailing zero bytes trimmed. Applying that rule gives 5 bytes, `14 59 91 44 05`. `batch` gets it there by handing the rune to inscription entry 0, and `Inscription::append_batch_reveal_script` appends `rune.commitment()` to the leaf — which is also why the leaf is much longer than those five bytes: it carries the inscription envelope, a 32-byte internal pubkey push, and `OP_CHECKSIG` as well.
+
+**The bytes are visible in exactly one place: `vin[0].txinwitness[1]` of the reveal.** Not in the commit transaction. If you go looking for them in the commit, you will not find them and you will think something is wrong.
+
+**Separate the two claims that were tangled together here.** The *number* `22,625,212,692` is checked — the derivation below reproduces it from ord's own name encoding. The *bytes appearing in a real reveal* are still unobserved: nobody has inspected a wallet's tapscript for this name.
+That second claim is about your wallet, not about the protocol. A mismatch is not evidence your wallet is wrong, and it is not a reason to abort a correct etch.
 
 **What to check instead, ordered by how much it deserves your trust:**
 
-- **Structural — rely on this.** The commitment tapscript contains exactly one data push, between 1 and 26 bytes, inside a `bc1p…` output, and the reveal spends that outpoint. A correct wallet always produces that shape; it is what the protocol requires, and it is checkable without knowing the expected bytes.
+- **Structural — rely on this.** The reveal's tapscript contains exactly one data push, between 1 and 26 bytes, that is not the pubkey push, inside a script-path spend of a `bc1p…` output. A correct wallet always produces that shape; it is what the protocol requires, and it is checkable without knowing the expected bytes.
 - **Advisory — do not act on this alone.** The push equals `14 59 91 44 05`. If it differs, the two most likely causes are this document being wrong, or the name having been encoded from a typo. Rank them in that order.
-- **Decisive.** Rehearse the full sequence on signet or testnet with a throwaway name. If the etch lands there, your wallet builds commitments correctly and neither my string nor my arithmetic is load-bearing. The rehearsal runbook alongside this plan has the throwaway name to use, the tapscript hex to expect, and one correction: the commitment is not visible in the commit transaction at all — it appears only in the *reveal's* witness, as `vin[0].txinwitness[1]`.
+- **Decisive.** Rehearse the full sequence on signet with a throwaway name. If the etch lands there, your wallet builds commitments correctly and neither my string nor my arithmetic is load-bearing. The rehearsal runbook alongside this plan has the throwaway name, the tapscript hex to expect, and the same correction: the commitment is not in the commit transaction, it is in the reveal's witness.
 
-**If you want the byte string confirmed before mainnet,** derive it independently rather than trusting this doc. Here is everything you need to do that.
-
-**How `BUFFRUNE` becomes `22,625,212,692`.** A rune's name and its integer value are the same object in two notations, so this is checkable arithmetic. The encoding is base-26 with `A`=0 … `Z`=25, plus one twist that is easy to miss: **before each multiply, the running value is incremented by one.** ord's parser is four lines:
+**How `BUFFRUNE` becomes `22,625,212,692`.** A rune's name and its integer value are the same object in two notations, so this is checkable arithmetic. The encoding is base-26 with `A`=0 … `Z`=25, plus one twist: **before each multiply, the running value is incremented by one.** ord's parser is four lines:
 
 ```
 x = 0
@@ -142,4 +201,4 @@ For `BUFFRUNE` the first term is `14,272,130,110` and the second — a constant 
 
 **The mistake that looks right.** Drop the `+1` and use plain base-26, and `BUFFRUNE` comes out as `14,272,130,110` — a plausible number that encodes a different name. If your own derivation yields exactly that, you have omitted the carry. Nothing is wrong with the etch.
 
-**Record:** commit txid, and the exact P2TR outpoint. Steps 5 and 6 both depend on it.
+**Record:** commit txid, the exact P2TR outpoint, and the `total_fees` figure from the dry run. Step 5 onwards depends on the confirmations, and Step 6 on the outpoint.
