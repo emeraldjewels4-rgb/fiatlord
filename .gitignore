@@ -22,6 +22,7 @@
 !/.github/check_shell_bytes.py
 !/.github/workflows/dashboard.yml
 !/.github/workflows/live-check.yaml
+!/.github/workflows/hub-capture.yaml
 !/.github/workflows/chain-ci.yml
 
 # Directories must be unignored before any file inside them can be.
@@ -32,6 +33,7 @@
 # Build tooling and the worker.
 !/build/check_live.py
 !/build/check_site_worker.mjs
+!/build/hub_d1_local.mjs
 !/build/make_site_fiatlord.py
 !/build/make_bytecode_panel.py
 !/build/site-fiatlord.deploy.json

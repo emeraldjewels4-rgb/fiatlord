@@ -1,0 +1,50 @@
+name: hub-capture
+
+# Freebuff Sites rejects the Wrangler-only `triggers` and `vars` fields, so the
+# deployed worker cannot own a cron trigger. This workflow supplies the missing
+# scheduler and calls the worker's authenticated capture route instead. The
+# capture itself still runs on the Sites host and writes its own D1 database.
+#
+# Required repository secret:
+#   HUB_CAPTURE_TOKEN   same value as the Sites secret of that name, at least 32 chars
+# Optional repository variable:
+#   HUB_CAPTURE_URL     defaults to the published Sites production origin
+#
+# GitHub schedules can be delayed; use Actions -> hub-capture -> "Run workflow"
+# for a manual capture. A missing token or a non-2xx answer fails the run.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hub-capture
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    name: capture on the Sites host
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: POST /api/hub/capture
+        env:
+          HUB_CAPTURE_TOKEN: ${{ secrets.HUB_CAPTURE_TOKEN }}
+          HUB_CAPTURE_URL: ${{ vars.HUB_CAPTURE_URL || 'https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HUB_CAPTURE_TOKEN:-}" ]; then
+            echo "::error title=hub capture::HUB_CAPTURE_TOKEN is not set in repository secrets"
+            exit 1
+          fi
+          response=$(curl --fail-with-body --silent --show-error \
+            --retry 2 --retry-delay 5 --max-time 30 \
+            -X POST "${HUB_CAPTURE_URL%/}/api/hub/capture" \
+            -H "authorization: Bearer ${HUB_CAPTURE_TOKEN}" \
+            -H "content-type: application/json" \
+            --data '{}')
+          printf '%s\n' "$response"
