@@ -17,6 +17,7 @@ import { createBitcoinDbClient } from "./bitcoin-db.ts";
 import { createBlinkClient } from "./blink.ts";
 import { createBtcRpcExplorerClient } from "./btc-rpc-explorer.ts";
 import { createDataHub } from "./data-hub.ts";
+import { createChainAiAdvisor } from "./ai-advisor.ts";
 import { startHubServer } from "./hub-server.ts";
 import { listBlkBlocks, listBlkTransactions } from "./blk-dat.ts";
 import { createMoneroDaemonClient } from "./monero.ts";
@@ -141,6 +142,7 @@ Commands:
   p2pool uptime                  p2pool node uptime.
   hub                          Combined read-only Bitcoin, market, mining and indexer snapshot.
   hub-server                   Run the standalone read-only hub HTTP service.
+  ai advise                    Advisory AI review of a running node; no chain writes.
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
@@ -218,6 +220,7 @@ Options:
   --poll <ms>          Receipt poll interval for swap (default: 1500).
   --host <host>        Bind address for quote-server or hub-server (default: 127.0.0.1).
   --port <n>           Port for quote-server (8600) or hub-server (8700).
+  --model <name>       Model for ai advise (default: CHAIN_AI_MODEL or gpt-4o-mini).
   --help               Show this help.
 
 For quote, --from and --to are asset codes, not wallet addresses, and --amount
@@ -247,7 +250,7 @@ Environment:
   CHAIN_FEES_ENABLED, CHAIN_FEES_DIR, CHAIN_FEES_WALLETS (JSON object),
   CHAIN_FEES_BURN_ADDRESSES (JSON object),
   ORDISCAN_API_KEY, ORD_SERVER_URL, BLINK_API_KEY, BLINK_API_URL,
-  MONERO_RPC_URL,
+  MONERO_RPC_URL, CHAIN_AI_API_BASE, CHAIN_AI_API_KEY, CHAIN_AI_MODEL,
   BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY,
   BITCOIN_EXPLORER_URL, BITCOIN_EXPLORER_USERNAME, BITCOIN_EXPLORER_PASSWORD,
   BISQ_MARKETS_URL, P2POOL_URL
@@ -1437,6 +1440,19 @@ async function runQuoteServer(flags: Map<string, string>): Promise<void> {
   });
 }
 
+async function ai(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  if (action !== "advise") {
+    throw new ChainError("usage: ai advise [--model <name>] [--out <path>]", "bad_command");
+  }
+  const status = await rpcGet<Record<string, unknown>>(rpcBase(flags), "/api/status");
+  const model = flags.get("model");
+  const advisor = createChainAiAdvisor(process.env, {
+    ...(model && model !== "true" ? { model } : {}),
+  });
+  await writeJsonOutput(await advisor.advise(status), flags);
+}
+
 async function runHubServer(flags: Map<string, string>): Promise<void> {
   const port = flags.get("port") ? Number(flags.get("port")) : 8700;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -1538,6 +1554,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "hub":
       await hub(args.flags);
+      return;
+    case "ai":
+      await ai(args.flags, args.positional);
       return;
     case "hub-server":
       await runHubServer(args.flags);

@@ -67,6 +67,7 @@ as untrusted data.
 - `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bitcoin, Bisq, p2pool, ord, Monero and Blink; CLI only)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
+- `ai-advisor.ts` — `ChainAiAdvisor`, `createChainAiAdvisor` (advisory-only OpenAI-compatible review; CLI only)
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
 - `abort.ts` — `raceWithSignal` (one waiter's cancellation does not cancel a shared fetch)
 - `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask, outlier and spread helpers
@@ -604,6 +605,26 @@ Successful aggregations return 200 even when individual sources fail; the
 per-source error stays in the payload. Responses use `Cache-Control: no-store`
 and never expose request headers or credentials. Unknown sources return 404 and
 non-GET requests return 405.
+
+## AI advisor (advisory)
+
+The AI advisor reviews a running node's public status and returns a validated
+health summary and height-gated upgrade suggestions. It is not consensus code:
+it cannot sign, broadcast, edit configuration, restart a node or apply an
+upgrade. The returned `autoApply` field is always `false`, even if the model
+claims otherwise.
+
+```bash
+export CHAIN_AI_API_KEY=...
+node src/cli.ts ai advise
+node src/cli.ts ai advise --model gpt-4o-mini --out ai-advice.json
+```
+
+The advisor uses an OpenAI-compatible chat-completions endpoint. Configure it
+with `CHAIN_AI_API_BASE` (fallback `AI_API_BASE`) and `CHAIN_AI_MODEL`
+(fallback `AI_MODEL`). Only an allowlisted node summary is sent; node id, peer
+addresses, ports, keys and wallet data are excluded. Without a key the command
+exits `ai_key_missing` and changes nothing.
 
 ## Fiat quotes (AUD)
 
