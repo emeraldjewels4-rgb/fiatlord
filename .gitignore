@@ -14,6 +14,8 @@
 !/check_sources.py
 !/zipchain.py
 !/test_zipchain.py
+!/coins_refresh.py
+!/test_coins_refresh.py
 !/package.json
 !/package-lock.json
 !/web9999.spec.mjs
@@ -25,6 +27,7 @@
 !/.github/workflows/dashboard.yml
 !/.github/workflows/live-check.yaml
 !/.github/workflows/hub-capture.yaml
+!/.github/workflows/coins-refresh.yml
 !/.github/workflows/chain-ci.yml
 
 # Directories must be unignored before any file inside them can be.

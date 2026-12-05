@@ -293,6 +293,127 @@ command line, a chat or a commit. `README.md` covers what each tool does with
 them; this table is only what a fresh checkout has to set before any of them can
 run.
 
+### Coin refresh schedule
+
+The host's cPanel cron is the only scheduled coin refresh: it runs the deployed
+PHP file locally every six hours. The GitHub workflow is manual-only, with
+`workflow_dispatch` and no `schedule`, so it does not run automatically alongside
+the host cron. Both paths call the same
+`public_html/api/web9999/coins.php`; neither path deploys page or API code.
+
+#### Primary schedule: cPanel cron (host-local)
+
+In cPanel → Cron Jobs → Add New Cron Job, use the schedule `17 */6 * * *` and
+this command (cPanel reads the five fields in the account/server timezone, not
+UTC):
+
+```sh
+/usr/local/bin/php "$HOME/public_html/api/web9999/coins.php" >> "$HOME/coins-refresh.log" 2>&1
+```
+
+`$HOME` is the cPanel account home, so the path is
+`$X10_REMOTE_DIR/api/web9999/coins.php`; `X10_REMOTE_DIR` is normally
+`/home/<user>/public_html`. This executes the already-deployed file in place
+and does not upload, rebuild or swap the page or API directory. If
+`/usr/local/bin/php` is not the account's PHP CLI, replace it with the absolute
+path printed by `which php` in cPanel Terminal; cron does not inherit an
+interactive shell's `PATH`. If the cron runner does not expand `$HOME`, replace
+it with the account's absolute path, such as
+`/home/<cpanel-user>/public_html/api/web9999/coins.php`. The log redirect is
+optional but keeps a failed refresh visible.
+
+Direct CLI execution refreshes the coins: `coins.php` treats `PHP_SAPI ===
+'cli'` as a refresh request and skips the HTTP token check entirely. No
+`WEB9999_REFRESH_TOKEN` is needed for this path. Add `--chain=bitcoin` to
+refresh one chain instead of all of them.
+
+#### Manual fallback: token caller (HTTP)
+
+Use this for a one-off refresh, when the host's PHP CLI is unavailable, or when
+the host cron has failed. It is not a second schedule. POST to the same endpoint
+with the token in `X-Web9999-Token`; set `WEB9999_REFRESH_TOKEN` in the calling
+shell or in the repository secret. Do not paste it into the cPanel cron command
+line or a commit. The value is the raw token, not a `Bearer` credential:
+
+```sh
+curl -fsS --max-time 120 -X POST \
+  -H "X-Web9999-Token: $WEB9999_REFRESH_TOKEN" \
+  https://fiatgod.x10.mx/api/web9999/coins.php
+```
+
+The endpoint does not read a request body and does not require
+`Content-Type`; `--data '{}'` would be ignored. It checks the header with
+`hash_equals`, answers `503` when the host has no configured token, and `403`
+when the header is missing or wrong. Add `?chain=bitcoin` to refresh one chain.
+A full refresh visits 17 chains with a two-second pause between calls, so allow
+at least 120 seconds.
+
+`coins_refresh.py` sends this request. `.github/workflows/coins-refresh.yml`
+uses it for manual runs only (`workflow_dispatch`); the host cron remains the
+only scheduler. The workflow needs `WEB9999_REFRESH_TOKEN` as a repository secret
+and must be on the default branch for GitHub to offer **Run workflow**. From a
+checkout, the manual commands are:
+
+```sh
+gh workflow run coins-refresh.yml
+WEB9999_REFRESH_TOKEN=... python3 coins_refresh.py
+```
+
+The token is never printed by the caller, and a missing token exits `2` before
+any request. This contract is from
+`api/web9999/coins.php` in `lovewebconnection-cli` at commit
+`5d367cb0bf01992345a5469c64cfc13319d62a78`.
+
+#### Verify a fresh read without deploying
+
+Run the host command once (in cPanel Terminal, or wait for the next cron tick),
+then read the public endpoint. This is a GET only; it does not push, upload or
+alter the page or API tree:
+
+```sh
+python3 - <<'PY'
+import json
+import time
+import urllib.request
+
+url = "https://fiatgod.x10.mx/api/web9999/coins.php"
+with urllib.request.urlopen(url, timeout=30) as response:
+    payload = json.load(response)
+
+if payload.get("ok") is not True:
+    raise SystemExit(f"coin read failed: {payload.get('error') or payload}")
+rows = payload.get("coins") if isinstance(payload.get("coins"), list) else []
+reads = [row["read_at"] for row in rows
+         if isinstance(row, dict) and isinstance(row.get("read_at"), (int, float))]
+if not reads:
+    raise SystemExit("no coin row has read_at; the refresh did not write a reading")
+newest = max(reads)
+age = int(time.time()) - newest
+print(f"newest read_at: {newest} ({age}s ago)")
+if payload.get("stale"):
+    raise SystemExit("the endpoint still reports stale")
+if age > 86400:
+    raise SystemExit(f"the reading is older than 24h: {age}s")
+print("fresh read confirmed")
+PY
+```
+
+`read_at` is the per-chain epoch-seconds value the page uses. A successful
+refresh moves at least one row's `read_at` forward, clears `stale`, and leaves
+the API directory unchanged. Run the verifier before and after the host command
+when you need proof that it changed a row; otherwise it only proves the stored
+reading is already fresh. Do not use `x10_deploy.py push` or `verify` as a
+freshness check: `push` uploads code, and `verify` only proves the deployed
+files answer.
+
+Run the local mock test (no production request) with:
+
+```
+python3 -m unittest test_coins_refresh -v
+```
+
+`--url` overrides the endpoint for staging or a local mock.
+
 ### Published host: FiatLord dashboard
 
 **Production is the live dashboard**:
