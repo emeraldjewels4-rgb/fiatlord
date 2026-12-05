@@ -886,25 +886,34 @@ the same compiled fee policy.
 
 ### The LVR fee fork
 
-`src/lvr-fork.ts` schedules one consensus change. From block `LVR_FORK_HEIGHT`
-(`1_000_000`) a header must carry version `2` and the hash of the split fee
-policy; before it, a header must carry version `1`. Both versions are rejected at
-the wrong height, so the boundary is one block wide.
+> **The three fork numbers are placeholders.** `LVR_FORK_HEIGHT_PLACEHOLDER`
+> (`1_000_000`), `LVR_MINIMUM_FEE_PLACEHOLDER` (`0.66` LVR) and
+> `LVR_MINER_BPS_PLACEHOLDER` / `LVR_TREASURY_BPS_PLACEHOLDER` (`8_000` / `2_000`)
+> are unapproved mechanism defaults. Each is a consensus value, so once a block
+> at the fork is mined, changing one is another fork. Replace the name and the
+> value together in the release carrying the approval, and update the tripwire
+> test in `test/lvr-fork.test.ts` in the same commit; never promote a placeholder
+> by dropping the suffix alone.
 
-- **Why that height.** `chain.config.json` launches with genesis
-  `2026-12-01T00:00:00Z` and a 15 s block target, so `1_000_000` is about 173 days
-  of continuous mining -- late May 2027 at the earliest, later whenever blocks run
-  slow -- and half the `2_000_000`-block first halving. The value is compiled so
-  two nodes in the same release cannot disagree about it; changing it is a
-  release, not a config edit.
-- **The fee does not grow.** Version 1 adds `0.66` LVR on top of the sender's
-  network fee. Version 2 stops doing that and makes the network fee itself the
-  protocol fee, with `LVR_MINIMUM_FEE` at the same `0.66` LVR. The transaction
-  pays the same amount, once, and it is split instead of surcharged.
-- **The split.** 80% to the block's miner, 20% to the treasury (`8_000` and
-  `2_000` basis points; the treasury share is floored and the remainder never
-  leaves the fee). Both bps and the treasury address are inside the policy hash,
-  so a header commits to the exact rates it was mined under.
+`src/lvr-fork.ts` schedules one consensus change. From block
+`LVR_FORK_HEIGHT_PLACEHOLDER` a header must carry version `2` and the hash of the
+split fee policy; before it, a header must carry version `1`. Both versions are
+rejected at the wrong height, so the boundary is one block wide.
+
+- **The height** decides when version 2 begins, and with it the treasury
+  requirement, because a version-2 header commits to the treasury. `1_000_000`
+  with the configured genesis `2026-12-01T00:00:00Z` and a 15 s block target is
+  about 173 days of continuous mining -- late May 2027 at the earliest, later
+  whenever blocks run slow -- and half the `2_000_000`-block first halving.
+- **The minimum fee** is the floor on a version-2 fee; a transaction under it is
+  refused (`fee_below_minimum`) and a header cannot claim the policy without it.
+  `0.66` LVR is the same amount version-1 blocks add on top of the network fee,
+  so the fork folds that surcharge into the fee instead of increasing it.
+- **The split** divides every version-2 fee: 80% to the block's miner, 20% to the
+  treasury (`8_000` and `2_000` basis points; the treasury share is floored and
+  the remainder never leaves the fee). Both bps and the treasury address are
+  inside the policy hash, so a header commits to the exact rates it was mined
+  under.
 - **The treasury is a precondition.** At and after the fork the chain needs
   `fees.wallets.lvr`, because the header commits to its address; without it the
   node refuses blocks with `missing_fee_treasury` instead of falling back to the
