@@ -12,12 +12,16 @@
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { createChainAiAdvisor } from "./ai-advisor.ts";
 import { createBisqMarketsClient } from "./bisq-markets.ts";
 import { createBitcoinDbClient } from "./bitcoin-db.ts";
 import { createBlinkClient } from "./blink.ts";
 import { createBtcRpcExplorerClient } from "./btc-rpc-explorer.ts";
 import { createDataHub } from "./data-hub.ts";
+import { MemoryStore } from "./hub-store.ts";
 import { startHubServer } from "./hub-server.ts";
+import { scanLoveriverEntangle } from "./loveriver-scan.ts";
+import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
 import { listBlkBlocks, listBlkTransactions } from "./blk-dat.ts";
 import { createMoneroDaemonClient } from "./monero.ts";
 import { createOrdClient } from "./ord.ts";
@@ -51,6 +55,7 @@ import {
   setFeeWalletToken,
 } from "./fee-wallet.ts";
 import { feeUnits, feeWalletFor, LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
+import { LVR_FORK_HEIGHT, lvrFeeSplit } from "./lvr-fork.ts";
 
 const VERSION = "0.1.0";
 
@@ -141,6 +146,11 @@ Commands:
   p2pool uptime                  p2pool node uptime.
   hub                          Combined read-only Bitcoin, market, mining and indexer snapshot.
   hub-server                   Run the standalone read-only hub HTTP service.
+  loveriver scan               Loveriver Entangle Scan: hub plus optional Ordiscan subjects.
+  entangle scan                Alias for loveriver scan.
+  ai advise                    Advisory AI review of a running node; no chain writes.
+  upgrade plan                 Evaluate an upgrade manifest; plan/export only, never applies or activates.
+  upgrade plan --fusion        Emit the plan as a declarative Fusion policy.
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
@@ -163,7 +173,10 @@ Options:
   --memo <text>        Optional memo, at most 256 bytes.
   --print-key          Also print a new wallet's private key.
   --mine               Force mining on for the node command.
-  --page <n>           Page number for ordiscan address.
+  --address <btc>      Bitcoin address for loveriver scan.
+  --tx <txid>          Bitcoin transaction id for loveriver scan.
+  --inscription <id>   Inscription id or number for loveriver scan.
+  --page <n>           Page number for ordiscan address or loveriver scan.
   --rpc-url <url>      Bitcoin Electrum JSON-RPC URL (default: Tatum mainnet).
   --explorer-url <url> btc-rpc-explorer UI root (default: http://127.0.0.1:3002).
   --bisq-url <url>     Bisq Markets API root (default: https://markets.bisq.network/api).
@@ -194,9 +207,13 @@ Options:
   --slippage <n>       Slippage tolerance, e.g. 0.005.
   --evm-key <path>     EVM key file for swap (raw hex or JSON privateKey).
   --evm-rpc <url>      EVM JSON-RPC endpoint for swap.
-  --rune <name>        Rune name for rune preflight.
+  --rune <name>        Rune name for rune preflight or loveriver scan.
   --network <name>     mainnet, testnet, signet or regtest (default: mainnet).
-  --height <n>         Expected reveal block height for rune preflight.
+  --height <n>         Height for rune preflight or upgrade plan.
+  --manifest <path>    Upgrade manifest for upgrade plan.
+  --activated <ids>    Comma-separated release ids already applied.
+  --fusion             Emit upgrade plan as Fusion instead of JSON (use --out for a file).
+  --model <name>       Model for ai advise (default: CHAIN_AI_MODEL or gpt-4o-mini).
   --premine <n>        Premine units for rune preflight.
   --cap <n>            Mint cap for rune preflight.
   --divisibility <n>   Divisibility for rune preflight (0-38).
@@ -247,7 +264,7 @@ Environment:
   CHAIN_FEES_ENABLED, CHAIN_FEES_DIR, CHAIN_FEES_WALLETS (JSON object),
   CHAIN_FEES_BURN_ADDRESSES (JSON object),
   ORDISCAN_API_KEY, ORD_SERVER_URL, BLINK_API_KEY, BLINK_API_URL,
-  MONERO_RPC_URL,
+  MONERO_RPC_URL, CHAIN_AI_API_BASE, CHAIN_AI_API_KEY, CHAIN_AI_MODEL,
   BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY,
   BITCOIN_EXPLORER_URL, BITCOIN_EXPLORER_USERNAME, BITCOIN_EXPLORER_PASSWORD,
   BISQ_MARKETS_URL, P2POOL_URL
@@ -586,8 +603,12 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
     rpcGet<{ height: number }>(base, "/api/status"),
   ]);
 
+  const nextHeight = status.height + 1;
+  // At and after the fork the network fee is the whole protocol fee and the
+  // legacy surcharge is gone; before it, the surcharge is added on top.
+  const split = nextHeight >= LVR_FORK_HEIGHT ? lvrFeeSplit(fee) : null;
   const surcharge =
-    config.fees.enabled && status.height + 1 >= LVR_FEE_ACTIVATION_HEIGHT
+    split === null && config.fees.enabled && nextHeight >= LVR_FEE_ACTIVATION_HEIGHT
       ? feeUnits(DECIMALS)
       : 0n;
   const surchargeWallet = surcharge > 0n ? feeWalletFor(config.fees, "lvr") : null;
@@ -619,7 +640,13 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
     `amount       ${formatAmount(amount)} LVR`,
     `network fee  ${formatAmount(fee)} LVR`,
   ];
-  if (surcharge > 0n && surchargeWallet) {
+  if (split) {
+    lines.push(
+      `miner fee    ${formatAmount(split.miner)} LVR`,
+      `treasury fee ${formatAmount(split.treasury)} LVR`,
+      `treasury     ${config.fees.wallets.lvr}`,
+    );
+  } else if (surcharge > 0n && surchargeWallet) {
     lines.push(
       `protocol fee ${formatAmount(surcharge)} LVR`,
       `fee wallet   ${surchargeWallet}`,
@@ -685,6 +712,18 @@ function jsonSafe(value: unknown): unknown {
     );
   }
   return value;
+}
+
+async function writeTextOutput(text: string, flags: Map<string, string>): Promise<void> {
+  const out = flags.get("out");
+  if (out && out !== "true") {
+    const target = resolve(out);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, text);
+    process.stdout.write(`${target}\n`);
+    return;
+  }
+  process.stdout.write(text);
 }
 
 async function writeJsonOutput(value: unknown, flags: Map<string, string>): Promise<void> {
@@ -1323,6 +1362,111 @@ async function hub(flags: Map<string, string>): Promise<void> {
   await writeJsonOutput(result, flags);
 }
 
+/**
+ * Loveriver Entangle Scan: the hub snapshot plus optional Ordiscan subjects.
+ * It only composes read-only clients and needs no key when no Ordiscan subject
+ * was asked for.
+ */
+async function loveriver(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  if (action !== "scan") {
+    throw new ChainError(
+      "usage: loveriver scan [--address <btc>] [--tx <txid>] [--inscription <id>] [--rune <name>] [--page n]",
+      "bad_command",
+    );
+  }
+
+  const address = optionalScanSubject(flags, "address");
+  const txid = optionalScanSubject(flags, "tx");
+  const inscription = optionalScanSubject(flags, "inscription");
+  const rune = optionalScanSubject(flags, "rune");
+  const needsOrdiscan = address !== undefined || txid !== undefined || inscription !== undefined || rune !== undefined;
+  const rawBlocks = flags.get("blocks");
+  const blocks = rawBlocks === undefined ? 2 : Number(rawBlocks);
+
+  const result = await scanLoveriverEntangle(
+    {
+      hub: createDataHub(process.env, {
+        feeBlocks: blocks,
+        bisqLimit: optionalLimit(flags),
+      }),
+      ordiscan: needsOrdiscan ? createOrdiscanClient() : undefined,
+    },
+    { address, txid, inscription, rune, page: parsePage(flags.get("page")) },
+  );
+  await writeJsonOutput(result, flags);
+}
+
+function optionalScanSubject(flags: Map<string, string>, name: string): string | undefined {
+  const value = flags.get(name);
+  if (value === undefined) return undefined;
+  if (value === "true" || value.trim() === "") {
+    throw new ChainError(`--${name} needs a value`, "missing_flag");
+  }
+  return value;
+}
+
+async function ai(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  if (action !== "advise") {
+    throw new ChainError("usage: ai advise [--model <name>] [--out <path>]", "bad_command");
+  }
+  const status = await rpcGet<Record<string, unknown>>(rpcBase(flags), "/api/status");
+  const model = flags.get("model");
+  const advisor = createChainAiAdvisor(process.env, {
+    ...(model && model !== "true" ? { model } : {}),
+  });
+  await writeJsonOutput(await advisor.advise(status), flags);
+}
+
+async function upgrade(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  if (action !== "plan") {
+    throw new ChainError(
+      "usage: upgrade plan --manifest <path> [--height n] [--activated ids] [--fusion]",
+      "bad_command",
+    );
+  }
+
+  const manifestPath = resolve(requireFlag(flags, "manifest"));
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(manifestPath, "utf8"));
+  } catch (error) {
+    throw new ChainError(
+      `cannot read upgrade manifest ${manifestPath}: ${errorMessage(error)}`,
+      "bad_manifest",
+    );
+  }
+  const manifest = parseUpgradeManifest(raw);
+
+  const rawHeight = flags.get("height");
+  let height: number;
+  if (rawHeight !== undefined && rawHeight !== "true") {
+    height = Number(rawHeight);
+  } else {
+    const status = await rpcGet<{ height: number }>(rpcBase(flags), "/api/status");
+    height = Number(status.height);
+  }
+
+  const rawActivated = flags.get("activated");
+  const activated =
+    rawActivated && rawActivated !== "true"
+      ? rawActivated.split(",").map((id) => id.trim()).filter(Boolean)
+      : [];
+
+  const plan = planUpgrades(manifest, { height, activated });
+  const fusion = flags.get("fusion");
+  if (fusion !== undefined) {
+    if (fusion !== "true") {
+      throw new ChainError("--fusion takes no value; use --out for a file", "bad_flag");
+    }
+    await writeTextOutput(renderFusionPolicy(plan), flags);
+    return;
+  }
+  await writeJsonOutput(plan, flags);
+}
+
 async function quote(flags: Map<string, string>): Promise<void> {
   const config = loadConfig(flags.get("config"));
   const service = createQuoteService(config.fiat, { fees: config.fees });
@@ -1450,6 +1594,7 @@ async function runHubServer(flags: Map<string, string>): Promise<void> {
     port,
     feeBlocks: blocks,
     bisqLimit: optionalLimit(flags),
+    store: new MemoryStore(),
   });
   const log = loggerFor("cli");
 
@@ -1457,6 +1602,7 @@ async function runHubServer(flags: Map<string, string>): Promise<void> {
     [
       `hub server    http://${host}:${server.port}`,
       "endpoints     /api/hub, /api/hub/health, /api/hub/sources/:name",
+      "store         memory (latest capture only)",
       "",
     ].join("\n"),
   );
@@ -1538,6 +1684,16 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "hub":
       await hub(args.flags);
+      return;
+    case "loveriver":
+    case "entangle":
+      await loveriver(args.flags, args.positional);
+      return;
+    case "ai":
+      await ai(args.flags, args.positional);
+      return;
+    case "upgrade":
+      await upgrade(args.flags, args.positional);
       return;
     case "hub-server":
       await runHubServer(args.flags);
