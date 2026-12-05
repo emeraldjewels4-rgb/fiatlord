@@ -275,7 +275,7 @@ header('Cache-Control: no-cache');
   }
   h1 {
     margin: 18px 0 10px;
-    font-size: clamp(30px, 6vw, 52px);
+    font-size: 52px;
     line-height: 1.05;
     letter-spacing: -.02em;
     background: linear-gradient(100deg, #f8fafc 10%, var(--hot) 45%, var(--cool) 70%, #f8fafc 92%);
