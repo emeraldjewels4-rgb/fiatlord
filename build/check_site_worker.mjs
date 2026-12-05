@@ -117,6 +117,39 @@ function storage(row = null) {
   return { db, calls, state };
 }
 
+// A tiny D1 stand-in for the hub tables. It records every statement and returns
+// the configured hub row from the latest-snapshot query; writes are accepted so
+// the scheduled capture can be exercised without a database.
+function hubStorage(row = null) {
+  const calls = [];
+  const state = { row, batches: 0 };
+  const db = {
+    prepare(sql) {
+      const call = { sql, args: null };
+      calls.push(call);
+      const statement = {
+        bind(...args) {
+          call.args = args;
+          return statement;
+        },
+        async run() {
+          return { success: true, meta: { changes: 1 } };
+        },
+        async first() {
+          return /FROM hub_snapshots/.test(sql) ? state.row : null;
+        },
+      };
+      return statement;
+    },
+    async batch(statements) {
+      state.batches += 1;
+      for (const statement of statements) await statement.run();
+      return [];
+    },
+  };
+  return { db, calls, state };
+}
+
 function ticker(body) {
   return new Response(JSON.stringify(body), {
     status: 200,
@@ -1372,6 +1405,340 @@ const CHECKED_TICKER = {
   eq("plain-text not-modified keeps its status", plainNotModified.response.status, 304);
   eq("plain-text not-modified keeps its cache header",
     plainNotModified.response.headers.get("cache-control"), "max-age=300");
+}
+
+// --- unified data hub --------------------------------------------------------
+
+const HUB_SNAPSHOT = {
+  asOf: "2026-12-02T12:00:00.000Z",
+  sources: {
+    bitcoin: {
+      ok: true,
+      data: { tip: { height: 840000, hash: "a".repeat(64) }, fees: { blocks: 2, btcPerKB: 0.0001, satPerVByte: 10 } },
+      latencyMs: 12,
+    },
+    bisq: {
+      ok: true,
+      data: [
+        { market: "BTC/USD", quote: { code: "USD" }, bid: 90000, ask: 90100, spreadBps: 11, quoteVolume: 12.5, twoSided: true },
+        { market: "BTC/EUR", quote: { code: "EUR" }, bid: 82000, ask: 82100, spreadBps: 12, quoteVolume: 4.5, twoSided: false },
+      ],
+      latencyMs: 5,
+    },
+    p2pool: { ok: false, error: { code: "p2pool_unreachable", message: "p2pool is offline" }, latencyMs: 7 },
+    ord: { ok: true, data: { chain: "mainnet" }, latencyMs: 4 },
+    monero: { ok: true, data: { height: 3000000 }, latencyMs: 3 },
+    blink: { ok: true, data: { price: 1 }, latencyMs: 2 },
+  },
+};
+
+{
+  const worker = await load();
+  const env = { ...host({}), DB: hubStorage(null).db };
+  const empty = await call(worker, "/api/hub", { env });
+  const body = jsonBody("empty hub", empty.response, empty.body);
+  eq("empty hub status", empty.response.status, 502);
+  eq("empty hub is JSON", isJson(empty.response), true);
+  eq("empty hub cache", empty.response.headers.get("cache-control"), "no-store");
+  eq("empty hub ok", body.ok, false);
+  check("empty hub explains itself", typeof body.error === "string" && body.error.length > 0, empty.body);
+}
+
+{
+  const worker = await load();
+  const env = { ...host({}), DB: hubStorage({ id: "snap-1", as_of: HUB_SNAPSHOT.asOf, payload_json: JSON.stringify(HUB_SNAPSHOT) }).db };
+
+  const hub = await call(worker, "/api/hub", { env });
+  const hubBody = jsonBody("hub snapshot", hub.response, hub.body);
+  eq("hub status", hub.response.status, 200);
+  eq("hub is JSON", isJson(hub.response), true);
+  eq("hub cache", hub.response.headers.get("cache-control"), "no-store");
+  eq("hub asOf", hubBody.asOf, HUB_SNAPSHOT.asOf);
+  eq("hub bitcoin height", hubBody.sources.bitcoin.data.tip.height, 840000);
+
+  const health = await call(worker, "/api/hub/health", { env });
+  const healthBody = jsonBody("hub health", health.response, health.body);
+  eq("hub health status", health.response.status, 200);
+  eq("hub health asOf", healthBody.asOf, HUB_SNAPSHOT.asOf);
+  eq("hub health bitcoin", healthBody.sources.bitcoin.ok, true);
+  eq("hub health p2pool", healthBody.sources.p2pool.ok, false);
+  eq("hub health p2pool code", healthBody.sources.p2pool.error.code, "p2pool_unreachable");
+  eq("hub health p2pool message", healthBody.sources.p2pool.error.message, "p2pool is offline");
+  eq("hub health hides source data", "data" in healthBody.sources.bitcoin, false);
+
+  const source = await call(worker, "/api/hub/sources/bitcoin", { env });
+  const sourceBody = jsonBody("hub source", source.response, source.body);
+  eq("hub source status", source.response.status, 200);
+  eq("hub source envelope", sourceBody.ok, true);
+  eq("hub source data", sourceBody.data.tip.height, 840000);
+
+  const markets = await call(worker, "/api/hub/markets?currency=usd&limit=1", { env });
+  const marketsBody = jsonBody("hub markets", markets.response, markets.body);
+  eq("hub markets status", markets.response.status, 200);
+  eq("hub markets currency", marketsBody.currency, "usd");
+  eq("hub markets limit", marketsBody.limit, 1);
+  eq("hub markets length", marketsBody.markets.length, 1);
+  eq("hub markets quote", marketsBody.markets[0].market, "BTC/USD");
+
+  const other = await call(worker, "/api/hub/markets?currency=eur", { env });
+  const otherBody = jsonBody("hub markets eur", other.response, other.body);
+  eq("hub markets eur status", other.response.status, 200);
+  eq("hub markets eur length", otherBody.markets.length, 1);
+  eq("hub markets eur quote", otherBody.markets[0].market, "BTC/EUR");
+
+  const missingSource = await call(worker, "/api/hub/sources/nope", { env });
+  eq("hub unknown source status", missingSource.response.status, 404);
+  check("hub unknown source is JSON", isJson(missingSource.response), missingSource.response.headers.get("content-type"));
+
+  const missingPath = await call(worker, "/api/hub/nope", { env });
+  eq("hub unknown path status", missingPath.response.status, 404);
+
+  const post = await call(worker, "/api/hub", { method: "POST", env });
+  eq("hub POST status", post.response.status, 405);
+  eq("hub POST allow", post.response.headers.get("allow"), "GET, HEAD");
+}
+
+const HUB_CAPTURE_TOKEN = "a".repeat(64);
+
+{
+  const worker = await load();
+  let fetched = 0;
+  const restore = fetching(async () => {
+    fetched += 1;
+    throw new Error("unconfigured capture must not fetch");
+  });
+  try {
+    const unconfigured = await call(worker, "/api/hub/capture", {
+      method: "POST",
+      env: { ...host({}), DB: hubStorage(null).db },
+    });
+    eq("hub capture unconfigured status", unconfigured.response.status, 503);
+    eq("hub capture unconfigured is JSON", isJson(unconfigured.response), true);
+    eq("hub capture unconfigured does not fetch", fetched, 0);
+
+    const shortToken = await call(worker, "/api/hub/capture", {
+      method: "POST",
+      env: { ...host({}), DB: hubStorage(null).db, HUB_API_URL: "https://hub.example", HUB_CAPTURE_TOKEN: "short" },
+      headers: { authorization: "Bearer short" },
+    });
+    eq("hub capture short token status", shortToken.response.status, 503);
+    eq("hub capture short token does not fetch", fetched, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  let fetched = 0;
+  const restore = fetching(async () => {
+    fetched += 1;
+    throw new Error("unauthorized capture must not fetch");
+  });
+  const env = {
+    ...host({}),
+    DB: hubStorage(null).db,
+    HUB_API_URL: "https://hub.example",
+    HUB_CAPTURE_TOKEN,
+  };
+  try {
+    const missing = await call(worker, "/api/hub/capture", { method: "POST", env });
+    eq("hub capture missing token status", missing.response.status, 401);
+
+    const wrong = await call(worker, "/api/hub/capture", {
+      method: "POST",
+      env,
+      headers: { authorization: `Bearer ${HUB_CAPTURE_TOKEN}x` },
+    });
+    eq("hub capture wrong token status", wrong.response.status, 401);
+    eq("hub capture unauthorized does not fetch", fetched, 0);
+
+    const get = await call(worker, "/api/hub/capture", { env });
+    eq("hub capture GET status", get.response.status, 405);
+    eq("hub capture GET allow", get.response.headers.get("allow"), "POST");
+    eq("hub capture GET does not fetch", fetched, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const storage = hubStorage(null);
+  const requests = [];
+  const restore = fetching(async (url, init) => {
+    requests.push({ url: String(url), init });
+    return ticker(HUB_SNAPSHOT);
+  });
+  try {
+    const res = await call(worker, "/api/hub/capture", {
+      method: "POST",
+      env: {
+        ...host({}),
+        DB: storage.db,
+        HUB_API_URL: "https://hub.example/",
+        HUB_CAPTURE_TOKEN,
+      },
+      headers: { authorization: `Bearer ${HUB_CAPTURE_TOKEN}` },
+      body: {},
+    });
+    const body = jsonBody("hub capture", res.response, res.body);
+    eq("hub capture status", res.response.status, 200);
+    eq("hub capture is JSON", isJson(res.response), true);
+    eq("hub capture cache", res.response.headers.get("cache-control"), "no-store");
+    eq("hub capture ok", body.ok, true);
+    eq("hub capture asOf", body.asOf, HUB_SNAPSHOT.asOf);
+    check("hub capture does not echo the token", !res.body.includes(HUB_CAPTURE_TOKEN), res.body);
+    eq("hub capture fetches one snapshot", requests.length, 1);
+    eq("hub capture strips the base trailing slash",
+      requests[0]?.url, "https://hub.example/api/hub");
+    eq("hub capture asks for JSON",
+      requests[0]?.init?.headers?.accept, "application/json");
+    eq("hub capture commits one batch", storage.state.batches, 1);
+
+    const snapshots = storage.calls.filter((call) => /INTO hub_snapshots/.test(call.sql));
+    eq("hub capture writes one snapshot", snapshots.length, 1);
+    const statuses = storage.calls.filter((call) => /INTO hub_source_status/.test(call.sql));
+    eq("hub capture writes every source status", statuses.length, 6);
+    const markets = storage.calls.filter((call) => /INTO bisq_markets/.test(call.sql));
+    eq("hub capture writes Bisq markets", markets.length, 2);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const storage = hubStorage(null);
+  const restore = fetching(async () => new Response("upstream down", { status: 502 }));
+  try {
+    const res = await call(worker, "/api/hub/capture", {
+      method: "POST",
+      env: {
+        ...host({}),
+        DB: storage.db,
+        HUB_API_URL: "https://hub.example",
+        HUB_CAPTURE_TOKEN,
+      },
+      headers: { authorization: `Bearer ${HUB_CAPTURE_TOKEN}` },
+      body: {},
+    });
+    const body = jsonBody("failed hub capture", res.response, res.body);
+    eq("failed hub capture status", res.response.status, 502);
+    eq("failed hub capture ok", body.ok, false);
+    eq("failed hub capture writes nothing", storage.calls.length, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  let fetched = 0;
+  const restore = fetching(async () => {
+    fetched += 1;
+    throw new Error("scheduled no-op must not fetch");
+  });
+  try {
+    await worker.scheduled({}, { DB: hubStorage(null).db });
+    eq("hub scheduled no-op does not fetch", fetched, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const storage = hubStorage(null);
+  const requests = [];
+  const restore = fetching(async (url, init) => {
+    requests.push({ url: String(url), init });
+    return ticker(HUB_SNAPSHOT);
+  });
+  try {
+    await worker.scheduled({ cron: "*/15 * * * *" }, {
+      HUB_API_URL: "https://hub.example/",
+      DB: storage.db,
+    });
+
+    eq("hub scheduled fetches one snapshot", requests.length, 1);
+    eq("hub scheduled strips the base trailing slash",
+      requests[0]?.url, "https://hub.example/api/hub");
+    eq("hub scheduled asks for JSON",
+      requests[0]?.init?.headers?.accept, "application/json");
+    eq("hub scheduled commits one batch", storage.state.batches, 1);
+
+    const snapshots = storage.calls.filter((call) => /INTO hub_snapshots/.test(call.sql));
+    eq("hub scheduled writes one snapshot", snapshots.length, 1);
+    const snapshot = snapshots[0];
+    const id = snapshot?.args?.[0];
+    check("hub scheduled snapshot id is a UUID",
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(id)),
+      String(id));
+    eq("hub scheduled snapshot as_of", snapshot?.args?.[1], HUB_SNAPSHOT.asOf);
+    eq("hub scheduled snapshot payload", snapshot?.args?.[2], JSON.stringify(HUB_SNAPSHOT));
+    check("hub scheduled snapshot created_at is ISO",
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(String(snapshot?.args?.[3])),
+      String(snapshot?.args?.[3]));
+
+    const statuses = storage.calls.filter((call) => /INTO hub_source_status/.test(call.sql));
+    eq("hub scheduled writes every source status", statuses.length, 6);
+    check("hub scheduled status rows share the snapshot id",
+      statuses.every((call) => call.args?.[0] === id));
+    const status = (name) => statuses.find((call) => call.args?.[1] === name);
+    eq("hub scheduled bitcoin ok", status("bitcoin")?.args?.[2], 1);
+    eq("hub scheduled bitcoin latency", status("bitcoin")?.args?.[3], 12);
+    eq("hub scheduled p2pool failure", status("p2pool")?.args?.[2], 0);
+    eq("hub scheduled p2pool code", status("p2pool")?.args?.[4], "p2pool_unreachable");
+    eq("hub scheduled p2pool message", status("p2pool")?.args?.[5], "p2pool is offline");
+    eq("hub scheduled writes only known sources",
+      statuses.some((call) => !(call.args?.[1] in HUB_SNAPSHOT.sources)), false);
+
+    const markets = storage.calls.filter((call) => /INTO bisq_markets/.test(call.sql));
+    eq("hub scheduled writes Bisq markets", markets.length, 2);
+    const usd = markets.find((call) => call.args?.[1] === "BTC/USD");
+    eq("hub scheduled market quote", usd?.args?.[2], "usd");
+    eq("hub scheduled market bid", usd?.args?.[3], 90000);
+    eq("hub scheduled market ask", usd?.args?.[4], 90100);
+    eq("hub scheduled market spread", usd?.args?.[5], 11);
+    eq("hub scheduled market volume", usd?.args?.[6], 12.5);
+    eq("hub scheduled market two-sided", usd?.args?.[7], 1);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const storage = hubStorage(null);
+  const restore = fetching(async () => new Response("upstream down", { status: 502 }));
+  try {
+    await worker.scheduled({}, { HUB_API_URL: "https://hub.example", DB: storage.db });
+    eq("failed hub capture writes nothing", storage.calls.length, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  // The cron trigger and variable live in the Wrangler clone configuration. A
+  // Sites deployment gets HUB_API_URL from its site variables instead: the
+  // manifest schema is strict, so adding either key there would reject a deploy.
+  const wrangler = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+  const cron = /"crons"\s*:\s*\[\s*"([^"]+)"\s*\]/.exec(wrangler);
+  check("wrangler config declares a cron trigger", Boolean(cron), "no crons array");
+  eq("wrangler cron runs every fifteen minutes", cron?.[1], "*/15 * * * *");
+  const hubUrl = /"HUB_API_URL"\s*:\s*"([^"]+)"/.exec(wrangler);
+  check("wrangler config binds HUB_API_URL", Boolean(hubUrl), "no HUB_API_URL");
+  check("wrangler HUB_API_URL is an http(s) origin",
+    /^https?:\/\/[^/]+/.test(hubUrl?.[1] ?? ""), hubUrl?.[1]);
+
+  const manifest = JSON.parse(
+    readFileSync(new URL("./site-fiatlord.deploy.json", import.meta.url), "utf8"),
+  );
+  check("Sites manifest has no Wrangler-only trigger or vars fields",
+    !("triggers" in manifest) && !("vars" in manifest),
+    "triggers/vars must be configured in Sites, not the manifest");
 }
 
 // ---------------------------------------------------------------------------

@@ -247,7 +247,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "d52591d322b7";
+const WORKER_ID = "a0bb39b8f5dc";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -260,6 +260,27 @@ const NETWORKS_ERRORS = {
   path: "The endpoint must be an /api/ path on fiatgod.x10.mx.",
   traversal: "The endpoint path must not contain encoded traversal.",
 };
+
+const HUB_PATH = "/api/hub";
+const HUB_CAPTURE_PATH = "/api/hub/capture";
+const HUB_CAPTURE_MIN_TOKEN_CHARS = 32;
+const HUB_SOURCES = ["bitcoin", "bisq", "p2pool", "ord", "monero", "blink"];
+const HUB_LATEST_SQL =
+  "SELECT id, as_of, payload_json FROM hub_snapshots ORDER BY as_of DESC, created_at DESC LIMIT 1";
+const HUB_UTF8 = new TextEncoder();
+
+// Constant-time compare: a wrong token must not be narrowed by timing.
+function sameSecret(left, right) {
+  const a = HUB_UTF8.encode(left);
+  const b = HUB_UTF8.encode(right);
+  if (a.length !== b.length) return false;
+  let difference = 0;
+  for (let index = 0; index < a.length; index += 1) {
+    difference |= a[index] ^ b[index];
+  }
+  return difference === 0;
+}
+
 
 function toNumber(value) {
   const n = typeof value === "number" ? value : Number(value);
@@ -548,6 +569,268 @@ async function versionRoute(request, env) {
   });
 }
 
+function hubError(value) {
+  const code = typeof value?.code === "string" ? value.code.slice(0, 80) : "hub_source_error";
+  const raw = typeof value?.message === "string" ? value.message : message(value);
+  const text = raw.replace(
+    /([?&](?:api[_-]?key|token|key)=)[^&\s]+/gi,
+    "$1[redacted]",
+  );
+  return { code, message: text.slice(0, 240) };
+}
+
+function hubHealth(snapshot) {
+  const sources = {};
+  for (const name of HUB_SOURCES) {
+    const result = snapshot.sources?.[name];
+    if (!result || typeof result !== "object") {
+      sources[name] = {
+        ok: false,
+        latencyMs: 0,
+        error: { code: "missing_source", message: "source was not present in the snapshot" },
+      };
+    } else if (result.ok === true) {
+      sources[name] = { ok: true, latencyMs: Number(result.latencyMs) || 0 };
+    } else {
+      sources[name] = {
+        ok: false,
+        latencyMs: Number(result.latencyMs) || 0,
+        error: hubError(result.error),
+      };
+    }
+  }
+  return { asOf: String(snapshot.asOf), sources };
+}
+
+function isHubSource(value) {
+  return HUB_SOURCES.includes(value);
+}
+
+function quoteCode(market) {
+  const quote = market?.quote;
+  if (typeof quote === "string") return quote.toLowerCase();
+  if (quote && typeof quote === "object" && typeof quote.code === "string") {
+    return quote.code.toLowerCase();
+  }
+  return "";
+}
+
+async function latestHub(db) {
+  if (!db) return { state: "unbound" };
+  try {
+    const row = await db.prepare(HUB_LATEST_SQL).first();
+    if (!row) return { state: "empty" };
+    const snapshot = JSON.parse(row.payload_json);
+    if (!snapshot || typeof snapshot !== "object" || !snapshot.sources
+        || typeof snapshot.sources !== "object") {
+      return { state: "unreadable" };
+    }
+    return { state: "present", snapshot, asOf: String(row.as_of || snapshot.asOf) };
+  } catch (error) {
+    return { state: "failed", error: message(error) };
+  }
+}
+
+function hubUnavailable(read) {
+  const error =
+    read.state === "unbound" ? "no database binding"
+      : read.state === "failed" ? `hub snapshot read failed: ${read.error}`
+      : read.state === "unreadable" ? "hub snapshot is unreadable"
+      : "no hub snapshot";
+  return json({ ok: false, error }, 502);
+}
+
+async function hubRoute(request, env, path) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "GET, HEAD" });
+  }
+
+  const url = new URL(request.url);
+  const read = await latestHub(env?.DB);
+  if (read.state !== "present") return hubUnavailable(read);
+  const snapshot = read.snapshot;
+
+  if (path === HUB_PATH) {
+    return json(snapshot);
+  }
+
+  if (path === `${HUB_PATH}/health`) {
+    return json(hubHealth(snapshot));
+  }
+
+  const sourceMatch = /^\/api\/hub\/sources\/([^/]+)$/.exec(path);
+  if (sourceMatch) {
+    let source;
+    try {
+      source = decodeURIComponent(sourceMatch[1]);
+    } catch {
+      return json({ ok: false, error: "malformed source name" }, 400);
+    }
+    if (!isHubSource(source)) {
+      return json({ ok: false, error: "unknown hub source" }, 404);
+    }
+    const result = snapshot.sources[source];
+    if (!result) return json({ ok: false, error: "source was not present" }, 502);
+    return json(result);
+  }
+
+  if (path === `${HUB_PATH}/markets`) {
+    const currency = (url.searchParams.get("currency") || "usd").trim().toLowerCase();
+    const rawLimit = Number(url.searchParams.get("limit") || 25);
+    const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : 25;
+    const bisq = snapshot.sources.bisq;
+    if (!bisq) return json({ ok: false, error: "Bisq source was not present" }, 502);
+    if (bisq.ok !== true) {
+      return json({
+        ok: false,
+        asOf: String(snapshot.asOf),
+        error: hubError(bisq.error),
+        latencyMs: Number(bisq.latencyMs) || 0,
+      });
+    }
+    const markets = Array.isArray(bisq.data)
+      ? bisq.data
+          .filter((market) => currency === "all" || quoteCode(market) === currency)
+          .slice(0, limit)
+      : [];
+    return json({
+      ok: true,
+      asOf: String(snapshot.asOf),
+      currency,
+      limit,
+      markets,
+    });
+  }
+
+  if (path === HUB_PATH || path.startsWith(`${HUB_PATH}/`)) {
+    return json({ ok: false, error: "not found" }, 404);
+  }
+  return null;
+}
+
+async function saveHubSnapshot(db, snapshot) {
+  if (!db) return;
+  const id = crypto.randomUUID();
+  const asOf = String(snapshot.asOf || new Date().toISOString());
+  const createdAt = new Date().toISOString();
+  const statements = [
+    db.prepare(
+      "INSERT OR REPLACE INTO hub_snapshots (id, as_of, payload_json, created_at) VALUES (?, ?, ?, ?)",
+    ).bind(id, asOf, JSON.stringify(snapshot), createdAt),
+  ];
+
+  for (const source of HUB_SOURCES) {
+    const result = snapshot.sources?.[source];
+    if (!result || typeof result !== "object") continue;
+    const error = result.ok === true ? null : hubError(result.error);
+    statements.push(
+      db.prepare(
+        "INSERT OR REPLACE INTO hub_source_status " +
+          "(snapshot_id, source, ok, latency_ms, error_code, error_message) VALUES (?, ?, ?, ?, ?, ?)",
+      ).bind(
+        id,
+        source,
+        result.ok === true ? 1 : 0,
+        Math.round(Number(result.latencyMs) || 0),
+        error?.code ?? null,
+        error?.message ?? null,
+      ),
+    );
+  }
+
+  const bisq = snapshot.sources?.bisq;
+  if (bisq?.ok === true && Array.isArray(bisq.data)) {
+    for (const market of bisq.data) {
+      const quote = quoteCode(market);
+      if (!quote || typeof market?.market !== "string") continue;
+      statements.push(
+        db.prepare(
+          "INSERT OR REPLACE INTO bisq_markets " +
+            "(snapshot_id, market, quote, bid, ask, spread_bps, quote_volume, two_sided) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(
+          id,
+          market.market,
+          quote,
+          market.bid ?? null,
+          market.ask ?? null,
+          market.spreadBps ?? null,
+          market.quoteVolume ?? null,
+          market.twoSided === true ? 1 : 0,
+        ),
+      );
+    }
+  }
+
+  if (typeof db.batch === "function") {
+    await db.batch(statements);
+  } else {
+    for (const statement of statements) await statement.run();
+  }
+}
+
+// Runs from the cron trigger in wrangler.jsonc on a Wrangler clone. The Sites
+// deploy manifest has no trigger field, so the same path is exposed as an
+// authenticated POST for an external scheduler; the manifest stays unchanged.
+// Without a URL or a DB binding there is nothing to capture, and the cron path
+// stays a no-op instead of failing a scheduled run; the last good snapshot
+// remains readable either way.
+async function captureHub(env) {
+  const base = typeof env?.HUB_API_URL === "string" ? env.HUB_API_URL.trim() : "";
+  if (!base) return { ok: false, status: 503, error: "HUB_API_URL is not configured" };
+  if (!env?.DB) return { ok: false, status: 503, error: "DB is not bound" };
+  try {
+    const response = await fetch(`${base.replace(/\/+$/, "")}${HUB_PATH}`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      return { ok: false, status: 502, error: `upstream returned HTTP ${response.status}` };
+    }
+    const snapshot = await response.json();
+    if (!snapshot || typeof snapshot !== "object" || !snapshot.sources
+        || typeof snapshot.sources !== "object") {
+      return { ok: false, status: 502, error: "upstream returned an invalid snapshot" };
+    }
+    await saveHubSnapshot(env.DB, snapshot);
+    return { ok: true, status: 200, asOf: String(snapshot.asOf ?? "") };
+  } catch {
+    return { ok: false, status: 502, error: "hub capture failed" };
+  }
+}
+
+async function scheduledHubCapture(event, env) {
+  await captureHub(env);
+}
+
+function hubCaptureAuthorized(request, env) {
+  const expected = typeof env?.HUB_CAPTURE_TOKEN === "string"
+    ? env.HUB_CAPTURE_TOKEN.trim()
+    : "";
+  if (expected.length < HUB_CAPTURE_MIN_TOKEN_CHARS) {
+    return { ok: false, status: 503, error: "hub capture is not configured" };
+  }
+  const match = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") || "");
+  const provided = match ? match[1].trim() : "";
+  if (!provided || !sameSecret(provided, expected)) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+  return { ok: true };
+}
+
+async function hubCaptureRoute(request, env) {
+  if (request.method !== "POST") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+  }
+  const auth = hubCaptureAuthorized(request, env);
+  if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+  const result = await captureHub(env);
+  return json(
+    result.ok ? { ok: true, asOf: result.asOf } : { ok: false, error: result.error },
+    result.status,
+  );
+}
+
 async function pricesRoute(request, env, ctx) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return json({ ok: false, error: "method not allowed" }, 405);
@@ -666,6 +949,21 @@ export default {
         return json({ ok: false, error: "internal error" }, 500);
       }
     }
+    if (path === HUB_CAPTURE_PATH || path === `${HUB_CAPTURE_PATH}/`) {
+      try {
+        return await hubCaptureRoute(request, env);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === HUB_PATH || path.startsWith(`${HUB_PATH}/`)) {
+      try {
+        const answer = await hubRoute(request, env, path.replace(/\/+$/, ""));
+        if (answer) return answer;
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
     if (path === "/api" || path.startsWith(API_PREFIX)) {
       return json(
         { ok: false, error: UNIMPLEMENTED_ERROR, reason: UNIMPLEMENTED_REASON },
@@ -673,5 +971,9 @@ export default {
       );
     }
     return withCacheHeaders(await env.ASSETS.fetch(request), path);
+  },
+
+  async scheduled(event, env) {
+    return scheduledHubCapture(event, env);
   },
 };

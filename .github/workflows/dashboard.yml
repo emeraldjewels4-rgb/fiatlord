@@ -54,6 +54,33 @@ jobs:
       - name: Line endings in the working tree
         run: git status --short
 
+  hub-local:
+    name: Local hub migration and routes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # node:sqlite is built into Node 24; the harness only uses built-ins and
+      # repository files, so this check needs no npm install.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run local hub migration and route checks
+        id: hub
+        run: npm run test:hub:local
+
+      - name: Report local hub result
+        if: always()
+        run: |
+          {
+            echo "### Local hub migration and routes"
+            echo
+            echo "- Command: \`npm run test:hub:local\`"
+            echo "- Result: \`${{ steps.hub.outcome }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   php-regression:
     name: PHP live regressions
     runs-on: ubuntu-latest
