@@ -12,6 +12,8 @@
 !/RUNBOOK.md
 !/wrangler.jsonc
 !/check_sources.py
+!/zipchain.py
+!/test_zipchain.py
 !/package.json
 !/package-lock.json
 !/web9999.spec.mjs
