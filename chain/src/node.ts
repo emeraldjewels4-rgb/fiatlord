@@ -89,6 +89,8 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");
       return miner.mineOnce();
     },
+    minerStatus: () =>
+      miner ? { running: miner.mining, address: miner.minerAddress } : null,
   });
 
   await p2p.start();

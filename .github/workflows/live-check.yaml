@@ -24,13 +24,13 @@ name: live-check
 #
 # The file is .yaml, not .yml, because it was renamed once on the theory that a
 # fresh path (and so a fresh workflow id) would make the cron register. That did
-# not fix it, and nothing about this file can: a throwaway probe workflow with a
-# */5 cron registered as its own workflow id, went active, and then produced no
-# schedule run at all across the 14:50Z-15:10Z ticks. No scheduled workflow in
-# this repository has ever fired, so the missing cron is repository-wide. Do not
-# rename this file, edit it, or re-add scheduled probes on the theory that
-# registration is the problem; get runs by dispatch or push instead, and see the
-# scheduled-live-check section of RUNBOOK.md for the evidence.
+# not fix it at the time: a throwaway probe workflow with a */5 cron registered
+# as its own workflow id, went active, and then produced no schedule run across
+# the 14:50Z-15:10Z ticks. Schedule events resumed later; by 2026-12-03 this
+# workflow had 18 schedule runs, but only about three per day rather than every
+# 30 minutes. Do not rename this file or re-add scheduled probes to diagnose
+# registration; see the scheduled-live-check section of RUNBOOK.md for the
+# current evidence and cadence.
 
 on:
   schedule:

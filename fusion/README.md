@@ -5,8 +5,13 @@ Python-like and JavaScript-like syntax. It is a tree-walking interpreter written
 in Python, intended for experimentation and as a readable language
 implementation.
 
-It is not connected to mining, the chain, the dashboard or any deployment code.
-Nothing in this directory moves funds or writes to a database.
+The interpreter is not embedded in the chain, the dashboard or any deployment
+code. Nothing in this directory moves funds or writes to a database. The chain's
+upgrade planner can export a plan as a Fusion policy (`upgrade plan --fusion`),
+but that is text for review only: no node code executes Fusion. Its `boundary`
+object records `automatic: []`; code, config and release activation all require
+a human. The checked-in `examples/upgrade_policy.fusion` is parsed by the tests,
+never run.
 
 ## Run
 
@@ -14,6 +19,7 @@ Nothing in this directory moves funds or writes to a database.
 python -m fusion fusion/examples/hello.fusion
 python -m fusion fusion/examples/fusion_demo.fusion
 python -m fusion -e 'let x = 6; print(x * 7)'
+python -m fusion fusion/examples/upgrade_policy.fusion  # defines a policy; prints nothing
 ```
 
 The CLI exits `0` on success, `1` on a syntax/runtime error, and `2` when no

@@ -18,6 +18,7 @@ import type {
   HubSourceResults,
 } from "./data-hub.ts";
 import { ChainError, errorMessage } from "./errors.ts";
+import type { HubStore } from "./hub-store.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 
@@ -25,6 +26,10 @@ const DEFAULT_SNAPSHOT_CACHE_MS = 5_000;
 const DEFAULT_SNAPSHOT_STALE_MS = 30_000;
 const DEFAULT_SNAPSHOT_TIMEOUT_MS = 20_000;
 const DEFAULT_SNAPSHOT_RETRY_COOLDOWN_MS = 1_000;
+const DEFAULT_STORE_INTERVAL_MS = 15 * 60_000;
+const DEFAULT_MARKETS_LIMIT = 25;
+const MAX_MARKETS_LIMIT = 500;
+const MARKET_CURRENCY = /^[A-Z0-9]{2,16}$/;
 
 interface SnapshotRead {
   value: HubSnapshot;
@@ -61,6 +66,14 @@ export interface HubServerOptions {
   snapshotTimeoutMs?: number;
   /** Wait this long after a failed refresh while stale data is usable. */
   snapshotRetryCooldownMs?: number;
+  /** Optional projection store for successful full captures. */
+  store?: HubStore;
+  /**
+   * Minimum time between store writes. The HTTP cache refreshes every few
+   * seconds, so persisting every capture would grow D1/MySQL for no benefit.
+   * Defaults to fifteen minutes; 0 persists every successful capture.
+   */
+  storeIntervalMs?: number;
   host?: string;
   port?: number;
   env?: NodeJS.ProcessEnv;
@@ -143,12 +156,17 @@ export async function startHubServer(
     0,
     options.snapshotRetryCooldownMs ?? DEFAULT_SNAPSHOT_RETRY_COOLDOWN_MS,
   );
+  const requestedStoreInterval = options.storeIntervalMs ?? DEFAULT_STORE_INTERVAL_MS;
   if (!Number.isFinite(snapshotTimeoutMs) || snapshotTimeoutMs <= 0) {
     throw new ChainError("snapshotTimeoutMs must be a positive number", "bad_flag");
   }
   if (!Number.isFinite(snapshotRetryCooldownMs)) {
     throw new ChainError("snapshotRetryCooldownMs must be a non-negative number", "bad_flag");
   }
+  if (!Number.isFinite(requestedStoreInterval) || requestedStoreInterval < 0) {
+    throw new ChainError("storeIntervalMs must be a non-negative number", "bad_flag");
+  }
+  const storeIntervalMs = requestedStoreInterval;
   const hub =
     options.hub ??
     createDataHub(options.env ?? process.env, {
@@ -158,6 +176,25 @@ export async function startHubServer(
   let cachedSnapshot: { capturedAt: number; expiresAt: number; value: HubSnapshot } | undefined;
   let pendingSnapshot: Promise<SnapshotRead> | undefined;
   let refreshCooldownUntil = 0;
+  let lastPersistedAt = 0;
+
+  // Persistence is an optional projection, never a reason to fail a read. A
+  // failed write is logged and retried on the next successful capture instead
+  // of holding the snapshot back or advancing the interval as if it worked.
+  const persistSnapshot = async (value: HubSnapshot, capturedAt: number): Promise<void> => {
+    const store = options.store;
+    if (!store) return;
+    if (storeIntervalMs > 0 && lastPersistedAt > 0 && capturedAt - lastPersistedAt < storeIntervalMs) {
+      return;
+    }
+    lastPersistedAt = capturedAt;
+    try {
+      await store.saveSnapshot(value);
+    } catch (error) {
+      lastPersistedAt = 0;
+      log.warn("hub snapshot persistence failed", { reason: errorMessage(error) });
+    }
+  };
 
   const staleRead = (now: number): SnapshotRead | undefined => {
     if (!cachedSnapshot || snapshotCacheMs <= 0 || snapshotStaleMs <= 0) return undefined;
@@ -195,11 +232,12 @@ export async function startHubServer(
     });
     const capture = Promise.resolve()
       .then(() => hub.snapshot(cancellation.signal))
-      .then((value) => {
+      .then(async (value) => {
         if (!timedOut) {
           const capturedAt = Date.now();
           cachedSnapshot = { capturedAt, expiresAt: capturedAt + snapshotCacheMs, value };
           refreshCooldownUntil = 0;
+          await persistSnapshot(value, capturedAt);
         }
         return { value, ageMs: 0, stale: false };
       });
@@ -292,6 +330,7 @@ export async function startHubServer(
           endpoints: {
             "GET /api/hub": "Full read-only HubSnapshot.",
             "GET /api/hub/health": "Per-source health without source data.",
+            "GET /api/hub/markets": "Bisq markets from the cached snapshot; optional currency and limit.",
             "GET /api/hub/health/:source":
               "Health for one source from the cached snapshot; ?fresh=1 captures it live.",
             "GET /api/hub/sources/:source":
@@ -311,6 +350,76 @@ export async function startHubServer(
       if (path === "/api/hub/health") {
         const read = await readSnapshot();
         json(response, 200, healthSnapshot(read.value), snapshotHeaders(read));
+        return;
+      }
+
+      if (path === "/api/hub/markets") {
+        const rawCurrency = url.searchParams.get("currency");
+        const currency = rawCurrency === null ? null : rawCurrency.trim().toUpperCase();
+        if (currency !== null && !MARKET_CURRENCY.test(currency)) {
+          json(response, 400, {
+            error: "currency must be a 2-16 character code",
+            code: "bad_request",
+          });
+          return;
+        }
+        const rawLimit = url.searchParams.get("limit");
+        const limit = rawLimit === null ? DEFAULT_MARKETS_LIMIT : Number(rawLimit);
+        if (
+          (rawLimit !== null && !/^\d+$/.test(rawLimit)) ||
+          !Number.isInteger(limit) ||
+          limit < 1 ||
+          limit > MAX_MARKETS_LIMIT
+        ) {
+          json(response, 400, {
+            error: `limit must be an integer from 1 to ${MAX_MARKETS_LIMIT}`,
+            code: "bad_request",
+          });
+          return;
+        }
+        const read = await readSnapshot();
+        const bisq = read.value.sources.bisq;
+        if (!bisq.ok) {
+          json(
+            response,
+            200,
+            {
+              asOf: read.value.asOf,
+              currency,
+              limit,
+              markets: [],
+              source: { ok: false, error: bisq.error, latencyMs: bisq.latencyMs },
+            },
+            snapshotHeaders(read),
+          );
+          return;
+        }
+        const markets = bisq.data
+          .filter((market) => currency === null || market.quote.symbol.toUpperCase() === currency)
+          .slice(0, limit)
+          .map((market) => ({
+            market: market.market,
+            name: market.name,
+            quote: market.quote.symbol.toUpperCase(),
+            last: market.last,
+            bid: market.bid,
+            ask: market.ask,
+            spreadBps: market.spreadBps,
+            quoteVolume: market.quoteVolume,
+            twoSided: market.twoSided,
+          }));
+        json(
+          response,
+          200,
+          {
+            asOf: read.value.asOf,
+            currency,
+            limit,
+            markets,
+            source: { ok: true, latencyMs: bisq.latencyMs },
+          },
+          snapshotHeaders(read),
+        );
         return;
       }
 

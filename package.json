@@ -3,10 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "^22.13.0 || >=23.4.0"
+  },
   "scripts": {
     "test:web9999": "playwright test web9999.spec.mjs",
     "test:mining": "playwright test mining.spec.mjs",
-    "test:web": "playwright test web9999.spec.mjs mining.spec.mjs"
+    "test:web": "playwright test web9999.spec.mjs mining.spec.mjs",
+    "db:hub:local": "node build/hub_d1_local.mjs migrate",
+    "test:hub:local": "node build/hub_d1_local.mjs test"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2"

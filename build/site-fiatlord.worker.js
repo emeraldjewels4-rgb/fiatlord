@@ -32,6 +32,12 @@
 // A missing or invalid endpoint is a JSON 400 with a sentence the page can show;
 // the observed upstream 404 is passed through unchanged so a dead endpoint looks
 // like an upstream failure rather than a missing route here.
+//
+// /api/admin/* is the only authenticated surface: POST /login, GET /session,
+// POST /logout. It stays disabled (503) until the environment supplies a salted
+// PBKDF2 password hash and a separate session-signing secret. There is no
+// built-in identity, password, or fallback: an unconfigured host cannot be
+// entered by guessing a hardcoded value.
 
 let lastSnapshot = null; // { prices, fetchedAt }
 
@@ -247,7 +253,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "d52591d322b7";
+const WORKER_ID = "a86f49e2be68";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -260,6 +266,39 @@ const NETWORKS_ERRORS = {
   path: "The endpoint must be an /api/ path on fiatgod.x10.mx.",
   traversal: "The endpoint path must not contain encoded traversal.",
 };
+
+const HUB_PATH = "/api/hub";
+const HUB_CAPTURE_PATH = "/api/hub/capture";
+const HUB_MIGRATE_PATH = "/api/hub/migrate";
+const HUB_CAPTURE_MIN_TOKEN_CHARS = 32;
+const HUB_SOURCES = ["bitcoin", "bisq", "p2pool", "ord", "monero", "blink"];
+const HUB_LATEST_SQL =
+  "SELECT id, as_of, payload_json FROM hub_snapshots ORDER BY as_of DESC, created_at DESC LIMIT 1";
+
+// build/site-fiatlord.schema.sql, statement for statement. The worker has no
+// filesystem and the Sites deploy has no migration step, so the DDL the migrate
+// route applies has to travel in the bundle; build/check_site_worker.mjs compares
+// this list with that file after normalising whitespace, so editing one without
+// the other fails the staging check instead of leaving the database stale. Every
+// statement is IF NOT EXISTS, which is what makes a second run a no-op.
+export const HUB_SCHEMA = [
+  SNAPSHOT_CREATE,
+  "CREATE TABLE IF NOT EXISTS hub_snapshots " +
+    "(id TEXT PRIMARY KEY, as_of TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS idx_hub_snapshots_as_of ON hub_snapshots (as_of DESC)",
+  "CREATE TABLE IF NOT EXISTS hub_source_status " +
+    "(snapshot_id TEXT NOT NULL, source TEXT NOT NULL, ok INTEGER NOT NULL, latency_ms INTEGER NOT NULL, " +
+    "error_code TEXT, error_message TEXT, PRIMARY KEY (snapshot_id, source))",
+  "CREATE INDEX IF NOT EXISTS idx_hub_source_status_source ON hub_source_status (source, snapshot_id)",
+  "CREATE TABLE IF NOT EXISTS bisq_markets " +
+    "(snapshot_id TEXT NOT NULL, market TEXT NOT NULL, quote TEXT NOT NULL, bid REAL, ask REAL, " +
+    "spread_bps INTEGER, quote_volume REAL, two_sided INTEGER NOT NULL, PRIMARY KEY (snapshot_id, market))",
+  "CREATE INDEX IF NOT EXISTS idx_bisq_markets_quote ON bisq_markets (snapshot_id, quote)",
+  "CREATE TABLE IF NOT EXISTS hub_events " +
+    "(id TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, observed_at TEXT NOT NULL, " +
+    "payload_json TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS idx_hub_events_observed_at ON hub_events (observed_at DESC)",
+];
 
 function toNumber(value) {
   const n = typeof value === "number" ? value : Number(value);
@@ -296,115 +335,245 @@ function json(body, status = 200, headers = {}) {
   });
 }
 
-// `new URL()` collapses dot segments, including percent-encoded ones, before
-// this route can inspect them. Keep the raw path so `/api/foo/%2e%2e/admin`
-// cannot be normalized into an allowed `/api/admin` endpoint. Query strings are
-// deliberately excluded: encoded data there is not a path traversal.
-function rawNetworkPath(endpoint) {
-  const scheme = endpoint.indexOf("://");
-  const rest = scheme < 0 ? endpoint : endpoint.slice(scheme + 3);
-  const start = rest.search(/[/?#\\]/);
-  if (start < 0) return "/";
-  const tail = rest.slice(start).replace(/\\/g, "/");
-  if (tail.startsWith("?") || tail.startsWith("#")) return "/";
-  return tail.split(/[?#]/, 1)[0] || "/";
+// --- admin authorization ----------------------------------------------------
+//
+// The admin surface is deliberately small and stateless on the server: a login
+// proves knowledge of a password whose salted PBKDF2 hash is in the environment,
+// and the resulting session is an HMAC-signed cookie. Nothing here trusts a
+// caller-supplied identity, a page flag, or a claim about who someone is.
+//
+// Required environment variables:
+//   ADMIN_PASSWORD_HASH       base64url PBKDF2-SHA256(password, salt, 100000)
+//   ADMIN_PASSWORD_SALT       base64url random salt, at least 16 bytes
+//   ADMIN_SESSION_SECRET      base64url random HMAC key, at least 32 bytes
+// Optional: ADMIN_SESSION_TTL_SECONDS (60..86400, default 28800).
+//
+// An unset or malformed value disables the surface with a 503; there is no
+// built-in credential to fall back to.
+const ADMIN_LOGIN_PATH = "/api/admin/login";
+const ADMIN_SESSION_PATH = "/api/admin/session";
+const ADMIN_LOGOUT_PATH = "/api/admin/logout";
+const ADMIN_COOKIE = "__Host-fiatlord_admin";
+const ADMIN_SESSION_PREFIX = "v1";
+const ADMIN_PBKDF2_ITERATIONS = 100_000;
+const ADMIN_HASH_BYTES = 32;
+const ADMIN_SALT_BYTES = 16;
+const ADMIN_SECRET_BYTES = 32;
+const ADMIN_DEFAULT_TTL_SECONDS = 8 * 60 * 60;
+const ADMIN_MAX_BODY_BYTES = 4_096;
+const ADMIN_MAX_PASSWORD_CHARS = 256;
+const ADMIN_UTF8 = new TextEncoder();
+
+function base64Url(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function hasEncodedPathTraversal(pathname) {
-  let value = pathname.replace(/\\/g, "/");
-  for (let depth = 0; depth < 4; depth += 1) {
-    if (value.split("/").some((part) => part === "." || part === "..")) return true;
-    let decoded;
-    try {
-      decoded = decodeURIComponent(value);
-    } catch {
-      return true;
+function fromBase64Url(text) {
+  if (typeof text !== "string" || !/^[A-Za-z0-9_-]*$/.test(text)) return null;
+  try {
+    const padded = text.replace(/-/g, "+").replace(/_/g, "/") +
+      "=".repeat((4 - (text.length % 4)) % 4);
+    const binary = atob(padded);
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+function equalBytes(left, right) {
+  if (!left || !right || left.length !== right.length) return false;
+  let difference = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    difference |= left[index] ^ right[index];
+  }
+  return difference === 0;
+}
+
+function adminConfig(env) {
+  const hash = fromBase64Url(env?.ADMIN_PASSWORD_HASH);
+  const salt = fromBase64Url(env?.ADMIN_PASSWORD_SALT);
+  const secret = fromBase64Url(env?.ADMIN_SESSION_SECRET);
+  if (!hash || hash.length !== ADMIN_HASH_BYTES) return null;
+  if (!salt || salt.length < ADMIN_SALT_BYTES) return null;
+  if (!secret || secret.length < ADMIN_SECRET_BYTES) return null;
+  const requested = Number(env?.ADMIN_SESSION_TTL_SECONDS);
+  const ttl = Number.isInteger(requested) && requested >= 60 && requested <= 86_400
+    ? requested
+    : ADMIN_DEFAULT_TTL_SECONDS;
+  return { hash, salt, secret, ttl };
+}
+
+async function passwordHash(password, salt) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    ADMIN_UTF8.encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt,
+      iterations: ADMIN_PBKDF2_ITERATIONS,
+    },
+    key,
+    ADMIN_HASH_BYTES * 8,
+  );
+  return new Uint8Array(bits);
+}
+
+async function verifyAdminPassword(password, config) {
+  if (typeof password !== "string" || password.length === 0 ||
+      password.length > ADMIN_MAX_PASSWORD_CHARS) return false;
+  return equalBytes(await passwordHash(password, config.salt), config.hash);
+}
+
+async function signSession(secret, payload) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    secret,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, ADMIN_UTF8.encode(payload)),
+  );
+}
+
+async function issueAdminSession(config, now = Date.now()) {
+  const expiresAt = Math.floor(now / 1000) + config.ttl;
+  const nonce = base64Url(crypto.getRandomValues(new Uint8Array(16)));
+  const payload = `${ADMIN_SESSION_PREFIX}.${expiresAt}.${nonce}`;
+  const signature = base64Url(await signSession(config.secret, payload));
+  return { token: `${payload}.${signature}`, expiresAt: expiresAt * 1000 };
+}
+
+async function verifyAdminSession(token, config, now = Date.now()) {
+  if (!config || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 4 || parts[0] !== ADMIN_SESSION_PREFIX) return null;
+  const expiresAt = Number(parts[1]);
+  if (!Number.isInteger(expiresAt) || expiresAt <= Math.floor(now / 1000)) return null;
+  const signature = fromBase64Url(parts[3]);
+  if (!signature) return null;
+  const expected = await signSession(config.secret, `${parts[0]}.${parts[1]}.${parts[2]}`);
+  if (!equalBytes(signature, expected)) return null;
+  return { admin: true, expiresAt: expiresAt * 1000 };
+}
+
+function cookieValue(request, name) {
+  const header = request.headers.get("cookie") || "";
+  for (const part of header.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() === name) {
+      return part.slice(separator + 1).trim();
     }
-    if (decoded === value) return false;
-    value = decoded.replace(/\\/g, "/");
   }
-  return true;
+  return null;
 }
 
-async function networksRoute(request) {
-  const method = request.method.toUpperCase();
-  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-    return json({ ok: false, error: "method not allowed" }, 405, {
-      allow: "GET, HEAD, OPTIONS",
-    });
-  }
-
-  const endpoint = new URL(request.url).searchParams.get("endpoint");
-  if (!endpoint) {
-    return json({ ok: false, error: NETWORKS_ERRORS.endpoint }, 400);
-  }
-
-  let target;
+function sameOrigin(request) {
+  const origin = request.headers.get("origin");
+  if (origin === null) return true;
   try {
-    target = new URL(endpoint);
+    return new URL(origin).origin === new URL(request.url).origin;
   } catch {
-    return json({ ok: false, error: NETWORKS_ERRORS.allowlist }, 400);
+    return false;
   }
-  if (
-    target.protocol !== "https:" ||
-    target.hostname !== NETWORKS_HOST ||
-    target.username !== "" ||
-    target.password !== ""
-  ) {
-    return json({ ok: false, error: NETWORKS_ERRORS.allowlist }, 400);
-  }
-  if (target.port !== "") {
-    return json({ ok: false, error: NETWORKS_ERRORS.port }, 400);
-  }
-  const rawPath = rawNetworkPath(endpoint);
-  if (!target.pathname.startsWith("/api/") || !rawPath.startsWith("/api/")) {
-    return json({ ok: false, error: NETWORKS_ERRORS.path }, 400);
-  }
-  if (hasEncodedPathTraversal(rawPath) || hasEncodedPathTraversal(target.pathname)) {
-    return json({ ok: false, error: NETWORKS_ERRORS.traversal }, 400);
-  }
+}
 
-  const headers = { accept: "application/json" };
-  // The page may hold an optional API key; forward it and nothing else. Cookies
-  // and arbitrary caller headers must not cross this origin boundary.
-  const authorization = request.headers.get("authorization");
-  if (authorization) headers.authorization = authorization;
+function adminCookie(token, maxAge) {
+  return `${ADMIN_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+}
 
-  let upstream;
+function clearAdminCookie() {
+  return `${ADMIN_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+}
+
+async function readAdminJson(request) {
+  const type = (request.headers.get("content-type") || "").toLowerCase();
+  if (!type.startsWith("application/json")) {
+    return { response: json({ ok: false, error: "content-type must be application/json" }, 415) };
+  }
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > ADMIN_MAX_BODY_BYTES) {
+    return { response: json({ ok: false, error: "request body too large" }, 413) };
+  }
+  const text = await request.text();
+  if (text.length > ADMIN_MAX_BODY_BYTES) {
+    return { response: json({ ok: false, error: "request body too large" }, 413) };
+  }
+  let body;
   try {
-    upstream = await fetch(target, {
-      method: "GET",
-      headers,
-      redirect: "manual",
-      signal: AbortSignal.timeout(NETWORKS_TIMEOUT_MS),
-    });
+    body = JSON.parse(text);
   } catch {
+    return { response: json({ ok: false, error: "request body must be JSON" }, 400) };
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { response: json({ ok: false, error: "request body must be a JSON object" }, 400) };
+  }
+  return { body };
+}
+
+async function adminRoute(request, env) {
+  const path = new URL(request.url).pathname.toLowerCase().replace(/\/+$/, "");
+  const config = adminConfig(env);
+  if (!config) {
+    return json({ ok: false, error: "admin authentication is not configured" }, 503);
+  }
+
+  if (path === ADMIN_LOGIN_PATH) {
+    if (request.method !== "POST") {
+      return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+    }
+    if (!sameOrigin(request)) {
+      return json({ ok: false, error: "cross-origin admin request" }, 403);
+    }
+    const parsed = await readAdminJson(request);
+    if (parsed.response) return parsed.response;
+    if (!(await verifyAdminPassword(parsed.body.password, config))) {
+      return json({ ok: false, error: "invalid credentials" }, 401);
+    }
+    const session = await issueAdminSession(config);
     return json(
-      { ok: false, error: "The fiatgod.x10.mx API endpoint did not answer." },
-      502,
+      { ok: true, admin: true, expiresAt: session.expiresAt },
+      200,
+      { "set-cookie": adminCookie(session.token, config.ttl) },
     );
   }
 
-  // A redirect could leave the allowlisted host (or change scheme). Refusing it
-  // is safer than resolving one hop and having to re-check every later hop.
-  if (upstream.status >= 300 && upstream.status < 400) {
-    return json(
-      { ok: false, error: "The fiatgod.x10.mx API endpoint redirected; refusing to follow." },
-      502,
+  if (path === ADMIN_SESSION_PATH) {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return json({ ok: false, error: "method not allowed" }, 405, { allow: "GET, HEAD" });
+    }
+    const session = await verifyAdminSession(
+      cookieValue(request, ADMIN_COOKIE),
+      config,
     );
+    if (!session) {
+      return json({ ok: false, error: "admin authentication required" }, 401);
+    }
+    return json({ ok: true, ...session });
   }
 
-  const responseHeaders = new Headers();
-  const contentType = upstream.headers.get("content-type");
-  if (contentType) responseHeaders.set("content-type", contentType);
-  responseHeaders.set("cache-control", "no-store");
-  return new Response(method === "HEAD" ? null : upstream.body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers: responseHeaders,
-  });
-}
+  if (path === ADMIN_LOGOUT_PATH) {
+    if (request.method !== "POST") {
+      return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+    }
+    if (!sameOrigin(request)) {
+      return json({ ok: false, error: "cross-origin admin request" }, 403);
+    }
+    return json({ ok: true }, 200, { "set-cookie": clearAdminCookie() });
+  }
 
+  return json({ ok: false, error: "not found" }, 404);
+}
 
 async function fetchUpstream() {
   for (const url of UPSTREAMS) {
@@ -548,6 +717,440 @@ async function versionRoute(request, env) {
   });
 }
 
+function hubError(value) {
+  const code = typeof value?.code === "string" ? value.code.slice(0, 80) : "hub_source_error";
+  const raw = typeof value?.message === "string" ? value.message : message(value);
+  const text = raw.replace(
+    /([?&](?:api[_-]?key|token|key)=)[^&\s]+/gi,
+    "$1[redacted]",
+  );
+  return { code, message: text.slice(0, 240) };
+}
+
+function hubHealth(snapshot) {
+  const sources = {};
+  for (const name of HUB_SOURCES) {
+    const result = snapshot.sources?.[name];
+    if (!result || typeof result !== "object") {
+      sources[name] = {
+        ok: false,
+        latencyMs: 0,
+        error: { code: "missing_source", message: "source was not present in the snapshot" },
+      };
+    } else if (result.ok === true) {
+      sources[name] = { ok: true, latencyMs: Number(result.latencyMs) || 0 };
+    } else {
+      sources[name] = {
+        ok: false,
+        latencyMs: Number(result.latencyMs) || 0,
+        error: hubError(result.error),
+      };
+    }
+  }
+  return { asOf: String(snapshot.asOf), sources };
+}
+
+function isHubSource(value) {
+  return HUB_SOURCES.includes(value);
+}
+
+function quoteCode(market) {
+  const quote = market?.quote;
+  if (typeof quote === "string") return quote.toLowerCase();
+  if (quote && typeof quote === "object" && typeof quote.code === "string") {
+    return quote.code.toLowerCase();
+  }
+  return "";
+}
+
+async function latestHub(db) {
+  if (!db) return { state: "unbound" };
+  try {
+    const row = await db.prepare(HUB_LATEST_SQL).first();
+    if (!row) return { state: "empty" };
+    const snapshot = JSON.parse(row.payload_json);
+    if (!snapshot || typeof snapshot !== "object" || !snapshot.sources
+        || typeof snapshot.sources !== "object") {
+      return { state: "unreadable" };
+    }
+    return { state: "present", snapshot, asOf: String(row.as_of || snapshot.asOf) };
+  } catch (error) {
+    return { state: "failed", error: message(error) };
+  }
+}
+
+function hubUnavailable(read) {
+  const error =
+    read.state === "unbound" ? "no database binding"
+      : read.state === "failed" ? `hub snapshot read failed: ${read.error}`
+      : read.state === "unreadable" ? "hub snapshot is unreadable"
+      : "no hub snapshot";
+  return json({ ok: false, error }, 502);
+}
+
+// `new URL()` collapses dot segments, including percent-encoded ones, before
+// this route can inspect them. Keep the raw path so `/api/foo/%2e%2e/admin`
+// cannot be normalized into an allowed `/api/admin` endpoint. Query strings are
+// deliberately excluded: encoded data there is not a path traversal.
+function rawNetworkPath(endpoint) {
+  const scheme = endpoint.indexOf("://");
+  const rest = scheme < 0 ? endpoint : endpoint.slice(scheme + 3);
+  const start = rest.search(/[/?#\\]/);
+  if (start < 0) return "/";
+  const tail = rest.slice(start).replace(/\\/g, "/");
+  if (tail.startsWith("?") || tail.startsWith("#")) return "/";
+  return tail.split(/[?#]/, 1)[0] || "/";
+}
+
+function hasEncodedPathTraversal(pathname) {
+  let value = pathname.replace(/\\/g, "/");
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (value.split("/").some((part) => part === "." || part === "..")) return true;
+    let decoded;
+    try {
+      decoded = decodeURIComponent(value);
+    } catch {
+      return true;
+    }
+    if (decoded === value) return false;
+    value = decoded.replace(/\\/g, "/");
+  }
+  return true;
+}
+
+async function networksRoute(request) {
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    return json({ ok: false, error: "method not allowed" }, 405, {
+      allow: "GET, HEAD, OPTIONS",
+    });
+  }
+
+  const endpoint = new URL(request.url).searchParams.get("endpoint");
+  if (!endpoint) {
+    return json({ ok: false, error: NETWORKS_ERRORS.endpoint }, 400);
+  }
+
+  let target;
+  try {
+    target = new URL(endpoint);
+  } catch {
+    return json({ ok: false, error: NETWORKS_ERRORS.allowlist }, 400);
+  }
+  if (
+    target.protocol !== "https:" ||
+    target.hostname !== NETWORKS_HOST ||
+    target.username !== "" ||
+    target.password !== ""
+  ) {
+    return json({ ok: false, error: NETWORKS_ERRORS.allowlist }, 400);
+  }
+  if (target.port !== "") {
+    return json({ ok: false, error: NETWORKS_ERRORS.port }, 400);
+  }
+  const rawPath = rawNetworkPath(endpoint);
+  if (!target.pathname.startsWith("/api/") || !rawPath.startsWith("/api/")) {
+    return json({ ok: false, error: NETWORKS_ERRORS.path }, 400);
+  }
+  if (hasEncodedPathTraversal(rawPath) || hasEncodedPathTraversal(target.pathname)) {
+    return json({ ok: false, error: NETWORKS_ERRORS.traversal }, 400);
+  }
+
+  const headers = { accept: "application/json" };
+  // The page may hold an optional API key; forward it and nothing else. Cookies
+  // and arbitrary caller headers must not cross this origin boundary.
+  const authorization = request.headers.get("authorization");
+  if (authorization) headers.authorization = authorization;
+
+  let upstream;
+  try {
+    upstream = await fetch(target, {
+      method: "GET",
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(NETWORKS_TIMEOUT_MS),
+    });
+  } catch {
+    return json(
+      { ok: false, error: "The fiatgod.x10.mx API endpoint did not answer." },
+      502,
+    );
+  }
+
+  // A redirect could leave the allowlisted host (or change scheme). Refusing it
+  // is safer than resolving one hop and having to re-check every later hop.
+  if (upstream.status >= 300 && upstream.status < 400) {
+    return json(
+      { ok: false, error: "The fiatgod.x10.mx API endpoint redirected; refusing to follow." },
+      502,
+    );
+  }
+
+  const responseHeaders = new Headers();
+  const contentType = upstream.headers.get("content-type");
+  if (contentType) responseHeaders.set("content-type", contentType);
+  responseHeaders.set("cache-control", "no-store");
+  return new Response(method === "HEAD" ? null : upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: responseHeaders,
+  });
+}
+
+async function hubRoute(request, env, path) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "GET, HEAD" });
+  }
+
+  const url = new URL(request.url);
+  const read = await latestHub(env?.DB);
+  if (read.state !== "present") return hubUnavailable(read);
+  const snapshot = read.snapshot;
+
+  // /api/hub/snapshot is the same answer under the name the runbook and the
+  // 502 that an empty database produces both use; /api/hub stays the documented
+  // path the page reads.
+  if (path === HUB_PATH || path === `${HUB_PATH}/snapshot`) {
+    return json(snapshot);
+  }
+
+  if (path === `${HUB_PATH}/health`) {
+    return json(hubHealth(snapshot));
+  }
+
+  const sourceMatch = /^\/api\/hub\/sources\/([^/]+)$/.exec(path);
+  if (sourceMatch) {
+    let source;
+    try {
+      source = decodeURIComponent(sourceMatch[1]);
+    } catch {
+      return json({ ok: false, error: "malformed source name" }, 400);
+    }
+    if (!isHubSource(source)) {
+      return json({ ok: false, error: "unknown hub source" }, 404);
+    }
+    const result = snapshot.sources[source];
+    if (!result) return json({ ok: false, error: "source was not present" }, 502);
+    return json(result);
+  }
+
+  if (path === `${HUB_PATH}/markets`) {
+    const currency = (url.searchParams.get("currency") || "usd").trim().toLowerCase();
+    const rawLimit = Number(url.searchParams.get("limit") || 25);
+    const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : 25;
+    const bisq = snapshot.sources.bisq;
+    if (!bisq) return json({ ok: false, error: "Bisq source was not present" }, 502);
+    if (bisq.ok !== true) {
+      return json({
+        ok: false,
+        asOf: String(snapshot.asOf),
+        error: hubError(bisq.error),
+        latencyMs: Number(bisq.latencyMs) || 0,
+      });
+    }
+    const markets = Array.isArray(bisq.data)
+      ? bisq.data
+          .filter((market) => currency === "all" || quoteCode(market) === currency)
+          .slice(0, limit)
+      : [];
+    return json({
+      ok: true,
+      asOf: String(snapshot.asOf),
+      currency,
+      limit,
+      markets,
+    });
+  }
+
+  if (path === HUB_PATH || path.startsWith(`${HUB_PATH}/`)) {
+    return json({ ok: false, error: "not found" }, 404);
+  }
+  return null;
+}
+
+async function saveHubSnapshot(db, snapshot) {
+  if (!db) return;
+  const id = crypto.randomUUID();
+  const asOf = String(snapshot.asOf || new Date().toISOString());
+  const createdAt = new Date().toISOString();
+  const statements = [
+    db.prepare(
+      "INSERT OR REPLACE INTO hub_snapshots (id, as_of, payload_json, created_at) VALUES (?, ?, ?, ?)",
+    ).bind(id, asOf, JSON.stringify(snapshot), createdAt),
+  ];
+
+  for (const source of HUB_SOURCES) {
+    const result = snapshot.sources?.[source];
+    if (!result || typeof result !== "object") continue;
+    const error = result.ok === true ? null : hubError(result.error);
+    statements.push(
+      db.prepare(
+        "INSERT OR REPLACE INTO hub_source_status " +
+          "(snapshot_id, source, ok, latency_ms, error_code, error_message) VALUES (?, ?, ?, ?, ?, ?)",
+      ).bind(
+        id,
+        source,
+        result.ok === true ? 1 : 0,
+        Math.round(Number(result.latencyMs) || 0),
+        error?.code ?? null,
+        error?.message ?? null,
+      ),
+    );
+  }
+
+  const bisq = snapshot.sources?.bisq;
+  if (bisq?.ok === true && Array.isArray(bisq.data)) {
+    for (const market of bisq.data) {
+      const quote = quoteCode(market);
+      if (!quote || typeof market?.market !== "string") continue;
+      statements.push(
+        db.prepare(
+          "INSERT OR REPLACE INTO bisq_markets " +
+            "(snapshot_id, market, quote, bid, ask, spread_bps, quote_volume, two_sided) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(
+          id,
+          market.market,
+          quote,
+          market.bid ?? null,
+          market.ask ?? null,
+          market.spreadBps ?? null,
+          market.quoteVolume ?? null,
+          market.twoSided === true ? 1 : 0,
+        ),
+      );
+    }
+  }
+
+  if (typeof db.batch === "function") {
+    await db.batch(statements);
+  } else {
+    for (const statement of statements) await statement.run();
+  }
+}
+
+// Runs from the cron trigger in wrangler.jsonc on a Wrangler clone. The Sites
+// deploy manifest has no trigger field, so the same path is exposed as an
+// authenticated POST for an external scheduler; the manifest stays unchanged.
+// Without a URL or a DB binding there is nothing to capture, and the cron path
+// stays a no-op instead of failing a scheduled run; the last good snapshot
+// remains readable either way.
+async function captureHub(env) {
+  const base = typeof env?.HUB_API_URL === "string" ? env.HUB_API_URL.trim() : "";
+  if (!base) return { ok: false, status: 503, error: "HUB_API_URL is not configured" };
+  if (!env?.DB) return { ok: false, status: 503, error: "DB is not bound" };
+  try {
+    const response = await fetch(`${base.replace(/\/+$/, "")}${HUB_PATH}`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      return { ok: false, status: 502, error: `upstream returned HTTP ${response.status}` };
+    }
+    const snapshot = await response.json();
+    if (!snapshot || typeof snapshot !== "object" || !snapshot.sources
+        || typeof snapshot.sources !== "object") {
+      return { ok: false, status: 502, error: "upstream returned an invalid snapshot" };
+    }
+    await saveHubSnapshot(env.DB, snapshot);
+    return { ok: true, status: 200, asOf: String(snapshot.asOf ?? "") };
+  } catch {
+    return { ok: false, status: 502, error: "hub capture failed" };
+  }
+}
+
+async function scheduledHubCapture(event, env) {
+  await captureHub(env);
+}
+
+function hubCaptureAuthorized(request, env) {
+  const expected = typeof env?.HUB_CAPTURE_TOKEN === "string"
+    ? env.HUB_CAPTURE_TOKEN.trim()
+    : "";
+  if (expected.length < HUB_CAPTURE_MIN_TOKEN_CHARS) {
+    return { ok: false, status: 503, error: "hub capture is not configured" };
+  }
+  const match = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") || "");
+  const provided = match ? match[1].trim() : "";
+  if (!provided || !equalBytes(ADMIN_UTF8.encode(provided), ADMIN_UTF8.encode(expected))) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+  return { ok: true };
+}
+
+async function hubCaptureRoute(request, env) {
+  if (request.method !== "POST") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+  }
+  const auth = hubCaptureAuthorized(request, env);
+  if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+  const result = await captureHub(env);
+  return json(
+    result.ok ? { ok: true, asOf: result.asOf } : { ok: false, error: result.error },
+    result.status,
+  );
+}
+
+// One-shot schema bootstrap. Sites owns the D1 database and the deploy has no
+// migration step, so this is how build/site-fiatlord.schema.sql reaches
+// production. It takes the capture route's bearer, applies HUB_SCHEMA, reports
+// the tables it can see, and -- when the body carries a "snapshot" -- writes
+// that row through the same path a capture uses, so the read routes can be
+// proven before a public hub exists.
+async function hubMigrateRoute(request, env) {
+  if (request.method !== "POST") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+  }
+  const auth = hubCaptureAuthorized(request, env);
+  if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+  if (!env?.DB) return json({ ok: false, error: "DB is not bound" }, 503);
+
+  const text = await request.text().catch(() => "");
+  let payload = null;
+  if (text.trim()) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      return json({ ok: false, error: "body must be JSON" }, 400);
+    }
+  }
+  const snapshot = payload?.snapshot;
+  if (snapshot !== undefined
+      && (!snapshot || typeof snapshot !== "object"
+          || !snapshot.sources || typeof snapshot.sources !== "object")) {
+    return json({ ok: false, error: "snapshot must carry a sources object" }, 400);
+  }
+
+  try {
+    const statements = HUB_SCHEMA.map((sql) => env.DB.prepare(sql));
+    if (typeof env.DB.batch === "function") await env.DB.batch(statements);
+    else for (const statement of statements) await statement.run();
+  } catch {
+    return json({ ok: false, error: "migration failed" }, 500);
+  }
+
+  const answer = { ok: true, statements: HUB_SCHEMA.length, tables: [] };
+  try {
+    const rows = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN " +
+        "('price_snapshot','hub_snapshots','hub_source_status','bisq_markets','hub_events') ORDER BY name",
+    ).all();
+    answer.tables = (rows?.results || []).map((row) => String(row.name));
+  } catch {
+    // The table list is a report; the DDL above is the work.
+  }
+
+  if (snapshot) {
+    try {
+      await saveHubSnapshot(env.DB, snapshot);
+    } catch {
+      return json({ ok: false, error: "snapshot write failed" }, 500);
+    }
+    answer.seededAsOf = String(snapshot.asOf ?? "");
+  }
+  return json(answer);
+}
+
 async function pricesRoute(request, env, ctx) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return json({ ok: false, error: "method not allowed" }, 405);
@@ -666,6 +1269,35 @@ export default {
         return json({ ok: false, error: "internal error" }, 500);
       }
     }
+    if (path === "/api/admin" || path.startsWith("/api/admin/")) {
+      try {
+        return await adminRoute(request, env);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === HUB_CAPTURE_PATH || path === `${HUB_CAPTURE_PATH}/`) {
+      try {
+        return await hubCaptureRoute(request, env);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === HUB_MIGRATE_PATH || path === `${HUB_MIGRATE_PATH}/`) {
+      try {
+        return await hubMigrateRoute(request, env);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === HUB_PATH || path.startsWith(`${HUB_PATH}/`)) {
+      try {
+        const answer = await hubRoute(request, env, path.replace(/\/+$/, ""));
+        if (answer) return answer;
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
     if (path === "/api" || path.startsWith(API_PREFIX)) {
       return json(
         { ok: false, error: UNIMPLEMENTED_ERROR, reason: UNIMPLEMENTED_REASON },
@@ -673,5 +1305,9 @@ export default {
       );
     }
     return withCacheHeaders(await env.ASSETS.fetch(request), path);
+  },
+
+  async scheduled(event, env) {
+    return scheduledHubCapture(event, env);
   },
 };

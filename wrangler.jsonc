@@ -26,5 +26,21 @@
       "database_name": "fiatlord-prices",
       "database_id": "REPLACE_WITH_DATABASE_ID"
     }
-  ]
+  ],
+  // Cloudflare runs this worker's scheduled() handler every fifteen minutes.
+  // Freebuff Sites has no trigger field in its deploy manifest; see RUNBOOK.md,
+  // "Scheduled hub capture".
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "vars": {
+    // Public origin of the read-only chain hub server:
+    //   node src/cli.ts hub-server --host 0.0.0.0 --port 8700
+    // The scheduled handler fetches <HUB_API_URL>/api/hub. Replace this example
+    // with the deployed hub's HTTPS origin before deploying a clone; on
+    // Freebuff Sites set it in Manage site -> Variables instead. Sites has no
+    // cron field in its manifest, so RUNBOOK.md's hub-capture workflow calls
+    // POST /api/hub/capture with HUB_CAPTURE_TOKEN instead.
+    "HUB_API_URL": "https://hub.example.com"
+  }
 }
