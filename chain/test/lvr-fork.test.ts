@@ -41,6 +41,7 @@ import {
   lvrFeePolicy,
   lvrFeePolicyHash,
   lvrFeeSplit,
+  sendFeeAt,
 } from "../src/lvr-fork.ts";
 import { State } from "../src/state.ts";
 import { createTransaction, txHash } from "../src/tx.ts";
@@ -162,6 +163,22 @@ test("a version-2 fee is split without losing a unit", () => {
   assert.equal(split.miner + split.treasury, fee);
   assert.equal(split.treasury, (fee * BigInt(LVR_TREASURY_BPS_PLACEHOLDER)) / 10_000n);
   assert.throws(() => lvrFeeSplit(LVR_MINIMUM_FEE_PLACEHOLDER - 1n), /below the 0.66 LVR minimum/);
+});
+
+test("wallet send defaults to the protocol fee at and after the fork", () => {
+  const before = sendFeeAt(LVR_FORK_HEIGHT_PLACEHOLDER - 1);
+  assert.equal(before, parseAssetAmount("0.001", DECIMALS));
+  assert.ok(before < LVR_MINIMUM_FEE_PLACEHOLDER, "the pre-fork default is the old network fee");
+
+  for (const height of [LVR_FORK_HEIGHT_PLACEHOLDER, LVR_FORK_HEIGHT_PLACEHOLDER + 1, 2_000_000]) {
+    assert.equal(sendFeeAt(height), LVR_MINIMUM_FEE_PLACEHOLDER, `height ${height}`);
+  }
+
+  // The default has to satisfy the check it feeds, or every post-fork send would
+  // fail on the CLI's own minimum.
+  const split = lvrFeeSplit(sendFeeAt(LVR_FORK_HEIGHT_PLACEHOLDER));
+  assert.equal(split.miner + split.treasury, LVR_MINIMUM_FEE_PLACEHOLDER);
+  assert.equal(split.treasury, (LVR_MINIMUM_FEE_PLACEHOLDER * BigInt(LVR_TREASURY_BPS_PLACEHOLDER)) / 10_000n);
 });
 
 test("the block at the fork height must be version 2 and commit to the policy", async () => {

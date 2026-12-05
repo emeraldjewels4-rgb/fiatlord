@@ -55,7 +55,7 @@
 import { isValidAddress, sha256Hex } from "./crypto.ts";
 import { canonicalJson } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
-import { feeUnits } from "./fees.ts";
+import { feeUnits, parseAssetAmount } from "./fees.ts";
 import type { SplitFeePolicy } from "./state.ts";
 import { DECIMALS, formatAmount } from "./units.ts";
 
@@ -71,6 +71,24 @@ export const LVR_MINIMUM_FEE_PLACEHOLDER = feeUnits(DECIMALS);
 /** PLACEHOLDER: 80% to the miner, 20% to the treasury; together, 10,000. */
 export const LVR_MINER_BPS_PLACEHOLDER = 8_000;
 export const LVR_TREASURY_BPS_PLACEHOLDER = 10_000 - LVR_MINER_BPS_PLACEHOLDER;
+
+/** The network fee `wallet send` charges when `--fee` is omitted, before the fork. */
+export const DEFAULT_SEND_FEE = parseAssetAmount("0.001", DECIMALS);
+
+/**
+ * The fee `wallet send` should use when the caller did not pass `--fee`.
+ *
+ * Before the fork that is the 0.001 LVR the command has always charged. At and
+ * after it, the network fee is the whole protocol fee, so the default has to be
+ * the policy minimum: leaving it at 0.001 would hand every post-fork send a fee
+ * its own minimum check refuses. Callers that pass `--fee` keep control, and the
+ * CLI names the value to use when they pass one that is too small.
+ */
+export function sendFeeAt(height: number): bigint {
+  return Number.isInteger(height) && height >= LVR_FORK_HEIGHT_PLACEHOLDER
+    ? LVR_MINIMUM_FEE_PLACEHOLDER
+    : DEFAULT_SEND_FEE;
+}
 
 const BPS_SCALE = 10_000n;
 const POLICY_TAG = "lvr-fee-split-v2";
