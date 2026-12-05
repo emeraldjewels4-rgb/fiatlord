@@ -19,7 +19,7 @@
 // Nothing here touches the network or the project files beyond importing the
 // worker.
 
-import { createHash } from "node:crypto";
+import { createHash, pbkdf2Sync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { computeWorkerId } from "./worker-id.mjs";
@@ -225,6 +225,39 @@ const CHECKED_TICKER = {
     xrp: { bid: "1.40", ask: "1.42", last: "1.41" },
   },
 };
+
+// The admin fixture is generated here, not stored in the worker: that is the
+// point of the gate. The hash is PBKDF2-SHA256 over a random salt, and the
+// session secret is independent, so a stolen password hash cannot mint a
+// session and a session from another deployment cannot be replayed here.
+const ADMIN_PASSWORD = "correct horse battery staple";
+const ADMIN_SALT = randomBytes(16);
+const ADMIN_HASH = pbkdf2Sync(ADMIN_PASSWORD, ADMIN_SALT, 100_000, 32, "sha256");
+const ADMIN_SECRET = randomBytes(32).toString("base64url");
+const ADMIN_TTL = 3600;
+
+function adminEnv(overrides = {}) {
+  return {
+    ...host({}),
+    ADMIN_PASSWORD_HASH: ADMIN_HASH.toString("base64url"),
+    ADMIN_PASSWORD_SALT: ADMIN_SALT.toString("base64url"),
+    ADMIN_SESSION_SECRET: ADMIN_SECRET,
+    ADMIN_SESSION_TTL_SECONDS: String(ADMIN_TTL),
+    ...overrides,
+  };
+}
+
+function sessionCookie(response) {
+  const header = response.headers.get("set-cookie") || "";
+  return header.split(";", 1)[0];
+}
+
+function tamperCookie(cookie) {
+  const dot = cookie.lastIndexOf(".");
+  const index = dot + 1;
+  const replacement = cookie[index] === "A" ? "B" : "A";
+  return cookie.slice(0, index) + replacement + cookie.slice(index + 1);
+}
 
 // --- prices -----------------------------------------------------------------
 
@@ -1249,6 +1282,149 @@ const CHECKED_TICKER = {
   eq("networks POST status", post.response.status, 405);
   eq("networks POST allow", post.response.headers.get("allow"), "GET, HEAD, OPTIONS");
   eq("networks subpath keeps the generic 501", missing.response.status, 501);
+}
+
+// --- admin authorization ----------------------------------------------------
+
+{
+  // No environment: every admin route fails closed rather than falling through
+  // to the shell or the generic 501. There is no built-in log-in to guess.
+  const worker = await load();
+  for (const [path, method] of [
+    ["/api/admin/login", "POST"],
+    ["/api/admin/session", "GET"],
+    ["/api/admin/logout", "POST"],
+  ]) {
+    const { response, body: text } = await call(worker, path, { method });
+    const body = jsonBody(`unconfigured ${path}`, response, text);
+    eq(`unconfigured ${path} status`, response.status, 503);
+    eq(`unconfigured ${path} ok`, body.ok, false);
+    eq(`unconfigured ${path} error`, body.error, "admin authentication is not configured");
+  }
+}
+
+{
+  const worker = await load();
+  const env = adminEnv();
+  const jsonHeaders = { "content-type": "application/json" };
+
+  const wrongType = await call(worker, "/api/admin/login", {
+    method: "POST", env, body: JSON.stringify({ password: ADMIN_PASSWORD }),
+    headers: { "content-type": "text/plain" },
+  });
+  eq("admin login requires JSON", wrongType.response.status, 415);
+
+  const malformed = await call(worker, "/api/admin/login", {
+    method: "POST", env, body: "{", headers: jsonHeaders,
+  });
+  eq("admin login rejects malformed JSON", malformed.response.status, 400);
+
+  const oversized = await call(worker, "/api/admin/login", {
+    method: "POST", env,
+    body: JSON.stringify({ password: "x".repeat(5000) }),
+    headers: jsonHeaders,
+  });
+  eq("admin login bounds the body", oversized.response.status, 413);
+
+  const wrong = await call(worker, "/api/admin/login", {
+    method: "POST", env, body: { password: "not the password" }, headers: jsonHeaders,
+  });
+  eq("admin login rejects a wrong password", wrong.response.status, 401);
+  eq("admin login sets no cookie on failure", wrong.response.headers.get("set-cookie"), null);
+
+  const cross = await call(worker, "/api/admin/login", {
+    method: "POST", env, body: { password: ADMIN_PASSWORD },
+    headers: { ...jsonHeaders, origin: "https://evil.example" },
+  });
+  eq("admin login rejects another origin", cross.response.status, 403);
+
+  const login = await call(worker, "/api/admin/login", {
+    method: "POST", env, body: { password: ADMIN_PASSWORD }, headers: jsonHeaders,
+  });
+  const body = jsonBody("admin login", login.response, login.body);
+  const setCookie = login.response.headers.get("set-cookie") || "";
+  const cookie = sessionCookie(login.response);
+  eq("admin login status", login.response.status, 200);
+  eq("admin login says admin", body.admin, true);
+  check("admin login returns an expiry",
+    typeof body.expiresAt === "number" && body.expiresAt > Date.now(), String(body.expiresAt));
+  check("admin cookie is host-scoped", cookie.startsWith("__Host-fiatlord_admin="), cookie);
+  check("admin cookie is HttpOnly", /;\s*HttpOnly(?:;|$)/i.test(setCookie), setCookie);
+  check("admin cookie is Secure", /;\s*Secure(?:;|$)/i.test(setCookie), setCookie);
+  check("admin cookie is SameSite=Strict", /;\s*SameSite=Strict(?:;|$)/i.test(setCookie), setCookie);
+  check("admin cookie is path-scoped", /;\s*Path=\/(?:;|$)/i.test(setCookie), setCookie);
+  check("admin cookie has a positive lifetime", /;\s*Max-Age=3600(?:;|$)/.test(setCookie), setCookie);
+
+  const session = await call(worker, "/api/admin/session", { env, headers: { cookie } });
+  const sessionBody = jsonBody("admin session", session.response, session.body);
+  eq("admin session status", session.response.status, 200);
+  eq("admin session says admin", sessionBody.admin, true);
+  eq("admin session cache", session.response.headers.get("cache-control"), "no-store");
+
+  const tampered = await call(worker, "/api/admin/session", {
+    env, headers: { cookie: tamperCookie(cookie) },
+  });
+  eq("a tampered session is rejected", tampered.response.status, 401);
+
+  const otherSecret = adminEnv({
+    ADMIN_SESSION_SECRET: randomBytes(32).toString("base64url"),
+  });
+  const foreign = await call(worker, "/api/admin/session", {
+    env: otherSecret, headers: { cookie },
+  });
+  eq("a session from another secret is rejected", foreign.response.status, 401);
+
+  const wrongSaltEnv = adminEnv({
+    ADMIN_PASSWORD_SALT: randomBytes(16).toString("base64url"),
+  });
+  const wrongSalt = await call(worker, "/api/admin/login", {
+    method: "POST", env: wrongSaltEnv, body: { password: ADMIN_PASSWORD }, headers: jsonHeaders,
+  });
+  eq("the password is bound to its salt", wrongSalt.response.status, 401);
+
+  const getLogin = await call(worker, "/api/admin/login", { env });
+  eq("admin login refuses GET", getLogin.response.status, 405);
+
+  const logout = await call(worker, "/api/admin/logout", {
+    method: "POST", env, headers: { cookie },
+  });
+  eq("admin logout status", logout.response.status, 200);
+  check("admin logout clears the cookie",
+    /Max-Age=0/.test(logout.response.headers.get("set-cookie") || ""),
+    logout.response.headers.get("set-cookie"));
+}
+
+{
+  fakeNow = 1_700_000_000_000;
+  try {
+    const worker = await load();
+    const env = adminEnv({ ADMIN_SESSION_TTL_SECONDS: "60" });
+    const login = await call(worker, "/api/admin/login", {
+      method: "POST", env, body: { password: ADMIN_PASSWORD },
+      headers: { "content-type": "application/json" },
+    });
+    const cookie = sessionCookie(login.response);
+    fakeNow += 61_000;
+    const session = await call(worker, "/api/admin/session", {
+      env, headers: { cookie },
+    });
+    eq("an expired session is rejected", session.response.status, 401);
+  } finally {
+    fakeNow = null;
+  }
+}
+
+{
+  const worker = await load();
+  const broken = adminEnv({ ADMIN_PASSWORD_HASH: "not base64" });
+  const login = await call(worker, "/api/admin/login", {
+    method: "POST", env: broken, body: { password: ADMIN_PASSWORD },
+    headers: { "content-type": "application/json" },
+  });
+  eq("a malformed password hash disables admin", login.response.status, 503);
+
+  const unknown = await call(worker, "/api/admin/unknown", { env: adminEnv() });
+  eq("an unknown admin path is not the shell", unknown.response.status, 404);
 }
 
 // --- unimplemented /api paths -----------------------------------------------
