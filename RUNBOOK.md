@@ -396,6 +396,67 @@ A dev server left running against the same `--persist-to` can make the next one
 fail with that same `internal error`; stop the old process (its `node.exe`,
 `esbuild.exe` and `workerd.exe` children) before starting another.
 
+#### Scheduled hub capture
+
+`wrangler.jsonc` carries the scheduled trigger for the unified hub:
+
+```jsonc
+"triggers": { "crons": ["*/15 * * * *"] },
+"vars": { "HUB_API_URL": "https://hub.example.com" }
+```
+
+Every fifteen minutes Cloudflare runs the worker's `scheduled()` handler,
+which fetches `${HUB_API_URL}/api/hub` and writes the snapshot to D1: one row in
+`hub_snapshots`, one `hub_source_status` row per source, and one `bisq_markets`
+row per market. `/api/hub` still serves the latest stored snapshot; the cron or
+the authenticated capture route is the only thing that populates it.
+
+`HUB_API_URL` is the public origin of the read-only chain hub server:
+
+```
+node src/cli.ts hub-server --host 0.0.0.0 --port 8700
+```
+
+Put it behind TLS and replace the example origin in `wrangler.jsonc` before
+`npx wrangler deploy`. On Freebuff Sites, set `HUB_API_URL` in Manage site ->
+Variables, not in the manifest: the Sites manifest schema is strict and accepts
+no `triggers` or `vars` fields.
+
+Sites also has no cron field in that manifest. The deployed worker therefore
+exposes an authenticated capture route that runs the same fetch-and-write path:
+
+```sh
+curl --fail-with-body -X POST \
+  -H "authorization: Bearer $HUB_CAPTURE_TOKEN" \
+  -H "content-type: application/json" \
+  --data '{}' \
+  https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site/api/hub/capture
+```
+
+Set `HUB_CAPTURE_TOKEN` as a Sites secret (at least 32 characters; for example
+`openssl rand -hex 32`) and as the GitHub repository secret of the same name.
+The route answers `200` with `{"ok":true,"asOf":"..."}` on a successful
+capture, `401` for a missing or wrong bearer token, `503` when the token,
+`HUB_API_URL`, or `DB` is missing, and `502` when the upstream or the write
+fails. It never returns or logs the token.
+
+`.github/workflows/hub-capture.yaml` runs every fifteen minutes and can be
+started by hand with `gh workflow run hub-capture.yaml`. It defaults to the
+production origin above; set the repository variable `HUB_CAPTURE_URL` to
+override it for another environment. GitHub schedules can be delayed, so the
+workflow is the scheduler, not a guarantee of an exact fifteen-minute cadence.
+
+Do not add `triggers` or `vars` to `build/site-fiatlord.deploy.json`; the deploy
+is rejected. On a Wrangler clone, the `scheduled()` handler still runs from the
+`wrangler.jsonc` cron and does not need the token.
+
+The worker checks do not call the network. They stub `fetch`, exercise both the
+populated `*/15` path and `POST /api/hub/capture` (authorized, unauthorized,
+unconfigured, upstream failure and method refusal), and assert the requested
+URL, the snapshot row, all six source status rows, and both Bisq market rows, so
+a capture that stops writing is a staging failure rather than an empty hub
+later.
+
 #### Prices: live from CoinSpot, not simulated
 
 The Worker serves `GET /api/coinspot/prices` from CoinSpot's public ticker
