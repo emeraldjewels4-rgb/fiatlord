@@ -495,7 +495,29 @@ curl -sS 'https://fiatlord-dashboard.<you>.workers.dev/api/coinspot/prices?diag=
 Locally the same binding works offline: `npx wrangler dev`, and once
 `npx wrangler d1 execute fiatlord-prices --local --file build/site-fiatlord.schema.sql`.
 
-Two things about running that locally on Windows:
+For a check that needs no Wrangler, account id or production binding, the
+repository also has a local SQLite-backed D1 harness:
+
+```
+npm run db:hub:local     # apply build/site-fiatlord.schema.sql to .tmp/hub-local.sqlite
+npm run test:hub:local   # fresh temp DB, schema, scheduled capture, then hub routes
+```
+
+Both commands require Node.js 22.13.0+ on the 22.x line, 23.4.0+, or 24+,
+because they use the built-in `node:sqlite` module. That range is recorded in
+the root `package.json` `engines` field. `build/hub_d1_local.mjs` checks the
+runtime before importing SQLite, so an older runner exits `1` with a version
+message and install instruction instead of an import stack trace.
+
+`test:hub:local` stubs the scheduled capture's upstream at `https://hub.invalid`,
+so it makes no network request. It applies the real schema, runs the worker's
+`scheduled()` path to populate `hub_snapshots`, `hub_source_status` and
+`bisq_markets`, and asserts `/api/hub`, `/api/hub/health`,
+`/api/hub/sources/bitcoin` and `/api/hub/markets?currency=usd&limit=1` against
+that database. Pass `--keep` to retain the temporary database, or `--db <path>`
+to choose one.
+
+Two things about running the Wrangler path locally on Windows:
 
 - **Give the local database a short `--persist-to`.** Miniflare stores it at
   `<persist>/v3/d1/miniflare-D1DatabaseObject/<64 hex>.sqlite-wal`; under a deep
@@ -748,8 +770,9 @@ build answered. `GET /api/version` does. Production currently answers:
 ```
 
 That is the 30 November 2026 hub build, not current `main`. A host built from
-the source in this checkout answers its own worker id, printed by
-`node build/worker-id.mjs`, with assets `3cf4bdcd06c0` and `db: "bound"`.
+the source in this checkout answers
+`{"ok":true,"worker":"a86f49e2be68","assets":"3cf4bdcd06c0","db":"bound"}`;
+recompute `worker` with `node build/worker-id.mjs` after any edit.
 
 - `worker` is sha256 of `build/site-fiatlord.worker.js` with that value zeroed
   out, so it moves with any edit to the worker and can be recomputed from a
@@ -798,7 +821,8 @@ The warning above has two outcomes, and they are not interchangeable:
 
 The hub's worker source is not in this repository, so nothing here can rebuild
 it: `git checkout` and `build/make_site_fiatlord.py` produce the `main` row, not
-the hub row. A saved copy of the live shell or its `/assets` files is also not
+the hub row. The proxy route alone is not the hub: the 20,756-byte shell and its
+`/assets` bundle are still unrecovered. A saved copy of the live shell or its `/assets` files is also not
 enough, because the worker id is a hash of the worker source they do not
 contain. Restore the deployment, or recover the source or build artifact first.
 
