@@ -1917,6 +1917,105 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
     "triggers/vars must be configured in Sites, not the manifest");
 }
 
+// The hub schema bootstrap. The worker carries build/site-fiatlord.schema.sql
+// because it has no filesystem, and Sites has no migration step; this holds the
+// copy to the file and exercises the guarded route that applies it.
+{
+  const normal = (sql) => sql
+    .replace(/\s+/g, " ")
+    .replace(/\s*([(),])\s*/g, "$1")
+    .trim();
+  // Comments come out before the split: a semicolon inside one would otherwise
+  // leave half a sentence at the head of the next statement.
+  const file = readFileSync(new URL("./site-fiatlord.schema.sql", import.meta.url), "utf8");
+  const fromFile = file.replace(/--[^\n]*/g, " ").split(";").map(normal).filter(Boolean);
+  const { HUB_SCHEMA } = await import(`${WORKER.href}?schema=${loads}`);
+  check("hub schema carries the schema file statement for statement",
+    JSON.stringify(HUB_SCHEMA.map(normal)) === JSON.stringify(fromFile),
+    `worker ${JSON.stringify(HUB_SCHEMA.map(normal))} file ${JSON.stringify(fromFile)}`);
+
+  const worker = await load();
+  const bearer = { authorization: `Bearer ${HUB_CAPTURE_TOKEN}` };
+  const env = { ...host({}), DB: hubStorage(null).db, HUB_CAPTURE_TOKEN };
+
+  const get = await call(worker, "/api/hub/migrate", { env });
+  eq("hub migrate GET status", get.response.status, 405);
+  eq("hub migrate GET allow", get.response.headers.get("allow"), "POST");
+
+  const unconfigured = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env: { ...host({}), DB: hubStorage(null).db },
+  });
+  eq("hub migrate unconfigured status", unconfigured.response.status, 503);
+  eq("hub migrate unconfigured is JSON", isJson(unconfigured.response), true);
+
+  const wrong = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env,
+    headers: { authorization: `Bearer ${HUB_CAPTURE_TOKEN}x` },
+  });
+  eq("hub migrate wrong token status", wrong.response.status, 401);
+
+  const storage = hubStorage(null);
+  const applied = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env: { ...host({}), DB: storage.db, HUB_CAPTURE_TOKEN },
+    headers: bearer,
+  });
+  const appliedBody = jsonBody("hub migrate", applied.response, applied.body);
+  eq("hub migrate status", applied.response.status, 200);
+  eq("hub migrate ok", appliedBody.ok, true);
+  eq("hub migrate applies every schema statement",
+    storage.calls.filter((call) => /^CREATE (TABLE|INDEX) IF NOT EXISTS /.test(call.sql)).length,
+    HUB_SCHEMA.length);
+  check("hub migrate reports a table list", Array.isArray(appliedBody.tables), applied.body);
+
+  const seeded = hubStorage(null);
+  const seedEnv = { ...host({}), DB: seeded.db, HUB_CAPTURE_TOKEN };
+  const written = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env: seedEnv,
+    headers: bearer,
+    body: { snapshot: HUB_SNAPSHOT },
+  });
+  const writtenBody = jsonBody("hub migrate seed", written.response, written.body);
+  eq("hub migrate seed status", written.response.status, 200);
+  eq("hub migrate seed asOf", writtenBody.seededAsOf, HUB_SNAPSHOT.asOf);
+  eq("hub migrate seed writes one snapshot",
+    seeded.calls.filter((call) => /INSERT OR REPLACE INTO hub_snapshots/.test(call.sql)).length, 1);
+  eq("hub migrate seed writes every source status",
+    seeded.calls.filter((call) => /INSERT OR REPLACE INTO hub_source_status/.test(call.sql)).length,
+    Object.keys(HUB_SNAPSHOT.sources).length);
+  eq("hub migrate seed writes every bisq market",
+    seeded.calls.filter((call) => /INSERT OR REPLACE INTO bisq_markets/.test(call.sql)).length,
+    HUB_SNAPSHOT.sources.bisq.data.length);
+
+  // Both snapshot paths answer from the row the seed wrote. The stand-in D1 does
+  // not replay inserts, so the row the write produced is handed back here; the
+  // deployed check is the same call against the real database.
+  seeded.state.row = {
+    id: "seed-1",
+    as_of: HUB_SNAPSHOT.asOf,
+    payload_json: JSON.stringify(HUB_SNAPSHOT),
+  };
+  const snapshotRoute = await call(worker, "/api/hub/snapshot", { env: seedEnv });
+  const snapshotBody = jsonBody("hub snapshot route", snapshotRoute.response, snapshotRoute.body);
+  eq("hub snapshot route status", snapshotRoute.response.status, 200);
+  eq("hub snapshot route asOf", snapshotBody.asOf, HUB_SNAPSHOT.asOf);
+
+  const hubAgain = await call(worker, "/api/hub", { env: seedEnv });
+  const hubAgainBody = jsonBody("hub after seed", hubAgain.response, hubAgain.body);
+  eq("hub after seed serves the written snapshot", hubAgainBody.asOf, HUB_SNAPSHOT.asOf);
+
+  const badBody = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env,
+    headers: bearer,
+    body: { snapshot: { asOf: "2026-12-05T00:00:00.000Z" } },
+  });
+  eq("hub migrate rejects a snapshot without sources", badBody.response.status, 400);
+}
+
 // ---------------------------------------------------------------------------
 
 globalThis.fetch = realFetch;
