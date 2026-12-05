@@ -84,7 +84,7 @@ Stock ord omits the tag when divisibility is 0: `src/wallet/batch/plan.rs` build
 
 Values are LEB128, so a value costs ⌈bits ÷ 7⌉ bytes: the rune needs 35 bits → 5, the premine 30 → 5, the cap 20 → 3, the amount 14 → 2, the symbol 13 → 2. The tag numbers are ord's own, and `Divisibility`, `Spacers` and `Symbol` are odd tags (1, 3, 5) — which is why the runestone can carry fields out of numeric order.
 
-**The tapscript is not a 6-byte bare push in a real batch.** ord's unit-test leverage a leaf of `script::Builder::new().push_slice(rune.commitment())` — for `BUFFRUNE` that is `0x05` + `14 59 91 44 05`, six bytes. It is a useful floor and a clean way to derive the rest of the reveal, but canonical `ord wallet batch` wraps the reveal in an inscription envelope (the `inscriptions:` entry is required, usually empty), so the real leaf is tens of bytes longer and the reveal lands nearer 212–214 vB. Measure it with `--dry-run`.
+**The tapscript is not a 6-byte bare push in a real batch.** ord's unit tests spend a leaf of `script::Builder::new().push_slice(rune.commitment())` — for `BUFFRUNE` that is `0x05` + `14 59 91 44 05`, six bytes. It is a useful floor and a clean way to derive the rest of the reveal, but canonical `ord wallet batch` wraps the reveal in an inscription envelope (the `inscriptions:` entry is required, usually empty), so the real leaf is tens of bytes longer and the reveal lands nearer 212–214 vB. Measure it with `--dry-run`.
 
 **Total: 154 + 201 = 355 vB nominal**, band ~350–390 vB. The earlier figures said 385–390 because they padded the reveal twice: a ~70-byte payload in one draft, then 26 bytes plus a leaf that batch does not build.
 

@@ -108,7 +108,7 @@ The 24-byte payload is **six** tag/value pairs, each a varint tag then a LEB128 
 | 8 | Cap | 1,000,000 | 4 |
 | | | | **24** |
 
-There is **no Divisibility pair**, because divisibility is 0. `src/wallet/batch/plan.rs` writes `divisibility: (etching.divisibility > 0).then_some(etching.divisibility)`, and the field is only encoded when it is `Some` — ord has done this since 0.10.0 ("Don't encode divisibility if zero", PR #2510). Buildings a 26-byte payload by writing the `01 00` pair double-counts two bytes that stock ord never emits.
+There is **no Divisibility pair**, because divisibility is 0. `src/wallet/batch/plan.rs` writes `divisibility: (etching.divisibility > 0).then_some(etching.divisibility)`, and the field is only encoded when it is `Some` — ord has done this since 0.10.0 ("Don't encode divisibility if zero", PR #2510). Building a 26-byte payload by writing the `01 00` pair double-counts two bytes that stock ord never emits.
 
 LEB128 costs ⌈bits ÷ 7⌉ bytes: rune 35 bits → 5, premine 30 → 5, cap 20 → 3, amount 14 → 2, symbol 13 → 2, plus one tag byte each. Tags 1, 3, 5 are ord's odd tags, which is why symbol can appear out of numeric order.
 
