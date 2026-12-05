@@ -7,15 +7,25 @@ name: hub-capture
 #
 # Required repository secret:
 #   HUB_CAPTURE_TOKEN   same value as the Sites secret of that name, at least 32 chars
+# Required site environment:
+#   HUB_API_URL         public origin of the chain hub server, set in Sites
 # Optional repository variable:
 #   HUB_CAPTURE_URL     defaults to the published Sites production origin
 #
-# GitHub schedules can be delayed; use Actions -> hub-capture -> "Run workflow"
-# for a manual capture. A missing token or a non-2xx answer fails the run.
+# The schedule is commented out until HUB_API_URL exists. Until it does, every
+# run answers 503 "HUB_API_URL is not configured", and on a schedule that means
+# a failing run every fifteen minutes with nothing in the log to say why. Turn
+# the schedule back on in the same change that sets the variable; until then the
+# workflow is manual: Actions -> hub-capture -> "Run workflow".
+#
+# A missing token or a non-2xx answer fails the run, and the step prints the
+# status and the response body before it exits, so the log says why.
 
 on:
-  schedule:
-    - cron: "*/15 * * * *"
+  # The cron is parked: one failing run every fifteen minutes is noise until the
+  # site carries HUB_API_URL.
+  # schedule:
+  #   - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -36,15 +46,34 @@ jobs:
           HUB_CAPTURE_TOKEN: ${{ secrets.HUB_CAPTURE_TOKEN }}
           HUB_CAPTURE_URL: ${{ vars.HUB_CAPTURE_URL || 'https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site' }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
           if [ -z "${HUB_CAPTURE_TOKEN:-}" ]; then
             echo "::error title=hub capture::HUB_CAPTURE_TOKEN is not set in repository secrets"
             exit 1
           fi
-          response=$(curl --fail-with-body --silent --show-error \
+
+          url="${HUB_CAPTURE_URL%/}/api/hub/capture"
+          body=$(mktemp)
+
+          # No --fail here: it throws the body away, and the body is the reason.
+          # The status is read from curl and the exit code is decided below, so a
+          # failed request still prints what the worker answered.
+          status=$(curl --silent --show-error \
             --retry 2 --retry-delay 5 --max-time 30 \
-            -X POST "${HUB_CAPTURE_URL%/}/api/hub/capture" \
+            --output "$body" --write-out '%{http_code}' \
+            -X POST "$url" \
             -H "authorization: Bearer ${HUB_CAPTURE_TOKEN}" \
             -H "content-type: application/json" \
-            --data '{}')
-          printf '%s\n' "$response"
+            --data '{}') || status="${status:-000}"
+
+          echo "POST ${url} -> HTTP ${status}"
+          cat "$body"
+          echo
+
+          case "${status}" in
+            2??) rm -f "$body" ;;
+            *)
+              echo "::error title=hub capture::HTTP ${status} from ${url}"
+              exit 1
+              ;;
+          esac
