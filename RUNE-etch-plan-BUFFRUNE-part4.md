@@ -70,9 +70,9 @@ If a gate fails, stop there. Every step after a failed gate spends more fee for 
 
 **Do:** the authoritative check is the dry run in Step 3, because ord implements the protocol rule inside `check_etching`. It refuses in three cases that matter here:
 
-- `rune \`BUFFRUNE\` has already been etched` — `wallet.get_rune` found it.
-- `rune \`BUFFRUNE\` is reserved` — `Rune::is_reserved`.
-- `rune is less than minimum for next block` — `Rune::minimum_at_height(reveal_height)`. This is the real availability rule: short names unlock over time.
+- **`rune BUFFRUNE has already been etched`** — `wallet.get_rune` found it.
+- **`rune BUFFRUNE is reserved`** — `Rune::is_reserved`.
+- **`rune is less than minimum for next block`** — `Rune::minimum_at_height(reveal_height)`. This is the real availability rule: short names unlock over time.
 
 **Gate:** the dry run reaches Step 3's output instead of stopping on one of those lines.
 
@@ -94,7 +94,7 @@ A public indexer (`open-api.unisat.io/v1/indexer/runes/info-list?rune=BUFFRUNE`,
 | Mint start / end height | none / none |
 | Turbo | `false` |
 
-**Gate:** `999,999,999 + (9,000 × 1,000,000) = 9,999,999,999`. ord re-checks this and refuses with `\`supply\` not equal to \`premine\` + \`terms.cap\` * \`terms.amount\``, so a wrong number fails loudly rather than etching a wrong supply. Do not rely on that — read the file.
+**Gate:** `999,999,999 + (9,000 × 1,000,000) = 9,999,999,999`. ord re-checks this and refuses with `supply` not equal to `premine` + `terms.cap` * `terms.amount`, so a wrong number fails loudly rather than etching a wrong supply. Do not rely on that — read the file.
 
 ### Step 2 — Fund a taproot address
 
@@ -148,7 +148,7 @@ ord --index-runes wallet batch --fee-rate 2 --batch etch.yaml
 
 ord signs the commit and the reveal, imports a recovery descriptor for the commit output (skip with `--no-backup` at your peril — it is what lets you recover the commit output if the reveal never lands), broadcasts the **commit**, locks its output, saves the pending etching, and then waits. Leave the terminal open: it polls for the commit's six confirmations, then broadcasts the saved reveal and prints the rune's location.
 
-**If you interrupt it (Ctrl-C), nothing is lost.** The etching is saved; resume with `ord wallet resume`. Do not re-run `batch` with the same file — `check_etching` will stop you with `rune \`BUFFRUNE\` has pending etching, resume with \`ord wallet resume\``, which is a feature.
+**If you interrupt it (Ctrl-C), nothing is lost.** The etching is saved; resume with `ord wallet resume`. Do not re-run `batch` with the same file — `check_etching` will stop you with `rune BUFFRUNE has pending etching, resume with ord wallet resume`, which is a feature.
 
 **Verify:** you get a commit txid back and it appears in a mempool explorer · the output the reveal spends is `bc1p…` · note its `txid:vout`.
 
