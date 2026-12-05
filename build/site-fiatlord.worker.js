@@ -247,7 +247,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "a0bb39b8f5dc";
+const WORKER_ID = "c30e1ed3bf9a";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -263,6 +263,7 @@ const NETWORKS_ERRORS = {
 
 const HUB_PATH = "/api/hub";
 const HUB_CAPTURE_PATH = "/api/hub/capture";
+const HUB_MIGRATE_PATH = "/api/hub/migrate";
 const HUB_CAPTURE_MIN_TOKEN_CHARS = 32;
 const HUB_SOURCES = ["bitcoin", "bisq", "p2pool", "ord", "monero", "blink"];
 const HUB_LATEST_SQL =
@@ -281,6 +282,31 @@ function sameSecret(left, right) {
   return difference === 0;
 }
 
+
+// build/site-fiatlord.schema.sql, statement for statement. The worker has no
+// filesystem and the Sites deploy has no migration step, so the DDL the migrate
+// route applies has to travel in the bundle; build/check_site_worker.mjs compares
+// this list with that file after normalising whitespace, so editing one without
+// the other fails the staging check instead of leaving the database stale. Every
+// statement is IF NOT EXISTS, which is what makes a second run a no-op.
+export const HUB_SCHEMA = [
+  SNAPSHOT_CREATE,
+  "CREATE TABLE IF NOT EXISTS hub_snapshots " +
+    "(id TEXT PRIMARY KEY, as_of TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS idx_hub_snapshots_as_of ON hub_snapshots (as_of DESC)",
+  "CREATE TABLE IF NOT EXISTS hub_source_status " +
+    "(snapshot_id TEXT NOT NULL, source TEXT NOT NULL, ok INTEGER NOT NULL, latency_ms INTEGER NOT NULL, " +
+    "error_code TEXT, error_message TEXT, PRIMARY KEY (snapshot_id, source))",
+  "CREATE INDEX IF NOT EXISTS idx_hub_source_status_source ON hub_source_status (source, snapshot_id)",
+  "CREATE TABLE IF NOT EXISTS bisq_markets " +
+    "(snapshot_id TEXT NOT NULL, market TEXT NOT NULL, quote TEXT NOT NULL, bid REAL, ask REAL, " +
+    "spread_bps INTEGER, quote_volume REAL, two_sided INTEGER NOT NULL, PRIMARY KEY (snapshot_id, market))",
+  "CREATE INDEX IF NOT EXISTS idx_bisq_markets_quote ON bisq_markets (snapshot_id, quote)",
+  "CREATE TABLE IF NOT EXISTS hub_events " +
+    "(id TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, observed_at TEXT NOT NULL, " +
+    "payload_json TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS idx_hub_events_observed_at ON hub_events (observed_at DESC)",
+];
 
 function toNumber(value) {
   const n = typeof value === "number" ? value : Number(value);
@@ -650,7 +676,10 @@ async function hubRoute(request, env, path) {
   if (read.state !== "present") return hubUnavailable(read);
   const snapshot = read.snapshot;
 
-  if (path === HUB_PATH) {
+  // /api/hub/snapshot is the same answer under the name the runbook and the
+  // 502 that an empty database produces both use; /api/hub stays the documented
+  // path the page reads.
+  if (path === HUB_PATH || path === `${HUB_PATH}/snapshot`) {
     return json(snapshot);
   }
 
@@ -831,6 +860,66 @@ async function hubCaptureRoute(request, env) {
   );
 }
 
+// One-shot schema bootstrap. Sites owns the D1 database and the deploy has no
+// migration step, so this is how build/site-fiatlord.schema.sql reaches
+// production. It takes the capture route's bearer, applies HUB_SCHEMA, reports
+// the tables it can see, and -- when the body carries a "snapshot" -- writes
+// that row through the same path a capture uses, so the read routes can be
+// proven before a public hub exists.
+async function hubMigrateRoute(request, env) {
+  if (request.method !== "POST") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+  }
+  const auth = hubCaptureAuthorized(request, env);
+  if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+  if (!env?.DB) return json({ ok: false, error: "DB is not bound" }, 503);
+
+  const text = await request.text().catch(() => "");
+  let payload = null;
+  if (text.trim()) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      return json({ ok: false, error: "body must be JSON" }, 400);
+    }
+  }
+  const snapshot = payload?.snapshot;
+  if (snapshot !== undefined
+      && (!snapshot || typeof snapshot !== "object"
+          || !snapshot.sources || typeof snapshot.sources !== "object")) {
+    return json({ ok: false, error: "snapshot must carry a sources object" }, 400);
+  }
+
+  try {
+    const statements = HUB_SCHEMA.map((sql) => env.DB.prepare(sql));
+    if (typeof env.DB.batch === "function") await env.DB.batch(statements);
+    else for (const statement of statements) await statement.run();
+  } catch {
+    return json({ ok: false, error: "migration failed" }, 500);
+  }
+
+  const answer = { ok: true, statements: HUB_SCHEMA.length, tables: [] };
+  try {
+    const rows = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN " +
+        "('price_snapshot','hub_snapshots','hub_source_status','bisq_markets','hub_events') ORDER BY name",
+    ).all();
+    answer.tables = (rows?.results || []).map((row) => String(row.name));
+  } catch {
+    // The table list is a report; the DDL above is the work.
+  }
+
+  if (snapshot) {
+    try {
+      await saveHubSnapshot(env.DB, snapshot);
+    } catch {
+      return json({ ok: false, error: "snapshot write failed" }, 500);
+    }
+    answer.seededAsOf = String(snapshot.asOf ?? "");
+  }
+  return json(answer);
+}
+
 async function pricesRoute(request, env, ctx) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return json({ ok: false, error: "method not allowed" }, 405);
@@ -952,6 +1041,13 @@ export default {
     if (path === HUB_CAPTURE_PATH || path === `${HUB_CAPTURE_PATH}/`) {
       try {
         return await hubCaptureRoute(request, env);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === HUB_MIGRATE_PATH || path === `${HUB_MIGRATE_PATH}/`) {
+      try {
+        return await hubMigrateRoute(request, env);
       } catch {
         return json({ ok: false, error: "internal error" }, 500);
       }
