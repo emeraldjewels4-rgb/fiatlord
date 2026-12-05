@@ -18,6 +18,7 @@ import { createBlinkClient } from "./blink.ts";
 import { createBtcRpcExplorerClient } from "./btc-rpc-explorer.ts";
 import { createDataHub } from "./data-hub.ts";
 import { startHubServer } from "./hub-server.ts";
+import { MemoryStore } from "./hub-store.ts";
 import { listBlkBlocks, listBlkTransactions } from "./blk-dat.ts";
 import { createMoneroDaemonClient } from "./monero.ts";
 import { createOrdClient } from "./ord.ts";
@@ -1484,6 +1485,7 @@ async function runHubServer(flags: Map<string, string>): Promise<void> {
     port,
     feeBlocks: blocks,
     bisqLimit: optionalLimit(flags),
+    store: new MemoryStore(),
   });
   const log = loggerFor("cli");
 
@@ -1491,6 +1493,7 @@ async function runHubServer(flags: Map<string, string>): Promise<void> {
     [
       `hub server    http://${host}:${server.port}`,
       "endpoints     /api/hub, /api/hub/health, /api/hub/sources/:name",
+      "store         memory (latest capture only)",
       "",
     ].join("\n"),
   );

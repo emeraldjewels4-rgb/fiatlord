@@ -67,6 +67,7 @@ as untrusted data.
 - `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bitcoin, Bisq, p2pool, ord, Monero and Blink; CLI only)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
+- `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
 - `abort.ts` — `raceWithSignal` (one waiter's cancellation does not cancel a shared fetch)
 - `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask, outlier and spread helpers
@@ -646,6 +647,17 @@ Successful aggregations return 200 even when individual sources fail; the
 per-source error stays in the payload. Responses use `Cache-Control: no-store`
 and never expose request headers or credentials. Unknown sources return 404 and
 non-GET requests return 405.
+
+Successful full captures can also be persisted through a `HubStore` supplied as
+`store` to `startHubServer`. The standalone `hub-server` command uses
+`MemoryStore`; an embedded server can pass `D1Store` with its D1 binding or
+`MySqlStore` with a MySQL client. Writes are limited to one every fifteen
+minutes by default (`storeIntervalMs`), because the HTTP cache refreshes every
+few seconds and a write per refresh would grow the projection tables for no
+benefit. Set it to `0` to persist every capture. A failed store write is logged
+and retried on the next capture; it never turns a readable snapshot into a 500.
+The implementations, including the source-health and Bisq market projections,
+are in `hub-store.ts`.
 
 ## Fiat quotes (AUD)
 
