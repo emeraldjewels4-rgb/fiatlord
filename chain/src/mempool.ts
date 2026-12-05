@@ -8,7 +8,7 @@
  */
 
 import { ChainError } from "./errors.ts";
-import type { State } from "./state.ts";
+import type { FeePolicy, State } from "./state.ts";
 import { parseSignedTx, txHash, validateTransaction } from "./tx.ts";
 import type { SignedTx } from "./types.ts";
 import { parseUnits } from "./units.ts";
@@ -123,9 +123,18 @@ export class Mempool {
   selectForBlock(
     state: State,
     limit: number,
-    protocolFee = 0n,
+    feePolicy: FeePolicy | bigint | null = null,
     burnAddress?: string,
   ): SignedTx[] {
+    // The bigint form is the pre-fork API used by older callers and tests.
+    const policy: FeePolicy | null =
+      typeof feePolicy === "bigint"
+        ? feePolicy === 0n && burnAddress === undefined
+          ? null
+          : { wallet: "", surcharge: feePolicy, activationHeight: 0, burnAddress }
+        : feePolicy;
+    const split = policy?.mode === "split" ? policy : null;
+    const legacy = policy !== null && policy.mode !== "split" ? policy : null;
     const queues = new Map<string, SenderQueue>();
     for (const entry of this.entries.values()) {
       const sender = entry.tx.from;
@@ -157,15 +166,23 @@ export class Mempool {
         const head = queue.transactions[0];
         if (!head || head.nonce !== queue.nextNonce) continue;
 
-        const surcharge = burnAddress !== undefined && head.to === burnAddress ? 0n : protocolFee;
-        const cost = parseUnits(head.amount) + parseUnits(head.fee) + surcharge;
+        const fee = parseUnits(head.fee);
+        if (split && fee < split.minimumFee) {
+          // A later nonce cannot run until this one does, so the whole queue waits.
+          queue.transactions.length = 0;
+          continue;
+        }
+        const surcharge = split
+          ? 0n
+          : legacy?.burnAddress !== undefined && head.to === legacy.burnAddress
+            ? 0n
+            : (legacy?.surcharge ?? 0n);
+        const cost = parseUnits(head.amount) + fee + surcharge;
         if (cost > queue.remaining) {
           // This sender cannot afford the next nonce, so nothing after it can run either.
           queue.transactions.length = 0;
           continue;
         }
-
-        const fee = parseUnits(head.fee);
         const better =
           !best ||
           fee > best.fee ||

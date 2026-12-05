@@ -34,6 +34,8 @@ export interface BlockHeader {
   nonce: number;
   /** address credited with the block reward and fees */
   miner: string;
+  /** Version-2 blocks commit to the compiled LVR fee policy. */
+  feePolicyHash?: string;
 }
 
 export interface Block {

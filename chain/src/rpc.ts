@@ -33,6 +33,8 @@ const MAX_BODY_BYTES = 256 * 1024;
 export interface RpcDeps {
   onTransaction?: (tx: SignedTx) => void;
   mineOnce?: () => Promise<Block | null>;
+  /** read-only view of the local miner; null when no miner key is configured */
+  minerStatus?: () => { running: boolean; address: string } | null;
   /** injected by tests or a caller that supplies its own venues */
   quoteService?: QuoteService;
   /** injected by tests to exercise the public quote limits */
@@ -197,6 +199,10 @@ export class RpcServer {
         });
         return;
       }
+      if (method === "GET" && path === "/api/mining") {
+        this.sendJson(response, 200, this.miningStatus());
+        return;
+      }
       if (method === "GET" && path === "/api/accounts") {
         const limit = readLimit(url.searchParams.get("limit"), 50);
         this.sendJson(response, 200, { accounts: this.chain.stateView.topAccounts(limit) });
@@ -332,6 +338,27 @@ export class RpcServer {
       rpcPort: this.listeningPort,
       version: this.version,
       uptimeSeconds: Math.floor((Date.now() - this.startedAt) / 1000),
+    };
+  }
+
+  private miningStatus(): Record<string, unknown> {
+    const miner = this.deps.minerStatus?.() ?? null;
+    const tip = this.chain.tip;
+    return {
+      miner: {
+        configured: miner !== null,
+        running: miner?.running ?? false,
+        address: miner?.address ?? null,
+      },
+      chain: {
+        chainId: this.config.chainId,
+        height: this.chain.height,
+        head: this.chain.bestHash,
+        difficulty: tip.header.difficulty,
+        timestamp: tip.header.timestamp,
+      },
+      mempool: { size: this.mempool.size },
+      asOf: new Date().toISOString(),
     };
   }
 
