@@ -17,6 +17,11 @@ import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/pro
 import { dirname, resolve } from "node:path";
 import type { ChainConfig } from "./config.ts";
 import { ChainError, errorMessage } from "./errors.ts";
+import {
+  LVR_MINIMUM_FEE,
+  lvrForkHeight,
+  sendFeeAt,
+} from "./lvr-fork.ts";
 import { createWallet } from "./wallet.ts";
 import type { WalletFile } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
@@ -51,7 +56,10 @@ export interface CreateFeeWalletOptions {
 export interface BurnOptions {
   rpcUrl: string;
   burnAddress?: string;
-  /** LVR network fee; default 0.001 LVR. */
+  /**
+   * LVR network fee; omitted, it follows `sendFeeAt` for the target height
+   * (0.66 LVR at and after the fork, 0.001 LVR before it).
+   */
   fee?: string;
   /** EVM ERC-20 contract; omit for the native asset. */
   token?: string;
@@ -354,11 +362,28 @@ async function burnLvr(
   options: BurnOptions,
 ): Promise<Omit<BurnResult, "keyDeleted">> {
   const base = options.rpcUrl.replace(/\/+$/, "");
-  const account = await rpcJson<{ balance: string; nonce: number }>(
-    `${base}/api/account/${encodeURIComponent(wallet.address)}`,
-  );
+  const [account, status] = await Promise.all([
+    rpcJson<{ balance: string; nonce: number }>(
+      `${base}/api/account/${encodeURIComponent(wallet.address)}`,
+    ),
+    rpcJson<{ height: number }>(`${base}/api/status`),
+  ]);
   const balance = BigInt(account.balance);
-  const fee = parseAmount(options.fee ?? "0.001");
+  // The burn is a normal transaction, so its default fee has to follow the same
+  // fork rule as `wallet send`: from the fork the fee is the whole protocol fee
+  // and 0.001 LVR would be refused by the minimum, so the default becomes that
+  // minimum instead. An explicit --fee below it is named back to the operator.
+  const nextHeight = status.height + 1;
+  const forkActive = nextHeight >= lvrForkHeight();
+  const fee = options.fee === undefined ? sendFeeAt(nextHeight) : parseAmount(options.fee);
+  if (forkActive && fee < LVR_MINIMUM_FEE) {
+    throw new ChainError(
+      `a version-2 fee of ${formatAmount(fee)} LVR is below the ` +
+        `${formatAmount(LVR_MINIMUM_FEE)} LVR minimum; ` +
+        `pass --fee ${formatAmount(LVR_MINIMUM_FEE)} or more`,
+      "fee_below_minimum",
+    );
+  }
   const amount = balance - fee;
   if (amount <= 0n) {
     throw new ChainError(

@@ -13,6 +13,7 @@ import { resolve } from "node:path";
 import { isAddress } from "ethers";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
+import { LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
 import { isUnitString, parseUnits } from "./units.ts";
 
 export interface GenesisAllocation {
@@ -76,6 +77,12 @@ export interface MempoolConfig {
  */
 export interface FeesConfig {
   enabled: boolean;
+  /**
+   * The height the legacy surcharge starts at. Compiled in `fees.ts` as
+   * LVR_FEE_ACTIVATION_HEIGHT and refused from raw config, so it appears here
+   * as a parsed value the fee-policy lookup can read without importing fees.
+   */
+  activationHeight: number;
   /** Receiving address by lower-case asset symbol. */
   wallets: Record<string, string>;
   /** Monthly burn destination by lower-case asset symbol. */
@@ -209,6 +216,7 @@ export function defaultConfig(): ChainConfig {
     mempool: { maxTransactions: 5000, maxBlockTransactions: 500 },
     fees: {
       enabled: false,
+      activationHeight: LVR_FEE_ACTIVATION_HEIGHT,
       wallets: {},
       burnAddresses: {},
       dir: "./fee-wallets",

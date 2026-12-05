@@ -51,6 +51,12 @@ import {
   setFeeWalletToken,
 } from "./fee-wallet.ts";
 import { feeUnits, feeWalletFor, LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
+import {
+  LVR_MINIMUM_FEE,
+  lvrFeeSplit,
+  lvrForkHeight,
+  sendFeeAt,
+} from "./lvr-fork.ts";
 
 const VERSION = "0.1.0";
 
@@ -155,7 +161,8 @@ Options:
   --out <path>         Where to write output (wallet new, ordiscan).
   --to <address>       Recipient address for wallet send.
   --amount <n>         LVR for wallet send; integer units for quote/rune.
-  --fee <decimal>      Fee in LVR (default: 0.001).
+  --fee <decimal>      Fee in LVR (default: 0.001, or the 0.66 LVR protocol fee at
+                       and after the LVR fork; it must be at least 0.66 there).
   --asset <code>       Asset for fee-wallet new/show/set-token/burn.
   --burn-address <a>   Override fees.burnAddresses for a fee-wallet burn.
   --keep-key           Keep the fee wallet key after a successful burn.
@@ -574,7 +581,7 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   const wallet = readWallet(requireFlag(flags, "key"));
   const to = requireFlag(flags, "to");
   const amount = parseAmount(requireFlag(flags, "amount"));
-  const fee = parseAmount(flags.get("fee") ?? "0.001");
+  const requestedFee = flags.get("fee");
   const memo = flags.get("memo");
 
   const base = rpcBase(flags);
@@ -586,8 +593,24 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
     rpcGet<{ height: number }>(base, "/api/status"),
   ]);
 
+  const nextHeight = status.height + 1;
+  // At and after the fork the network fee is the whole protocol fee and the
+  // legacy surcharge is gone; before it, the surcharge is added on top. So the
+  // default follows the protocol fee at the fork instead of staying 0.001 and
+  // being refused by the minimum it has to satisfy.
+  const forkActive = nextHeight >= lvrForkHeight();
+  const fee = requestedFee === undefined ? sendFeeAt(nextHeight) : parseAmount(requestedFee);
+  if (forkActive && fee < LVR_MINIMUM_FEE) {
+    throw new ChainError(
+      `a version-2 fee of ${formatAmount(fee)} LVR is below the ` +
+        `${formatAmount(LVR_MINIMUM_FEE)} LVR minimum; ` +
+        `pass --fee ${formatAmount(LVR_MINIMUM_FEE)} or more`,
+      "fee_below_minimum",
+    );
+  }
+  const split = forkActive ? lvrFeeSplit(fee) : null;
   const surcharge =
-    config.fees.enabled && status.height + 1 >= LVR_FEE_ACTIVATION_HEIGHT
+    split === null && config.fees.enabled && nextHeight >= LVR_FEE_ACTIVATION_HEIGHT
       ? feeUnits(DECIMALS)
       : 0n;
   const surchargeWallet = surcharge > 0n ? feeWalletFor(config.fees, "lvr") : null;
@@ -619,7 +642,18 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
     `amount       ${formatAmount(amount)} LVR`,
     `network fee  ${formatAmount(fee)} LVR`,
   ];
-  if (surcharge > 0n && surchargeWallet) {
+  if (forkActive && requestedFee === undefined) {
+    lines.push(
+      `fee default  the ${formatAmount(LVR_MINIMUM_FEE)} LVR protocol fee (pass --fee to change)`,
+    );
+  }
+  if (split) {
+    lines.push(
+      `miner fee    ${formatAmount(split.miner)} LVR`,
+      `treasury fee ${formatAmount(split.treasury)} LVR`,
+      `treasury     ${config.fees.wallets.lvr}`,
+    );
+  } else if (surcharge > 0n && surchargeWallet) {
     lines.push(
       `protocol fee ${formatAmount(surcharge)} LVR`,
       `fee wallet   ${surchargeWallet}`,
