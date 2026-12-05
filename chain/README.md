@@ -68,6 +68,7 @@ as untrusted data.
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bitcoin, Bisq, p2pool, ord, Monero and Blink; CLI only)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
 - `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
+- `upgrade-planner.ts` — `parseUpgradeManifest`, `planUpgrades`, `renderFusionPolicy`, `UPGRADE_BOUNDARY` (height-gated schedule and empty automatic-update boundary; never applies)
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
 - `abort.ts` — `raceWithSignal` (one waiter's cancellation does not cancel a shared fetch)
 - `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask, outlier and spread helpers
@@ -658,6 +659,71 @@ benefit. Set it to `0` to persist every capture. A failed store write is logged
 and retried on the next capture; it never turns a readable snapshot into a 500.
 The implementations, including the source-health and Bisq market projections,
 are in `hub-store.ts`.
+
+## Upgrading the chain (advisory)
+
+`upgrade plan` evaluates a local manifest against a height. It reports releases
+that are ready, pending or blocked by a missing prerequisite and never downloads
+or applies code:
+
+```bash
+node src/cli.ts upgrade plan --manifest upgrade-manifest.json --height 120000
+node src/cli.ts upgrade plan --manifest upgrade-manifest.json --activated fees-v1
+node src/cli.ts upgrade plan --manifest upgrade-manifest.json --height 120000 --fusion
+```
+
+```json
+{
+  "version": 1,
+  "releases": [
+    {
+      "id": "fees-v2",
+      "title": "Fee policy v2",
+      "version": "0.2.0",
+      "activationHeight": 100000,
+      "requires": [],
+      "steps": ["review the diff", "restart one node", "verify the fee policy"],
+      "rollback": ["restore the previous config"]
+    }
+  ]
+}
+```
+
+Omitting `--height` reads the running node's current height. A deployment still
+has to be reviewed and performed by an operator; this command does not turn the
+node into a self-modifying system.
+
+`--fusion` turns the same plan into a small declarative Fusion policy instead of
+JSON. The policy is generated deterministically from the validated manifest, not
+from model output, and the node never interprets or executes it. Use `--out` to
+write the policy to a file. A checked-in example lives at
+`fusion/examples/upgrade_policy.fusion`; the Fusion tests parse it without
+running it, and the chain test checks that the planner reproduces it exactly.
+
+### Upgrade boundary
+
+No release is applied automatically. `upgrade plan` is a one-shot command that
+reads the manifest and prints or writes the requested plan; it never changes the
+node. No shipped timer, systemd unit or cron job reads the manifest or invokes
+it. `activationHeight` is a readiness gate only: reaching it moves a release
+from pending to ready (or leaves it blocked by a prerequisite). It does not
+deploy code, edit config, restart the node or activate the release. The plan
+carries this boundary as `boundary.automatic: []` and `boundary.requiresApproval`.
+
+| Action | Automatic? | Requires |
+| --- | --- | --- |
+| Generate JSON or a Fusion policy | No; only when the command is run | Operator runs `upgrade plan` |
+| Reach a release's `activationHeight` | No | Operator review; the release stays ready or blocked |
+| Deploy or restart chain code | No | Operator review and `deploy-remote.sh`, or a manual pull and restart |
+| Change configuration or environment values | No | Operator edit and restart |
+| Activate a release from the manifest | No | Operator action after review |
+| Apply database schema migrations | No | Operator runs the database `make upgrade` |
+| Apply a fee policy already in running code | At its compiled activation height | That code was deployed by an operator earlier; the policy itself is not configurable |
+
+That last row is not an upgrade: it is a rule already present in the deployed
+code. Nothing in the upgrade path changes automatically. Installing the code,
+changing its configuration, and activating a manifest release all require a
+human.
 
 ## Fiat quotes (AUD)
 
