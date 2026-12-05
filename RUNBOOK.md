@@ -961,18 +961,29 @@ POST /repos/emeraldjewels4-rgb/fiatlord/actions/workflows/live-check.yaml/dispat
 
 The workflow file is `.yaml` rather than `.yml` because it was renamed once to
 test whether a fresh path - and therefore a fresh workflow id - would make the
-cron register. It did not.
+cron register. At the time it did not.
 
-The missing cron is repository-wide, not specific to this workflow. A throwaway
+> **Status update (2026-12-03):** GitHub schedule events are firing now. The
+> `live-check` workflow has 18 `schedule` runs from 2026-11-25 through
+> 2026-12-02, the latest at `2026-12-02T18:07:56Z`; 15 succeeded and 3 failed.
+> The cadence is still far below the requested 30 minutes: those 18 runs are
+> roughly three per day, and the newest was 13 hours old when checked. Treat
+> GitHub as a working but delayed scheduler, not a strict 30-minute one. The
+> outage notes below are history; the external dispatch fallback is optional
+> rather than required. The coin-refresh workflow is manual-only and is not on
+> `main` yet.
+
+The earlier missing cron was repository-wide, not specific to this workflow. A throwaway
 `.github/workflows/cron-probe.yaml` containing only `on: schedule: - cron: "*/5
 * * * *"` and one `echo` step was committed and registered as its own workflow
 id 430466537, `active`, at 14:47:46Z. It then produced no run of any event
 across the 14:50Z, 14:55Z, 15:00Z, 15:05Z and 15:10Z ticks (watched to 15:12Z),
 and the repository's `schedule`-event count stayed at zero. A minimal scheduled
 workflow that GitHub accepts and lists as `active` while never firing is not a
-problem with a workflow file, so renaming, editing or re-adding probes tests
-nothing: every scheduled workflow here is affected, and the fix has to be at the
-repository or account level, or by triggering runs from outside GitHub.
+problem with a workflow file, so renaming, editing or re-adding probes tested
+nothing: at the time, every scheduled workflow here was affected, and the fix
+had to be at the repository or account level, or by triggering runs from outside
+GitHub.
 
 What is ruled out, from the repository itself: it is not a fork (`fork: false`,
 `parent: null`), not archived and not disabled, the file sits on the default
