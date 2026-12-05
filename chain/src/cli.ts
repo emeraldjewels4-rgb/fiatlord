@@ -18,6 +18,8 @@ import { createBlinkClient } from "./blink.ts";
 import { createBtcRpcExplorerClient } from "./btc-rpc-explorer.ts";
 import { createDataHub } from "./data-hub.ts";
 import { startHubServer } from "./hub-server.ts";
+import { scanLoveriverEntangle } from "./loveriver-scan.ts";
+import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
 import { MemoryStore } from "./hub-store.ts";
 import { listBlkBlocks, listBlkTransactions } from "./blk-dat.ts";
 import { createMoneroDaemonClient } from "./monero.ts";
@@ -148,6 +150,11 @@ Commands:
   p2pool uptime                  p2pool node uptime.
   hub                          Combined read-only Bitcoin, market, mining and indexer snapshot.
   hub-server                   Run the standalone read-only hub HTTP service.
+  loveriver scan               Loveriver Entangle Scan: hub plus optional Ordiscan subjects.
+  entangle scan                Alias for loveriver scan.
+
+  upgrade plan                 Evaluate an upgrade manifest; plan/export only, never applies or activates.
+  upgrade plan --fusion        Emit the plan as a declarative Fusion policy.
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
@@ -171,7 +178,10 @@ Options:
   --memo <text>        Optional memo, at most 256 bytes.
   --print-key          Also print a new wallet's private key.
   --mine               Force mining on for the node command.
-  --page <n>           Page number for ordiscan address.
+  --address <btc>      Bitcoin address for loveriver scan.
+  --tx <txid>          Bitcoin transaction id for loveriver scan.
+  --inscription <id>   Inscription id or number for loveriver scan.
+  --page <n>           Page number for ordiscan address or loveriver scan.
   --rpc-url <url>      Bitcoin Electrum JSON-RPC URL (default: Tatum mainnet).
   --explorer-url <url> btc-rpc-explorer UI root (default: http://127.0.0.1:3002).
   --bisq-url <url>     Bisq Markets API root (default: https://markets.bisq.network/api).
@@ -202,9 +212,11 @@ Options:
   --slippage <n>       Slippage tolerance, e.g. 0.005.
   --evm-key <path>     EVM key file for swap (raw hex or JSON privateKey).
   --evm-rpc <url>      EVM JSON-RPC endpoint for swap.
-  --rune <name>        Rune name for rune preflight.
+  --rune <name>        Rune name for rune preflight or loveriver scan.
   --network <name>     mainnet, testnet, signet or regtest (default: mainnet).
-  --height <n>         Expected reveal block height for rune preflight.
+  --height <n>         Height for rune preflight or upgrade plan.
+  --manifest <path>    Upgrade manifest for upgrade plan.
+  --activated <ids>    Comma-separated release ids already applied.
   --premine <n>        Premine units for rune preflight.
   --cap <n>            Mint cap for rune preflight.
   --divisibility <n>   Divisibility for rune preflight (0-38).
@@ -226,6 +238,7 @@ Options:
   --poll <ms>          Receipt poll interval for swap (default: 1500).
   --host <host>        Bind address for quote-server or hub-server (default: 127.0.0.1).
   --port <n>           Port for quote-server (8600) or hub-server (8700).
+  --fusion             Emit upgrade plan as Fusion instead of JSON (use --out for a file).
   --help               Show this help.
 
 For quote, --from and --to are asset codes, not wallet addresses, and --amount
@@ -1472,6 +1485,110 @@ async function runQuoteServer(flags: Map<string, string>): Promise<void> {
   });
 }
 
+async function writeTextOutput(text: string, flags: Map<string, string>): Promise<void> {
+  const out = flags.get("out");
+  if (out && out !== "true") {
+    const target = resolve(out);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, text);
+    process.stdout.write(`${target}\n`);
+    return;
+  }
+  process.stdout.write(text);
+}
+
+/**
+ * Loveriver Entangle Scan: the hub snapshot plus optional Ordiscan subjects.
+ * It only composes read-only clients and needs no key when no Ordiscan subject
+ * was asked for.
+ */
+async function loveriver(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  if (action !== "scan") {
+    throw new ChainError(
+      "usage: loveriver scan [--address <btc>] [--tx <txid>] [--inscription <id>] [--rune <name>] [--page n]",
+      "bad_command",
+    );
+  }
+
+  const address = optionalScanSubject(flags, "address");
+  const txid = optionalScanSubject(flags, "tx");
+  const inscription = optionalScanSubject(flags, "inscription");
+  const rune = optionalScanSubject(flags, "rune");
+  const needsOrdiscan = address !== undefined || txid !== undefined || inscription !== undefined || rune !== undefined;
+  const rawBlocks = flags.get("blocks");
+  const blocks = rawBlocks === undefined ? 2 : Number(rawBlocks);
+
+  const result = await scanLoveriverEntangle(
+    {
+      hub: createDataHub(process.env, {
+        feeBlocks: blocks,
+        bisqLimit: optionalLimit(flags),
+      }),
+      ordiscan: needsOrdiscan ? createOrdiscanClient() : undefined,
+    },
+    { address, txid, inscription, rune, page: parsePage(flags.get("page")) },
+  );
+  await writeJsonOutput(result, flags);
+}
+
+function optionalScanSubject(flags: Map<string, string>, name: string): string | undefined {
+  const value = flags.get(name);
+  if (value === undefined) return undefined;
+  if (value === "true" || value.trim() === "") {
+    throw new ChainError(`--${name} needs a value`, "missing_flag");
+  }
+  return value;
+}
+
+async function upgrade(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  if (action !== "plan") {
+    throw new ChainError(
+      "usage: upgrade plan --manifest <path> [--height n] [--activated ids] [--fusion]",
+      "bad_command",
+    );
+  }
+
+  const manifestPath = resolve(requireFlag(flags, "manifest"));
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(manifestPath, "utf8"));
+  } catch (error) {
+    throw new ChainError(
+      `cannot read upgrade manifest ${manifestPath}: ${errorMessage(error)}`,
+      "bad_manifest",
+    );
+  }
+  const manifest = parseUpgradeManifest(raw);
+
+  const rawHeight = flags.get("height");
+  let height: number;
+  if (rawHeight !== undefined && rawHeight !== "true") {
+    height = Number(rawHeight);
+  } else {
+    const status = await rpcGet<{ height: number }>(rpcBase(flags), "/api/status");
+    height = Number(status.height);
+  }
+
+  const rawActivated = flags.get("activated");
+  const activated =
+    rawActivated && rawActivated !== "true"
+      ? rawActivated.split(",").map((id) => id.trim()).filter(Boolean)
+      : [];
+
+  const plan = planUpgrades(manifest, { height, activated });
+  const fusion = flags.get("fusion");
+  if (fusion !== undefined) {
+    if (fusion !== "true") {
+      throw new ChainError("--fusion takes no value; use --out for a file", "bad_flag");
+    }
+    await writeTextOutput(renderFusionPolicy(plan), flags);
+    return;
+  }
+  await writeJsonOutput(plan, flags);
+}
+
 async function runHubServer(flags: Map<string, string>): Promise<void> {
   const port = flags.get("port") ? Number(flags.get("port")) : 8700;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -1575,6 +1692,13 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "hub":
       await hub(args.flags);
+      return;
+    case "loveriver":
+    case "entangle":
+      await loveriver(args.flags, args.positional);
+      return;
+    case "upgrade":
+      await upgrade(args.flags, args.positional);
       return;
     case "hub-server":
       await runHubServer(args.flags);
