@@ -1237,32 +1237,72 @@ a pinned snapshot: they are not rebuilt from `build/web/*.php`, so a PHP change
 published through `x10_deploy.py push` does not reach this page until a newer
 bundle can be fetched and staged.
 
-### Drift reporting: x10_agent
+### Drift and coin freshness: x10_agent
 
 `x10_agent` **reports drift and never repairs it**. On each scheduled pass its
 `check_drift()` compares every file `x10_deploy` manages with the deployed copy:
-`build/web/*.php`, and the page served at `/`, whose tracked copy is
-`build/web/web9999/index.html` against the host's
+`build/web/*.php`, the shared `build/web/live.js`, and the page served at `/`,
+whose tracked copy is `build/web/web9999/index.html` against the host's
 `public_html/web9999/index.html`. The page is in `x10_deploy.PAGES` precisely
 because `push` used to skip it, so a hand edit on the server left no trace. A
 missing or changed file is a fault: the output says `FAULT ...; no upload`, the
 check returns `False`, and the task exits non-zero.
 
+The same existing scheduled pass reads `/api/web9999/coins.php` and fails when
+the response is not `ok`, has no numeric `read_at`, reports `stale`, or whose
+newest `read_at` is older than 24 hours. It never refreshes the endpoint and
+adds no scheduler. A fault prints `coins : FAULT ...`, makes the pass exit 1,
+and is recorded with the other results in `web9999_agent_log`.
+
 It does not call `x10_deploy.push()`, does not write to `public_html`, and does
-not restore a previous page, API file, or root PHP file. Publishing stays a
-deliberate manual action after reviewing the drift:
+not restore a previous page, shared asset, API file, or root PHP file. Publishing
+stays a deliberate manual action after reviewing the drift:
 
 ```
 $PY x10_deploy.py status
 $PY x10_deploy.py push
 ```
 
+### Live SSE cost bound
+
+`live.php` is a bounded relay, not a true push source: the host's PHP/MySQL
+endpoints cannot notify a reader when data changes. It holds one PHP worker per
+reader for at most **15 seconds** (with a **20-second hard PHP execution cap**),
+serves at most **8 concurrent readers**, and
+allows one upstream read per **10 seconds** across all readers. Readers that
+cannot get the cache lock receive the last snapshot marked stale; they never
+start a second upstream read. A busy stream closes immediately with a 10-second
+retry hint. The browser reconnects with backoff and closes the stream when the
+tab is hidden or offline. The shared client is `/live.js`, loaded by both pages;
+both it and `live.php` are managed by `x10_deploy` and checked for drift.
+
+The relay's self-URL uses a validated `Host`; when that value is loopback,
+private/reserved or single-label, a valid public `X-Forwarded-Host` wins.
+Otherwise `X-Forwarded-Host` is the fallback and `SERVER_NAME` is last.
+`X-Forwarded-Proto` and `X-Forwarded-Port` describe the public scheme and port,
+so an internal proxy name cannot become the API origin. The Host/forwarded cases
+are pinned by
+`python -m unittest database.deploy.test_live_origin` (it needs `php` and skips
+with a reason when the CLI is unavailable).
+
+The lifetime, 8-stream cap, busy retry and shared-upstream read are exercised
+against the real `live.php` over HTTP by a local harness with a fake upstream:
+
+```
+PHP_BIN=/path/to/php python3 -m unittest database.deploy.test_live_sse -v
+```
+
+It takes about 16 seconds because the first case waits for the real 15-second
+rotation, and it skips with a reason when no PHP CLI is available.
+
 ### Patch drafting: x10_ai_review
 
 `x10_ai_review` **only drafts patches**. The nightly task runs
 `build/x10_autoupgrade.cmd`, which invokes `x10_ai.py review`; that writes a
 proposal to `build/ai/patch-*.json` and logs the result in
-`build/ai/upgrade.log`. It applies nothing and uploads nothing.
+`build/ai/upgrade.log`. It applies nothing and uploads nothing. The
+`autoupgrade` in the filename is historical: it selects what to draft, not what
+to publish.
 
 The manual `x10_ai.py apply` path is local-only: it validates a saved patch and
 writes it under `build/web`, with no `public_html` upload, live verification, or
