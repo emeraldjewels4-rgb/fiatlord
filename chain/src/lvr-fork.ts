@@ -5,27 +5,44 @@
  * fee policy, and fees are the legacy surcharge, added to the sender's own fee
  * and paid to one wallet.
  *
- * Version 2 starts at `LVR_FORK_HEIGHT`. The transaction fee becomes the whole
- * protocol fee -- nothing is added on top of it -- and it is split between the
- * block's miner and the treasury by basis points, without rounding a unit away
- * (the miner takes the remainder). The header commits to the split policy with
- * its hash, so a block cannot be re-interpreted against a different treasury
- * after the fact.
+ * Version 2 starts at `LVR_FORK_HEIGHT_PLACEHOLDER`. The transaction fee becomes
+ * the whole protocol fee -- nothing is added on top of it -- and it is split
+ * between the block's miner and the treasury by basis points, without rounding a
+ * unit away (the miner takes the remainder). The header commits to the split
+ * policy with its hash, so a block cannot be re-interpreted against a different
+ * treasury after the fact.
  *
- * The fee does not get larger at the fork. Version-1 blocks add the compiled
- * `LVR_FEE_PER_ASSET` (0.66 LVR) to the sender's own network fee; version-2
- * blocks stop adding it and instead treat the network fee itself as the protocol
- * fee, with the same 0.66 LVR as the floor. Paying it once and splitting it is
- * the whole point of the change; `LVR_MINIMUM_FEE` is therefore that fee, not an
- * unrelated smaller number.
+ * ## The three numbers below are placeholders, not approved policy
  *
- * The fork is scheduled, not live. `chain.config.json` launches with genesis
- * 2026-12-01T00:00:00Z and a 15 s block target, so height 1,000,000 is about
- * 173 days of continuous mining -- late May 2027 at the earliest, later when
- * blocks run slow -- and roughly midway between launch and the 2,000,000-block
- * first halving. The height and the rates are compiled, like `LVR_FEE_PER_ASSET`
- * in `fees.ts`; changing any of them is a consensus change that goes through
- * review and a release, not a config edit.
+ * No one has signed off on them. They were chosen to make the mechanism run and
+ * are named `_PLACEHOLDER` so that they cannot be mistaken for a decision at a
+ * call site. Each is a consensus value: once a block at the fork height is mined,
+ * changing one is another fork, not a release note.
+ *
+ * - `LVR_FORK_HEIGHT_PLACEHOLDER` says when version 2 begins. Before it, a
+ *   version-2 block is invalid; from it, a version-1 block is. It also starts the
+ *   treasury requirement, because a version-2 header commits to the treasury.
+ * - `LVR_MINIMUM_FEE_PLACEHOLDER` is the floor on a version-2 fee. A transaction
+ *   under it is refused (`fee_below_minimum`) and a header cannot claim the
+ *   policy without it, so it doubles as the smallest fee the split can divide.
+ * - `LVR_MINER_BPS_PLACEHOLDER` / `LVR_TREASURY_BPS_PLACEHOLDER` divide every
+ *   version-2 fee. The treasury share is floored and the miner takes the
+ *   remainder. Both are inside the policy hash.
+ *
+ * Replace the name and the value together, in the release that carries the
+ * approval, and update the tripwire test in `test/lvr-fork.test.ts` in the same
+ * commit. Do not promote a placeholder by removing the suffix alone.
+ *
+ * The current values, for reference only:
+ *
+ * - height `1_000_000`: with the configured genesis (2026-12-01T00:00:00Z) and a
+ *   15 s block target that is about 173 days of continuous mining -- late May
+ *   2027 at the earliest, later when blocks run slow -- and roughly midway
+ *   between launch and the 2,000,000-block first halving.
+ * - fee `0.66` LVR: the same amount version-1 blocks already add as the compiled
+ *   `LVR_FEE_PER_ASSET`, so the fork folds that surcharge into the fee instead of
+ *   raising it.
+ * - split `80/20`: the miner keeps four fifths and the treasury takes the fifth.
  *
  * Version 2 needs `fees.wallets.lvr` to exist, because the header commits to it.
  * From the fork height the chain refuses blocks without that wallet
@@ -45,35 +62,22 @@ import { DECIMALS, formatAmount } from "./units.ts";
 export const LVR_LEGACY_BLOCK_VERSION = 1;
 export const LVR_BLOCK_VERSION = 2;
 
-/**
- * The first version-2 block, fixed in code: about 173 days after the configured
- * genesis at the 15 s target, and half of the first reward halving.
- */
-export const LVR_FORK_HEIGHT = 1_000_000;
+/** PLACEHOLDER: the first version-2 block. Unapproved; see the file header. */
+export const LVR_FORK_HEIGHT_PLACEHOLDER = 1_000_000;
 
-/**
- * The smallest fee a version-2 transaction may carry. It is the same 0.66 LVR
- * the pre-fork surcharge charges, because at the fork that surcharge becomes the
- * transaction's own fee instead of being added on top of it.
- */
-export const LVR_MINIMUM_FEE = feeUnits(DECIMALS);
+/** PLACEHOLDER: the smallest version-2 fee, currently the 0.66 LVR surcharge. */
+export const LVR_MINIMUM_FEE_PLACEHOLDER = feeUnits(DECIMALS);
 
-/**
- * 80% to the block's miner, 20% to the treasury; together they are 10,000. The
- * miner keeps the larger share so mining stays worth doing without the old
- * surcharge, and the treasury's fifth is what the monthly burn spends. Both
- * numbers are inside `lvrFeePolicyHash`, so changing either changes the policy a
- * version-2 header commits to.
- */
-export const LVR_MINER_BPS = 8_000;
-export const LVR_TREASURY_BPS = 10_000 - LVR_MINER_BPS;
+/** PLACEHOLDER: 80% to the miner, 20% to the treasury; together, 10,000. */
+export const LVR_MINER_BPS_PLACEHOLDER = 8_000;
+export const LVR_TREASURY_BPS_PLACEHOLDER = 10_000 - LVR_MINER_BPS_PLACEHOLDER;
 
 const BPS_SCALE = 10_000n;
 const POLICY_TAG = "lvr-fee-split-v2";
 
 /** The block version a header at `height` must carry. */
 export function blockVersionAt(height: number): number {
-  return Number.isInteger(height) && height >= LVR_FORK_HEIGHT
+  return Number.isInteger(height) && height >= LVR_FORK_HEIGHT_PLACEHOLDER
     ? LVR_BLOCK_VERSION
     : LVR_LEGACY_BLOCK_VERSION;
 }
@@ -84,14 +88,14 @@ export function blockVersionAt(height: number): number {
  * rather than printing a split of a fee that can never be mined.
  */
 export function lvrFeeSplit(fee: bigint): { miner: bigint; treasury: bigint } {
-  if (fee < LVR_MINIMUM_FEE) {
+  if (fee < LVR_MINIMUM_FEE_PLACEHOLDER) {
     throw new ChainError(
       `a version-2 fee of ${formatAmount(fee)} LVR is below the ` +
-        `${formatAmount(LVR_MINIMUM_FEE)} LVR minimum`,
+        `${formatAmount(LVR_MINIMUM_FEE_PLACEHOLDER)} LVR minimum`,
       "fee_below_minimum",
     );
   }
-  const treasury = (fee * BigInt(LVR_TREASURY_BPS)) / BPS_SCALE;
+  const treasury = (fee * BigInt(LVR_TREASURY_BPS_PLACEHOLDER)) / BPS_SCALE;
   return { miner: fee - treasury, treasury };
 }
 
@@ -105,9 +109,9 @@ export function lvrFeePolicy(treasury: string): SplitFeePolicy {
   }
   return {
     mode: "split",
-    minimumFee: LVR_MINIMUM_FEE,
-    minerBps: LVR_MINER_BPS,
-    treasuryBps: LVR_TREASURY_BPS,
+    minimumFee: LVR_MINIMUM_FEE_PLACEHOLDER,
+    minerBps: LVR_MINER_BPS_PLACEHOLDER,
+    treasuryBps: LVR_TREASURY_BPS_PLACEHOLDER,
     treasury,
     policyHash: lvrFeePolicyHash(treasury),
   };
@@ -122,9 +126,9 @@ export function lvrFeePolicyHash(treasury: string): string {
   return sha256Hex(
     canonicalJson({
       policy: POLICY_TAG,
-      minimumFee: LVR_MINIMUM_FEE.toString(),
-      minerBps: LVR_MINER_BPS,
-      treasuryBps: LVR_TREASURY_BPS,
+      minimumFee: LVR_MINIMUM_FEE_PLACEHOLDER.toString(),
+      minerBps: LVR_MINER_BPS_PLACEHOLDER,
+      treasuryBps: LVR_TREASURY_BPS_PLACEHOLDER,
       treasury,
     }),
   );

@@ -1,11 +1,14 @@
 /**
  * The fork boundary.
  *
- * A live chain cannot reach `LVR_FORK_HEIGHT` in a test -- at the configured
- * 15 s target it is months away -- so the boundary is built by hand: a run of
+ * A live chain cannot reach the fork height in a test -- at the configured 15 s
+ * target it is months away -- so the boundary is built by hand: a run of
  * version-1 blocks that ends one block before the fork, then the block at the
  * fork height itself. That is the only height where the two versions meet, and
  * `validateBlock()` is what decides which one is legal there.
+ *
+ * The schedule and rates under test are `_PLACEHOLDER` constants: mechanism
+ * checks, not an approval of the numbers.
  */
 
 import assert from "node:assert/strict";
@@ -18,11 +21,11 @@ import { parseAssetAmount } from "../src/fees.ts";
 import {
   blockVersionAt,
   LVR_BLOCK_VERSION,
-  LVR_FORK_HEIGHT,
+  LVR_FORK_HEIGHT_PLACEHOLDER,
   LVR_LEGACY_BLOCK_VERSION,
-  LVR_MINIMUM_FEE,
-  LVR_MINER_BPS,
-  LVR_TREASURY_BPS,
+  LVR_MINIMUM_FEE_PLACEHOLDER,
+  LVR_MINER_BPS_PLACEHOLDER,
+  LVR_TREASURY_BPS_PLACEHOLDER,
   lvrFeePolicy,
   lvrFeePolicyHash,
   lvrFeeSplit,
@@ -105,48 +108,57 @@ function childOf(
   return { header, transactions: [] };
 }
 
+/**
+ * Tripwire. These are the unapproved placeholders, not consensus values: an
+ * approved fork changes the constant and this test in one commit, so a silent
+ * edit to any of the three cannot reach main unnoticed.
+ */
+test("the fork numbers are still the unapproved placeholders", () => {
+  assert.equal(LVR_FORK_HEIGHT_PLACEHOLDER, 1_000_000);
+  assert.equal(LVR_MINIMUM_FEE_PLACEHOLDER, parseAssetAmount("0.66", DECIMALS));
+  assert.equal(LVR_MINER_BPS_PLACEHOLDER, 8_000);
+  assert.equal(LVR_TREASURY_BPS_PLACEHOLDER, 2_000);
+  assert.equal(LVR_MINER_BPS_PLACEHOLDER + LVR_TREASURY_BPS_PLACEHOLDER, 10_000);
+});
+
 test("the compiled policy is the 0.66 LVR protocol fee split 80/20", () => {
-  assert.equal(LVR_MINIMUM_FEE, parseAssetAmount("0.66", DECIMALS));
-  assert.equal(LVR_MINER_BPS, 8_000);
-  assert.equal(LVR_TREASURY_BPS, 2_000);
-  assert.equal(LVR_MINER_BPS + LVR_TREASURY_BPS, 10_000);
+  assert.equal(LVR_MINIMUM_FEE_PLACEHOLDER, parseAssetAmount("0.66", DECIMALS));
 
   const policy = lvrFeePolicy(treasury.address);
   assert.equal(policy.mode, "split");
-  assert.equal(policy.minimumFee, LVR_MINIMUM_FEE);
+  assert.equal(policy.minimumFee, LVR_MINIMUM_FEE_PLACEHOLDER);
   assert.equal(policy.treasury, treasury.address);
-  assert.equal(policy.minerBps, LVR_MINER_BPS);
-  assert.equal(policy.treasuryBps, LVR_TREASURY_BPS);
+  assert.equal(policy.minerBps, LVR_MINER_BPS_PLACEHOLDER);
+  assert.equal(policy.treasuryBps, LVR_TREASURY_BPS_PLACEHOLDER);
   assert.match(policy.policyHash, /^[0-9a-f]{64}$/);
 
   assert.notEqual(lvrFeePolicyHash(generateKeyPair().address), policy.policyHash);
   assert.throws(() => lvrFeePolicy("not-an-address"), /not a valid address/);
 });
 
-test("the fork is fixed at height 1,000,000 and the versions change there", () => {
-  assert.equal(LVR_FORK_HEIGHT, 1_000_000);
-  assert.equal(blockVersionAt(LVR_FORK_HEIGHT - 1), LVR_LEGACY_BLOCK_VERSION);
-  assert.equal(blockVersionAt(LVR_FORK_HEIGHT), LVR_BLOCK_VERSION);
-  assert.equal(blockVersionAt(LVR_FORK_HEIGHT + 1), LVR_BLOCK_VERSION);
+test("the fork height is where the versions change", () => {
+  assert.equal(blockVersionAt(LVR_FORK_HEIGHT_PLACEHOLDER - 1), LVR_LEGACY_BLOCK_VERSION);
+  assert.equal(blockVersionAt(LVR_FORK_HEIGHT_PLACEHOLDER), LVR_BLOCK_VERSION);
+  assert.equal(blockVersionAt(LVR_FORK_HEIGHT_PLACEHOLDER + 1), LVR_BLOCK_VERSION);
 });
 
 test("a version-2 fee is split without losing a unit", () => {
-  const fee = LVR_MINIMUM_FEE + 123n;
+  const fee = LVR_MINIMUM_FEE_PLACEHOLDER + 123n;
   const split = lvrFeeSplit(fee);
   assert.equal(split.miner + split.treasury, fee);
-  assert.equal(split.treasury, (fee * BigInt(LVR_TREASURY_BPS)) / 10_000n);
-  assert.throws(() => lvrFeeSplit(LVR_MINIMUM_FEE - 1n), /below the 0.66 LVR minimum/);
+  assert.equal(split.treasury, (fee * BigInt(LVR_TREASURY_BPS_PLACEHOLDER)) / 10_000n);
+  assert.throws(() => lvrFeeSplit(LVR_MINIMUM_FEE_PLACEHOLDER - 1n), /below the 0.66 LVR minimum/);
 });
 
 test("the block at the fork height must be version 2 and commit to the policy", async () => {
   const config = await forkConfig();
-  const history = historyEndingAt(LVR_FORK_HEIGHT - 1, config);
+  const history = historyEndingAt(LVR_FORK_HEIGHT_PLACEHOLDER - 1, config);
 
   const good = childOf(history, config, {
     version: 2,
     feePolicyHash: lvrFeePolicyHash(treasury.address),
   });
-  assert.equal(good.header.height, LVR_FORK_HEIGHT);
+  assert.equal(good.header.height, LVR_FORK_HEIGHT_PLACEHOLDER);
   assert.doesNotThrow(() => validateBlock(good, history, config));
 
   const legacy = childOf(history, config, { version: 1 });
@@ -164,10 +176,10 @@ test("the block at the fork height must be version 2 and commit to the policy", 
 
 test("the block before the fork must stay version 1", async () => {
   const config = await forkConfig();
-  const history = historyEndingAt(LVR_FORK_HEIGHT - 2, config);
+  const history = historyEndingAt(LVR_FORK_HEIGHT_PLACEHOLDER - 2, config);
 
   const legacy = childOf(history, config, { version: 1 });
-  assert.equal(legacy.header.height, LVR_FORK_HEIGHT - 1);
+  assert.equal(legacy.header.height, LVR_FORK_HEIGHT_PLACEHOLDER - 1);
   assert.doesNotThrow(() => validateBlock(legacy, history, config));
 
   const early = childOf(history, config, {
@@ -181,13 +193,13 @@ test("the chain's fee policy is the surcharge before the fork and the split afte
   const config = await forkConfig();
   const chain = await openChain(config);
   try {
-    const before = chain.feePolicyAt(LVR_FORK_HEIGHT - 1);
+    const before = chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER - 1);
     assert.equal(before?.mode ?? "legacy", "legacy");
 
-    const at = chain.feePolicyAt(LVR_FORK_HEIGHT);
+    const at = chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER);
     assert.equal(at?.mode, "split");
     assert.equal(at?.mode === "split" ? at.treasury : null, treasury.address);
-    assert.equal(at?.mode === "split" ? at.minimumFee : null, LVR_MINIMUM_FEE);
+    assert.equal(at?.mode === "split" ? at.minimumFee : null, LVR_MINIMUM_FEE_PLACEHOLDER);
   } finally {
     await chain.close();
   }

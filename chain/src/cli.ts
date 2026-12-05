@@ -55,7 +55,7 @@ import {
   setFeeWalletToken,
 } from "./fee-wallet.ts";
 import { feeUnits, feeWalletFor, LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
-import { LVR_FORK_HEIGHT, lvrFeeSplit } from "./lvr-fork.ts";
+import { LVR_FORK_HEIGHT_PLACEHOLDER, lvrFeeSplit } from "./lvr-fork.ts";
 
 const VERSION = "0.1.0";
 
@@ -606,7 +606,7 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   const nextHeight = status.height + 1;
   // At and after the fork the network fee is the whole protocol fee and the
   // legacy surcharge is gone; before it, the surcharge is added on top.
-  const split = nextHeight >= LVR_FORK_HEIGHT ? lvrFeeSplit(fee) : null;
+  const split = nextHeight >= LVR_FORK_HEIGHT_PLACEHOLDER ? lvrFeeSplit(fee) : null;
   const surcharge =
     split === null && config.fees.enabled && nextHeight >= LVR_FEE_ACTIVATION_HEIGHT
       ? feeUnits(DECIMALS)

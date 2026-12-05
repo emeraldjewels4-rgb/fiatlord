@@ -29,7 +29,7 @@ import type { Logger } from "./log.ts";
 import { State } from "./state.ts";
 import type { FeePolicy } from "./state.ts";
 import { feeUnits } from "./fees.ts";
-import { LVR_FORK_HEIGHT, lvrFeePolicy } from "./lvr-fork.ts";
+import { LVR_FORK_HEIGHT_PLACEHOLDER, lvrFeePolicy } from "./lvr-fork.ts";
 import { DECIMALS } from "./units.ts";
 import { BlockStore } from "./store.ts";
 import { txHash } from "./tx.ts";
@@ -239,7 +239,7 @@ export class Chain {
    */
   feePolicyAt(height: number): FeePolicy | null {
     const fees = this.config.fees;
-    if (height >= LVR_FORK_HEIGHT) {
+    if (height >= LVR_FORK_HEIGHT_PLACEHOLDER) {
       const treasury = fees.wallets.lvr;
       if (!treasury) {
         throw new ChainError(
