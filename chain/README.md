@@ -866,9 +866,9 @@ the same compiled fee policy.
 
 ### The LVR fee fork
 
-> **The three fork numbers are final.** `LVR_FORK_HEIGHT` (`1_000_000`),
+> **The three fork numbers are final.** `LVR_FORK_HEIGHT` (`172_800`),
 > `LVR_MINIMUM_FEE` (`0.66` LVR) and `LVR_MINER_BPS` / `LVR_TREASURY_BPS`
-> (`8_000` / `2_000`) are the approved policy, pinned by the tripwire test in
+> (`2_000` / `8_000`) are the approved policy, pinned by the tripwire test in
 > `test/lvr-fork.test.ts`. Each is a consensus value, so once a block at the fork
 > is mined, changing one is another fork, not a release note.
 
@@ -878,16 +878,16 @@ split fee policy; before it, a header must carry version `1`. Both versions are
 rejected at the wrong height, so the boundary is one block wide.
 
 - **The height** decides when version 2 begins, and with it the treasury
-  requirement, because a version-2 header commits to the treasury. `1_000_000`
+  requirement, because a version-2 header commits to the treasury. `172_800`
   with the configured genesis `2026-12-01T00:00:00Z` and a 15 s block target is
-  about 173 days of continuous mining -- late May 2027 at the earliest, later
-  whenever blocks run slow -- and half the `2_000_000`-block first halving.
+  about 30 days of continuous mining -- late December 2026 at the earliest, later
+  whenever blocks run slow -- and well before the `2_000_000`-block first halving.
 - **The minimum fee** is the floor on a version-2 fee; a transaction under it is
   refused (`fee_below_minimum`) and a header cannot claim the policy without it.
   `0.66` LVR is the same amount version-1 blocks add on top of the network fee,
   so the fork folds that surcharge into the fee instead of increasing it.
-- **The split** divides every version-2 fee: 80% to the block's miner, 20% to the
-  treasury (`8_000` and `2_000` basis points; the treasury share is floored and
+- **The split** divides every version-2 fee: 20% to the block's miner, 80% to the
+  treasury (`2_000` and `8_000` basis points; the treasury share is floored and
   the remainder never leaves the fee). Both bps and the treasury address are
   inside the policy hash, so a header commits to the exact rates it was mined
   under.
@@ -897,7 +897,7 @@ rejected at the wrong height, so the boundary is one block wide.
   surcharge. Enabling that wallet is part of shipping the fork.
 
 The fork is inert on every chain this repository builds in a test -- reaching it
-would take months of mining -- so `test/lvr-fork.test.ts` builds the boundary by
+would take a month of mining -- so `test/lvr-fork.test.ts` builds the boundary by
 hand: version-1 history up to one block before the fork, then the fork block and
 the block before it, each checked for the right version, the right policy hash,
 and rejection of the other version.

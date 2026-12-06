@@ -2,8 +2,8 @@
  * The fork boundary.
  *
  * A live chain cannot reach the fork height in a test -- at the configured 15 s
- * target it is months away -- so the boundary is built by hand: a run of
- * version-1 blocks that ends one block before the fork, then the block at the
+ * target it is a month of continuous mining away -- so the boundary is built by
+ * hand: a run of version-1 blocks that ends one block before the fork, then the
  * fork height itself. That is the only height where the two versions meet, and
  * `validateBlock()` is what decides which one is legal there.
  *
@@ -132,14 +132,14 @@ function childOf(
  * silent edit to any of the three cannot reach main unnoticed.
  */
 test("the fork height, minimum fee and split are the approved policy", () => {
-  assert.equal(LVR_FORK_HEIGHT, 1_000_000);
+  assert.equal(LVR_FORK_HEIGHT, 172_800);
   assert.equal(LVR_MINIMUM_FEE, parseAssetAmount("0.66", DECIMALS));
-  assert.equal(LVR_MINER_BPS, 8_000);
-  assert.equal(LVR_TREASURY_BPS, 2_000);
+  assert.equal(LVR_MINER_BPS, 2_000);
+  assert.equal(LVR_TREASURY_BPS, 8_000);
   assert.equal(LVR_MINER_BPS + LVR_TREASURY_BPS, 10_000);
 });
 
-test("the compiled policy is the 0.66 LVR protocol fee split 80/20", () => {
+test("the compiled policy is the 0.66 LVR protocol fee split 20/80", () => {
   assert.equal(LVR_MINIMUM_FEE, parseAssetAmount("0.66", DECIMALS));
 
   const policy = lvrFeePolicy(treasury.address);
@@ -281,7 +281,7 @@ function blockAt(
  * history, validated, and then applied to a funded state with a signed transfer
  * whose fee is exactly the policy minimum.
  */
-test("a real version-2 block splits its fee 80/20 with nothing created or lost", async () => {
+test("a real version-2 block splits its fee 20/80 with nothing created or lost", async () => {
   const config = await forkConfig();
   const chain = await openChain(config);
   try {
@@ -325,13 +325,13 @@ test("a real version-2 block splits its fee 80/20 with nothing created or lost",
     const treasuryShare = (fee * BigInt(policy.treasuryBps)) / 10_000n;
     const minerShare = fee - treasuryShare;
 
-    // The fee is divided once: 80% to the miner, 20% to the treasury, no dust.
+    // The fee is divided once: 20% to the miner, 80% to the treasury, no dust.
     assert.equal(applied.fees, fee);
     assert.equal(applied.surcharge, 0n, "a version-2 block charges no surcharge");
     assert.equal(applied.treasury, treasuryShare);
     assert.equal(minerShare, (fee * BigInt(policy.minerBps)) / 10_000n);
     assert.equal(minerShare + applied.treasury, fee);
-    assert.equal(minerShare, treasuryShare * 4n, "80/20 exactly at the minimum fee");
+    assert.equal(treasuryShare, minerShare * 4n, "20/80 exactly at the minimum fee");
 
     // Every account moved by exactly the split and nothing else.
     assert.equal(applied.state.balance(sender.address), starting - amount - fee);
@@ -374,7 +374,7 @@ test("a mined version-2 block is appended by the chain and pays both parties", a
   config.genesis.allocations = [{ address: sender.address, amount: starting.toString() }];
   config.fees.wallets.lvr = treasury.address;
 
-  // The approved fork is a million blocks away; the test does not mine them.
+  // The approved fork is 172,800 blocks away; the test does not mine them.
   setLvrForkHeightForTests(1);
   const chain = await openChain(config);
   try {

@@ -20,21 +20,21 @@
  * them in the tripwire test in `test/lvr-fork.test.ts`; changing a value now
  * means a new fork, not an edit.
  *
- * - `LVR_FORK_HEIGHT` (`1_000_000`) says when version 2 begins. Before it, a
+ * - `LVR_FORK_HEIGHT` (`172_800`) says when version 2 begins. Before it, a
  *   version-2 block is invalid; from it, a version-1 block is. It also starts the
  *   treasury requirement, because a version-2 header commits to the treasury.
  *   With the configured genesis (2026-12-01T00:00:00Z) and a 15 s block target
- *   that is about 173 days of continuous mining -- late May 2027 at the
- *   earliest, later when blocks run slow -- and roughly midway between launch
- *   and the 2,000,000-block first halving.
+ *   that is about 30 days of continuous mining -- late December 2026 at the
+ *   earliest, later when blocks run slow -- and well before the 2,000,000-block
+ *   first halving.
  * - `LVR_MINIMUM_FEE` (`0.66` LVR) is the floor on a version-2 fee. A transaction
  *   under it is refused (`fee_below_minimum`) and a header cannot claim the
  *   policy without it, so it doubles as the smallest fee the split can divide.
  *   It is the same amount version-1 blocks already add as the compiled
  *   `LVR_FEE_PER_ASSET`, so the fork folds that surcharge into the fee instead of
  *   raising it.
- * - `LVR_MINER_BPS` / `LVR_TREASURY_BPS` (`8_000` / `2_000`, 80/20) divide every
- *   version-2 fee. The miner keeps four fifths and the treasury takes the fifth;
+ * - `LVR_MINER_BPS` / `LVR_TREASURY_BPS` (`2_000` / `8_000`, 20/80) divide every
+ *   version-2 fee. The miner keeps one fifth and the treasury takes the rest;
  *   the treasury share is floored and the miner takes the remainder. Both are
  *   inside the policy hash.
  *
@@ -57,13 +57,13 @@ export const LVR_LEGACY_BLOCK_VERSION = 1;
 export const LVR_BLOCK_VERSION = 2;
 
 /** The first version-2 block. */
-export const LVR_FORK_HEIGHT = 1_000_000;
+export const LVR_FORK_HEIGHT = 172_800;
 
 /** The smallest version-2 fee, the same 0.66 LVR the legacy surcharge added. */
 export const LVR_MINIMUM_FEE = feeUnits(DECIMALS);
 
-/** 80% of every version-2 fee to the miner, 20% to the treasury; 10,000 total. */
-export const LVR_MINER_BPS = 8_000;
+/** 20% of every version-2 fee to the miner, 80% to the treasury; 10,000 total. */
+export const LVR_MINER_BPS = 2_000;
 export const LVR_TREASURY_BPS = 10_000 - LVR_MINER_BPS;
 
 /** A height a test has pinned in place of the approved constant, or null. */
@@ -72,7 +72,7 @@ let forkHeightOverride: number | null = null;
 /**
  * The fork height in force. Production always gets `LVR_FORK_HEIGHT`; a test
  * that wants to exercise the version-2 path at block 1 sets an override with
- * `setLvrForkHeightForTests` instead of mining a million blocks.
+ * `setLvrForkHeightForTests` instead of mining to the fork height.
  *
  * Every runtime decision reads this, not the constant, so the chain, the CLI and
  * the fee wallet cannot disagree about where the boundary is.

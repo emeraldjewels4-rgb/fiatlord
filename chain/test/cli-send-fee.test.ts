@@ -62,7 +62,7 @@ test("wallet send uses the 0.66 LVR protocol fee for a block at the fork", async
     assert.equal(broadcast[0]!.amount, "100000000");
     assert.match(stdout, /network fee {2}0\.66 LVR/);
     assert.match(stdout, /fee default {2}the 0\.66 LVR protocol fee \(pass --fee to change\)/);
-    assert.match(stdout, /treasury fee 0\.132 LVR/);
+    assert.match(stdout, /treasury fee 0\.528 LVR/);
   } finally {
     await node.close();
     await rm(directory, { recursive: true, force: true });
