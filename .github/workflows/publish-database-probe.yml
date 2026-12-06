@@ -3,13 +3,13 @@ name: Publish database probe branch
 on:
   push:
     branches: [freebuff/db-publish-18575d07]
+    paths: ['.ready']
 
 permissions:
   contents: write
 
 jobs:
   publish:
-    if: hashFiles('.ready') != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
