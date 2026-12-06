@@ -392,6 +392,13 @@ test("a mined version-2 block is appended by the chain and pays both parties", a
     const block = await minerFor(chain, mempool, blockMiner.address).mineOnce();
     assert.ok(block, "the miner produced a block");
     assert.equal(chain.height, 1, "the chain appended the mined block");
+    assert.equal(
+      blockHash(chain.tip.header),
+      blockHash(block.header),
+      "the returned block is the chain's tip, not just a height change",
+    );
+    assert.equal(mempool.has(txHash(tx)), false, "the mined transaction left the mempool");
+    assert.equal(mempool.size, 0, "the mempool kept nothing it included");
     assert.equal(block.header.version, LVR_BLOCK_VERSION);
     assert.equal(block.header.feePolicyHash, lvrFeePolicy(treasury.address).policyHash);
     assert.deepEqual(block.transactions.map(txHash), [txHash(tx)]);
