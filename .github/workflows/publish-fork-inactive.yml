@@ -1,0 +1,26 @@
+name: publish-fork-inactive
+
+on:
+  push:
+    paths:
+      - .publish/ready
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/freebuff/fork-inactive-publish-18575d07-1412'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: freebuff/fork-inactive-publish-18575d07-1412
+          fetch-depth: 0
+      - name: Publish exact fork commit
+        run: |
+          set -euo pipefail
+          cat .publish/b64.part.* | base64 -d > /tmp/fork.bundle
+          git bundle verify /tmp/fork.bundle
+          git fetch /tmp/fork.bundle 'refs/heads/freebuff/lvr-fork-core-d0e0512:refs/remotes/fork/freebuff/lvr-fork-core-d0e0512'
+          git push --force origin refs/remotes/fork/freebuff/lvr-fork-core-d0e0512:refs/heads/freebuff/lvr-fork-core-bundle
