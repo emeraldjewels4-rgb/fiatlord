@@ -778,8 +778,8 @@ second flag. Omit it for a native EVM asset. Add the resulting addresses to
 the deployed node's config. For LVR, set `fees.burnAddresses.lvr` to the same
 address you burn to: the state transition leaves that address uncredited, so
 the burn actually removes the coins from total supply. Transfers to any other
-address are credited normally. To burn a wallet's whole balance and delete its
-key:
+address are credited normally. To sweep a wallet's whole balance to its burn
+address, deleting the key afterwards:
 
 ```bash
 node src/cli.ts fee-wallet burn --asset LVR --rpc http://127.0.0.1:8545
@@ -787,17 +787,24 @@ node src/cli.ts fee-wallet burn --asset USDC --evm-rpc https://your-evm-rpc \
   --burn-address 0x000000000000000000000000000000000000dEaD
 ```
 
-The key is deleted only after the burn confirms. `--keep-key` retains it.
-`--token` overrides the recorded contract for a single `burn`; `burn-all`
-prefers each wallet's record and uses `--token` only as a fallback for wallets
-created without one.
+`fee-wallet burn` deletes the key only after the burn confirms; `--keep-key`
+retains it. `--token` overrides the recorded contract for a single `burn`;
+`burn-all` prefers each wallet's record and uses `--token` only as a fallback
+for wallets created without one.
+
+Nothing is converted between assets. Each wallet's balance goes to that
+asset's own burn address, in the asset it was charged in, and `burn-all` keeps
+every key so the same address collects the next month's fees and the cycle
+repeats. A wallet stops collecting only when it is retired, either with
+`--delete-key` on `burn-all` or by a `fee-wallet burn` that deletes its key.
 
 The VPS bootstrap installs `loveriver-entangle-fee-burn.service` and
 `loveriver-entangle-fee-burn.timer`. The timer runs `fee-wallet burn-all` on
 the first of each month at 03:00 server local time, with `Persistent=true` so a
-run missed during downtime happens after the server returns. It burns every
-local fee wallet, continues past a failed asset, and exits non-zero if any row
-failed so monitoring can alert.
+run missed during downtime happens after the server returns. It sweeps every
+local fee wallet to that asset's burn address, keeps each key so the cycle
+repeats, continues past a failed asset, and exits non-zero if any row failed so
+monitoring can alert.
 
 ```bash
 systemctl list-timers loveriver-entangle-fee-burn.timer

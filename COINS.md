@@ -58,7 +58,8 @@ one is not a claim on LVR, and quoting it does not make it part of this chain.
 Fees are charged in the **asset's own unit**, not converted to LVR or AUD. The
 default `0.66` means 0.66 LVR on an LVR transfer, 0.66 USDC on a USDC swap, and
 0.66 BTC on a BTC trade. Each asset has its own fee wallet, and the monthly
-burn destroys each asset in place.
+run sweeps each balance to that asset's burn address, destroying it in place.
+The wallet key is kept, so the same address collects the next month's fees.
 
 LVR is the only asset whose fee is enforced by this chain's state transition:
 when `fees.enabled` is on, the surcharge is deducted on top of the normal
