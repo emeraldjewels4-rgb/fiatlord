@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { ChainConfig } from "./config.ts";
-import { ChainError, errorMessage } from "./errors.ts";
+import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { createWallet } from "./wallet.ts";
 import type { WalletFile } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
@@ -83,6 +83,10 @@ export interface BurnResult {
 export interface BurnAllResult {
   asset: string;
   ok: boolean;
+  /** The wallet had no balance to sweep; this is not a failure. */
+  skipped?: boolean;
+  /** Why the wallet was skipped; set only when `skipped` is true. */
+  reason?: string;
   result?: BurnResult;
   error?: string;
 }
@@ -352,7 +356,13 @@ export async function burnAllFeeWallets(
       });
       out.push({ asset: wallet.asset, ok: true, result });
     } catch (error) {
-      out.push({ asset: wallet.asset, ok: false, error: errorMessage(error) });
+      const reason = errorMessage(error);
+      if (errorCode(error) === "fee_wallet_empty") {
+        // Nothing to sweep is not a failure; the key stays for next month.
+        out.push({ asset: wallet.asset, ok: true, skipped: true, reason });
+      } else {
+        out.push({ asset: wallet.asset, ok: false, error: reason });
+      }
     }
   }
   return out;
