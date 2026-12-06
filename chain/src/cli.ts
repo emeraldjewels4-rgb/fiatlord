@@ -72,8 +72,8 @@ Commands:
   fee-wallet list      List fee wallets without private keys.
   fee-wallet show      Show one fee wallet address.
   fee-wallet set-token Record or update an EVM wallet's ERC-20 contract.
-  fee-wallet burn      Burn a fee wallet and delete its key.
-  fee-wallet burn-all  Burn every fee wallet (used by the monthly systemd timer).
+  fee-wallet burn      Sweep a fee wallet to its burn address and delete its key.
+  fee-wallet burn-all  Sweep every fee wallet (monthly timer; keys kept).
   ordiscan inscription <id>   Read one inscription from Ordiscan.
   ordiscan address <btc>      Inscriptions held by a Bitcoin address.
   ordiscan runes <btc>        Rune balances of a Bitcoin address.
@@ -159,6 +159,7 @@ Options:
   --asset <code>       Asset for fee-wallet new/show/set-token/burn.
   --burn-address <a>   Override fees.burnAddresses for a fee-wallet burn.
   --keep-key           Keep the fee wallet key after a successful burn.
+  --delete-key         Delete a burn-all key after its burn confirms (retires it).
   --token <addr>       ERC-20 contract for an EVM fee wallet (new/set-token/burn).
   --memo <text>        Optional memo, at most 256 bytes.
   --print-key          Also print a new wallet's private key.
@@ -463,7 +464,7 @@ async function feeWallet(
         ...(summary.token === undefined ? [] : [`token        ${summary.token}`]),
         `key          ${summary.path}`,
         "",
-        "Keep this key backed up. The monthly burn deletes it after a confirmed burn.",
+        "Keep this key backed up. The monthly run sweeps the balance to the burn address and keeps the key for next month.",
         "",
       ].join("\n"),
     );
@@ -523,7 +524,7 @@ async function feeWallet(
       burnAddress: flags.get("burn-address"),
       token: flags.get("token"),
       fee: flags.get("fee"),
-      deleteKey: !flags.has("keep-key"),
+      deleteKey: flags.has("delete-key"),
       waitTimeoutMs: wait ? Number(wait) : undefined,
       pollIntervalMs: poll ? Number(poll) : undefined,
     });

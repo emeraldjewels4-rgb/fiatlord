@@ -256,6 +256,86 @@ test("burn-all uses each EVM fee wallet's recorded ERC-20 contract", async () =>
   }
 });
 
+test("burn-all keeps every key so the same wallets sweep again next month", async () => {
+  const config = await testConfig();
+  config.fees.dir = join(await tempDir(), "fee-wallets");
+  const token = "0x00000000000000000000000000000000000000a1";
+  const created = await createFeeWallet(config, "usdc", { token });
+  config.fees.burnAddresses = { usdc: "0x00000000000000000000000000000000000000c3" };
+
+  const rpc = await startEvmRpc([]);
+  try {
+    const first = await burnAllFeeWallets(config, {
+      rpcUrl: rpc.url,
+      evmRpcUrl: rpc.url,
+      waitTimeoutMs: 5_000,
+    });
+    assert.deepEqual(first.map((row) => [row.asset, row.ok]), [["usdc", true]]);
+    assert.equal(first[0]!.result!.keyDeleted, false);
+
+    // The sweep did not retire the wallet, so it still reads back unchanged.
+    const kept = await readFeeWallet(config, "usdc");
+    assert.equal(kept.address, created.address);
+    assert.deepEqual(
+      (await listFeeWallets(config)).map((wallet) => wallet.asset),
+      ["usdc"],
+    );
+
+    // Next month's run finds the same wallet and sweeps it again.
+    const second = await burnAllFeeWallets(config, {
+      rpcUrl: rpc.url,
+      evmRpcUrl: rpc.url,
+      waitTimeoutMs: 5_000,
+    });
+    assert.equal(second[0]!.ok, true);
+    assert.equal(second[0]!.result!.keyDeleted, false);
+
+    // Retiring is explicit: only then does the key go away.
+    const retired = await burnAllFeeWallets(config, {
+      rpcUrl: rpc.url,
+      evmRpcUrl: rpc.url,
+      deleteKey: true,
+      waitTimeoutMs: 5_000,
+    });
+    assert.equal(retired[0]!.result!.keyDeleted, true);
+    assert.deepEqual(await listFeeWallets(config), []);
+  } finally {
+    await rpc.close();
+  }
+});
+
+test("burn-all skips an empty fee wallet instead of failing the monthly sweep", async () => {
+  const config = await testConfig();
+  config.fees.dir = join(await tempDir(), "fee-wallets");
+  const token = "0x00000000000000000000000000000000000000a1";
+  const created = await createFeeWallet(config, "usdc", { token });
+  config.fees.burnAddresses = { usdc: "0x00000000000000000000000000000000000000c3" };
+
+  const sent: string[] = [];
+  const rpc = await startEvmRpc(sent, 0n);
+  try {
+    const results = await burnAllFeeWallets(config, {
+      rpcUrl: rpc.url,
+      evmRpcUrl: rpc.url,
+      waitTimeoutMs: 5_000,
+    });
+
+    assert.deepEqual(
+      results.map((row) => [row.asset, row.ok, row.skipped]),
+      [["usdc", true, true]],
+    );
+    assert.equal(results[0]!.result, undefined);
+    assert.equal(results[0]!.error, undefined);
+    assert.match(results[0]!.reason ?? "", /no token balance/);
+    assert.equal(sent.length, 0, "an empty wallet sends no transaction");
+
+    // Keeping keys means the empty wallet remains for next month's sweep.
+    assert.equal((await readFeeWallet(config, "usdc")).address, created.address);
+  } finally {
+    await rpc.close();
+  }
+});
+
 test("fee wallets are stored per asset and readable without exposing keys in summaries", async () => {
   const config = await testConfig();
   config.fees.dir = join(await tempDir(), "fee-wallets");
@@ -344,7 +424,10 @@ test("setting a token refuses invalid contracts and non-EVM wallets", async () =
   );
 });
 
-async function startEvmRpc(sent: string[]): Promise<{ url: string; close: () => Promise<void> }> {
+async function startEvmRpc(
+  sent: string[],
+  tokenBalance = 1_000_000n,
+): Promise<{ url: string; close: () => Promise<void> }> {
   const server = createServer((request, response) => {
     let body = "";
     request.setEncoding("utf8");
@@ -393,7 +476,7 @@ async function startEvmRpc(sent: string[]): Promise<{ url: string; close: () => 
           case "eth_gasPrice":
             return reply("0x3b9aca00");
           case "eth_call":
-            return reply(toBeHex(1_000_000n, 32));
+            return reply(toBeHex(tokenBalance, 32));
           case "eth_estimateGas":
             return reply("0x5208");
           case "eth_sendRawTransaction": {

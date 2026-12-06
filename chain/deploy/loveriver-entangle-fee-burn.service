@@ -18,9 +18,9 @@ EnvironmentFile=-/etc/loveriver-entangle.env
 ExecStart=/usr/bin/node src/cli.ts fee-wallet burn-all --rpc=http://127.0.0.1:${CHAIN_RPC_PORT} --evm-rpc=${CHAIN_FEE_BURN_EVM_RPC}
 TimeoutStartSec=30min
 
-# The burn reads the fee-wallet keys and deletes each key after a confirmed
-# burn, so the fee-wallet directory must be writable. The default bootstrap
-# places it under /var/lib/loveriver-entangle.
+# The burn reads the fee-wallet keys and keeps them after a confirmed burn, so
+# the same addresses collect the next month's fees. The default bootstrap places
+# them under /var/lib/loveriver-entangle.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
