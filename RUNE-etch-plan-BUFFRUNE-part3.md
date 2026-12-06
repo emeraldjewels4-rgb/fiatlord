@@ -8,25 +8,26 @@ Part 3 of 6: wallet variance, the fee table, postage, and the logo path. Previou
 - **P2WPKH change instead of P2TR:** 22-byte script versus 34 ≈ **−12 vB** per output.
 - **A non-default sighash in the reveal:** +1 witness byte.
 - **A deeper taproot tree:** +32 bytes per control-block level, so +8 vB.
-- **A wallet that omits the divisibility tag:** −2 payload bytes, so −2 vB.
+- **A missing inscription postage output:** −43 vB, and a three-output reveal instead of four. That is the shape the earlier drafts assumed; canonical `batch` always emits it, because the `inscriptions:` entry is mandatory and entry 0 carries the rune.
+- **The tapscript leaf `T`:** the only large unknown. `T` ≈ 50–60 bytes gives a 255–257 vB reveal; a bare 6-byte push gives 244, which is a floor rather than something `batch` builds.
 
-Budget **400–450 vB** for a real wallet and it will not surprise you upward.
+**Budget a ceiling, not a size.** The nominal total is ~409 vB — commit 154 plus reveal ~255 — inside a 380–460 band. Part 4 gates on the fee instead of the size: `300 × fee_rate ≤ total_fees ≤ 600 × fee_rate`, with the dry run's `total_fees ÷ fee_rate` expected to land in 380–460.
 
-| Fee rate | Total fee at 357 vB | ≈ USD @ $59,500 |
+| Fee rate | Total fee at 409 vB | ≈ USD @ $59,500 |
 |---|---|---|
-| 1 sat/vB | 357 sats | $0.21 |
-| 2 sat/vB | 714 sats | $0.42 |
-| 3 sat/vB | 1,071 sats | $0.64 |
-| 5 sat/vB | 1,785 sats | $1.06 |
-| 10 sat/vB | 3,570 sats | $2.12 |
-| 20 sat/vB | 7,140 sats | $4.25 |
-| 50 sat/vB | 17,850 sats | $10.62 |
+| 1 sat/vB | 409 sats | $0.24 |
+| 2 sat/vB | 818 sats | $0.49 |
+| 3 sat/vB | 1,227 sats | $0.73 |
+| 5 sat/vB | 2,045 sats | $1.22 |
+| 10 sat/vB | 4,090 sats | $2.43 |
+| 20 sat/vB | 8,180 sats | $4.87 |
+| 50 sat/vB | 20,450 sats | $12.17 |
 
 The network is quiet right now — median block fee rate around **0.12 sat/vB**, next-block inclusion around **2 sat/vB** — so this is a cheap window. 2–3 sat/vB gets confirmed promptly.
 
-**Add postage, not fee:** the rune-bearing outputs must carry a spendable sat balance — ~330 sats each for P2TR dust, budget ~1,000 sats. That's not spent, it stays in your UTXOs.
+**Add postage, not fee:** the reveal has four outputs and two of them hold sats that stay yours. The inscription postage output takes `postage` from `etch.yaml` (1,000 here; P2TR dust is 330), and the premine output takes ord's 10,000-sat `TARGET_POSTAGE`. That is ~11,000 sats locked in your own addresses, not spent.
 
-**Fund the wallet with ~2,500–3,000 sats** at 3 sat/vB to cover fee + postage with a little slack.
+**Fund the wallet with ~20,000 sats** at 2 sat/vB: ~820 sats of fee plus ~11,000 of postage, with slack for an extra input.
 
 ## 5. The image is a separate transaction
 
@@ -52,7 +53,7 @@ To get a logo showing on Ordiscan, you inscribe the image separately as a normal
 
 **Content pushes.** Taproot caps a data push at 520 bytes, so an N-byte body becomes ⌈N ÷ 520⌉ pushes carrying 3 bytes of length each (`0x4d` + 2-byte length); a final chunk of 76–255 bytes costs 2, and ≤75 costs 1. Content therefore occupies N + 3⌈N ÷ 520⌉ script bytes.
 
-**The reveal transaction.** 137 base (P2TR recipient and change) + 2 marker/flag + witness, where witness = 1 (item count) + 65 (signature) + 3 (script-length varint) + 34 (control block) + script.
+**The reveal transaction.** 137 base (P2TR recipient and change) + 2 marker/flag + witness, where witness = 1 (item count) + 65 (signature) + 3 (script-length varint) + 34 (control block) + script. Those figures assume recipient plus change only; inscribing through `ord wallet batch` adds the inscription's postage output, so add 43 vB to each row below.
 
 | File | Script | Witness | Weight | Reveal vB | Total vB (+154 commit) | @ 2 sat/vB | ≈ USD |
 |---|---|---|---|---|---|---|---|
