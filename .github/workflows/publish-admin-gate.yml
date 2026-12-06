@@ -1,0 +1,22 @@
+name: Publish admin gate branch
+
+on:
+  push:
+    branches: [freebuff/admin-gate-publish-18575d07]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decode bundle
+        run: base64 -d admin.b64 > admin.bundle
+      - name: Fetch bundled branches
+        run: git fetch ./admin.bundle 'refs/heads/*:refs/remotes/adminbundle/*'
+      - name: Push admin branch
+        run: git push origin refs/remotes/adminbundle/freebuff/admin-gate-only:refs/heads/freebuff/admin-gate-only
