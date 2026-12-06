@@ -31,7 +31,7 @@ import type { FeePolicy } from "./state.ts";
 import { feeUnits } from "./fees.ts";
 import {
   assertLvrForkApproved,
-  LVR_FORK_HEIGHT_PLACEHOLDER,
+  LVR_FORK_HEIGHT,
   lvrFeePolicy,
   lvrFeeTreasury,
 } from "./lvr-fork.ts";
@@ -244,7 +244,7 @@ export class Chain {
    */
   feePolicyAt(height: number): FeePolicy | null {
     const fees = this.config.fees;
-    if (height >= LVR_FORK_HEIGHT_PLACEHOLDER) {
+    if (height >= LVR_FORK_HEIGHT) {
       const treasury = lvrFeeTreasury(this.config);
       if (!treasury) {
         throw new ChainError(

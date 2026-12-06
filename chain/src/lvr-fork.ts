@@ -5,8 +5,10 @@
  * fee policy, and fees are the legacy surcharge, added to the sender's own fee
  * and paid to one wallet.
  *
- * Version 2 is scheduled at `LVR_FORK_HEIGHT_PLACEHOLDER`, but it cannot
- * activate while `LVR_FORK_POLICY_APPROVED` is false. The transaction fee
+ * Version 2 is proposed at `LVR_FORK_HEIGHT_PLACEHOLDER`, but consensus uses
+ * `LVR_FORK_HEIGHT`, which is `Infinity` while `LVR_FORK_POLICY_APPROVED` is
+ * false. No finite block can activate the fork until approval, so every chain
+ * path keeps producing and validating version-1 blocks. The transaction fee
  * becomes the whole protocol fee -- nothing is added on top of it -- and it is
  * split between the block's miner and the treasury by basis points, without
  * rounding a unit away (the miner takes the remainder). The header commits to
@@ -17,12 +19,13 @@
  *
  * No one has signed off on them. They were chosen to make the mechanism run and
  * are named `_PLACEHOLDER` so that they cannot be mistaken for a decision at a
- * call site. Each is a consensus value: once a block at the fork height is mined,
- * changing one is another fork, not a release note.
+ * call site. Each becomes a consensus value when the fork activates: once a
+ * block at the active fork height is mined, changing one is another fork, not a
+ * release note.
  *
- * - `LVR_FORK_HEIGHT_PLACEHOLDER` says when version 2 begins. Before it, a
- *   version-2 block is invalid; from it, a version-1 block is. It also starts the
- *   treasury requirement, because a version-2 header commits to the treasury.
+ * - `LVR_FORK_HEIGHT_PLACEHOLDER` is only the proposed height. The active
+ *   `LVR_FORK_HEIGHT` is `Infinity` while unapproved, so no finite height starts
+ *   version 2 or the treasury requirement. After approval the two are the same.
  * - `LVR_MINIMUM_FEE_PLACEHOLDER` is the floor on a version-2 fee. A transaction
  *   under it is refused (`fee_below_minimum`) and a header cannot claim the
  *   policy without it, so it doubles as the smallest fee the split can divide.
@@ -37,23 +40,25 @@
  * values are approved: chain replay, block validation, startup and `wallet send`
  * all refuse the fork while it is false.
  *
- * The current values, for reference only:
+ * The proposed values, for reference only:
  *
- * - height `1_000_000`: with the configured genesis (2026-12-01T00:00:00Z) and a
- *   15 s block target that is about 173 days of continuous mining -- late May
- *   2027 at the earliest, later when blocks run slow -- and roughly midway
- *   between launch and the 2,000,000-block first halving.
+ * - proposed height `1_000_000` (inactive while unapproved): with the configured
+ *   genesis (2026-12-01T00:00:00Z) and a 15 s block target that is about 173
+ *   days of continuous mining -- late May 2027 at the earliest, later when blocks
+ *   run slow -- and roughly midway between launch and the 2,000,000-block first
+ *   halving.
  * - fee `0.66` LVR: the same amount version-1 blocks already add as the compiled
  *   `LVR_FEE_PER_ASSET`, so the fork folds that surcharge into the fee instead of
  *   raising it.
  * - split `80/20`: the miner keeps four fifths and the treasury takes the fifth.
  *
  * Version 2 needs `fees.wallets.lvr` to exist, because the header commits to it.
- * From the fork height the chain refuses blocks without that wallet
+ * From the active fork height the chain refuses blocks without that wallet
  * (`missing_fee_treasury`) rather than falling back to the surcharge, so funding
- * the treasury is part of the release, not a runtime switch. Until then the
- * version-2 path cannot run on a live chain at all, which is why
- * `test/lvr-fork.test.ts` builds the boundary by hand instead of mining to it.
+ * the treasury is part of the release, not a runtime switch. Until approval the
+ * active height is `Infinity`, so the version-2 path cannot run on a live chain
+ * at all; `test/lvr-fork.test.ts` builds the proposed boundary by hand instead of
+ * mining to it.
  */
 
 import type { ChainConfig } from "./config.ts";
@@ -67,7 +72,7 @@ import { DECIMALS, formatAmount } from "./units.ts";
 export const LVR_LEGACY_BLOCK_VERSION = 1;
 export const LVR_BLOCK_VERSION = 2;
 
-/** PLACEHOLDER: the first version-2 block. Unapproved; see the file header. */
+/** PLACEHOLDER: the proposed first version-2 block. Not active; see below. */
 export const LVR_FORK_HEIGHT_PLACEHOLDER = 1_000_000;
 
 /** PLACEHOLDER: the smallest version-2 fee, currently the 0.66 LVR surcharge. */
@@ -85,20 +90,34 @@ export const LVR_TREASURY_BPS_PLACEHOLDER = 10_000 - LVR_MINER_BPS_PLACEHOLDER;
  */
 export const LVR_FORK_POLICY_APPROVED: boolean = false;
 
+/**
+ * The height consensus actually activates version 2 at.
+ *
+ * While the policy is unapproved this is `Infinity`, not the proposed
+ * placeholder height: `blockVersionAt`, `sendFeeAt`, chain fee policy, the CLI
+ * and the startup guards all compare against this value, so no finite block can
+ * activate the fork. Approval must replace the placeholder values and flip the
+ * flag together; only then does the proposed height become active.
+ */
+export const LVR_FORK_HEIGHT = LVR_FORK_POLICY_APPROVED
+  ? LVR_FORK_HEIGHT_PLACEHOLDER
+  : Number.POSITIVE_INFINITY;
+
 /** The network fee `wallet send` charges when `--fee` is omitted, before the fork. */
 export const DEFAULT_SEND_FEE = parseAssetAmount("0.001", DECIMALS);
 
 /**
  * The fee `wallet send` should use when the caller did not pass `--fee`.
  *
- * Before the fork that is the 0.001 LVR the command has always charged. At and
+ * Before the active fork -- which includes every height while the policy is
+ * unapproved -- that is the 0.001 LVR the command has always charged. At and
  * after it, the network fee is the whole protocol fee, so the default has to be
  * the policy minimum: leaving it at 0.001 would hand every post-fork send a fee
  * its own minimum check refuses. Callers that pass `--fee` keep control, and the
  * CLI names the value to use when they pass one that is too small.
  */
 export function sendFeeAt(height: number): bigint {
-  return Number.isInteger(height) && height >= LVR_FORK_HEIGHT_PLACEHOLDER
+  return Number.isInteger(height) && height >= LVR_FORK_HEIGHT
     ? LVR_MINIMUM_FEE_PLACEHOLDER
     : DEFAULT_SEND_FEE;
 }
@@ -108,7 +127,7 @@ const POLICY_TAG = "lvr-fee-split-v2";
 
 /** The block version a header at `height` must carry. */
 export function blockVersionAt(height: number): number {
-  return Number.isInteger(height) && height >= LVR_FORK_HEIGHT_PLACEHOLDER
+  return Number.isInteger(height) && height >= LVR_FORK_HEIGHT
     ? LVR_BLOCK_VERSION
     : LVR_LEGACY_BLOCK_VERSION;
 }
@@ -130,7 +149,7 @@ export function assertLvrForkApproved(): void {
 
 /** Refuse a startup whose next block would activate an unapproved fork. */
 export function assertLvrForkApprovedReachable(nextHeight: number): void {
-  if (nextHeight >= LVR_FORK_HEIGHT_PLACEHOLDER) assertLvrForkApproved();
+  if (nextHeight >= LVR_FORK_HEIGHT) assertLvrForkApproved();
 }
 
 /**
@@ -140,7 +159,7 @@ export function assertLvrForkApprovedReachable(nextHeight: number): void {
  * config, rather than after the node has begun serving a chain it cannot extend.
  */
 export function assertLvrFeeTreasuryReachable(config: ChainConfig, nextHeight: number): void {
-  if (nextHeight < LVR_FORK_HEIGHT_PLACEHOLDER) return;
+  if (nextHeight < LVR_FORK_HEIGHT) return;
   if (!lvrFeeTreasury(config)) {
     throw new ChainError(
       `block ${nextHeight} is at or after the LVR fork, but fees.wallets.lvr is not configured`,

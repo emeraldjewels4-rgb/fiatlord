@@ -53,7 +53,7 @@ import {
 import { feeUnits, feeWalletFor, LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
 import {
   assertLvrForkApproved,
-  LVR_FORK_HEIGHT_PLACEHOLDER,
+  LVR_FORK_HEIGHT,
   LVR_MINIMUM_FEE_PLACEHOLDER,
   lvrFeeSplit,
   lvrFeeTreasury,
@@ -600,7 +600,7 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   // legacy surcharge is gone; before it, the surcharge is added on top. So the
   // default follows the protocol fee at the fork instead of staying 0.001 and
   // being refused by the minimum it has to satisfy.
-  const forkActive = nextHeight >= LVR_FORK_HEIGHT_PLACEHOLDER;
+  const forkActive = nextHeight >= LVR_FORK_HEIGHT;
   const fee = requestedFee === undefined ? sendFeeAt(nextHeight) : parseAmount(requestedFee);
   if (forkActive && fee < LVR_MINIMUM_FEE_PLACEHOLDER) {
     throw new ChainError(

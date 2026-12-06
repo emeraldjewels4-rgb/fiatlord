@@ -8,7 +8,8 @@
  * `validateBlock()` is what decides which one is legal there.
  *
  * The schedule and rates under test are `_PLACEHOLDER` constants: mechanism
- * checks, not an approval of the numbers.
+ * checks, not an approval of the numbers. The active fork height is `Infinity`
+ * until approval, so the tests assert that the proposed height stays version 1.
  */
 
 import assert from "node:assert/strict";
@@ -30,6 +31,7 @@ import {
   assertLvrForkApprovedReachable,
   blockVersionAt,
   LVR_BLOCK_VERSION,
+  LVR_FORK_HEIGHT,
   LVR_FORK_HEIGHT_PLACEHOLDER,
   LVR_FORK_POLICY_APPROVED,
   LVR_LEGACY_BLOCK_VERSION,
@@ -127,13 +129,15 @@ function childOf(
  * approved fork changes the constant and this test in one commit, so a silent
  * edit to any of the three cannot reach main unnoticed.
  */
-test("the fork numbers are still the unapproved placeholders", () => {
+test("the fork numbers remain unapproved and the active height is unreachable", () => {
   assert.equal(LVR_FORK_POLICY_APPROVED, false);
+  assert.equal(LVR_FORK_HEIGHT, Number.POSITIVE_INFINITY);
   assert.equal(LVR_FORK_HEIGHT_PLACEHOLDER, 1_000_000);
   assert.equal(LVR_MINIMUM_FEE_PLACEHOLDER, parseAssetAmount("0.66", DECIMALS));
   assert.equal(LVR_MINER_BPS_PLACEHOLDER, 8_000);
   assert.equal(LVR_TREASURY_BPS_PLACEHOLDER, 2_000);
   assert.equal(LVR_MINER_BPS_PLACEHOLDER + LVR_TREASURY_BPS_PLACEHOLDER, 10_000);
+  assert.equal(blockVersionAt(LVR_FORK_HEIGHT_PLACEHOLDER), LVR_LEGACY_BLOCK_VERSION);
   assert.throws(() => assertLvrForkApproved(), /unapproved placeholder/);
 });
 
@@ -152,10 +156,17 @@ test("the compiled policy is the 0.66 LVR protocol fee split 80/20", () => {
   assert.throws(() => lvrFeePolicy("not-an-address"), /not a valid address/);
 });
 
-test("the fork height is where the versions change", () => {
-  assert.equal(blockVersionAt(LVR_FORK_HEIGHT_PLACEHOLDER - 1), LVR_LEGACY_BLOCK_VERSION);
-  assert.equal(blockVersionAt(LVR_FORK_HEIGHT_PLACEHOLDER), LVR_BLOCK_VERSION);
-  assert.equal(blockVersionAt(LVR_FORK_HEIGHT_PLACEHOLDER + 1), LVR_BLOCK_VERSION);
+test("the proposed fork height does not activate while unapproved", () => {
+  assert.equal(LVR_FORK_HEIGHT, Number.POSITIVE_INFINITY);
+  for (const height of [
+    LVR_FORK_HEIGHT_PLACEHOLDER - 1,
+    LVR_FORK_HEIGHT_PLACEHOLDER,
+    LVR_FORK_HEIGHT_PLACEHOLDER + 1,
+    2_000_000,
+    Number.MAX_SAFE_INTEGER,
+  ]) {
+    assert.equal(blockVersionAt(height), LVR_LEGACY_BLOCK_VERSION, `height ${height}`);
+  }
 });
 
 test("a version-2 fee is split without losing a unit", () => {
@@ -166,57 +177,41 @@ test("a version-2 fee is split without losing a unit", () => {
   assert.throws(() => lvrFeeSplit(LVR_MINIMUM_FEE_PLACEHOLDER - 1n), /below the 0.66 LVR minimum/);
 });
 
-test("wallet send defaults to the protocol fee at and after the fork", () => {
+test("wallet send keeps the pre-fork default while the fork is unapproved", () => {
   const before = sendFeeAt(LVR_FORK_HEIGHT_PLACEHOLDER - 1);
   assert.equal(before, parseAssetAmount("0.001", DECIMALS));
   assert.ok(before < LVR_MINIMUM_FEE_PLACEHOLDER, "the pre-fork default is the old network fee");
 
   for (const height of [LVR_FORK_HEIGHT_PLACEHOLDER, LVR_FORK_HEIGHT_PLACEHOLDER + 1, 2_000_000]) {
-    assert.equal(sendFeeAt(height), LVR_MINIMUM_FEE_PLACEHOLDER, `height ${height}`);
+    assert.equal(sendFeeAt(height), before, `height ${height}`);
   }
-
-  // The default has to satisfy the check it feeds, or every post-fork send would
-  // fail on the CLI's own minimum.
-  const split = lvrFeeSplit(sendFeeAt(LVR_FORK_HEIGHT_PLACEHOLDER));
-  assert.equal(split.miner + split.treasury, LVR_MINIMUM_FEE_PLACEHOLDER);
-  assert.equal(split.treasury, (LVR_MINIMUM_FEE_PLACEHOLDER * BigInt(LVR_TREASURY_BPS_PLACEHOLDER)) / 10_000n);
 });
 
-test("the fork boundary selects version 2 but refuses it while unapproved", async () => {
+test("the proposed fork height still requires version 1 while unapproved", async () => {
   const config = await forkConfig();
   const history = historyEndingAt(LVR_FORK_HEIGHT_PLACEHOLDER - 1, config);
 
-  const good = childOf(history, config, {
+  const legacy = childOf(history, config, { version: 1 });
+  assert.equal(legacy.header.height, LVR_FORK_HEIGHT_PLACEHOLDER);
+  assert.doesNotThrow(() => validateBlock(legacy, history, config));
+
+  const versionTwo = childOf(history, config, {
     version: 2,
     feePolicyHash: lvrFeePolicyHash(treasury.address),
   });
-  assert.equal(good.header.height, LVR_FORK_HEIGHT_PLACEHOLDER);
-  assert.throws(() => validateBlock(good, history, config), /unapproved placeholder/);
-
-  const legacy = childOf(history, config, { version: 1 });
-  assert.throws(() => validateBlock(legacy, history, config), /must use version 2/);
-
-  // The policy hash is checked before the activation gate, so the error still
-  // points at a malformed version-2 header rather than the placeholder policy.
-  const noHash = childOf(history, config, { version: 2 });
-  assert.throws(() => validateBlock(noHash, history, config), /does not match/);
-
-  const wrongHash = childOf(history, config, {
-    version: 2,
-    feePolicyHash: lvrFeePolicyHash(generateKeyPair().address),
-  });
-  assert.throws(() => validateBlock(wrongHash, history, config), /does not match/);
+  assert.throws(
+    () => validateBlock(versionTwo, history, config),
+    /must use version 1/,
+  );
 });
 
-test("the chain cannot silently cross the fork with placeholder policy", async () => {
+test("the chain stays on version 1 past the proposed height while unapproved", async () => {
   const config = await forkConfig();
   const chain = await openChain(config);
   try {
-    assert.throws(() => chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER), /unapproved placeholder/);
-    assert.throws(
-      () => assertLvrForkApprovedReachable(LVR_FORK_HEIGHT_PLACEHOLDER),
-      /unapproved placeholder/,
-    );
+    const at = chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER);
+    assert.equal(at?.mode ?? "legacy", "legacy");
+    assert.doesNotThrow(() => assertLvrForkApprovedReachable(LVR_FORK_HEIGHT_PLACEHOLDER));
   } finally {
     await chain.close();
   }
@@ -226,10 +221,10 @@ test("the chain cannot silently cross the fork with placeholder policy", async (
     version: 2,
     feePolicyHash: lvrFeePolicyHash(treasury.address),
   });
-  assert.throws(() => validateBlock(block, history, config), /unapproved placeholder/);
+  assert.throws(() => validateBlock(block, history, config), /must use version 1/);
 });
 
-test("the block before the fork must stay version 1", async () => {
+test("blocks at the proposed height stay version 1", async () => {
   const config = await forkConfig();
   const history = historyEndingAt(LVR_FORK_HEIGHT_PLACEHOLDER - 2, config);
 
@@ -244,15 +239,13 @@ test("the block before the fork must stay version 1", async () => {
   assert.throws(() => validateBlock(early, history, config), /must use version 1/);
 });
 
-test("an uppercase LVR key reaches the fork checks before approval stops them", async () => {
+test("an uppercase LVR key is still resolved while the fork is inactive", async () => {
   const config = await forkConfig("LVR");
   const chain = await openChain(config);
   try {
-    // The uppercase key is found: this is the approval error, not the missing
-    // treasury error that would result from a case-sensitive lookup.
-    assert.throws(() => chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER), /unapproved placeholder/);
     assert.equal(lvrFeeTreasury(config), treasury.address);
     assert.doesNotThrow(() => assertLvrFeeTreasuryReachable(config, LVR_FORK_HEIGHT_PLACEHOLDER));
+    assert.equal(chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER)?.mode ?? "legacy", "legacy");
   } finally {
     await chain.close();
   }
@@ -262,10 +255,10 @@ test("an uppercase LVR key reaches the fork checks before approval stops them", 
     version: 2,
     feePolicyHash: lvrFeePolicyHash(treasury.address),
   });
-  assert.throws(() => validateBlock(block, history, config), /unapproved placeholder/);
+  assert.throws(() => validateBlock(block, history, config), /must use version 1/);
 });
 
-test("the startup guard requires a treasury once the next block is at the fork", async () => {
+test("the treasury startup guard stays dormant while the fork is inactive", async () => {
   const config = await testConfig({
     fees: {
       enabled: false,
@@ -279,23 +272,22 @@ test("the startup guard requires a treasury once the next block is at the fork",
   assert.doesNotThrow(() =>
     assertLvrFeeTreasuryReachable(config, LVR_FORK_HEIGHT_PLACEHOLDER - 1),
   );
-  assert.throws(
-    () => assertLvrFeeTreasuryReachable(config, LVR_FORK_HEIGHT_PLACEHOLDER),
-    /fees\.wallets\.lvr is not configured/,
+  assert.doesNotThrow(() =>
+    assertLvrFeeTreasuryReachable(config, LVR_FORK_HEIGHT_PLACEHOLDER),
   );
+  assert.doesNotThrow(() => assertLvrForkApprovedReachable(LVR_FORK_HEIGHT_PLACEHOLDER));
+  assert.throws(() => assertLvrForkApproved(), /unapproved placeholder/);
 });
 
-test("the chain's fee policy is the surcharge before the unapproved fork", async () => {
+test("the chain's fee policy stays legacy at the proposed height", async () => {
   const config = await forkConfig();
   const chain = await openChain(config);
   try {
     const before = chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER - 1);
     assert.equal(before?.mode ?? "legacy", "legacy");
 
-    assert.throws(
-      () => chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER),
-      /unapproved placeholder/,
-    );
+    const at = chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER);
+    assert.equal(at?.mode ?? "legacy", "legacy");
   } finally {
     await chain.close();
   }

@@ -86,51 +86,45 @@ async function uppercaseTreasuryConfig(
   return { path, address };
 }
 
-test("wallet send finds an uppercase LVR treasury but refuses the unapproved fork", async () => {
+test("wallet send stays on the pre-fork fee at the proposed height", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
   const broadcast: Broadcast[] = [];
-  // The node is one block short of the fork, so the send targets the fork block.
+  // The node is one block short of the proposed height, so the send targets it.
   const node = await stubNode(LVR_FORK_HEIGHT_PLACEHOLDER - 1, broadcast);
   try {
     const keyPath = await walletFile(directory);
     const treasury = await uppercaseTreasuryConfig(directory);
     const recipient = generateKeyPair().address;
 
-    await assert.rejects(
-      execFileAsync(
-        process.execPath,
-        [
-          "src/cli.ts",
-          "wallet",
-          "send",
-          "--config",
-          treasury.path,
-          "--key",
-          keyPath,
-          "--to",
-          recipient,
-          "--amount",
-          "1",
-          "--rpc",
-          node.base,
-        ],
-        { cwd: CHAIN_DIR },
-      ),
-      (error: Error & { stderr?: string }) => {
-        // The uppercase key was found; otherwise this would be the missing
-        // treasury error instead of the approval gate.
-        assert.match(error.stderr ?? "", /unapproved placeholder/);
-        return true;
-      },
+    await execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "wallet",
+        "send",
+        "--config",
+        treasury.path,
+        "--key",
+        keyPath,
+        "--to",
+        recipient,
+        "--amount",
+        "1",
+        "--rpc",
+        node.base,
+      ],
+      { cwd: CHAIN_DIR },
     );
-    assert.deepEqual(broadcast, [], "an unapproved fork send must not reach the node");
+
+    assert.equal(broadcast.length, 1);
+    assert.equal(broadcast[0]!.fee, "100000");
   } finally {
     await node.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test("wallet send refuses a fork send when the treasury is missing", async () => {
+test("wallet send at the proposed height does not require a treasury while unapproved", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
   const broadcast: Broadcast[] = [];
   const node = await stubNode(LVR_FORK_HEIGHT_PLACEHOLDER - 1, broadcast);
@@ -138,37 +132,33 @@ test("wallet send refuses a fork send when the treasury is missing", async () =>
     const keyPath = await walletFile(directory);
     const recipient = generateKeyPair().address;
 
-    await assert.rejects(
-      execFileAsync(
-        process.execPath,
-        [
-          "src/cli.ts",
-          "wallet",
-          "send",
-          "--key",
-          keyPath,
-          "--to",
-          recipient,
-          "--amount",
-          "1",
-          "--rpc",
-          node.base,
-        ],
-        { cwd: CHAIN_DIR },
-      ),
-      (error: Error & { stderr?: string }) => {
-        assert.match(error.stderr ?? "", /fees\.wallets\.lvr is not configured/);
-        return true;
-      },
+    await execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "wallet",
+        "send",
+        "--key",
+        keyPath,
+        "--to",
+        recipient,
+        "--amount",
+        "1",
+        "--rpc",
+        node.base,
+      ],
+      { cwd: CHAIN_DIR },
     );
-    assert.deepEqual(broadcast, [], "a fork send without a treasury must not reach the node");
+
+    assert.equal(broadcast.length, 1);
+    assert.equal(broadcast[0]!.fee, "100000");
   } finally {
     await node.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test("an explicit fee below the post-fork minimum names the value to pass", async () => {
+test("an explicit pre-fork fee is accepted at the proposed height while unapproved", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
   const broadcast: Broadcast[] = [];
   const node = await stubNode(LVR_FORK_HEIGHT_PLACEHOLDER - 1, broadcast);
@@ -177,35 +167,30 @@ test("an explicit fee below the post-fork minimum names the value to pass", asyn
     const treasury = await uppercaseTreasuryConfig(directory);
     const recipient = generateKeyPair().address;
 
-    await assert.rejects(
-      execFileAsync(
-        process.execPath,
-        [
-          "src/cli.ts",
-          "wallet",
-          "send",
-          "--config",
-          treasury.path,
-          "--key",
-          keyPath,
-          "--to",
-          recipient,
-          "--amount",
-          "1",
-          "--fee",
-          "0.001",
-          "--rpc",
-          node.base,
-        ],
-        { cwd: CHAIN_DIR },
-      ),
-      (error: Error & { stderr?: string }) => {
-        assert.match(error.stderr ?? "", /below the 0\.66 LVR minimum/);
-        assert.match(error.stderr ?? "", /pass --fee 0\.66 or more/);
-        return true;
-      },
+    await execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "wallet",
+        "send",
+        "--config",
+        treasury.path,
+        "--key",
+        keyPath,
+        "--to",
+        recipient,
+        "--amount",
+        "1",
+        "--fee",
+        "0.001",
+        "--rpc",
+        node.base,
+      ],
+      { cwd: CHAIN_DIR },
     );
-    assert.deepEqual(broadcast, [], "a refused fee must not reach the node");
+
+    assert.equal(broadcast.length, 1);
+    assert.equal(broadcast[0]!.fee, "100000");
   } finally {
     await node.close();
     await rm(directory, { recursive: true, force: true });

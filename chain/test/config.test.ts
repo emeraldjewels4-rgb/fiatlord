@@ -7,6 +7,7 @@ import { generateKeyPair } from "../src/crypto.ts";
 import { feeWalletAddress } from "../src/fees.ts";
 import {
   assertLvrFeeTreasuryReachable,
+  LVR_FORK_HEIGHT,
   LVR_FORK_HEIGHT_PLACEHOLDER,
 } from "../src/lvr-fork.ts";
 import { fiatPriceSource } from "../src/prices.ts";
@@ -19,14 +20,14 @@ async function writeConfig(body: unknown): Promise<string> {
   return path;
 }
 
-test("the shipped config is safe before the fork but needs a treasury once it is reachable", () => {
+test("the shipped config is safe because the unapproved fork never activates", () => {
   const config = loadConfig("chain.config.json", {});
 
   assert.equal(feeWalletAddress(config.fees, "lvr"), null);
+  assert.equal(LVR_FORK_HEIGHT, Number.POSITIVE_INFINITY);
   assert.doesNotThrow(() => assertLvrFeeTreasuryReachable(config, 1));
-  assert.throws(
-    () => assertLvrFeeTreasuryReachable(config, LVR_FORK_HEIGHT_PLACEHOLDER),
-    /fees\.wallets\.lvr is not configured/,
+  assert.doesNotThrow(() =>
+    assertLvrFeeTreasuryReachable(config, LVR_FORK_HEIGHT_PLACEHOLDER),
   );
 });
 
