@@ -1,0 +1,23 @@
+name: Publish database probe branch
+
+on:
+  push:
+    branches: [freebuff/db-publish-18575d07]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: hashFiles('.ready') != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rebuild bundle
+        run: cat db-part-* > db.b64 && base64 -d db.b64 > db.bundle
+      - name: Fetch bundled branches
+        run: git fetch ./db.bundle 'refs/heads/*:refs/remotes/dbbundle/*'
+      - name: Push database branch
+        run: git push origin refs/remotes/dbbundle/freebuff/database-probe:refs/heads/freebuff/database-probe
