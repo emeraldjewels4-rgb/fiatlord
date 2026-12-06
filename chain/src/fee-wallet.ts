@@ -1,10 +1,14 @@
 /**
- * Per-asset fee wallets and the monthly burn.
+ * Per-asset fee wallets and the monthly sweep-and-burn cycle.
  *
  * A fee wallet is an ordinary key file plus `asset` and `kind` metadata. LVR
- * wallets use the chain's ed25519 format; EVM wallets use an ethers key. The
- * monthly burn sends the whole balance to the configured burn address and,
- * after the transfer confirms, deletes the local key file.
+ * wallets use the chain's ed25519 format; EVM wallets use an ethers key.
+ *
+ * Fees are credited in each asset's own unit all month. On the first of the
+ * month the timer runs `burnAllFeeWallets`, which sends each wallet's whole
+ * balance to that asset's burn address and keeps the key, so the same address
+ * collects the next month's fees and the cycle repeats. Keys are deleted only
+ * when a caller asks for it, which retires the wallet instead of recycling it.
  *
  * BTC and AUD are deliberately not signable here: this project has no Bitcoin
  * transaction signer and no custody of fiat. Their fee addresses can still be
@@ -57,7 +61,11 @@ export interface BurnOptions {
   token?: string;
   /** EVM JSON-RPC endpoint for `burnAllFeeWallets`; defaults to rpcUrl. */
   evmRpcUrl?: string;
-  /** Delete the key file after the burn confirms; default true. */
+  /**
+   * Delete the key file after the burn confirms. Off unless set, so a swept
+   * wallet keeps collecting the next month's fees; setting it retires the
+   * wallet and its address.
+   */
   deleteKey?: boolean;
   waitTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -310,7 +318,7 @@ export async function burnFeeWallet(
         });
 
   let keyDeleted = false;
-  if (options.deleteKey !== false) {
+  if (options.deleteKey === true) {
     await unlink(walletPath(config, asset));
     keyDeleted = true;
   }
@@ -318,9 +326,11 @@ export async function burnFeeWallet(
 }
 
 /**
- * Burn every local fee wallet, continuing past an asset that cannot burn. This
- * is the monthly systemd-timer entry point: one failure does not strand the
- * others, and the caller can alert on any `ok: false` row.
+ * Sweep every local fee wallet to its own burn address, continuing past an
+ * asset that cannot burn. This is the monthly systemd-timer entry point: one
+ * failure does not strand the others, and the caller can alert on any
+ * `ok: false` row. Every key is kept unless the caller passes `deleteKey: true`,
+ * so each wallet's address collects the following month's fees.
  */
 export async function burnAllFeeWallets(
   config: ChainConfig,

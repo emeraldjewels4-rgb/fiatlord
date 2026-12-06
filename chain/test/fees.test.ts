@@ -256,6 +256,54 @@ test("burn-all uses each EVM fee wallet's recorded ERC-20 contract", async () =>
   }
 });
 
+test("burn-all keeps every key so the same wallets sweep again next month", async () => {
+  const config = await testConfig();
+  config.fees.dir = join(await tempDir(), "fee-wallets");
+  const token = "0x00000000000000000000000000000000000000a1";
+  const created = await createFeeWallet(config, "usdc", { token });
+  config.fees.burnAddresses = { usdc: "0x00000000000000000000000000000000000000c3" };
+
+  const rpc = await startEvmRpc([]);
+  try {
+    const first = await burnAllFeeWallets(config, {
+      rpcUrl: rpc.url,
+      evmRpcUrl: rpc.url,
+      waitTimeoutMs: 5_000,
+    });
+    assert.deepEqual(first.map((row) => [row.asset, row.ok]), [["usdc", true]]);
+    assert.equal(first[0]!.result!.keyDeleted, false);
+
+    // The sweep did not retire the wallet, so it still reads back unchanged.
+    const kept = await readFeeWallet(config, "usdc");
+    assert.equal(kept.address, created.address);
+    assert.deepEqual(
+      (await listFeeWallets(config)).map((wallet) => wallet.asset),
+      ["usdc"],
+    );
+
+    // Next month's run finds the same wallet and sweeps it again.
+    const second = await burnAllFeeWallets(config, {
+      rpcUrl: rpc.url,
+      evmRpcUrl: rpc.url,
+      waitTimeoutMs: 5_000,
+    });
+    assert.equal(second[0]!.ok, true);
+    assert.equal(second[0]!.result!.keyDeleted, false);
+
+    // Retiring is explicit: only then does the key go away.
+    const retired = await burnAllFeeWallets(config, {
+      rpcUrl: rpc.url,
+      evmRpcUrl: rpc.url,
+      deleteKey: true,
+      waitTimeoutMs: 5_000,
+    });
+    assert.equal(retired[0]!.result!.keyDeleted, true);
+    assert.deepEqual(await listFeeWallets(config), []);
+  } finally {
+    await rpc.close();
+  }
+});
+
 test("fee wallets are stored per asset and readable without exposing keys in summaries", async () => {
   const config = await testConfig();
   config.fees.dir = join(await tempDir(), "fee-wallets");
