@@ -36,10 +36,19 @@ export function feeUnits(decimals: number): bigint {
   return parseAssetAmount(LVR_FEE_PER_ASSET, decimals);
 }
 
-/** Case-insensitive fee-wallet lookup. */
+/**
+ * The configured address for an asset, whether its key is lower or upper case.
+ * This deliberately does not consult `fees.enabled`: the LVR fork treasury is
+ * required even when the legacy surcharge is switched off.
+ */
+export function feeWalletAddress(config: FeesConfig, asset: string): string | null {
+  return config.wallets[asset.toLowerCase()] ?? config.wallets[asset.toUpperCase()] ?? null;
+}
+
+/** Case-insensitive fee-wallet lookup for the legacy, switchable fee path. */
 export function feeWalletFor(config: FeesConfig, asset: string): string | null {
   if (!config.enabled) return null;
-  return config.wallets[asset.toLowerCase()] ?? config.wallets[asset.toUpperCase()] ?? null;
+  return feeWalletAddress(config, asset);
 }
 
 /** The compiled EVM desk-fee rate; every asset uses the same basis points. */

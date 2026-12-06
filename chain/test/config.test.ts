@@ -4,6 +4,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { configuredFiatVenues, loadConfig } from "../src/config.ts";
 import { generateKeyPair } from "../src/crypto.ts";
+import { feeWalletAddress } from "../src/fees.ts";
+import {
+  assertLvrFeeTreasuryReachable,
+  LVR_FORK_HEIGHT_PLACEHOLDER,
+} from "../src/lvr-fork.ts";
 import { fiatPriceSource } from "../src/prices.ts";
 import { tempDir } from "./helpers.ts";
 
@@ -13,6 +18,17 @@ async function writeConfig(body: unknown): Promise<string> {
   await writeFile(path, JSON.stringify(body), "utf8");
   return path;
 }
+
+test("the shipped config is safe before the fork but needs a treasury once it is reachable", () => {
+  const config = loadConfig("chain.config.json", {});
+
+  assert.equal(feeWalletAddress(config.fees, "lvr"), null);
+  assert.doesNotThrow(() => assertLvrFeeTreasuryReachable(config, 1));
+  assert.throws(
+    () => assertLvrFeeTreasuryReachable(config, LVR_FORK_HEIGHT_PLACEHOLDER),
+    /fees\.wallets\.lvr is not configured/,
+  );
+});
 
 test("reads an ISO-8601 genesis timestamp as epoch milliseconds", async () => {
   const directory = await tempDir();

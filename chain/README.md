@@ -744,6 +744,52 @@ still receives the transaction fee and block reward; only the surcharge goes to
 the fee wallet. This changes the state root, so every node on the chain must run
 the same compiled fee policy.
 
+### The LVR fee fork
+
+> **The three fork numbers are placeholders.** `LVR_FORK_HEIGHT_PLACEHOLDER`
+> (`1_000_000`), `LVR_MINIMUM_FEE_PLACEHOLDER` (`0.66` LVR) and
+> `LVR_MINER_BPS_PLACEHOLDER` / `LVR_TREASURY_BPS_PLACEHOLDER` (`8_000` / `2_000`)
+> are unapproved mechanism defaults. Each is a consensus value, so once a block
+> at the fork is mined, changing one is another fork. Replace the name and the
+> value together in the release carrying the approval, and update the tripwire
+> test in `test/lvr-fork.test.ts` in the same commit; never promote a placeholder
+> by dropping the suffix alone.
+
+`src/lvr-fork.ts` schedules one consensus change. From block
+`LVR_FORK_HEIGHT_PLACEHOLDER` a header must carry version `2` and the hash of the
+split fee policy; before it, a header must carry version `1`. Both versions are
+rejected at the wrong height, so the boundary is one block wide. The boundary is
+also held closed by `LVR_FORK_POLICY_APPROVED`, which is false while the three
+numbers are placeholders: chain replay, block validation, startup and
+`wallet send` refuse the fork with `fork_policy_unapproved` rather than treating
+the placeholders as consensus.
+
+- **The height** decides when version 2 begins, and with it the treasury
+  requirement, because a version-2 header commits to the treasury. `1_000_000`
+  with the configured genesis `2026-12-01T00:00:00Z` and a 15 s block target is
+  about 173 days of continuous mining -- late May 2027 at the earliest, later
+  whenever blocks run slow -- and half the `2_000_000`-block first halving.
+- **The minimum fee** is the floor on a version-2 fee; a transaction under it is
+  refused (`fee_below_minimum`) and a header cannot claim the policy without it.
+  `0.66` LVR is the same amount version-1 blocks add on top of the network fee,
+  so the fork folds that surcharge into the fee instead of increasing it.
+- **The split** divides every version-2 fee: 80% to the block's miner, 20% to the
+  treasury (`8_000` and `2_000` basis points; the treasury share is floored and
+  the remainder never leaves the fee). Both bps and the treasury address are
+  inside the policy hash, so a header commits to the exact rates it was mined
+  under.
+- **The treasury is a precondition.** At and after the fork the chain needs
+  `fees.wallets.lvr`, because the header commits to its address; without it the
+  node refuses blocks with `missing_fee_treasury` instead of falling back to the
+  surcharge. Enabling that wallet is part of shipping the fork. A node whose next
+  block reaches the fork also refuses to start without it.
+
+The fork is inert on every chain this repository builds in a test -- reaching it
+would take months of mining -- so `test/lvr-fork.test.ts` builds the boundary by
+hand: version-1 history up to one block before the fork, then the fork block and
+the block before it, each checked for the right version, the right policy hash,
+and rejection of the other version.
+
 For EVM quotes and swaps, the quote carries a `serviceFee` object (`asset`,
 integer `amount`, `wallet`, and the `bps` rate) when that asset has a configured
 wallet. The amount is `floor(fromAmount * bps / 10000)` in the source asset's

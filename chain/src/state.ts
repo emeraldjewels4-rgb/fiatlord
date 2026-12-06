@@ -16,14 +16,28 @@ import type { Account, Block, SignedTx } from "./types.ts";
 
 const EMPTY_ACCOUNT: Account = { balance: 0n, nonce: 0 };
 
-/** Deterministic per-transfer protocol fee. Only active at/after the height. */
-export interface FeePolicy {
+/** The pre-fork LVR surcharge: an extra amount on top of the transaction fee. */
+export interface LegacyFeePolicy {
+  mode?: "legacy";
   wallet: string;
   surcharge: bigint;
   activationHeight: number;
   /** Transfers to this address are removed from supply and pay no surcharge. */
   burnAddress?: string;
 }
+
+/** The post-fork policy: one fee, split between the miner and the treasury. */
+export interface SplitFeePolicy {
+  mode: "split";
+  minimumFee: bigint;
+  minerBps: number;
+  treasuryBps: number;
+  treasury: string;
+  /** Canonical hash committed by a version-2 block header. */
+  policyHash: string;
+}
+
+export type FeePolicy = LegacyFeePolicy | SplitFeePolicy;
 
 export class State {
   /**
@@ -77,6 +91,11 @@ export class State {
    */
   applyTx(tx: SignedTx, feePolicy?: FeePolicy | null): void {
     validateTransaction(tx, this);
+    if (feePolicy?.mode === "split") {
+      const paid = this.executeSplit(tx, feePolicy);
+      if (paid.treasury > 0n) this.credit(feePolicy.treasury, paid.treasury);
+      return;
+    }
     const burning = feePolicy?.burnAddress !== undefined && tx.to === feePolicy.burnAddress;
     const paid = this.execute(tx, burning ? 0n : (feePolicy?.surcharge ?? 0n), burning);
     if (!burning && paid.surcharge > 0n && feePolicy) {
@@ -111,6 +130,38 @@ export class State {
   }
 
   /**
+   * The post-fork transition. The fee is inside the amount debited, not added to
+   * it, and is split without rounding away a unit. No address is exempt: a
+   * transfer to the old burn address is an ordinary transfer after the fork.
+   */
+  private executeSplit(
+    tx: SignedTx,
+    policy: SplitFeePolicy,
+  ): { fee: bigint; miner: bigint; treasury: bigint } {
+    const sender = this.accounts.get(tx.from) ?? EMPTY_ACCOUNT;
+    const amount = BigInt(tx.amount);
+    const fee = BigInt(tx.fee);
+    if (fee < policy.minimumFee) {
+      throw new ChainError(
+        `transaction fee ${fee} is below the ${policy.minimumFee} LVR minimum`,
+        "fee_below_minimum",
+      );
+    }
+    const nextBalance = sender.balance - amount - fee;
+    if (nextBalance < 0n) {
+      throw new ChainError(
+        `insufficient funds: ${tx.from} cannot pay ${amount + fee}`,
+        "insufficient_funds",
+      );
+    }
+
+    this.accounts.set(tx.from, { balance: nextBalance, nonce: sender.nonce + 1 });
+    this.credit(tx.to, amount);
+    const treasury = (fee * BigInt(policy.treasuryBps)) / 10_000n;
+    return { fee, miner: fee - treasury, treasury };
+  }
+
+  /**
    * Applies every transaction in a block to a copy of this state, then credits
    * the miner with the subsidy plus all fees. Throws if any transaction is
    * invalid against the state produced by the transactions before it.
@@ -119,10 +170,26 @@ export class State {
     block: Block,
     reward: bigint,
     feePolicy?: FeePolicy | null,
-  ): { state: State; fees: bigint; surcharge: bigint } {
+  ): { state: State; fees: bigint; surcharge: bigint; treasury: bigint } {
     const next = this.clone();
     let fees = 0n;
     let surcharge = 0n;
+
+    if (feePolicy?.mode === "split") {
+      let minerFees = 0n;
+      let treasury = 0n;
+      for (const tx of block.transactions) {
+        validateTransaction(tx, next);
+        const paid = next.executeSplit(tx, feePolicy);
+        fees += paid.fee;
+        minerFees += paid.miner;
+        treasury += paid.treasury;
+      }
+      next.credit(block.header.miner, reward + minerFees);
+      if (treasury > 0n) next.credit(feePolicy.treasury, treasury);
+      return { state: next, fees, surcharge: 0n, treasury };
+    }
+
     const active =
       feePolicy && block.header.height >= feePolicy.activationHeight ? feePolicy : null;
 
@@ -140,7 +207,7 @@ export class State {
 
     next.credit(block.header.miner, reward + fees);
     if (active && surcharge > 0n) next.credit(active.wallet, surcharge);
-    return { state: next, fees, surcharge };
+    return { state: next, fees, surcharge, treasury: 0n };
   }
 
   /** Deterministic hash over every account with a balance or a nonce. */

@@ -10,6 +10,10 @@ import { randomId } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
+import {
+  assertLvrFeeTreasuryReachable,
+  assertLvrForkApprovedReachable,
+} from "./lvr-fork.ts";
 import { Mempool } from "./mempool.ts";
 import { Miner } from "./miner.ts";
 import { P2P } from "./p2p.ts";
@@ -55,6 +59,13 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
   await store.init();
 
   const chain = await Chain.open(config, { store, log: log.child("chain") });
+  try {
+    assertLvrFeeTreasuryReachable(config, chain.height + 1);
+    assertLvrForkApprovedReachable(chain.height + 1);
+  } catch (error) {
+    await chain.close().catch(() => {});
+    throw error;
+  }
 
   const nodeId = await resolveNodeId(store, options.nodeId);
   const mempool = new Mempool(config.mempool.maxTransactions);
