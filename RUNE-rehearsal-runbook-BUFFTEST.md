@@ -1,6 +1,8 @@
 # Rehearsal runbook — dry-run BUFFRUNE etch on signet or testnet
 
-Purpose: prove two things before any mainnet sat moves — that your wallet builds the commitment tapscript the way ord does (verified by decoding the reveal on chain), and that the on-chain commit/reveal sizes match the **154 / 203 vB** derived in the main etch plan. The rehearsal now drives the etch with **`ord wallet etch`** rather than a hand-built signer: ord owns commit/reveal construction, taproot, and signing; you own verification. Nothing here touches mainnet, and the rune you etch is meant to be abandoned.
+Purpose: prove two things before any mainnet sat moves — that your wallet builds the commitment tapscript the way ord does (verified by decoding the reveal on chain), and that the on-chain commit and reveal sizes land in the **150–160 / 240–280 vB** bands derived in the main etch plan, ~409 vB total inside a 380–460 band. The rehearsal drives the etch with **`ord wallet batch`** rather than a hand-built signer: ord owns commit/reveal construction, taproot, and signing; you own verification. Nothing here touches mainnet, and the rune you etch is meant to be abandoned.
+
+`rehearse-bufftest-signet.sh` in this repo automates the whole sequence, including the measurements; this document is the manual version and the reasoning behind it.
 
 Part of the [BUFFRUNE etch plan](RUNE-etch-plan-BUFFRUNE.md).
 
@@ -10,7 +12,7 @@ You cannot inspect the commitment in the commit transaction. The commit's output
 
 So the sequence is:
 
-- after the commit: verify shape only (txid, one P2TR output, outpoint recorded)
+- after the commit: verify shape only (txid, one P2TR output spent by the reveal, outpoint recorded)
 - after the reveal: the tapscript finally appears, as `vin[0].txinwitness[1]`
 
 Earlier steps in the main plan said "if your wallet lets you inspect the tapscript." This is where it actually becomes inspectable, and it is the only place. If a wallet claims to show you a "commitment" before the reveal, it is showing you its own reconstruction, not chain data.
@@ -61,13 +63,13 @@ One estimate, clearly marked as such: 17,500 mainnet blocks is about 121.5 days 
 
 Two consequences worth stating plainly:
 
-- **Nothing in that table needs 13+ letters today**, so the size warning that used to sit here does not apply to your rehearsal. It bites only below a network's start height, where the floor is `STEPS[12]` — the value of thirteen `A`s — and a long name's rune field grows to 9 bytes with the commitment push to 8, putting the reveal at **≈207 vB** rather than 203. The commit stays at 154 either way.
+- **Nothing in that table needs 13+ letters today**, so the size warning that used to sit here does not apply to your rehearsal. It bites only below a network's start height, where the floor is `STEPS[12]` — the value of thirteen `A`s — and a long name's rune field grows to 9 bytes with the commitment push to 8. That is 4 extra base bytes and 3 extra witness bytes, about +5 vB on the reveal (~260 rather than ~255) and nothing at all on the commit.
 - **Testnet4 is not testnet3.** ord's `first_rune_height` is `SUBSIDY_HALVING_INTERVAL * match network { Network::Testnet => 12, _ => 0 }` — i.e. `210,000 × 12 = 2,520,000` for testnet3 and `0` for everything else, `Testnet4` included. So testnet4's window opened at block 0 and closes at 210,000, and at 163,867 it is still inside it: a 3-letter floor, not the 13 letters an earlier draft of this table claimed. Being mid-window also means 3 letters currently unlock roughly one every 17,500 blocks, so `QOB` drifts earlier over time.
 - **Most consumer rune wallets are mainnet-only.** If yours is one of them, signet cannot test it, and the honest fallback is a mainnet dry run in §7.
 
 ## 3. The throwaway name: `BUFFTEST`
 
-Eight letters, so it is legal everywhere the plan's name is; and chosen so the rehearsal is **byte-identical** to the real etch. Its rune value needs 5 LEB128 bytes and its commitment is 5 bytes — the same two lengths that produced 154 and 203.
+Eight letters, so it is legal everywhere the plan's name is; and chosen so the rehearsal is **byte-identical** to the real etch. Its rune value needs 5 LEB128 bytes and its commitment is 5 bytes — the same two lengths that size the commit and the reveal below, so the two builds differ only in the leaf's contents, not in their shape.
 
 Derived with the method in the main plan's §4:
 
@@ -78,7 +80,7 @@ Derived with the method in the main plan's §4:
 
 `22,625,237,173` = `0x054491B8B5`, so little-endian it is **`b5 b8 91 44 05`** — five bytes, no trailing zeros to trim.
 
-The tapscript for this name is therefore the push opcode `0x05` followed by those bytes:
+In a bare-push leaf those bytes would be prefixed by the push opcode, giving:
 
 ```
 05b5b8914405
@@ -88,25 +90,42 @@ Note the contrast with the real name: `BUFFRUNE` commits to `14 59 91 44 05`. On
 
 ## 4. Steps
 
-**Step 0 — Wallet.** Use a throwaway wallet and a throwaway seed, and run the etch through **`ord wallet etch`** (ord's reference implementation) rather than a hand-built signer. Do not rehearse with the key you intend to etch mainnet from; the two networks share key formats, and there is no upside to reusing it.
+**Step 0 — Wallet and batchfile.** Use a throwaway wallet and a throwaway seed, and run the etch through **`ord wallet batch`** (ord's reference implementation) rather than a hand-built signer. Do not rehearse with the key you intend to etch mainnet from; the two networks share key formats, and there is no upside to reusing it.
 
-**Step 3 — Etch with `ord wallet etch`.** Run `ord wallet etch` with the *same* parameters as the real etch, changing only the name. ord builds and broadcasts the commit and, after the wait in Step 5, the reveal. This matters: the runestone payload's 26 bytes come from the symbol, premine, amount and cap. A different symbol or a missing premine shortens the payload and the reveal will not come out at 203.
+The parameters live in an `etch.yaml`, exactly as in part 4. Only the rune name changes:
 
-Command template (add `--dry-run` to build and review without broadcasting; set `--chain` to `signet`, `testnet`, `testnet4`, or `main` to match §2):
+```yaml
+mode: separate-outputs
+postage: 1000
+
+inscriptions:
+  -
+
+etching:
+  rune: BUFFTEST
+  divisibility: 0
+  premine: 999999999
+  supply: 9999999999
+  symbol: ᚴ
+  terms:
+    amount: 9000
+    cap: 1000000
+  turbo: false
+```
+
+The empty `inscriptions:` entry is required, and it is what carries the rune: `inscriptions()` passes the rune to entry 0 only, and that entry is also why the reveal has a postage output. `--index-runes` is a prerequisite for etching, not decoration.
+
+**Step 3 — Build both transactions with `--dry-run`.** Keep every byte-relevant field the same as the real etch, changing only the name. This matters: the runestone payload's 24 bytes come from the symbol, premine, amount and cap, and divisibility 0 emits no tag at all. A different symbol or a missing premine changes the payload length, and the reveal will not land in the band.
 
 ```
-ord wallet etch --dry-run --fee-rate 1 --chain signet \
-  --rune BUFFTEST --symbol ᚱ --divisibility 0 \
-  --premine 999999999 --supply 9999999999 \
-  --amount 9000 --cap 1000000
+ord --chain signet --index-runes --datadir /tmp/bufftest-signet \
+  wallet batch --fee-rate 1 --batch etch.yaml --dry-run
 ```
-
-Drop `--dry-run` to broadcast. Use `--commit-fee-rate` too if you want the commit at a different rate; default is the same as `--fee-rate`.
 
 | Field | Value |
 |---|---|
 | Name | `BUFFTEST` |
-| Symbol | `ᚱ` |
+| Symbol | `ᚴ` |
 | Divisibility | `0` |
 | Premine | `999999999` |
 | Amount per mint | `9000` |
@@ -114,19 +133,19 @@ Drop `--dry-run` to broadcast. Use `--commit-fee-rate` too if you want the commi
 | Start / end height | none / none |
 | Turbo | off |
 
-**Gate:** `ord wallet etch` names two transactions (commit + reveal) and its fee breakdown is the intended rate times **154** and **203** vB. Write down both figures ord predicts. Build first with `--dry-run` and confirm the PSBTs and vsize before broadcasting. A tool offering a single-transaction etch is not implementing the Runes commit protocol — stop.
+**Gate:** the dry run prints **no vsize**, so gate on structure and on the fee: two txids that differ, `commit_psbt` and `reveal_psbt` both non-empty, `reveal_broadcast` false, `total_fees` between 300 × and 600 × your rate, and `total_fees ÷ fee_rate` inside **380–460 vB**. Write down `total_fees` and both txids. A tool offering a single-transaction etch is not implementing the Runes commit protocol — stop.
 
-**Step 4 — Record the commit.** `ord wallet etch` has already broadcast it. Record its `txid:vout` (from ord's output or the chain) and check its size:
+**Step 4 — Read the commit.** `ord wallet batch` has already broadcast it. Record its `txid:vout` and measure it while it sits in the mempool:
 
 ```
 bitcoin-cli -signet getrawtransaction <commit-txid> true
 ```
 
-**Gate:** `.vsize` is **154**. Exactly 154, or a multiple of the variance in the main plan — an extra input is +57, a P2WPKH change is −12.
+**Gate:** `.vsize` is **150–160** (nominal 154), `.weight` about 616, and the transaction has **two** outputs. Do not count `bc1p…` outputs — a taproot wallet's change is also `bc1p…`, so the commitment is not "the only taproot output". It is the output the reveal spends. An extra input is +57 vB; a P2WPKH change is −12.
 
-**Step 5 — Wait six blocks.** The same six-confirmation rule applies on every network. Do not RBF the commit; a replacement changes the txid and orphans the reveal.
+**Step 5 — Wait six blocks.** The same six-confirmation rule applies on every network. `batch` does the waiting itself and broadcasts the saved reveal. Do not RBF the commit; a replacement changes the txid and orphans the reveal.
 
-**Step 6 — Decode the reveal's witness.** `ord wallet etch` broadcasts the reveal once the commit has 6 confirmations (or you broadcast it manually with the recorded outpoint). This is the step the rehearsal exists for.
+**Step 6 — Decode the reveal's witness.** This is the step the rehearsal exists for. Measure it in the mempool, where the transaction already exists, or keep the hex before it confirms:
 
 ```
 bitcoin-cli -signet getrawtransaction <reveal-txid> true
@@ -139,13 +158,12 @@ Read `.vin[0]`:
 | Spent outpoint | `.vin[0].txid` + `.vout` | the commit's `txid:vout` exactly |
 | Witness item count | `len(.vin[0].txinwitness)` | **3**: signature, script, control block |
 | Signature | `txinwitness[0]` | 64 or 65 bytes |
-| **Tapscript** | `txinwitness[1]` | **`05b5b8914405`** — 12 hex characters |
+| **Tapscript** | `txinwitness[1]` | 100–120 hex characters (50–60 bytes), **containing** `b5b8914405` |
 | Control block | `txinwitness[2]` | 66 hex characters, starting `c0` or `c1` |
-| **vsize** | `.vsize` | **203** |
+| **vsize** | `.vsize` | **240–280** (nominal ~255) |
+| **outputs** | `.vout` | **4**: inscription postage, premine, runestone, change |
 
-On an explorer, the same data appears under the input's "Witness" or "Script" section; the tapscript is the middle item.
-
-One caveat from ord's source: the indexer accepts any data push in the tapscript that equals the commitment. Canonical `batch` carries it inside the `ord` envelope, so if your build wraps it, assert that `txinwitness[1]` **contains** `05b5b8914405` rather than equalling it. The bare 6-byte push is what a fork's `ord wallet etch` produces, and what the 203 vB figure assumes.
+**The leaf is not `05b5b8914405`.** That string is ord's bare-push unit-test leaf, six bytes long, and it is not what `batch` ships. Canonical batch hands the rune to inscription entry 0 and `Inscription::append_batch_reveal_script` appends `rune.commitment()` to a leaf that already carries the `ord` envelope, a 32-byte internal-pubkey push and `OP_CHECKSIG`. So assert that `txinwitness[1]` **contains** `b5b8914405` and is tens of bytes long. An exact 12-character match means you are looking at a hand-built reveal, not this wallet.
 
 **Step 7 — Confirm the rune.** The reveal should produce a rune with ID `block:txindex`, carrying `BUFFTEST`, premine `999,999,999`, mintable at `9,000` per mint with cap `1,000,000`. Then leave it — it is a throwaway on a test chain.
 
@@ -153,9 +171,11 @@ One caveat from ord's source: the indexer accepts any data push in the tapscript
 
 | Result | Meaning |
 |---|---|
-| Tapscript is `05b5b8914405`, vsize 154 and 203 | **Pass.** Your wallet builds commitments the way ord does, and the main plan's fee figures are right for it. |
-| Tapscript differs, vsize matches | The wallet encoded a different name, or you typo'd it. Your mainnet etch would be disregarded. Find the typo before spending. |
-| Tapscript matches, vsize off by 57 or −12 | Correct commitment, different funding shape. Re-budget using the variance table in the main plan; nothing is wrong. |
+| Tapscript contains `b5b8914405`, commit 150–160 vB, reveal 240–280 vB | **Pass.** Your wallet builds commitments the way ord does, and the plan's bands are right for it. |
+| Tapscript contains the push, sizes match, reveal has 4 outputs | **Pass**, and the four-output shape is confirmed on chain. |
+| Tapscript differs, sizes match | The wallet encoded a different name, or you typo'd it. Your mainnet etch would be disregarded. Find the typo before spending. |
+| Tapscript matches, size off by 57 or −12 | Correct commitment, different funding shape. Re-budget using the variance table in part 3; nothing is wrong. |
+| Tapscript is exactly `05b5b8914405`, reveal ~244 vB | A hand-built bare-push reveal, not `ord wallet batch`. The commitment is right; the shape is not the shipping one. |
 | No tapscript at all (2 witness items) | Your wallet spends the commitment by key path. That cannot carry the commitment and the etch will be disregarded. **Do not use this wallet for mainnet.** |
 | Rune never appears, reveal confirmed | Disregarded etch: wrong push, or fewer than six confirmations. Both fees spent. |
 
@@ -167,10 +187,8 @@ One caveat from ord's source: the indexer accepts any data push in the tapscript
 
 ## 7. Fallback — a mainnet dry run
 
-**Mainnet execution path:** `ord wallet etch` (ord's reference implementation), the same path used in this rehearsal. No third-party etching service is used. The parameters, fees, and byte figures are unchanged.
+**Mainnet execution path:** `ord wallet batch` (ord's reference implementation), the same path used in this rehearsal. No third-party etching service is used. The parameters, fees, and byte figures are unchanged.
 
-If your wallet is mainnet-only, rehearse on mainnet with a throwaway eight-letter name instead. Same steps, same parameters, same expectations of 154 and 203 vB, and the same witness decode in step 6. Total cost is one etch at mainnet rates: about 357 vB of fee — roughly 1,100 sats or $0.65 at 3 sat/vB — plus ~1,000 sats of postage you keep. The name is burned, which is the entire point: you are buying certainty for about a dollar before committing to the name you actually care about.
+If your wallet is mainnet-only, rehearse on mainnet with a throwaway eight-letter name instead. Same steps, same parameters, same 150–160 / 240–280 expectations and the same witness decode in step 6. Total cost is one etch at mainnet rates: about 409 vB of fee — roughly 1,230 sats or $0.73 at 3 sat/vB — plus ~11,000 sats of postage you keep. The name is burned, which is the entire point: you are buying certainty for about a dollar before committing to the name you actually care about.
 
-If your installed ord has no `etch` subcommand (canonical ordinals/ord uses `batch`), the equivalent is `ord wallet batch --batch bufftest.yaml` with an `etching:` block carrying the same fields, then `ord wallet resume`.
-
-The chain heights in §2 were read from mempool.space's public API on 28 November 2026, and the minimums were computed by hand from `Rune::minimum_at_height` in ord's `crates/ordinals/src/rune.rs`. `/api/blocks/tip/height` needs no key, so you can re-run the same four numbers yourself and re-derive the table. The etch itself is run through `ord wallet etch` (reference implementation) rather than a hand-built signer, so the only things that remain hand-derived are the name-unlock table and the 154 / 203 vB on-chain expectations, which you verify against ord's actual broadcast.
+The chain heights in §2 were read from mempool.space's public API on 28 November 2026, and the minimums were computed by hand from `Rune::minimum_at_height` in ord's `crates/ordinals/src/rune.rs`. `/api/blocks/tip/height` needs no key, so you can re-run the same four numbers yourself and re-derive the table. The etch itself runs through `ord wallet batch`, so the only things that remain hand-derived are the name-unlock table and the 380–460 vB band, which you verify against ord's actual broadcast.
