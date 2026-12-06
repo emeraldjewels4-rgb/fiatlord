@@ -131,7 +131,7 @@ balance_sats() {
 balance=$(balance_sats)
 if [ "${balance:-0}" -lt "$FUND_SATS" ]; then
   stage "Funding"
-  src_wallet=$(btc listwallets | jq -r '.[0] // empty')
+  src_wallet=$(btc listwallets 2>/dev/null | jq -r '.[0] // empty' 2>/dev/null || true)
   if [ -n "${FUND_TXID:-}" ]; then
     printf 'using funding transaction %s (FUND_TXID)\n' "$FUND_TXID"
   elif [ -n "$src_wallet" ]; then
@@ -286,8 +286,10 @@ else
 fi
 if [ -z "$C_FEE" ] && [ -n "$R_FEE" ]; then C_FEE=$((TOTAL_FEES - R_FEE)); fi
 
-C_RATE="n/a"; [ -n "$C_FEE" ] && C_RATE=$(ratio "$C_FEE" "$C_VSIZE")
-R_RATE="n/a"; [ -n "$R_FEE" ] && R_RATE=$(ratio "$R_FEE" "$R_VSIZE")
+C_RATE="n/a"
+R_RATE="n/a"
+if [ -n "$C_FEE" ]; then C_RATE=$(ratio "$C_FEE" "$C_VSIZE"); fi
+if [ -n "$R_FEE" ]; then R_RATE=$(ratio "$R_FEE" "$R_VSIZE"); fi
 C_FEE=${C_FEE:-n/a}
 R_FEE=${R_FEE:-n/a}
 
