@@ -247,7 +247,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "d52591d322b7";
+const WORKER_ID = "ce0157b0bcbb";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -405,6 +405,246 @@ async function networksRoute(request) {
   });
 }
 
+
+// --- admin authorization ----------------------------------------------------
+//
+// The admin surface is deliberately small and stateless on the server: a login
+// proves knowledge of a password whose salted PBKDF2 hash is in the environment,
+// and the resulting session is an HMAC-signed cookie. Nothing here trusts a
+// caller-supplied identity, a page flag, or a claim about who someone is.
+//
+// Required environment variables:
+//   ADMIN_PASSWORD_HASH       base64url PBKDF2-SHA256(password, salt, 100000)
+//   ADMIN_PASSWORD_SALT       base64url random salt, at least 16 bytes
+//   ADMIN_SESSION_SECRET      base64url random HMAC key, at least 32 bytes
+// Optional: ADMIN_SESSION_TTL_SECONDS (60..86400, default 28800).
+//
+// An unset or malformed value disables the surface with a 503; there is no
+// built-in credential to fall back to.
+const ADMIN_LOGIN_PATH = "/api/admin/login";
+const ADMIN_SESSION_PATH = "/api/admin/session";
+const ADMIN_LOGOUT_PATH = "/api/admin/logout";
+const ADMIN_COOKIE = "__Host-fiatlord_admin";
+const ADMIN_SESSION_PREFIX = "v1";
+const ADMIN_PBKDF2_ITERATIONS = 100_000;
+const ADMIN_HASH_BYTES = 32;
+const ADMIN_SALT_BYTES = 16;
+const ADMIN_SECRET_BYTES = 32;
+const ADMIN_DEFAULT_TTL_SECONDS = 8 * 60 * 60;
+const ADMIN_MAX_BODY_BYTES = 4_096;
+const ADMIN_MAX_PASSWORD_CHARS = 256;
+const ADMIN_UTF8 = new TextEncoder();
+
+function base64Url(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(text) {
+  if (typeof text !== "string" || !/^[A-Za-z0-9_-]*$/.test(text)) return null;
+  try {
+    const padded = text.replace(/-/g, "+").replace(/_/g, "/") +
+      "=".repeat((4 - (text.length % 4)) % 4);
+    const binary = atob(padded);
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+function equalBytes(left, right) {
+  if (!left || !right || left.length !== right.length) return false;
+  let difference = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    difference |= left[index] ^ right[index];
+  }
+  return difference === 0;
+}
+
+function adminConfig(env) {
+  const hash = fromBase64Url(env?.ADMIN_PASSWORD_HASH);
+  const salt = fromBase64Url(env?.ADMIN_PASSWORD_SALT);
+  const secret = fromBase64Url(env?.ADMIN_SESSION_SECRET);
+  if (!hash || hash.length !== ADMIN_HASH_BYTES) return null;
+  if (!salt || salt.length < ADMIN_SALT_BYTES) return null;
+  if (!secret || secret.length < ADMIN_SECRET_BYTES) return null;
+  const requested = Number(env?.ADMIN_SESSION_TTL_SECONDS);
+  const ttl = Number.isInteger(requested) && requested >= 60 && requested <= 86_400
+    ? requested
+    : ADMIN_DEFAULT_TTL_SECONDS;
+  return { hash, salt, secret, ttl };
+}
+
+async function passwordHash(password, salt) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    ADMIN_UTF8.encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt,
+      iterations: ADMIN_PBKDF2_ITERATIONS,
+    },
+    key,
+    ADMIN_HASH_BYTES * 8,
+  );
+  return new Uint8Array(bits);
+}
+
+async function verifyAdminPassword(password, config) {
+  if (typeof password !== "string" || password.length === 0 ||
+      password.length > ADMIN_MAX_PASSWORD_CHARS) return false;
+  return equalBytes(await passwordHash(password, config.salt), config.hash);
+}
+
+async function signSession(secret, payload) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    secret,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, ADMIN_UTF8.encode(payload)),
+  );
+}
+
+async function issueAdminSession(config, now = Date.now()) {
+  const expiresAt = Math.floor(now / 1000) + config.ttl;
+  const nonce = base64Url(crypto.getRandomValues(new Uint8Array(16)));
+  const payload = `${ADMIN_SESSION_PREFIX}.${expiresAt}.${nonce}`;
+  const signature = base64Url(await signSession(config.secret, payload));
+  return { token: `${payload}.${signature}`, expiresAt: expiresAt * 1000 };
+}
+
+async function verifyAdminSession(token, config, now = Date.now()) {
+  if (!config || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 4 || parts[0] !== ADMIN_SESSION_PREFIX) return null;
+  const expiresAt = Number(parts[1]);
+  if (!Number.isInteger(expiresAt) || expiresAt <= Math.floor(now / 1000)) return null;
+  const signature = fromBase64Url(parts[3]);
+  if (!signature) return null;
+  const expected = await signSession(config.secret, `${parts[0]}.${parts[1]}.${parts[2]}`);
+  if (!equalBytes(signature, expected)) return null;
+  return { admin: true, expiresAt: expiresAt * 1000 };
+}
+
+function cookieValue(request, name) {
+  const header = request.headers.get("cookie") || "";
+  for (const part of header.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() === name) {
+      return part.slice(separator + 1).trim();
+    }
+  }
+  return null;
+}
+
+function sameOrigin(request) {
+  const origin = request.headers.get("origin");
+  if (origin === null) return true;
+  try {
+    return new URL(origin).origin === new URL(request.url).origin;
+  } catch {
+    return false;
+  }
+}
+
+function adminCookie(token, maxAge) {
+  return `${ADMIN_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+}
+
+function clearAdminCookie() {
+  return `${ADMIN_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+}
+
+async function readAdminJson(request) {
+  const type = (request.headers.get("content-type") || "").toLowerCase();
+  if (!type.startsWith("application/json")) {
+    return { response: json({ ok: false, error: "content-type must be application/json" }, 415) };
+  }
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > ADMIN_MAX_BODY_BYTES) {
+    return { response: json({ ok: false, error: "request body too large" }, 413) };
+  }
+  const text = await request.text();
+  if (text.length > ADMIN_MAX_BODY_BYTES) {
+    return { response: json({ ok: false, error: "request body too large" }, 413) };
+  }
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return { response: json({ ok: false, error: "request body must be JSON" }, 400) };
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { response: json({ ok: false, error: "request body must be a JSON object" }, 400) };
+  }
+  return { body };
+}
+
+async function adminRoute(request, env) {
+  const path = new URL(request.url).pathname.toLowerCase().replace(/\/+$/, "");
+  const config = adminConfig(env);
+  if (!config) {
+    return json({ ok: false, error: "admin authentication is not configured" }, 503);
+  }
+
+  if (path === ADMIN_LOGIN_PATH) {
+    if (request.method !== "POST") {
+      return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+    }
+    if (!sameOrigin(request)) {
+      return json({ ok: false, error: "cross-origin admin request" }, 403);
+    }
+    const parsed = await readAdminJson(request);
+    if (parsed.response) return parsed.response;
+    if (!(await verifyAdminPassword(parsed.body.password, config))) {
+      return json({ ok: false, error: "invalid credentials" }, 401);
+    }
+    const session = await issueAdminSession(config);
+    return json(
+      { ok: true, admin: true, expiresAt: session.expiresAt },
+      200,
+      { "set-cookie": adminCookie(session.token, config.ttl) },
+    );
+  }
+
+  if (path === ADMIN_SESSION_PATH) {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return json({ ok: false, error: "method not allowed" }, 405, { allow: "GET, HEAD" });
+    }
+    const session = await verifyAdminSession(
+      cookieValue(request, ADMIN_COOKIE),
+      config,
+    );
+    if (!session) {
+      return json({ ok: false, error: "admin authentication required" }, 401);
+    }
+    return json({ ok: true, ...session });
+  }
+
+  if (path === ADMIN_LOGOUT_PATH) {
+    if (request.method !== "POST") {
+      return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+    }
+    if (!sameOrigin(request)) {
+      return json({ ok: false, error: "cross-origin admin request" }, 403);
+    }
+    return json({ ok: true }, 200, { "set-cookie": clearAdminCookie() });
+  }
+
+  return json({ ok: false, error: "not found" }, 404);
+}
 
 async function fetchUpstream() {
   for (const url of UPSTREAMS) {
@@ -662,6 +902,13 @@ export default {
     if (path === NETWORKS_PATH || path === `${NETWORKS_PATH}/`) {
       try {
         return await networksRoute(request);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === "/api/admin" || path.startsWith("/api/admin/")) {
+      try {
+        return await adminRoute(request, env);
       } catch {
         return json({ ok: false, error: "internal error" }, 500);
       }

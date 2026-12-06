@@ -396,6 +396,29 @@ A dev server left running against the same `--persist-to` can make the next one
 fail with that same `internal error`; stop the old process (its `node.exe`,
 `esbuild.exe` and `workerd.exe` children) before starting another.
 
+#### Admin gate
+
+`POST /api/admin/login`, `GET /api/admin/session` and `POST /api/admin/logout`
+are disabled until the Worker environment has all three secrets below. There is
+no built-in identity or fallback credential; an unset or malformed value answers
+`503` rather than opening the surface.
+
+| Variable | Required | Value |
+|---|---|---|
+| `ADMIN_PASSWORD_HASH` | yes | base64url PBKDF2-SHA256 of the admin password, 100000 iterations, 32-byte key |
+| `ADMIN_PASSWORD_SALT` | yes | base64url random salt, at least 16 bytes |
+| `ADMIN_SESSION_SECRET` | yes | base64url random HMAC key, at least 32 bytes; independent of the password |
+| `ADMIN_SESSION_TTL_SECONDS` | no | session lifetime, 60..86400; default 28800 |
+
+Set them with `npx wrangler secret put <NAME>`, or in the Freebuff Sites
+environment's Secrets panel. Do not put them in `wrangler.jsonc`, a committed
+`.env`, or the repository. The password itself is never stored; only its salted
+hash is compared.
+
+A login sets `__Host-fiatlord_admin`, an `HttpOnly`, `Secure`,
+`SameSite=Strict` cookie signed with `ADMIN_SESSION_SECRET`. Login and logout
+also reject a request whose `Origin` is not this host.
+
 #### Prices: live from CoinSpot, not simulated
 
 The Worker serves `GET /api/coinspot/prices` from CoinSpot's public ticker
