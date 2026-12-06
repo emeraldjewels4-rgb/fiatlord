@@ -58,8 +58,12 @@ index 00fb1b7..07f5a8b 100644
  test("wallet send at the proposed height does not require a treasury while unapproved", async () => {
    const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
    const broadcast: Broadcast[] = [];
-@@ -141,6 +180,18 @@ test("the fork numbers remain unapproved and the active height is unreachable",
-   assert.throws(() => assertLvrForkApproved(), /unapproved placeholder/);
+diff --git a/chain/test/config.test.ts b/chain/test/config.test.ts
+index 8d0a5f2..b13c7c0 100644
+--- a/chain/test/config.test.ts
++++ b/chain/test/config.test.ts
+@@ -82,6 +82,18 @@ test("accepts valid LVR fee and burn addresses", async () => {
+   assert.equal(config.fees.burnAddresses.lvr, address);
  });
  
 +test("accepts an uppercase LVR fee wallet key", async () => {
@@ -77,8 +81,43 @@ index 00fb1b7..07f5a8b 100644
  test("rejects an invalid LVR fee wallet even when fees are disabled", async () => {
    const path = await writeConfig({
      chainId: "loveriver-entangle-test-1",
-@@ -187,6 +238,40 @@ test("wallet send keeps the pre-fork default while the fork is unapproved", () =
-   }
+diff --git a/chain/test/lvr-fork.test.ts b/chain/test/lvr-fork.test.ts
+index bce1518..c40339c 100644
+--- a/chain/test/lvr-fork.test.ts
++++ b/chain/test/lvr-fork.test.ts
+@@ -22,7 +22,7 @@ import {
+   nextDifficulty,
+   validateBlock,
+ } from "../src/block.ts";
+-import type { ChainConfig } from "../src/config.ts";
++import { loadConfig, type ChainConfig } from "../src/config.ts";
+ import { EMPTY_MERKLE_ROOT, generateKeyPair, merkleRoot, ZERO_HASH } from "../src/crypto.ts";
+ import { parseAssetAmount } from "../src/fees.ts";
+ import {
+@@ -30,6 +30,7 @@ import {
+   assertLvrForkApproved,
+   assertLvrForkApprovedReachable,
+   blockVersionAt,
++  DEFAULT_SEND_FEE,
+   LVR_BLOCK_VERSION,
+   LVR_FORK_HEIGHT,
+   LVR_FORK_HEIGHT_PLACEHOLDER,
+@@ -44,11 +45,12 @@ import {
+   lvrFeeTreasury,
+   sendFeeAt,
+ } from "../src/lvr-fork.ts";
++import { Mempool } from "../src/mempool.ts";
+ import { State } from "../src/state.ts";
+ import { createTransaction, txHash } from "../src/tx.ts";
+ import type { Block, BlockHeader, SignedTx } from "../src/types.ts";
+ import { DECIMALS } from "../src/units.ts";
+-import { openChain, testConfig } from "./helpers.ts";
++import { openChain, tempDir, testConfig } from "./helpers.ts";
+ 
+ const treasury = generateKeyPair();
+ const miner = generateKeyPair();
+@@ -141,6 +143,20 @@ test("the fork numbers remain unapproved and the active height is unreachable",
+   assert.throws(() => assertLvrForkApproved(), /unapproved placeholder/);
  });
  
 +test("the shipped config has no treasury and opens without activating the fork", async () => {
@@ -98,7 +137,7 @@ index 00fb1b7..07f5a8b 100644
  test("the compiled policy is the 0.66 LVR protocol fee split 80/20", () => {
    assert.equal(LVR_MINIMUM_FEE_PLACEHOLDER, parseAssetAmount("0.66", DECIMALS));
  
-@@ -203,6 +288,40 @@ test("the fork numbers remain unapproved and the active height is unreachable",
+@@ -187,6 +203,40 @@ test("wallet send keeps the pre-fork default while the fork is unapproved", () =
    }
  });
  
@@ -141,3 +180,4 @@ index 00fb1b7..07f5a8b 100644
    const history = historyEndingAt(LVR_FORK_HEIGHT_PLACEHOLDER - 1, config);
 -- 
 2.43.0
+
