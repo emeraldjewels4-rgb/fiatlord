@@ -54,35 +54,11 @@ jobs:
       - name: Line endings in the working tree
         run: git status --short
 
-  php-regression:
-    name: PHP live regressions
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      # The live-origin test skips when php is absent. Install it explicitly so
-      # the Host/X-Forwarded-* cases run here instead of becoming a green skip.
-      - name: Install PHP CLI
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends php-cli
-
-      - name: Verify PHP is available
-        run: php -v
-
-      - name: Run live-origin regression
-        run: python3 -m unittest database.deploy.test_live_origin -v
-
-      # The SSE harness starts the real PHP server with its worker pool and
-      # holds all eight stream slots, so it needs the php-cli package above
-      # instead of skipping on a runner without PHP.
-      - name: Run live.php SSE harness
-        run: python3 -m unittest database.deploy.test_live_sse -v
+  # No PHP job: the live.php suites drive build/web/live.php, which is untracked
+  # server-side source (.gitignore excludes it, make_site_fiatlord.py refuses to
+  # stage a .php file), so any job here could only skip. Run them by hand where
+  # that source exists:
+  #     PHP_BIN=/path/to/php python3 -m unittest database.deploy.test_live_sse -v
 
   fusion:
     name: Fusion language tests

@@ -10,8 +10,10 @@ dependence on how the PHP development server schedules long-lived connections.
     PHP_BIN=/path/to/php python3 -m unittest database.deploy.test_live_sse -v
 
 PHP is not installed in every checkout; the suite skips with a clear reason when
-the CLI is unavailable. The 15-second rotation test deliberately takes about
-15 seconds.
+the CLI is unavailable. The PHP file itself is server-side source and is not
+tracked, so a checkout without build/web/live.php skips for the same reason
+rather than failing at the router's require. The 15-second rotation test
+deliberately takes about 15 seconds.
 """
 
 from __future__ import annotations
@@ -107,6 +109,11 @@ class LiveSseHarness(unittest.TestCase):
         if not self.php:
             self.skipTest(
                 "php CLI is not installed; set PHP_BIN to run the live.php SSE harness"
+            )
+        if not LIVE_PHP.is_file():
+            self.skipTest(
+                f"{LIVE_PHP.relative_to(ROOT).as_posix()} is not in this checkout; "
+                "it is server-side source and is not tracked"
             )
 
         self.temp = tempfile.TemporaryDirectory(prefix="live-sse-")
