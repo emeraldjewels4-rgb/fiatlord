@@ -1,0 +1,29 @@
+name: publish-hub-asof
+
+on:
+  push:
+    paths:
+      - .publish/ready
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/freebuff/hub-asof-publish-18575d07-1412'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: freebuff/hub-asof-publish-18575d07-1412
+          fetch-depth: 0
+      - name: Apply tests to the hub PR
+        run: |
+          set -euo pipefail
+          cp .publish/hub-asof.patch /tmp/hub-asof.patch
+          git fetch origin freebuff/hub-schema-parked-capture
+          git checkout -B pr-head FETCH_HEAD
+          git config user.name "Suzuki"
+          git config user.email "suzik@users.noreply.github.com"
+          git am /tmp/hub-asof.patch
+          git push origin HEAD:freebuff/hub-schema-parked-capture
