@@ -74,6 +74,58 @@ FOR EACH ROW
 SIGNAL SQLSTATE '45000'
   SET MESSAGE_TEXT = 'ledger_entries is insert-only: insert a reversal entry instead of deleting a row';
 
+-- Unified data hub: canonical snapshots plus queryable projections.
+-- Timestamps are UTC ISO-8601 text so the same logical model works on MariaDB,
+-- MySQL and D1. These tables are additive and safe to re-apply; nothing here
+-- drops or rewrites an existing row.
+CREATE TABLE IF NOT EXISTS hub_snapshots (
+  id VARCHAR(64) NOT NULL,
+  as_of VARCHAR(32) NOT NULL,
+  payload_json LONGTEXT NOT NULL,
+  created_at VARCHAR(32) NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_hub_snapshots_as_of (as_of),
+  KEY idx_hub_snapshots_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS hub_source_status (
+  snapshot_id VARCHAR(64) NOT NULL,
+  source VARCHAR(32) NOT NULL,
+  ok TINYINT(1) NOT NULL,
+  latency_ms INT UNSIGNED NOT NULL,
+  error_code VARCHAR(64) NULL,
+  error_message VARCHAR(1024) NULL,
+  PRIMARY KEY (snapshot_id, source),
+  KEY idx_hub_source_status_source (source)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS bisq_markets (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  snapshot_id VARCHAR(64) NOT NULL,
+  market VARCHAR(32) NOT NULL,
+  quote VARCHAR(16) NOT NULL,
+  bid DOUBLE NULL,
+  ask DOUBLE NULL,
+  spread_bps INT NULL,
+  quote_volume DOUBLE NULL,
+  two_sided TINYINT(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (id),
+  KEY idx_bisq_markets_snapshot (snapshot_id),
+  KEY idx_bisq_markets_quote (quote),
+  KEY idx_bisq_markets_market_quote (market, quote)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS hub_events (
+  id VARCHAR(64) NOT NULL,
+  source VARCHAR(32) NOT NULL,
+  kind VARCHAR(64) NOT NULL,
+  observed_at VARCHAR(32) NOT NULL,
+  payload_json LONGTEXT NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_hub_events_source_observed (source, observed_at),
+  KEY idx_hub_events_observed_at (observed_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Origin node enumeration
 -- Values: 'windows', 'linux', 'x10'
 -- Used by Debezium source to drop events from other nodes
