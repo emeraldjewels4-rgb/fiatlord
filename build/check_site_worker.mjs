@@ -19,7 +19,7 @@
 // Nothing here touches the network or the project files beyond importing the
 // worker.
 
-import { createHash } from "node:crypto";
+import { createHash, pbkdf2Sync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { computeWorkerId } from "./worker-id.mjs";
@@ -117,6 +117,39 @@ function storage(row = null) {
   return { db, calls, state };
 }
 
+// A tiny D1 stand-in for the hub tables. It records every statement and returns
+// the configured hub row from the latest-snapshot query; writes are accepted so
+// the scheduled capture can be exercised without a database.
+function hubStorage(row = null) {
+  const calls = [];
+  const state = { row, batches: 0 };
+  const db = {
+    prepare(sql) {
+      const call = { sql, args: null };
+      calls.push(call);
+      const statement = {
+        bind(...args) {
+          call.args = args;
+          return statement;
+        },
+        async run() {
+          return { success: true, meta: { changes: 1 } };
+        },
+        async first() {
+          return /FROM hub_snapshots/.test(sql) ? state.row : null;
+        },
+      };
+      return statement;
+    },
+    async batch(statements) {
+      state.batches += 1;
+      for (const statement of statements) await statement.run();
+      return [];
+    },
+  };
+  return { db, calls, state };
+}
+
 function ticker(body) {
   return new Response(JSON.stringify(body), {
     status: 200,
@@ -192,6 +225,39 @@ const CHECKED_TICKER = {
     xrp: { bid: "1.40", ask: "1.42", last: "1.41" },
   },
 };
+
+// The admin fixture is generated here, not stored in the worker: that is the
+// point of the gate. The hash is PBKDF2-SHA256 over a random salt, and the
+// session secret is independent, so a stolen password hash cannot mint a
+// session and a session from another deployment cannot be replayed here.
+const ADMIN_PASSWORD = "correct horse battery staple";
+const ADMIN_SALT = randomBytes(16);
+const ADMIN_HASH = pbkdf2Sync(ADMIN_PASSWORD, ADMIN_SALT, 100_000, 32, "sha256");
+const ADMIN_SECRET = randomBytes(32).toString("base64url");
+const ADMIN_TTL = 3600;
+
+function adminEnv(overrides = {}) {
+  return {
+    ...host({}),
+    ADMIN_PASSWORD_HASH: ADMIN_HASH.toString("base64url"),
+    ADMIN_PASSWORD_SALT: ADMIN_SALT.toString("base64url"),
+    ADMIN_SESSION_SECRET: ADMIN_SECRET,
+    ADMIN_SESSION_TTL_SECONDS: String(ADMIN_TTL),
+    ...overrides,
+  };
+}
+
+function sessionCookie(response) {
+  const header = response.headers.get("set-cookie") || "";
+  return header.split(";", 1)[0];
+}
+
+function tamperCookie(cookie) {
+  const dot = cookie.lastIndexOf(".");
+  const index = dot + 1;
+  const replacement = cookie[index] === "A" ? "B" : "A";
+  return cookie.slice(0, index) + replacement + cookie.slice(index + 1);
+}
 
 // --- prices -----------------------------------------------------------------
 
@@ -1218,6 +1284,149 @@ const CHECKED_TICKER = {
   eq("networks subpath keeps the generic 501", missing.response.status, 501);
 }
 
+// --- admin authorization ----------------------------------------------------
+
+{
+  // No environment: every admin route fails closed rather than falling through
+  // to the shell or the generic 501. There is no built-in log-in to guess.
+  const worker = await load();
+  for (const [path, method] of [
+    ["/api/admin/login", "POST"],
+    ["/api/admin/session", "GET"],
+    ["/api/admin/logout", "POST"],
+  ]) {
+    const { response, body: text } = await call(worker, path, { method });
+    const body = jsonBody(`unconfigured ${path}`, response, text);
+    eq(`unconfigured ${path} status`, response.status, 503);
+    eq(`unconfigured ${path} ok`, body.ok, false);
+    eq(`unconfigured ${path} error`, body.error, "admin authentication is not configured");
+  }
+}
+
+{
+  const worker = await load();
+  const env = adminEnv();
+  const jsonHeaders = { "content-type": "application/json" };
+
+  const wrongType = await call(worker, "/api/admin/login", {
+    method: "POST", env, body: JSON.stringify({ password: ADMIN_PASSWORD }),
+    headers: { "content-type": "text/plain" },
+  });
+  eq("admin login requires JSON", wrongType.response.status, 415);
+
+  const malformed = await call(worker, "/api/admin/login", {
+    method: "POST", env, body: "{", headers: jsonHeaders,
+  });
+  eq("admin login rejects malformed JSON", malformed.response.status, 400);
+
+  const oversized = await call(worker, "/api/admin/login", {
+    method: "POST", env,
+    body: JSON.stringify({ password: "x".repeat(5000) }),
+    headers: jsonHeaders,
+  });
+  eq("admin login bounds the body", oversized.response.status, 413);
+
+  const wrong = await call(worker, "/api/admin/login", {
+    method: "POST", env, body: { password: "not the password" }, headers: jsonHeaders,
+  });
+  eq("admin login rejects a wrong password", wrong.response.status, 401);
+  eq("admin login sets no cookie on failure", wrong.response.headers.get("set-cookie"), null);
+
+  const cross = await call(worker, "/api/admin/login", {
+    method: "POST", env, body: { password: ADMIN_PASSWORD },
+    headers: { ...jsonHeaders, origin: "https://evil.example" },
+  });
+  eq("admin login rejects another origin", cross.response.status, 403);
+
+  const login = await call(worker, "/api/admin/login", {
+    method: "POST", env, body: { password: ADMIN_PASSWORD }, headers: jsonHeaders,
+  });
+  const body = jsonBody("admin login", login.response, login.body);
+  const setCookie = login.response.headers.get("set-cookie") || "";
+  const cookie = sessionCookie(login.response);
+  eq("admin login status", login.response.status, 200);
+  eq("admin login says admin", body.admin, true);
+  check("admin login returns an expiry",
+    typeof body.expiresAt === "number" && body.expiresAt > Date.now(), String(body.expiresAt));
+  check("admin cookie is host-scoped", cookie.startsWith("__Host-fiatlord_admin="), cookie);
+  check("admin cookie is HttpOnly", /;\s*HttpOnly(?:;|$)/i.test(setCookie), setCookie);
+  check("admin cookie is Secure", /;\s*Secure(?:;|$)/i.test(setCookie), setCookie);
+  check("admin cookie is SameSite=Strict", /;\s*SameSite=Strict(?:;|$)/i.test(setCookie), setCookie);
+  check("admin cookie is path-scoped", /;\s*Path=\/(?:;|$)/i.test(setCookie), setCookie);
+  check("admin cookie has a positive lifetime", /;\s*Max-Age=3600(?:;|$)/.test(setCookie), setCookie);
+
+  const session = await call(worker, "/api/admin/session", { env, headers: { cookie } });
+  const sessionBody = jsonBody("admin session", session.response, session.body);
+  eq("admin session status", session.response.status, 200);
+  eq("admin session says admin", sessionBody.admin, true);
+  eq("admin session cache", session.response.headers.get("cache-control"), "no-store");
+
+  const tampered = await call(worker, "/api/admin/session", {
+    env, headers: { cookie: tamperCookie(cookie) },
+  });
+  eq("a tampered session is rejected", tampered.response.status, 401);
+
+  const otherSecret = adminEnv({
+    ADMIN_SESSION_SECRET: randomBytes(32).toString("base64url"),
+  });
+  const foreign = await call(worker, "/api/admin/session", {
+    env: otherSecret, headers: { cookie },
+  });
+  eq("a session from another secret is rejected", foreign.response.status, 401);
+
+  const wrongSaltEnv = adminEnv({
+    ADMIN_PASSWORD_SALT: randomBytes(16).toString("base64url"),
+  });
+  const wrongSalt = await call(worker, "/api/admin/login", {
+    method: "POST", env: wrongSaltEnv, body: { password: ADMIN_PASSWORD }, headers: jsonHeaders,
+  });
+  eq("the password is bound to its salt", wrongSalt.response.status, 401);
+
+  const getLogin = await call(worker, "/api/admin/login", { env });
+  eq("admin login refuses GET", getLogin.response.status, 405);
+
+  const logout = await call(worker, "/api/admin/logout", {
+    method: "POST", env, headers: { cookie },
+  });
+  eq("admin logout status", logout.response.status, 200);
+  check("admin logout clears the cookie",
+    /Max-Age=0/.test(logout.response.headers.get("set-cookie") || ""),
+    logout.response.headers.get("set-cookie"));
+}
+
+{
+  fakeNow = 1_700_000_000_000;
+  try {
+    const worker = await load();
+    const env = adminEnv({ ADMIN_SESSION_TTL_SECONDS: "60" });
+    const login = await call(worker, "/api/admin/login", {
+      method: "POST", env, body: { password: ADMIN_PASSWORD },
+      headers: { "content-type": "application/json" },
+    });
+    const cookie = sessionCookie(login.response);
+    fakeNow += 61_000;
+    const session = await call(worker, "/api/admin/session", {
+      env, headers: { cookie },
+    });
+    eq("an expired session is rejected", session.response.status, 401);
+  } finally {
+    fakeNow = null;
+  }
+}
+
+{
+  const worker = await load();
+  const broken = adminEnv({ ADMIN_PASSWORD_HASH: "not base64" });
+  const login = await call(worker, "/api/admin/login", {
+    method: "POST", env: broken, body: { password: ADMIN_PASSWORD },
+    headers: { "content-type": "application/json" },
+  });
+  eq("a malformed password hash disables admin", login.response.status, 503);
+
+  const unknown = await call(worker, "/api/admin/unknown", { env: adminEnv() });
+  eq("an unknown admin path is not the shell", unknown.response.status, 404);
+}
+
 // --- unimplemented /api paths -----------------------------------------------
 
 {
@@ -1372,6 +1581,439 @@ const CHECKED_TICKER = {
   eq("plain-text not-modified keeps its status", plainNotModified.response.status, 304);
   eq("plain-text not-modified keeps its cache header",
     plainNotModified.response.headers.get("cache-control"), "max-age=300");
+}
+
+// --- unified data hub --------------------------------------------------------
+
+const HUB_SNAPSHOT = {
+  asOf: "2026-12-02T12:00:00.000Z",
+  sources: {
+    bitcoin: {
+      ok: true,
+      data: { tip: { height: 840000, hash: "a".repeat(64) }, fees: { blocks: 2, btcPerKB: 0.0001, satPerVByte: 10 } },
+      latencyMs: 12,
+    },
+    bisq: {
+      ok: true,
+      data: [
+        { market: "BTC/USD", quote: { code: "USD" }, bid: 90000, ask: 90100, spreadBps: 11, quoteVolume: 12.5, twoSided: true },
+        { market: "BTC/EUR", quote: { code: "EUR" }, bid: 82000, ask: 82100, spreadBps: 12, quoteVolume: 4.5, twoSided: false },
+      ],
+      latencyMs: 5,
+    },
+    p2pool: { ok: false, error: { code: "p2pool_unreachable", message: "p2pool is offline" }, latencyMs: 7 },
+    ord: { ok: true, data: { chain: "mainnet" }, latencyMs: 4 },
+    monero: { ok: true, data: { height: 3000000 }, latencyMs: 3 },
+    blink: { ok: true, data: { price: 1 }, latencyMs: 2 },
+  },
+};
+
+{
+  const worker = await load();
+  const env = { ...host({}), DB: hubStorage(null).db };
+  const empty = await call(worker, "/api/hub", { env });
+  const body = jsonBody("empty hub", empty.response, empty.body);
+  eq("empty hub status", empty.response.status, 502);
+  eq("empty hub is JSON", isJson(empty.response), true);
+  eq("empty hub cache", empty.response.headers.get("cache-control"), "no-store");
+  eq("empty hub ok", body.ok, false);
+  check("empty hub explains itself", typeof body.error === "string" && body.error.length > 0, empty.body);
+}
+
+{
+  const worker = await load();
+  const env = { ...host({}), DB: hubStorage({ id: "snap-1", as_of: HUB_SNAPSHOT.asOf, payload_json: JSON.stringify(HUB_SNAPSHOT) }).db };
+
+  const hub = await call(worker, "/api/hub", { env });
+  const hubBody = jsonBody("hub snapshot", hub.response, hub.body);
+  eq("hub status", hub.response.status, 200);
+  eq("hub is JSON", isJson(hub.response), true);
+  eq("hub cache", hub.response.headers.get("cache-control"), "no-store");
+  eq("hub asOf", hubBody.asOf, HUB_SNAPSHOT.asOf);
+  eq("hub bitcoin height", hubBody.sources.bitcoin.data.tip.height, 840000);
+
+  const health = await call(worker, "/api/hub/health", { env });
+  const healthBody = jsonBody("hub health", health.response, health.body);
+  eq("hub health status", health.response.status, 200);
+  eq("hub health asOf", healthBody.asOf, HUB_SNAPSHOT.asOf);
+  eq("hub health bitcoin", healthBody.sources.bitcoin.ok, true);
+  eq("hub health p2pool", healthBody.sources.p2pool.ok, false);
+  eq("hub health p2pool code", healthBody.sources.p2pool.error.code, "p2pool_unreachable");
+  eq("hub health p2pool message", healthBody.sources.p2pool.error.message, "p2pool is offline");
+  eq("hub health hides source data", "data" in healthBody.sources.bitcoin, false);
+
+  const source = await call(worker, "/api/hub/sources/bitcoin", { env });
+  const sourceBody = jsonBody("hub source", source.response, source.body);
+  eq("hub source status", source.response.status, 200);
+  eq("hub source envelope", sourceBody.ok, true);
+  eq("hub source data", sourceBody.data.tip.height, 840000);
+
+  const markets = await call(worker, "/api/hub/markets?currency=usd&limit=1", { env });
+  const marketsBody = jsonBody("hub markets", markets.response, markets.body);
+  eq("hub markets status", markets.response.status, 200);
+  eq("hub markets currency", marketsBody.currency, "usd");
+  eq("hub markets limit", marketsBody.limit, 1);
+  eq("hub markets length", marketsBody.markets.length, 1);
+  eq("hub markets quote", marketsBody.markets[0].market, "BTC/USD");
+
+  const other = await call(worker, "/api/hub/markets?currency=eur", { env });
+  const otherBody = jsonBody("hub markets eur", other.response, other.body);
+  eq("hub markets eur status", other.response.status, 200);
+  eq("hub markets eur length", otherBody.markets.length, 1);
+  eq("hub markets eur quote", otherBody.markets[0].market, "BTC/EUR");
+
+  const missingSource = await call(worker, "/api/hub/sources/nope", { env });
+  eq("hub unknown source status", missingSource.response.status, 404);
+  check("hub unknown source is JSON", isJson(missingSource.response), missingSource.response.headers.get("content-type"));
+
+  const missingPath = await call(worker, "/api/hub/nope", { env });
+  eq("hub unknown path status", missingPath.response.status, 404);
+
+  const post = await call(worker, "/api/hub", { method: "POST", env });
+  eq("hub POST status", post.response.status, 405);
+  eq("hub POST allow", post.response.headers.get("allow"), "GET, HEAD");
+}
+
+const HUB_CAPTURE_TOKEN = "a".repeat(64);
+
+{
+  const worker = await load();
+  let fetched = 0;
+  const restore = fetching(async () => {
+    fetched += 1;
+    throw new Error("unconfigured capture must not fetch");
+  });
+  try {
+    const unconfigured = await call(worker, "/api/hub/capture", {
+      method: "POST",
+      env: { ...host({}), DB: hubStorage(null).db },
+    });
+    eq("hub capture unconfigured status", unconfigured.response.status, 503);
+    eq("hub capture unconfigured is JSON", isJson(unconfigured.response), true);
+    eq("hub capture unconfigured does not fetch", fetched, 0);
+
+    const shortToken = await call(worker, "/api/hub/capture", {
+      method: "POST",
+      env: { ...host({}), DB: hubStorage(null).db, HUB_API_URL: "https://hub.example", HUB_CAPTURE_TOKEN: "short" },
+      headers: { authorization: "Bearer short" },
+    });
+    eq("hub capture short token status", shortToken.response.status, 503);
+    eq("hub capture short token does not fetch", fetched, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  let fetched = 0;
+  const restore = fetching(async () => {
+    fetched += 1;
+    throw new Error("unauthorized capture must not fetch");
+  });
+  const env = {
+    ...host({}),
+    DB: hubStorage(null).db,
+    HUB_API_URL: "https://hub.example",
+    HUB_CAPTURE_TOKEN,
+  };
+  try {
+    const missing = await call(worker, "/api/hub/capture", { method: "POST", env });
+    eq("hub capture missing token status", missing.response.status, 401);
+
+    const wrong = await call(worker, "/api/hub/capture", {
+      method: "POST",
+      env,
+      headers: { authorization: `Bearer ${HUB_CAPTURE_TOKEN}x` },
+    });
+    eq("hub capture wrong token status", wrong.response.status, 401);
+    eq("hub capture unauthorized does not fetch", fetched, 0);
+
+    const get = await call(worker, "/api/hub/capture", { env });
+    eq("hub capture GET status", get.response.status, 405);
+    eq("hub capture GET allow", get.response.headers.get("allow"), "POST");
+    eq("hub capture GET does not fetch", fetched, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const storage = hubStorage(null);
+  const requests = [];
+  const restore = fetching(async (url, init) => {
+    requests.push({ url: String(url), init });
+    return ticker(HUB_SNAPSHOT);
+  });
+  try {
+    const res = await call(worker, "/api/hub/capture", {
+      method: "POST",
+      env: {
+        ...host({}),
+        DB: storage.db,
+        HUB_API_URL: "https://hub.example/",
+        HUB_CAPTURE_TOKEN,
+      },
+      headers: { authorization: `Bearer ${HUB_CAPTURE_TOKEN}` },
+      body: {},
+    });
+    const body = jsonBody("hub capture", res.response, res.body);
+    eq("hub capture status", res.response.status, 200);
+    eq("hub capture is JSON", isJson(res.response), true);
+    eq("hub capture cache", res.response.headers.get("cache-control"), "no-store");
+    eq("hub capture ok", body.ok, true);
+    eq("hub capture asOf", body.asOf, HUB_SNAPSHOT.asOf);
+    check("hub capture does not echo the token", !res.body.includes(HUB_CAPTURE_TOKEN), res.body);
+    eq("hub capture fetches one snapshot", requests.length, 1);
+    eq("hub capture strips the base trailing slash",
+      requests[0]?.url, "https://hub.example/api/hub");
+    eq("hub capture asks for JSON",
+      requests[0]?.init?.headers?.accept, "application/json");
+    eq("hub capture commits one batch", storage.state.batches, 1);
+
+    const snapshots = storage.calls.filter((call) => /INTO hub_snapshots/.test(call.sql));
+    eq("hub capture writes one snapshot", snapshots.length, 1);
+    const statuses = storage.calls.filter((call) => /INTO hub_source_status/.test(call.sql));
+    eq("hub capture writes every source status", statuses.length, 6);
+    const markets = storage.calls.filter((call) => /INTO bisq_markets/.test(call.sql));
+    eq("hub capture writes Bisq markets", markets.length, 2);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const storage = hubStorage(null);
+  const restore = fetching(async () => new Response("upstream down", { status: 502 }));
+  try {
+    const res = await call(worker, "/api/hub/capture", {
+      method: "POST",
+      env: {
+        ...host({}),
+        DB: storage.db,
+        HUB_API_URL: "https://hub.example",
+        HUB_CAPTURE_TOKEN,
+      },
+      headers: { authorization: `Bearer ${HUB_CAPTURE_TOKEN}` },
+      body: {},
+    });
+    const body = jsonBody("failed hub capture", res.response, res.body);
+    eq("failed hub capture status", res.response.status, 502);
+    eq("failed hub capture ok", body.ok, false);
+    eq("failed hub capture writes nothing", storage.calls.length, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  let fetched = 0;
+  const restore = fetching(async () => {
+    fetched += 1;
+    throw new Error("scheduled no-op must not fetch");
+  });
+  try {
+    await worker.scheduled({}, { DB: hubStorage(null).db });
+    eq("hub scheduled no-op does not fetch", fetched, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const storage = hubStorage(null);
+  const requests = [];
+  const restore = fetching(async (url, init) => {
+    requests.push({ url: String(url), init });
+    return ticker(HUB_SNAPSHOT);
+  });
+  try {
+    await worker.scheduled({ cron: "*/15 * * * *" }, {
+      HUB_API_URL: "https://hub.example/",
+      DB: storage.db,
+    });
+
+    eq("hub scheduled fetches one snapshot", requests.length, 1);
+    eq("hub scheduled strips the base trailing slash",
+      requests[0]?.url, "https://hub.example/api/hub");
+    eq("hub scheduled asks for JSON",
+      requests[0]?.init?.headers?.accept, "application/json");
+    eq("hub scheduled commits one batch", storage.state.batches, 1);
+
+    const snapshots = storage.calls.filter((call) => /INTO hub_snapshots/.test(call.sql));
+    eq("hub scheduled writes one snapshot", snapshots.length, 1);
+    const snapshot = snapshots[0];
+    const id = snapshot?.args?.[0];
+    check("hub scheduled snapshot id is a UUID",
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(id)),
+      String(id));
+    eq("hub scheduled snapshot as_of", snapshot?.args?.[1], HUB_SNAPSHOT.asOf);
+    eq("hub scheduled snapshot payload", snapshot?.args?.[2], JSON.stringify(HUB_SNAPSHOT));
+    check("hub scheduled snapshot created_at is ISO",
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(String(snapshot?.args?.[3])),
+      String(snapshot?.args?.[3]));
+
+    const statuses = storage.calls.filter((call) => /INTO hub_source_status/.test(call.sql));
+    eq("hub scheduled writes every source status", statuses.length, 6);
+    check("hub scheduled status rows share the snapshot id",
+      statuses.every((call) => call.args?.[0] === id));
+    const status = (name) => statuses.find((call) => call.args?.[1] === name);
+    eq("hub scheduled bitcoin ok", status("bitcoin")?.args?.[2], 1);
+    eq("hub scheduled bitcoin latency", status("bitcoin")?.args?.[3], 12);
+    eq("hub scheduled p2pool failure", status("p2pool")?.args?.[2], 0);
+    eq("hub scheduled p2pool code", status("p2pool")?.args?.[4], "p2pool_unreachable");
+    eq("hub scheduled p2pool message", status("p2pool")?.args?.[5], "p2pool is offline");
+    eq("hub scheduled writes only known sources",
+      statuses.some((call) => !(call.args?.[1] in HUB_SNAPSHOT.sources)), false);
+
+    const markets = storage.calls.filter((call) => /INTO bisq_markets/.test(call.sql));
+    eq("hub scheduled writes Bisq markets", markets.length, 2);
+    const usd = markets.find((call) => call.args?.[1] === "BTC/USD");
+    eq("hub scheduled market quote", usd?.args?.[2], "usd");
+    eq("hub scheduled market bid", usd?.args?.[3], 90000);
+    eq("hub scheduled market ask", usd?.args?.[4], 90100);
+    eq("hub scheduled market spread", usd?.args?.[5], 11);
+    eq("hub scheduled market volume", usd?.args?.[6], 12.5);
+    eq("hub scheduled market two-sided", usd?.args?.[7], 1);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const storage = hubStorage(null);
+  const restore = fetching(async () => new Response("upstream down", { status: 502 }));
+  try {
+    await worker.scheduled({}, { HUB_API_URL: "https://hub.example", DB: storage.db });
+    eq("failed hub capture writes nothing", storage.calls.length, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  // The cron trigger and variable live in the Wrangler clone configuration. A
+  // Sites deployment gets HUB_API_URL from its site variables instead: the
+  // manifest schema is strict, so adding either key there would reject a deploy.
+  const wrangler = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+  const cron = /"crons"\s*:\s*\[\s*"([^"]+)"\s*\]/.exec(wrangler);
+  check("wrangler config declares a cron trigger", Boolean(cron), "no crons array");
+  eq("wrangler cron runs every fifteen minutes", cron?.[1], "*/15 * * * *");
+  const hubUrl = /"HUB_API_URL"\s*:\s*"([^"]+)"/.exec(wrangler);
+  check("wrangler config binds HUB_API_URL", Boolean(hubUrl), "no HUB_API_URL");
+  check("wrangler HUB_API_URL is an http(s) origin",
+    /^https?:\/\/[^/]+/.test(hubUrl?.[1] ?? ""), hubUrl?.[1]);
+
+  const manifest = JSON.parse(
+    readFileSync(new URL("./site-fiatlord.deploy.json", import.meta.url), "utf8"),
+  );
+  check("Sites manifest has no Wrangler-only trigger or vars fields",
+    !("triggers" in manifest) && !("vars" in manifest),
+    "triggers/vars must be configured in Sites, not the manifest");
+}
+
+// The hub schema bootstrap. The worker carries build/site-fiatlord.schema.sql
+// because it has no filesystem, and Sites has no migration step; this holds the
+// copy to the file and exercises the guarded route that applies it.
+{
+  const normal = (sql) => sql
+    .replace(/\s+/g, " ")
+    .replace(/\s*([(),])\s*/g, "$1")
+    .trim();
+  // Comments come out before the split: a semicolon inside one would otherwise
+  // leave half a sentence at the head of the next statement.
+  const file = readFileSync(new URL("./site-fiatlord.schema.sql", import.meta.url), "utf8");
+  const fromFile = file.replace(/--[^\n]*/g, " ").split(";").map(normal).filter(Boolean);
+  const { HUB_SCHEMA } = await import(`${WORKER.href}?schema=${loads}`);
+  check("hub schema carries the schema file statement for statement",
+    JSON.stringify(HUB_SCHEMA.map(normal)) === JSON.stringify(fromFile),
+    `worker ${JSON.stringify(HUB_SCHEMA.map(normal))} file ${JSON.stringify(fromFile)}`);
+
+  const worker = await load();
+  const bearer = { authorization: `Bearer ${HUB_CAPTURE_TOKEN}` };
+  const env = { ...host({}), DB: hubStorage(null).db, HUB_CAPTURE_TOKEN };
+
+  const get = await call(worker, "/api/hub/migrate", { env });
+  eq("hub migrate GET status", get.response.status, 405);
+  eq("hub migrate GET allow", get.response.headers.get("allow"), "POST");
+
+  const unconfigured = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env: { ...host({}), DB: hubStorage(null).db },
+  });
+  eq("hub migrate unconfigured status", unconfigured.response.status, 503);
+  eq("hub migrate unconfigured is JSON", isJson(unconfigured.response), true);
+
+  const wrong = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env,
+    headers: { authorization: `Bearer ${HUB_CAPTURE_TOKEN}x` },
+  });
+  eq("hub migrate wrong token status", wrong.response.status, 401);
+
+  const storage = hubStorage(null);
+  const applied = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env: { ...host({}), DB: storage.db, HUB_CAPTURE_TOKEN },
+    headers: bearer,
+  });
+  const appliedBody = jsonBody("hub migrate", applied.response, applied.body);
+  eq("hub migrate status", applied.response.status, 200);
+  eq("hub migrate ok", appliedBody.ok, true);
+  eq("hub migrate applies every schema statement",
+    storage.calls.filter((call) => /^CREATE (TABLE|INDEX) IF NOT EXISTS /.test(call.sql)).length,
+    HUB_SCHEMA.length);
+  check("hub migrate reports a table list", Array.isArray(appliedBody.tables), applied.body);
+
+  const seeded = hubStorage(null);
+  const seedEnv = { ...host({}), DB: seeded.db, HUB_CAPTURE_TOKEN };
+  const written = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env: seedEnv,
+    headers: bearer,
+    body: { snapshot: HUB_SNAPSHOT },
+  });
+  const writtenBody = jsonBody("hub migrate seed", written.response, written.body);
+  eq("hub migrate seed status", written.response.status, 200);
+  eq("hub migrate seed asOf", writtenBody.seededAsOf, HUB_SNAPSHOT.asOf);
+  eq("hub migrate seed writes one snapshot",
+    seeded.calls.filter((call) => /INSERT OR REPLACE INTO hub_snapshots/.test(call.sql)).length, 1);
+  eq("hub migrate seed writes every source status",
+    seeded.calls.filter((call) => /INSERT OR REPLACE INTO hub_source_status/.test(call.sql)).length,
+    Object.keys(HUB_SNAPSHOT.sources).length);
+  eq("hub migrate seed writes every bisq market",
+    seeded.calls.filter((call) => /INSERT OR REPLACE INTO bisq_markets/.test(call.sql)).length,
+    HUB_SNAPSHOT.sources.bisq.data.length);
+
+  // Both snapshot paths answer from the row the seed wrote. The stand-in D1 does
+  // not replay inserts, so the row the write produced is handed back here; the
+  // deployed check is the same call against the real database.
+  seeded.state.row = {
+    id: "seed-1",
+    as_of: HUB_SNAPSHOT.asOf,
+    payload_json: JSON.stringify(HUB_SNAPSHOT),
+  };
+  const snapshotRoute = await call(worker, "/api/hub/snapshot", { env: seedEnv });
+  const snapshotBody = jsonBody("hub snapshot route", snapshotRoute.response, snapshotRoute.body);
+  eq("hub snapshot route status", snapshotRoute.response.status, 200);
+  eq("hub snapshot route asOf", snapshotBody.asOf, HUB_SNAPSHOT.asOf);
+
+  const hubAgain = await call(worker, "/api/hub", { env: seedEnv });
+  const hubAgainBody = jsonBody("hub after seed", hubAgain.response, hubAgain.body);
+  eq("hub after seed serves the written snapshot", hubAgainBody.asOf, HUB_SNAPSHOT.asOf);
+
+  const badBody = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env,
+    headers: bearer,
+    body: { snapshot: { asOf: "2026-12-05T00:00:00.000Z" } },
+  });
+  eq("hub migrate rejects a snapshot without sources", badBody.response.status, 400);
 }
 
 // ---------------------------------------------------------------------------
