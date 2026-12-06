@@ -13,6 +13,12 @@ import { EMPTY_MERKLE_ROOT, isValidAddress, merkleRoot, sha256Hex, ZERO_HASH } f
 import { canonicalJson, isJsonObject } from "./encoding.ts";
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import {
+  blockVersionAt,
+  LVR_BLOCK_VERSION,
+  LVR_LEGACY_BLOCK_VERSION,
+  lvrFeePolicyHash,
+} from "./lvr-fork.ts";
 import type { State } from "./state.ts";
 import { parseSignedTx, txHash } from "./tx.ts";
 import type { Block, BlockHeader, SignedTx } from "./types.ts";
@@ -160,6 +166,13 @@ export function parseBlock(input: unknown): Block {
   if (typeof header.miner !== "string") {
     throw new ChainError("block.miner must be a string", "bad_block");
   }
+  let feePolicyHash: string | undefined;
+  if (header.feePolicyHash !== undefined) {
+    if (typeof header.feePolicyHash !== "string" || !/^[0-9a-f]{64}$/.test(header.feePolicyHash)) {
+      throw new ChainError("block.feePolicyHash must be 32 bytes of hex", "bad_block");
+    }
+    feePolicyHash = header.feePolicyHash;
+  }
 
   const parsed: Block = {
     header: {
@@ -173,6 +186,7 @@ export function parseBlock(input: unknown): Block {
       difficulty,
       nonce,
       miner: header.miner,
+      ...(feePolicyHash === undefined ? {} : { feePolicyHash }),
     },
     transactions: transactions.map((transaction) => parseSignedTx(transaction)),
   };
@@ -187,6 +201,12 @@ function requireInteger(value: unknown, name: string, min: number, max: number):
 }
 
 export function createGenesisBlock(config: ChainConfig, state: State): Block {
+  if (blockVersionAt(0) !== BLOCK_VERSION) {
+    throw new ChainError(
+      "the LVR fork cannot start at genesis; it must preserve pre-fork history",
+      "bad_fork_height",
+    );
+  }
   const header: BlockHeader = {
     version: BLOCK_VERSION,
     chainId: config.chainId,
@@ -225,8 +245,35 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
   const parent = history[history.length - 1];
   if (!parent) throw new ChainError("validateBlock needs the parent in history", "bad_chain");
 
-  if (header.version !== BLOCK_VERSION) {
-    throw new ChainError(`unsupported block version ${header.version}`, "bad_block_version");
+  const expectedVersion = blockVersionAt(header.height);
+  if (header.version !== expectedVersion) {
+    throw new ChainError(
+      `block at height ${header.height} must use version ${expectedVersion}, not ${header.version}`,
+      "bad_block_version",
+    );
+  }
+  if (header.version === LVR_LEGACY_BLOCK_VERSION) {
+    if (header.feePolicyHash !== undefined) {
+      throw new ChainError(
+        "a version-1 block cannot carry a fee policy hash",
+        "bad_fee_policy_hash",
+      );
+    }
+  } else if (header.version === LVR_BLOCK_VERSION) {
+    const treasury = config.fees.wallets.lvr;
+    if (!treasury) {
+      throw new ChainError(
+        "the LVR fee treasury is not configured",
+        "missing_fee_treasury",
+      );
+    }
+    const expectedHash = lvrFeePolicyHash(treasury);
+    if (header.feePolicyHash !== expectedHash) {
+      throw new ChainError(
+        `block fee policy hash ${header.feePolicyHash ?? "missing"} does not match ${expectedHash}`,
+        "bad_fee_policy_hash",
+      );
+    }
   }
   if (header.chainId !== config.chainId) {
     throw new ChainError(`block is for chain ${header.chainId}, not ${config.chainId}`, "wrong_chain");

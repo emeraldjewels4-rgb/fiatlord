@@ -4,6 +4,7 @@ import type { HubHealthSnapshot, HubSourceHealth } from "../src/hub-server.ts";
 import { startHubServer } from "../src/hub-server.ts";
 import { ChainError } from "../src/errors.ts";
 import type { HubSnapshot, HubSourceName } from "../src/data-hub.ts";
+import type { BisqMarketSummary } from "../src/bisq-markets.ts";
 
 const HASH = "a".repeat(64);
 
@@ -377,6 +378,91 @@ test("hub HTTP adapter times out one hung capture for both routes without cachin
     assert.equal(retry.status, 200);
     assert.deepEqual(await retry.json(), SNAPSHOT);
     assert.equal(snapshots, 3);
+  } finally {
+    await server.stop();
+  }
+});
+
+function bisqMarket(pair: string, quote: string, bid: number, ask: number): BisqMarketSummary {
+  return {
+    market: pair,
+    name: pair.toUpperCase(),
+    base: { symbol: "BTC", name: "Bitcoin", type: "crypto", precision: 8 },
+    quote: { symbol: quote, name: quote, type: "fiat", precision: 2 },
+    last: (bid + ask) / 2,
+    bid,
+    ask,
+    high: ask,
+    low: bid,
+    baseVolume: 1,
+    quoteVolume: 10,
+    spreadBps: 50,
+    twoSided: true,
+  };
+}
+
+const MARKET_SNAPSHOT: HubSnapshot = {
+  ...SNAPSHOT,
+  sources: {
+    ...SNAPSHOT.sources,
+    bisq: {
+      ok: true,
+      data: [
+        bisqMarket("btc_usd", "USD", 60_000, 60_100),
+        bisqMarket("btc_aud", "AUD", 90_000, 90_200),
+      ],
+      latencyMs: 5,
+    },
+  },
+};
+
+test("hub HTTP adapter exposes bounded Bisq markets from the cached snapshot", async () => {
+  let snapshots = 0;
+  const server = await startHubServer({
+    hub: {
+      snapshot: async () => {
+        snapshots += 1;
+        return MARKET_SNAPSHOT;
+      },
+      captureSource: async () => {
+        throw new Error("captureSource should not be called");
+      },
+    },
+    host: "127.0.0.1",
+    port: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+
+  try {
+    const all = await fetch(`${base}/api/hub/markets`);
+    assert.equal(all.status, 200);
+    const allBody = (await all.json()) as {
+      asOf: string;
+      currency: string | null;
+      limit: number;
+      markets: { market: string; quote: string }[];
+      source: { ok: boolean; latencyMs: number };
+    };
+    assert.equal(allBody.asOf, MARKET_SNAPSHOT.asOf);
+    assert.equal(allBody.currency, null);
+    assert.equal(allBody.limit, 25);
+    assert.equal(allBody.markets.length, 2);
+    assert.deepEqual(allBody.source, { ok: true, latencyMs: 5 });
+
+    const usd = await fetch(`${base}/api/hub/markets?currency=usd&limit=1`);
+    assert.equal(usd.status, 200);
+    const usdBody = (await usd.json()) as {
+      currency: string;
+      markets: { market: string; quote: string }[];
+    };
+    assert.equal(usdBody.currency, "USD");
+    assert.deepEqual(usdBody.markets.map((market) => market.market), ["btc_usd"]);
+
+    for (const query of ["limit=0", "limit=501", "limit=x", "currency=!"] ) {
+      const response = await fetch(`${base}/api/hub/markets?${query}`);
+      assert.equal(response.status, 400, query);
+    }
+    assert.equal(snapshots, 1);
   } finally {
     await server.stop();
   }

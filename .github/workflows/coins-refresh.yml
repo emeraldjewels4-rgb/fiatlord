@@ -1,0 +1,36 @@
+name: coins-refresh
+
+# Manual-only token caller. The host cPanel cron (`17 */6 * * *`) is the
+# scheduled refresh; it runs the deployed PHP file locally. Do not add a
+# schedule here: that would create a second scheduler for the same endpoint.
+#
+# The caller fails closed before any request when WEB9999_REFRESH_TOKEN is
+# absent, so a missing or revoked repository secret is visible instead of
+# silently skipped.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coins-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: refresh coins
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: POST the coin refresh
+        env:
+          WEB9999_REFRESH_TOKEN: ${{ secrets.WEB9999_REFRESH_TOKEN }}
+        run: python3 coins_refresh.py

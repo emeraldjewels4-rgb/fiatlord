@@ -5,17 +5,18 @@
 
 What it does on every pass:
 
-  1. drift   - compares every file x10_deploy manages (build/web/*.php and the
-               pages in x10_deploy.PAGES, which includes the page served at /)
-               with the deployed copy. A missing or different file is reported
-               as a fault; the agent never uploads, so a scheduled pass cannot
-               overwrite a live fix.
+  1. drift   - compares every file x10_deploy manages (build/web/*.php, the
+               shared live.js asset, and the pages in x10_deploy.PAGES, which
+               includes the page served at /) with the deployed copy. A missing
+               or different file is reported as a fault; the agent never
+               uploads, so a scheduled pass cannot overwrite a live fix.
   2. endpoints - GETs x10_status.php and POSTs web9999_health, expecting "01".
   3. chain   - calls totalSupply() on the mined contract through web9999.php and
                compares it with the recorded rewards.
   4. mirror  - asks web9999_mirror for the supply and compares it with the local
                records.
-  5. records - writes the pass to the site database's web9999_agent_log.
+  5. coins   - checks the public coin endpoint for stale or missing readings.
+  6. records - writes the pass to the site database's web9999_agent_log.
 
 This is a rule-based agent, not a language model: every decision is a hash
 comparison or an equality check, so it can only report what it finds, never
@@ -37,6 +38,7 @@ import x10_fuse
 MDC = "0x8907169F11a724b01a4FE84CBF6719A635Ab507B"
 TOTAL_SUPPLY_SELECTOR = "0x18160ddd"
 MIN_CONTACTS = 3
+COINS_MAX_AGE_SECONDS = 24 * 60 * 60
 
 
 def log(action, detail, ok):
@@ -129,12 +131,56 @@ def check_mirror():
     return good, f"mirror {mirrored} recorded {recorded}"
 
 
+def check_coins(now=None):
+    """Flag a stale public coin reading without refreshing it."""
+    status, body = x10_deploy.probe(
+        f"{x10_deploy.LIVE}/api/web9999/coins.php", limit=1_000_000
+    )
+    if status != 200:
+        print(f"  coins     : FAULT HTTP {status}")
+        return False, f"coins HTTP {status}"
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        print("  coins     : FAULT response was not JSON")
+        return False, "coins unreadable (not JSON)"
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        print("  coins     : FAULT endpoint did not report ok")
+        return False, "coins endpoint not ok"
+
+    rows = payload.get("coins")
+    reads = [
+        row["read_at"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("read_at"), (int, float))
+        and not isinstance(row.get("read_at"), bool)
+    ] if isinstance(rows, list) else []
+    if not reads:
+        print("  coins     : FAULT no read_at in response")
+        return False, "coins unreadable (no read_at)"
+
+    newest = max(reads)
+    current = time.time() if now is None else now
+    age = max(0, int(current - newest))
+    if payload.get("stale") is True:
+        print(f"  coins     : FAULT endpoint reports stale (newest {age}s ago)")
+        return False, f"coins stale ({age}s)"
+    if age > COINS_MAX_AGE_SECONDS:
+        print(f"  coins     : FAULT newest read_at is {age}s old")
+        return False, f"coins stale ({age}s)"
+
+    print(f"  coins     : fresh (newest {age}s ago)")
+    return True, f"coins fresh ({age}s)"
+
+
 def one_pass():
     print(f"pass at {time.strftime('%Y-%m-%d %H:%M:%S')}")
     results = [check_drift()]
     results.append(check_endpoints())
     results.append(check_chain())
     results.append(check_mirror())
+    results.append(check_coins())
     healthy = all(ok for ok, _ in results)
     detail = "; ".join(text for _, text in results)
     print(f"  verdict   : {'healthy' if healthy else 'FAULT'} — {detail[:200]}")

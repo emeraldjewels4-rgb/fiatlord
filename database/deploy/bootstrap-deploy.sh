@@ -477,8 +477,34 @@ CHECKS=(
 run_check() {
   case $1 in
     schema)
-      note 'schema: NOT RUN -- verify commands pending docs/DATABASE-OPTIONS.md'
-      return "$E_NOTRUN"
+      local script=$DEPLOY_DIR/check_db.py
+      local python=${PYTHON:-python3}
+      local venv=$ROOT_DIR/../.venv/bin/python
+      [ -x "$venv" ] || venv=$ROOT_DIR/../.venv/Scripts/python.exe
+      if ! command -v "$python" >/dev/null 2>&1; then
+        if command -v python >/dev/null 2>&1; then
+          python=python
+        elif [ -x "$venv" ]; then
+          python=$venv
+        else
+          note 'schema: HARNESS ERROR -- python3/python is missing; cannot run the database probe'
+          return "$E_HARNESS"
+        fi
+      fi
+      if [ ! -f "$script" ]; then
+        note "schema: HARNESS ERROR -- $script is missing; cannot verify the database"
+        return "$E_HARNESS"
+      fi
+      if ! "$python" -c 'import pymysql' >/dev/null 2>&1; then
+        if [ "$python" != "$venv" ] && [ -x "$venv" ] && "$venv" -c 'import pymysql' >/dev/null 2>&1; then
+          python=$venv
+        else
+          note 'schema: HARNESS ERROR -- PyMySQL is missing; install requirements.txt'
+          return "$E_HARNESS"
+        fi
+      fi
+      "$python" "$script" --node "$NODE" --secrets "$SECRETS_FILE"
+      return "$?"
       ;;
     connect-worker)
       note 'connect-worker: NOT RUN -- worker probe pending deposit (KAFKA_CONNECT_HOST/PORT)'

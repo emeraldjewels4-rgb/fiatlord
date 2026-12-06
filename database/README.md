@@ -23,6 +23,9 @@ no runtime state and no database dumps are stored here.
   bootstrap-deploy.sh          one-shot installer for a fresh node
   Makefile                     make install | upgrade | verify | recon | gate
   deploy                       same four targets as make, exits with the real code
+  check_targets.py             credential-free Linux/Windows/WSL/x10 checks
+  test_check_targets.py        regression that live steps stay blocked offline
+  test_live_origin.py          Host/forwarded-proto cases for live.php's self-URL
   DEPOSIT.md                   ordered checklist for the working-project deposit
   connect-distributed.properties
   connectors/
@@ -36,7 +39,7 @@ no runtime state and no database dumps are stored here.
   cron.d/recon-wrapper         machine-side cron entry
   logrotate.d/recon-wrapper    rotation for /var/log/recon.log
 /sql
-  schema.sql                   insert-only ledger_entries + trigger-maintained cached_balance
+  schema.sql                   insert-only ledger_entries + trigger-maintained cached_balance + idempotent hub tables
   soft-delete.sql              deleted_at + index for accounts/settings, applied after schema.sql
   verify-keys.sql              read-only primary-key probe for the captured tables
 /scripts
@@ -54,7 +57,7 @@ no runtime state and no database dumps are stored here.
 
 ### Key Design Elements
 - **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10
-- **MariaDB per node**: `ledger_entries` (insert-only rows; the ledger sink drops delete events and `sql/schema.sql` refuses a DELETE of a row it matches), `cached_balance` (trigger-maintained on insert only), `origin_node` includes `x10`
+- **MariaDB per node**: `ledger_entries` (insert-only rows; the ledger sink drops delete events and `sql/schema.sql` refuses a DELETE of a row it matches), `cached_balance` (trigger-maintained on insert only), `origin_node` includes `x10`; the additive `hub_snapshots`, `hub_source_status`, `bisq_markets` and `hub_events` tables store read-only hub data with UTC ISO-8601 text timestamps
 - **Kafka Connect**: Debezium source (strips `origin_node` via `RemoveField$SPECIFIED`; it does not drop other nodes' events), JDBC sinks (upsert + soft delete via `deleted_at` for mutable; insert-only for `ledger_entries`, whose deletes are filtered out and refused by a trigger); `OriginNodePredicate.java` exists but is not wired into any connector or properties file
 - **Exit-code convention**: `0` PASS, `1` FAIL, `2` HARNESS ERROR, `3` BLOCKED, `4` NOT RUN, `64` EX_USAGE; severity `0 < 4 < 1 < 3 < 64 < 2`
 - **--coins-check**: exit `0` fresh, `1` stale, `2` unreadable timestamp, `3` refresh not configured, `64` usage (this script never emits `4`; that is a gate-level code); stale iff `age > max` (default 86400); durations `Hh Mm Ss`; millis floor to whole seconds; `0` after flooring is valid (fresh)
