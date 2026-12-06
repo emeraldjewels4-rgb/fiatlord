@@ -1,0 +1,102 @@
+From 87f8e1122f52b0421108699562b507dfed3eb4a7 Mon Sep 17 00:00:00 2001
+From: Suzuki <suzik@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 14:25:47 +0000
+Subject: [PATCH] Reject far-future migration snapshots
+
+A migration payload with an asOf far in the future would become the public
+hub's latest snapshot and hide every later capture. Normalise and bound the
+payload timestamp before the schema or snapshot write, and cover the rejection
+in the worker harness.
+
+diff --git a/build/check_site_worker.mjs b/build/check_site_worker.mjs
+index 80124f7..550202d 100644
+--- a/build/check_site_worker.mjs
++++ b/build/check_site_worker.mjs
+@@ -1838,6 +1838,19 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
+     body: { snapshot: { asOf: "2026-12-05T00:00:00.000Z" } },
+   });
+   eq("hub migrate rejects a snapshot without sources", badBody.response.status, 400);
++
++  const future = { ...HUB_SNAPSHOT, asOf: "2999-01-01T00:00:00.000Z" };
++  const futureStorage = hubStorage(null);
++  const futureResponse = await call(worker, "/api/hub/migrate", {
++    method: "POST",
++    env: { ...host({}), DB: futureStorage.db, HUB_CAPTURE_TOKEN },
++    headers: bearer,
++    body: { snapshot: future },
++  });
++  eq("hub migrate rejects a far-future asOf", futureResponse.response.status, 400);
++  eq("hub migrate far-future writes no snapshot",
++    futureStorage.calls.filter((call) => /INSERT OR REPLACE INTO hub_snapshots/.test(call.sql)).length,
++    0);
+ }
+ 
+ // ---------------------------------------------------------------------------
+diff --git a/build/site-fiatlord.worker.js b/build/site-fiatlord.worker.js
+index c8c3e0e..094912c 100644
+--- a/build/site-fiatlord.worker.js
++++ b/build/site-fiatlord.worker.js
+@@ -247,7 +247,7 @@ const SHELL_CACHE = "no-cache";
+ // is sha256 of this source with the value zeroed out, restamped by
+ // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
+ // staging check rather than shipping it.
+-const WORKER_ID = "c30e1ed3bf9a";
++const WORKER_ID = "10381c76024c";
+ const VERSION_PATH = "/api/version";
+ 
+ const NETWORKS_PATH = "/api/networks";
+@@ -265,6 +265,7 @@ const HUB_PATH = "/api/hub";
+ const HUB_CAPTURE_PATH = "/api/hub/capture";
+ const HUB_MIGRATE_PATH = "/api/hub/migrate";
+ const HUB_CAPTURE_MIN_TOKEN_CHARS = 32;
++const HUB_AS_OF_MAX_FUTURE_MS = 5 * 60_000;
+ const HUB_SOURCES = ["bitcoin", "bisq", "p2pool", "ord", "monero", "blink"];
+ const HUB_LATEST_SQL =
+   "SELECT id, as_of, payload_json FROM hub_snapshots ORDER BY as_of DESC, created_at DESC LIMIT 1";
+@@ -641,6 +642,15 @@ function quoteCode(market) {
+   return "";
+ }
+ 
++/** Normalise a hub timestamp, rejecting malformed and far-future values. */
++function hubSnapshotAsOf(value) {
++  if (typeof value !== "string" || value.length === 0 || value.length > 64) return null;
++  const time = Date.parse(value);
++  if (!Number.isFinite(time)) return null;
++  if (time > Date.now() + HUB_AS_OF_MAX_FUTURE_MS) return null;
++  return new Date(time).toISOString();
++}
++
+ async function latestHub(db) {
+   if (!db) return { state: "unbound" };
+   try {
+@@ -889,6 +899,13 @@ async function hubMigrateRoute(request, env) {
+           || !snapshot.sources || typeof snapshot.sources !== "object")) {
+     return json({ ok: false, error: "snapshot must carry a sources object" }, 400);
+   }
++  const asOf = snapshot ? hubSnapshotAsOf(snapshot.asOf) : null;
++  if (snapshot && !asOf) {
++    return json(
++      { ok: false, error: "snapshot asOf is invalid or too far in the future" },
++      400,
++    );
++  }
+ 
+   try {
+     const statements = HUB_SCHEMA.map((sql) => env.DB.prepare(sql));
+@@ -911,11 +928,11 @@ async function hubMigrateRoute(request, env) {
+ 
+   if (snapshot) {
+     try {
+-      await saveHubSnapshot(env.DB, snapshot);
++      await saveHubSnapshot(env.DB, { ...snapshot, asOf });
+     } catch {
+       return json({ ok: false, error: "snapshot write failed" }, 500);
+     }
+-    answer.seededAsOf = String(snapshot.asOf ?? "");
++    answer.seededAsOf = asOf;
+   }
+   return json(answer);
+ }
+-- 
+2.43.0
+
