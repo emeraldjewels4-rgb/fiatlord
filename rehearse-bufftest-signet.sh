@@ -18,7 +18,7 @@
 # Usage:
 #   bash rehearse-bufftest-signet.sh
 #   FEE_RATE=1 POLL=10 bash rehearse-bufftest-signet.sh
-#   ORD_DIR=/tmp/bt2 OUT=~/bufftest.md bash rehearse-bufftest-signet.sh
+#   ORD_DIR=/tmp/bt2 OUT=$HOME/bufftest.md bash rehearse-bufftest-signet.sh
 #
 # The batch command holds the terminal for about six blocks (~1 hour) while
 # it waits for the commit to mature, so this script runs it in the background
@@ -52,7 +52,7 @@ if [ -n "${BITCOIN_RPC_PASSWORD:-}" ]; then ORD_EXTRA+=(--bitcoin-rpc-password "
 if [ -n "${COOKIE_FILE:-}" ]; then ORD_EXTRA+=(--cookie-file "$COOKIE_FILE"); fi
 
 btc() { bitcoin-cli $BTCP "$@"; }
-ordr() { ord --chain signet --datadir "$ORD_DIR" --index-runes ${ORD_EXTRA[@]+${ORD_EXTRA[@]}} "$@"; }
+ordr() { ord --chain signet --datadir "$ORD_DIR" --index-runes ${ORD_EXTRA[@]+"${ORD_EXTRA[@]}"} "$@"; }
 
 stage() { printf '\n== %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -73,12 +73,13 @@ printf 'signet height %s, verificationprogress %s, initialblockdownload %s\n' \
   "$HEIGHT" "$PROGRESS" "$IBD"
 [ "$IBD" = "false" ] || die "signet node is still in initial block download"
 
-# Rune::minimum_at_height(signet, h): first_rune_height is 0 and the minimum
-# reaches 0 at height 209,999, so any name is etchable after that.
+# Rune::minimum_at_height(signet, h): first_rune_height is 0 for signet, and
+# the minimum reaches 0 at height 209,999, so any name is etchable after that.
 if [ "$HEIGHT" -lt 209999 ]; then
-  printf 'warning: signet height %s is below 209,999; %s may be refused as\n' "$HEIGHT" "$RUNE_NAME"
-  printf '         "rune is less than minimum for next block". The dry run below\n'
-  printf '         will say so, and nothing is broadcast.\n'
+  printf 'warning: signet height %s is below 209,999; %s may be refused with\n' \
+    "$HEIGHT" "$RUNE_NAME"
+  printf '         "rune is less than minimum for next block". The dry run will\n'
+  printf '         say so and nothing is broadcast.\n'
 fi
 
 ordr wallet batch --help >/dev/null 2>&1 || die \
@@ -182,17 +183,22 @@ jq -e '.commit_psbt != null and .reveal_psbt != null' "$DRY" >/dev/null \
 IMPLIED_VB=$(ratio "$TOTAL_FEES" "$FEE_RATE")
 printf 'commit %s\nreveal %s\ntotal_fees %s sats at %s sat/vB -> %s vB implied\n' \
   "$COMMIT" "$REVEAL" "$TOTAL_FEES" "$FEE_RATE" "$IMPLIED_VB"
+
 printf '\nstructural checks (the plan predicts ~409 vB total, band 380-460):\n'
-awk -v v="$IMPLIED_VB" -v r="$FEE_RATE" 'BEGIN {
-  if (v >= 380 && v <= 460) print "  implied total vsize: PASS (" v " vB)";
-  else print "  implied total vsize: outside 380-460 (" v " vB) - record it anyway, do not abort";
-  printf "  fee ceiling 300-600 sat/vB: %s (300 x rate = %d, 600 x rate = %d)\n", \
-    (300 * r <= v * r && v * r <= 600 * r) ? "PASS" : "outside", 300 * r, 600 * r;
+awk -v total="$TOTAL_FEES" -v rate="$FEE_RATE" -v implied="$IMPLIED_VB" 'BEGIN {
+  lo = 300 * rate;
+  hi = 600 * rate;
+  if (implied >= 380 && implied <= 460)
+    printf "  implied total vsize: PASS (%s vB, inside 380-460)\n", implied;
+  else
+    printf "  implied total vsize: %s vB, outside 380-460 - record it, do not abort\n", implied;
+  printf "  total_fees %d sats against ceiling %d-%d sats: %s\n", \
+    total, lo, hi, (total >= lo && total <= hi) ? "PASS" : "OUTSIDE";
 }'
 
 stage "Broadcasting the commit"
-printf 'ord will broadcast the commit, then wait for six confirmations and send\n'
-printf 'the reveal itself. Log: %s\n' "$WORK/batch.log"
+printf 'ord broadcasts the commit, waits for six confirmations, then sends the\n'
+printf 'reveal itself. Log: %s\n' "$WORK/batch.log"
 ( ordr wallet batch --fee-rate "$FEE_RATE" --batch "$WORK/etch.yaml" ) \
   > "$WORK/batch.log" 2>&1 &
 BATCH_PID=$!
@@ -223,7 +229,7 @@ COMMIT_HEIGHT=$(btc getblockcount)
 printf 'commit in the mempool at height %s\n' "$COMMIT_HEIGHT"
 
 stage "Waiting for the reveal"
-printf 'The commit needs six confirmations. This is the long wait (~1 hour), and\n'
+printf 'The commit needs six confirmations: this is the long wait (~1 hour).\n'
 printf 'ord prints progress to %s.\n' "$WORK/batch.log"
 wait_tx "$REVEAL" reveal "$REVEAL_TIMEOUT"
 REVEAL_HEX=$(btc getrawtransaction "$REVEAL" false)
@@ -244,18 +250,18 @@ R_VSIZE=$(jq -r '.vsize' <<<"$REVEAL_JSON")
 R_WEIGHT=$(jq -r '.weight' <<<"$REVEAL_JSON")
 R_OUTS=$(jq -r '.vout | length' <<<"$REVEAL_JSON")
 R_TYPES=$(jq -r '[.vout[].scriptPubKey.type] | join(",")' <<<"$REVEAL_JSON")
-R_VALUES=$(jq -r '[.vout[].value] | map(. * 100000000 | round) | join(" + ")' <<<"$REVEAL_JSON")
+R_VALUES=$(jq -r '[.vout[].value] | map((. * 100000000) | round) | join(" + ")' <<<"$REVEAL_JSON")
 R_FEE_BTC=$(jq -r '.fees.base // empty' <<<"$REVEAL_MEMPOOL")
 R_IN_VOUT=$(jq -r '.vin[0].vout' <<<"$REVEAL_JSON")
 R_IN_VALUE=$(jq -r --argjson n "$R_IN_VOUT" '.vout[$n].value' <<<"$COMMIT_JSON")
 
+WITNESS_ITEMS=$(jq -r '.vin[0].txinwitness | length' <<<"$REVEAL_JSON")
 SIG=$(jq -r '.vin[0].txinwitness[0] // ""' <<<"$REVEAL_JSON")
 LEAF=$(jq -r '.vin[0].txinwitness[1] // ""' <<<"$REVEAL_JSON")
 CTRL=$(jq -r '.vin[0].txinwitness[2] // ""' <<<"$REVEAL_JSON")
-WITNESS_ITEMS=$(jq -r '.vin[0].txinwitness | length' <<<"$REVEAL_JSON")
+SIG_BYTES=$(bytes "$SIG")
 LEAF_BYTES=$(bytes "$LEAF")
 CTRL_BYTES=$(bytes "$CTRL")
-SIG_BYTES=$(bytes "$SIG")
 
 PUSH=no
 case "$LEAF" in
@@ -269,20 +275,29 @@ PAYLOAD_BYTES=n/a
 if [ -n "$RUNE_SCRIPT" ]; then PAYLOAD_BYTES=$(($(bytes "$RUNE_SCRIPT") - 6)); fi
 
 C_FEE=""
-if [ "$C_FEE_BTC" != "" ]; then C_FEE=$(sats "$C_FEE_BTC"); fi
+if [ -n "$C_FEE_BTC" ]; then C_FEE=$(sats "$C_FEE_BTC"); fi
 R_FEE=""
-if [ "$R_FEE_BTC" != "" ]; then
+if [ -n "$R_FEE_BTC" ]; then
   R_FEE=$(sats "$R_FEE_BTC")
 else
-  R_FEE=$(awk -v i="$R_IN_VALUE" -v o="$(jq -r '[.vout[].value] | add' <<<"$REVEAL_JSON")" \
+  R_FEE=$(awk -v i="$R_IN_VALUE" \
+    -v o="$(jq -r '[.vout[].value] | add' <<<"$REVEAL_JSON")" \
     'BEGIN { printf "%d", ((i - o) * 100000000) + 0.5 }')
 fi
 if [ -z "$C_FEE" ] && [ -n "$R_FEE" ]; then C_FEE=$((TOTAL_FEES - R_FEE)); fi
 
-RUNE_ID=$(tr -d ' \n' < "$WORK/batch.log" 2>/dev/null | grep -o '"rune":"[^"]*"' | tail -1 | cut -d'"' -f4 || true)
-RUNE_LOC=$(tr -d ' \n' < "$WORK/batch.log" 2>/dev/null | grep -o '"location":"[^"]*"' | tail -1 | cut -d'"' -f4 || true)
+C_RATE="n/a"; [ -n "$C_FEE" ] && C_RATE=$(ratio "$C_FEE" "$C_VSIZE")
+R_RATE="n/a"; [ -n "$R_FEE" ] && R_RATE=$(ratio "$R_FEE" "$R_VSIZE")
+C_FEE=${C_FEE:-n/a}
+R_FEE=${R_FEE:-n/a}
 
-if [ -s "$WORK/batch.log" ]; then cp "$WORK/batch.log" "$WORK/batch.log.kept" 2>/dev/null || true; fi
+RUNE_ID=""
+RUNE_LOC=""
+if [ -s "$WORK/batch.log" ]; then
+  FLAT=$(tr -d ' \n' < "$WORK/batch.log" 2>/dev/null || true)
+  RUNE_ID=$(printf '%s' "$FLAT" | grep -o '"rune":"[^"]*"' | tail -1 | cut -d'"' -f4 || true)
+  RUNE_LOC=$(printf '%s' "$FLAT" | grep -o '"location":"[^"]*"' | tail -1 | cut -d'"' -f4 || true)
+fi
 
 cat > "$OUT" <<TABLE
 # BUFFTEST signet rehearsal - measured
@@ -297,7 +312,7 @@ Captured: $(date -u '+%Y-%m-%d %H:%M:%SZ')
 | vsize (vB) | ${C_VSIZE} | ${R_VSIZE} |
 | weight | ${C_WEIGHT} | ${R_WEIGHT} |
 | fee (sats) | ${C_FEE} | ${R_FEE} |
-| fee rate (sat/vB) | $(ratio "${C_FEE:-0}" "$C_VSIZE") | $(ratio "${R_FEE:-0}" "$R_VSIZE") |
+| fee rate (sat/vB) | ${C_RATE} | ${R_RATE} |
 | outputs | ${C_OUTS} (${C_TYPES}) | ${R_OUTS} (${R_TYPES}) |
 | output values (sats) | - | ${R_VALUES} |
 | first seen at height | ${COMMIT_HEIGHT} | ${REVEAL_HEIGHT} |
@@ -330,10 +345,10 @@ Captured: $(date -u '+%Y-%m-%d %H:%M:%SZ')
 
 The docs are unchanged until you decide what these measurements mean.
 
-## Raw JSON
+## Raw data
 
-commit: ${WORK}/commit.json
-reveal: ${WORK}/reveal.json
+commit decoded: ${WORK}/commit.json
+reveal decoded: ${WORK}/reveal.json
 dry run: ${DRY}
 batch log: ${WORK}/batch.log
 
@@ -348,5 +363,5 @@ cat "$OUT"
 
 stage "Done"
 printf 'Table written to %s\n' "$OUT"
-printf 'Raw transactions: %s/commit.json, %s/reveal.json\n' "$WORK" "$WORK"
-printf 'The ord wallet and index live in %s - delete it when you are finished.\n' "$ORD_DIR"
+printf 'Raw transactions: %s/commit.json and %s/reveal.json\n' "$WORK" "$WORK"
+printf 'Delete %s when you are finished with it.\n' "$ORD_DIR"
