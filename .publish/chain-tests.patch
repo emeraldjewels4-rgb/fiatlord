@@ -1,0 +1,143 @@
+From 557e26f495fed4d91e4deda27fd34ee15fc85524 Mon Sep 17 00:00:00 2001
+From: Suzuki <suzik@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 14:25:31 +0000
+Subject: [PATCH] Cover the inactive fork boundary in chain tests
+
+Add explicit checks for an uppercase LVR treasury key, the shipped config
+without a treasury, wallet sends on both sides of the proposed fork height,
+and mempool admission at the proposed height. These pin the non-activating
+behavior so a later approval cannot silently change it.
+
+diff --git a/chain/test/cli-send-fee.test.ts b/chain/test/cli-send-fee.test.ts
+index 00fb1b7..07f5a8b 100644
+--- a/chain/test/cli-send-fee.test.ts
++++ b/chain/test/cli-send-fee.test.ts
+@@ -124,6 +124,45 @@ test("wallet send stays on the pre-fork fee at the proposed height", async () =>
+   }
+ });
+ 
++test("wallet send stays pre-fork on both sides of the proposed boundary", async () => {
++  for (const height of [LVR_FORK_HEIGHT_PLACEHOLDER, LVR_FORK_HEIGHT_PLACEHOLDER + 1]) {
++    const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
++    const broadcast: Broadcast[] = [];
++    const node = await stubNode(height, broadcast);
++    try {
++      const keyPath = await walletFile(directory);
++      const treasury = await uppercaseTreasuryConfig(directory);
++      const recipient = generateKeyPair().address;
++
++      await execFileAsync(
++        process.execPath,
++        [
++          "src/cli.ts",
++          "wallet",
++          "send",
++          "--config",
++          treasury.path,
++          "--key",
++          keyPath,
++          "--to",
++          recipient,
++          "--amount",
++          "1",
++          "--rpc",
++          node.base,
++        ],
++        { cwd: CHAIN_DIR },
++      );
++
++      assert.equal(broadcast.length, 1, `height ${height}`);
++      assert.equal(broadcast[0]!.fee, "100000", `height ${height}`);
++    } finally {
++      await node.close();
++      await rm(directory, { recursive: true, force: true });
++    }
++  }
++});
++
+ test("wallet send at the proposed height does not require a treasury while unapproved", async () => {
+   const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
+   const broadcast: Broadcast[] = [];
+@@ -141,6 +180,18 @@ test("the fork numbers remain unapproved and the active height is unreachable",
+   assert.throws(() => assertLvrForkApproved(), /unapproved placeholder/);
+ });
+ 
++test("accepts an uppercase LVR fee wallet key", async () => {
++  const address = generateKeyPair().address;
++  const path = await writeConfig({
++    chainId: "loveriver-entangle-test-1",
++    fees: { wallets: { LVR: address } },
++  });
++
++  const config = loadConfig(path, {});
++  assert.equal(config.fees.wallets.LVR, address);
++  assert.equal(feeWalletAddress(config.fees, "lvr"), address);
++});
++
+ test("rejects an invalid LVR fee wallet even when fees are disabled", async () => {
+   const path = await writeConfig({
+     chainId: "loveriver-entangle-test-1",
+@@ -187,6 +238,40 @@ test("wallet send keeps the pre-fork default while the fork is unapproved", () =
+   }
+ });
+ 
++test("the shipped config has no treasury and opens without activating the fork", async () => {
++  const config = loadConfig("chain.config.json", { CHAIN_DATA_DIR: await tempDir() });
++  assert.equal(lvrFeeTreasury(config), null);
++
++  const chain = await openChain(config);
++  try {
++    assert.equal(chain.height, 0);
++    assert.equal(chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER), null);
++    assert.equal(blockVersionAt(LVR_FORK_HEIGHT_PLACEHOLDER), LVR_LEGACY_BLOCK_VERSION);
++  } finally {
++    await chain.close();
++  }
++});
++
+ test("the compiled policy is the 0.66 LVR protocol fee split 80/20", () => {
+   assert.equal(LVR_MINIMUM_FEE_PLACEHOLDER, parseAssetAmount("0.66", DECIMALS));
+ 
+@@ -203,6 +288,40 @@ test("the fork numbers remain unapproved and the active height is unreachable",
+   }
+ });
+ 
++test("the mempool admits a pre-fork fee at the proposed height", async () => {
++  const config = await forkConfig();
++  const chain = await openChain(config);
++  try {
++    const sender = generateKeyPair();
++    const recipient = generateKeyPair();
++    const state = State.fromAllocations([
++      { address: sender.address, amount: parseAssetAmount("10", DECIMALS).toString() },
++    ]);
++    const tx = createTransaction(
++      {
++        to: recipient.address,
++        amount: parseAssetAmount("1", DECIMALS),
++        fee: DEFAULT_SEND_FEE,
++        nonce: 0,
++        timestamp: Date.now(),
++      },
++      sender.privateKey,
++    );
++    const mempool = new Mempool(10);
++    mempool.add(tx, state);
++
++    assert.equal(mempool.size, 1);
++    const policy = chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER);
++    assert.equal(policy?.mode ?? "legacy", "legacy");
++    assert.deepEqual(
++      mempool.selectForBlock(state, 10, policy).map(txHash),
++      [txHash(tx)],
++    );
++  } finally {
++    await chain.close();
++  }
++});
++
+ test("the proposed fork height still requires version 1 while unapproved", async () => {
+   const config = await forkConfig();
+   const history = historyEndingAt(LVR_FORK_HEIGHT_PLACEHOLDER - 1, config);
+-- 
+2.43.0
