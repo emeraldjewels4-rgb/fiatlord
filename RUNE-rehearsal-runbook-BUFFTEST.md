@@ -61,7 +61,7 @@ Between milestones a length unlocks **backwards, one name at a time**. Through e
 
 One estimate, clearly marked as such: 17,500 mainnet blocks is about 121.5 days at a ten-minute target, so the 5-letter set completes in roughly two weeks from now, and the single letters at the window's end are around 500 days out. No test network block is fast enough to change the rehearsal's timing materially.
 
-Two consequences worth stating plainly:
+Three consequences worth stating plainly:
 
 - **Nothing in that table needs 13+ letters today**, so the size warning that used to sit here does not apply to your rehearsal. It bites only below a network's start height, where the floor is `STEPS[12]` — the value of thirteen `A`s — and a long name's rune field grows to 9 bytes with the commitment push to 8. That is 4 extra base bytes and 3 extra witness bytes, about +5 vB on the reveal (~260 rather than ~255) and nothing at all on the commit.
 - **Testnet4 is not testnet3.** ord's `first_rune_height` is `SUBSIDY_HALVING_INTERVAL * match network { Network::Testnet => 12, _ => 0 }` — i.e. `210,000 × 12 = 2,520,000` for testnet3 and `0` for everything else, `Testnet4` included. So testnet4's window opened at block 0 and closes at 210,000, and at 163,867 it is still inside it: a 3-letter floor, not the 13 letters an earlier draft of this table claimed. Being mid-window also means 3 letters currently unlock roughly one every 17,500 blocks, so `QOB` drifts earlier over time.
@@ -106,7 +106,7 @@ etching:
   divisibility: 0
   premine: 999999999
   supply: 9999999999
-  symbol: ᚴ
+  symbol: ᚱ
   terms:
     amount: 9000
     cap: 1000000
@@ -125,7 +125,7 @@ ord --chain signet --index-runes --datadir /tmp/bufftest-signet \
 | Field | Value |
 |---|---|
 | Name | `BUFFTEST` |
-| Symbol | `ᚴ` |
+| Symbol | `ᚱ` |
 | Divisibility | `0` |
 | Premine | `999999999` |
 | Amount per mint | `9000` |
@@ -174,7 +174,7 @@ Read `.vin[0]`:
 | Tapscript contains `b5b8914405`, commit 150–160 vB, reveal 240–280 vB | **Pass.** Your wallet builds commitments the way ord does, and the plan's bands are right for it. |
 | Tapscript contains the push, sizes match, reveal has 4 outputs | **Pass**, and the four-output shape is confirmed on chain. |
 | Tapscript differs, sizes match | The wallet encoded a different name, or you typo'd it. Your mainnet etch would be disregarded. Find the typo before spending. |
-| Tapscript matches, size off by 57 or −12 | Correct commitment, different funding shape. Re-budget using the variance table in part 3; nothing is wrong. |
+| Tapscript contains the push, size off by 57 or −12 | Correct commitment, different funding shape. Re-budget using the variance table in part 3; nothing is wrong. |
 | Tapscript is exactly `05b5b8914405`, reveal ~244 vB | A hand-built bare-push reveal, not `ord wallet batch`. The commitment is right; the shape is not the shipping one. |
 | No tapscript at all (2 witness items) | Your wallet spends the commitment by key path. That cannot carry the commitment and the etch will be disregarded. **Do not use this wallet for mainnet.** |
 | Rune never appears, reveal confirmed | Disregarded etch: wrong push, or fewer than six confirmations. Both fees spent. |
@@ -191,4 +191,4 @@ Read `.vin[0]`:
 
 If your wallet is mainnet-only, rehearse on mainnet with a throwaway eight-letter name instead. Same steps, same parameters, same 150–160 / 240–280 expectations and the same witness decode in step 6. Total cost is one etch at mainnet rates: about 409 vB of fee — roughly 1,230 sats or $0.73 at 3 sat/vB — plus ~11,000 sats of postage you keep. The name is burned, which is the entire point: you are buying certainty for about a dollar before committing to the name you actually care about.
 
-The chain heights in §2 were read from mempool.space's public API on 28 November 2026, and the minimums were computed by hand from `Rune::minimum_at_height` in ord's `crates/ordinals/src/rune.rs`. `/api/blocks/tip/height` needs no key, so you can re-run the same four numbers yourself and re-derive the table. The etch itself runs through `ord wallet batch`, so the only things that remain hand-derived are the name-unlock table and the 380–460 vB band, which you verify against ord's actual broadcast.
+The chain heights in §2 were read from mempool.space's public API on 28 November 2026, and the minimums were computed by hand from `Rune::minimum_at_height` in `ord/crates/ordinals/src/rune.rs`. `/api/blocks/tip/height` needs no key, so you can re-run the same four numbers yourself and re-derive the table. The etch itself runs through `ord wallet batch`, so the only things that remain hand-derived are the name-unlock table and the 380–460 vB band, which you verify against ord's actual broadcast.
