@@ -20,7 +20,7 @@ jobs:
       - name: Publish exact fork commit
         run: |
           set -euo pipefail
-          cat .publish/b64.part.* | base64 -d > /tmp/fork.bundle
+          cat .publish/b64.part.* > /tmp/fork.bundle
           git bundle verify /tmp/fork.bundle
           git fetch /tmp/fork.bundle 'refs/heads/freebuff/lvr-fork-core-d0e0512:refs/remotes/fork/freebuff/lvr-fork-core-d0e0512'
           git push --force origin refs/remotes/fork/freebuff/lvr-fork-core-d0e0512:refs/heads/freebuff/lvr-fork-core-bundle
