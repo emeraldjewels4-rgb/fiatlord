@@ -247,7 +247,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "c30e1ed3bf9a";
+const WORKER_ID = "10381c76024c";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -265,6 +265,7 @@ const HUB_PATH = "/api/hub";
 const HUB_CAPTURE_PATH = "/api/hub/capture";
 const HUB_MIGRATE_PATH = "/api/hub/migrate";
 const HUB_CAPTURE_MIN_TOKEN_CHARS = 32;
+const HUB_AS_OF_MAX_FUTURE_MS = 5 * 60_000;
 const HUB_SOURCES = ["bitcoin", "bisq", "p2pool", "ord", "monero", "blink"];
 const HUB_LATEST_SQL =
   "SELECT id, as_of, payload_json FROM hub_snapshots ORDER BY as_of DESC, created_at DESC LIMIT 1";
@@ -641,6 +642,15 @@ function quoteCode(market) {
   return "";
 }
 
+/** Normalise a hub timestamp, rejecting malformed and far-future values. */
+function hubSnapshotAsOf(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 64) return null;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return null;
+  if (time > Date.now() + HUB_AS_OF_MAX_FUTURE_MS) return null;
+  return new Date(time).toISOString();
+}
+
 async function latestHub(db) {
   if (!db) return { state: "unbound" };
   try {
@@ -889,6 +899,13 @@ async function hubMigrateRoute(request, env) {
           || !snapshot.sources || typeof snapshot.sources !== "object")) {
     return json({ ok: false, error: "snapshot must carry a sources object" }, 400);
   }
+  const asOf = snapshot ? hubSnapshotAsOf(snapshot.asOf) : null;
+  if (snapshot && !asOf) {
+    return json(
+      { ok: false, error: "snapshot asOf is invalid or too far in the future" },
+      400,
+    );
+  }
 
   try {
     const statements = HUB_SCHEMA.map((sql) => env.DB.prepare(sql));
@@ -911,11 +928,11 @@ async function hubMigrateRoute(request, env) {
 
   if (snapshot) {
     try {
-      await saveHubSnapshot(env.DB, snapshot);
+      await saveHubSnapshot(env.DB, { ...snapshot, asOf });
     } catch {
       return json({ ok: false, error: "snapshot write failed" }, 500);
     }
-    answer.seededAsOf = String(snapshot.asOf ?? "");
+    answer.seededAsOf = asOf;
   }
   return json(answer);
 }

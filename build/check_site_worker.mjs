@@ -1838,6 +1838,19 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
     body: { snapshot: { asOf: "2026-12-05T00:00:00.000Z" } },
   });
   eq("hub migrate rejects a snapshot without sources", badBody.response.status, 400);
+
+  const future = { ...HUB_SNAPSHOT, asOf: "2999-01-01T00:00:00.000Z" };
+  const futureStorage = hubStorage(null);
+  const futureResponse = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env: { ...host({}), DB: futureStorage.db, HUB_CAPTURE_TOKEN },
+    headers: bearer,
+    body: { snapshot: future },
+  });
+  eq("hub migrate rejects a far-future asOf", futureResponse.response.status, 400);
+  eq("hub migrate far-future writes no snapshot",
+    futureStorage.calls.filter((call) => /INSERT OR REPLACE INTO hub_snapshots/.test(call.sql)).length,
+    0);
 }
 
 // ---------------------------------------------------------------------------
