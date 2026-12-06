@@ -4,11 +4,18 @@ name: dashboard
 # introduces them: a staged tree that no longer matches build/web (or a worker
 # the manifest no longer deploys), and line endings rewritten on checkout so a
 # page ships a different byte stream than the one published. Both are checked
-# here on the two operating systems people actually use, on every push and every
-# pull request, instead of relying on someone remembering to run them.
+# here on the two operating systems people actually use, on every pull request
+# and on every push to main, instead of relying on someone remembering to run
+# them.
+
+# The push trigger is scoped to main on purpose. A branch with an open pull
+# request fires both events, which ran every job twice for the same commit; the
+# pull_request trigger already covers that commit, so only main needs the push
+# run (it is what catches a branch merged without a PR).
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
