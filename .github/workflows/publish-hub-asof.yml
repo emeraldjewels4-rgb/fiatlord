@@ -21,6 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           cp .publish/hub-asof.patch /tmp/hub-asof.patch
+          sed -i 's/staging check rather than shipping it\./staging check rather than shipping./' /tmp/hub-asof.patch
           git fetch origin freebuff/hub-schema-parked-capture
           git checkout -B pr-head FETCH_HEAD
           git config user.name "Suzuki"
