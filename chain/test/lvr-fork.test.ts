@@ -22,7 +22,7 @@ import {
   nextDifficulty,
   validateBlock,
 } from "../src/block.ts";
-import type { ChainConfig } from "../src/config.ts";
+import { loadConfig, type ChainConfig } from "../src/config.ts";
 import { EMPTY_MERKLE_ROOT, generateKeyPair, merkleRoot, ZERO_HASH } from "../src/crypto.ts";
 import { parseAssetAmount } from "../src/fees.ts";
 import {
@@ -30,6 +30,7 @@ import {
   assertLvrForkApproved,
   assertLvrForkApprovedReachable,
   blockVersionAt,
+  DEFAULT_SEND_FEE,
   LVR_BLOCK_VERSION,
   LVR_FORK_HEIGHT,
   LVR_FORK_HEIGHT_PLACEHOLDER,
@@ -44,11 +45,12 @@ import {
   lvrFeeTreasury,
   sendFeeAt,
 } from "../src/lvr-fork.ts";
+import { Mempool } from "../src/mempool.ts";
 import { State } from "../src/state.ts";
 import { createTransaction, txHash } from "../src/tx.ts";
 import type { Block, BlockHeader, SignedTx } from "../src/types.ts";
 import { DECIMALS } from "../src/units.ts";
-import { openChain, testConfig } from "./helpers.ts";
+import { openChain, tempDir, testConfig } from "./helpers.ts";
 
 const treasury = generateKeyPair();
 const miner = generateKeyPair();
@@ -141,6 +143,20 @@ test("the fork numbers remain unapproved and the active height is unreachable", 
   assert.throws(() => assertLvrForkApproved(), /unapproved placeholder/);
 });
 
+test("the shipped config has no treasury and opens without activating the fork", async () => {
+  const config = loadConfig("chain.config.json", { CHAIN_DATA_DIR: await tempDir() });
+  assert.equal(lvrFeeTreasury(config), null);
+
+  const chain = await openChain(config);
+  try {
+    assert.equal(chain.height, 0);
+    assert.equal(chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER), null);
+    assert.equal(blockVersionAt(LVR_FORK_HEIGHT_PLACEHOLDER), LVR_LEGACY_BLOCK_VERSION);
+  } finally {
+    await chain.close();
+  }
+});
+
 test("the compiled policy is the 0.66 LVR protocol fee split 80/20", () => {
   assert.equal(LVR_MINIMUM_FEE_PLACEHOLDER, parseAssetAmount("0.66", DECIMALS));
 
@@ -184,6 +200,40 @@ test("wallet send keeps the pre-fork default while the fork is unapproved", () =
 
   for (const height of [LVR_FORK_HEIGHT_PLACEHOLDER, LVR_FORK_HEIGHT_PLACEHOLDER + 1, 2_000_000]) {
     assert.equal(sendFeeAt(height), before, `height ${height}`);
+  }
+});
+
+test("the mempool admits a pre-fork fee at the proposed height", async () => {
+  const config = await forkConfig();
+  const chain = await openChain(config);
+  try {
+    const sender = generateKeyPair();
+    const recipient = generateKeyPair();
+    const state = State.fromAllocations([
+      { address: sender.address, amount: parseAssetAmount("10", DECIMALS).toString() },
+    ]);
+    const tx = createTransaction(
+      {
+        to: recipient.address,
+        amount: parseAssetAmount("1", DECIMALS),
+        fee: DEFAULT_SEND_FEE,
+        nonce: 0,
+        timestamp: Date.now(),
+      },
+      sender.privateKey,
+    );
+    const mempool = new Mempool(10);
+    mempool.add(tx, state);
+
+    assert.equal(mempool.size, 1);
+    const policy = chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER);
+    assert.equal(policy?.mode ?? "legacy", "legacy");
+    assert.deepEqual(
+      mempool.selectForBlock(state, 10, policy).map(txHash),
+      [txHash(tx)],
+    );
+  } finally {
+    await chain.close();
   }
 });
 

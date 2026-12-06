@@ -124,6 +124,45 @@ test("wallet send stays on the pre-fork fee at the proposed height", async () =>
   }
 });
 
+test("wallet send stays pre-fork on both sides of the proposed boundary", async () => {
+  for (const height of [LVR_FORK_HEIGHT_PLACEHOLDER, LVR_FORK_HEIGHT_PLACEHOLDER + 1]) {
+    const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
+    const broadcast: Broadcast[] = [];
+    const node = await stubNode(height, broadcast);
+    try {
+      const keyPath = await walletFile(directory);
+      const treasury = await uppercaseTreasuryConfig(directory);
+      const recipient = generateKeyPair().address;
+
+      await execFileAsync(
+        process.execPath,
+        [
+          "src/cli.ts",
+          "wallet",
+          "send",
+          "--config",
+          treasury.path,
+          "--key",
+          keyPath,
+          "--to",
+          recipient,
+          "--amount",
+          "1",
+          "--rpc",
+          node.base,
+        ],
+        { cwd: CHAIN_DIR },
+      );
+
+      assert.equal(broadcast.length, 1, `height ${height}`);
+      assert.equal(broadcast[0]!.fee, "100000", `height ${height}`);
+    } finally {
+      await node.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+});
+
 test("wallet send at the proposed height does not require a treasury while unapproved", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
   const broadcast: Broadcast[] = [];

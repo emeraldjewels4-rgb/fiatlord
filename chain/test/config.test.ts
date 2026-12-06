@@ -82,6 +82,18 @@ test("accepts valid LVR fee and burn addresses", async () => {
   assert.equal(config.fees.burnAddresses.lvr, address);
 });
 
+test("accepts an uppercase LVR fee wallet key", async () => {
+  const address = generateKeyPair().address;
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: { wallets: { LVR: address } },
+  });
+
+  const config = loadConfig(path, {});
+  assert.equal(config.fees.wallets.LVR, address);
+  assert.equal(feeWalletAddress(config.fees, "lvr"), address);
+});
+
 test("rejects an invalid LVR fee wallet even when fees are disabled", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
