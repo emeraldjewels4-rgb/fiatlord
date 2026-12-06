@@ -142,18 +142,19 @@ Commands:
   p2pool uptime                  p2pool node uptime.
   hub                          Combined read-only Bitcoin, market, mining and indexer snapshot.
   hub-server                   Run the standalone read-only hub HTTP service.
-  ai advise                    Advisory AI review of a running node; no chain writes.
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
   rune preflight       Check a Rune etch offline (no signing, funding or broadcast).
   rune plan            Build and sign a Rune commit/reveal plan offline (no broadcast).
+  ai advise                    Advisory AI review of a running node; no chain writes.
   help                 Show this help.
 
 Options:
   --config <path>      Chain config (default: ./chain.config.json).
   --key <path>         Wallet file, for mine/wallet/send.
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
+  --model <name>       Model for ai advise (default: CHAIN_AI_MODEL or gpt-4o-mini).
   --out <path>         Where to write output (wallet new, ordiscan).
   --to <address>       Recipient address for wallet send.
   --amount <n>         LVR for wallet send; integer units for quote/rune.
@@ -220,7 +221,6 @@ Options:
   --poll <ms>          Receipt poll interval for swap (default: 1500).
   --host <host>        Bind address for quote-server or hub-server (default: 127.0.0.1).
   --port <n>           Port for quote-server (8600) or hub-server (8700).
-  --model <name>       Model for ai advise (default: CHAIN_AI_MODEL or gpt-4o-mini).
   --help               Show this help.
 
 For quote, --from and --to are asset codes, not wallet addresses, and --amount
@@ -1326,6 +1326,19 @@ async function hub(flags: Map<string, string>): Promise<void> {
   await writeJsonOutput(result, flags);
 }
 
+async function ai(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  if (action !== "advise") {
+    throw new ChainError("usage: ai advise [--model <name>] [--out <path>]", "bad_command");
+  }
+  const status = await rpcGet<Record<string, unknown>>(rpcBase(flags), "/api/status");
+  const model = flags.get("model");
+  const advisor = createChainAiAdvisor(process.env, {
+    ...(model && model !== "true" ? { model } : {}),
+  });
+  await writeJsonOutput(await advisor.advise(status), flags);
+}
+
 async function quote(flags: Map<string, string>): Promise<void> {
   const config = loadConfig(flags.get("config"));
   const service = createQuoteService(config.fiat, { fees: config.fees });
@@ -1440,19 +1453,6 @@ async function runQuoteServer(flags: Map<string, string>): Promise<void> {
   });
 }
 
-async function ai(flags: Map<string, string>, positional: string[]): Promise<void> {
-  const action = positional[0];
-  if (action !== "advise") {
-    throw new ChainError("usage: ai advise [--model <name>] [--out <path>]", "bad_command");
-  }
-  const status = await rpcGet<Record<string, unknown>>(rpcBase(flags), "/api/status");
-  const model = flags.get("model");
-  const advisor = createChainAiAdvisor(process.env, {
-    ...(model && model !== "true" ? { model } : {}),
-  });
-  await writeJsonOutput(await advisor.advise(status), flags);
-}
-
 async function runHubServer(flags: Map<string, string>): Promise<void> {
   const port = flags.get("port") ? Number(flags.get("port")) : 8700;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -1555,9 +1555,6 @@ async function main(argv: readonly string[]): Promise<void> {
     case "hub":
       await hub(args.flags);
       return;
-    case "ai":
-      await ai(args.flags, args.positional);
-      return;
     case "hub-server":
       await runHubServer(args.flags);
       return;
@@ -1584,6 +1581,9 @@ async function main(argv: readonly string[]): Promise<void> {
       if (action === "send") return walletSend(args.flags);
       throw new ChainError(`unknown wallet action ${action}`, "bad_command");
     }
+    case "ai":
+      await ai(args.flags, args.positional);
+      return;
     case "help":
     case "--help":
     case "-h":
