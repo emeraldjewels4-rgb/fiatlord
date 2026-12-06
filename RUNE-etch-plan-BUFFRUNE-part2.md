@@ -72,7 +72,7 @@ An etch is **two transactions**: a commit (a pay-to-taproot output committing to
 
 Two of those numbers come from ord rather than from Bitcoin's framing, so they are worth showing.
 
-**Four outputs, not three.** `create_batch_transactions` pushes a postage output for the empty `inscriptions:` entry **before** the premine output, so the reveal is postage + premine + runestone + change. The earlier drafts counted three outputs — premine, runestone, change — and were 43 vB light for that reason alone. No separate "inscription postage" output exists on any other path: the `inscriptions:` list is mandatory even when it inscribes nothing, and entry 0 is what carries the rune commitment.
+**Four outputs, not three.** `create_batch_transactions` pushes a postage output for the empty `inscriptions:` entry **before** the premine output, so the reveal is postage + premine + runestone + change. The earlier drafts counted three outputs — premine, runestone, change — and were 43 vB light for that reason alone. This is not an artifact of inscribing content: the `inscriptions:` list is mandatory even when it inscribes nothing, and it is entry 0 that carries the rune commitment, so that postage output is always there.
 
 **The 24-byte payload, not 26.** The runestone `OP_RETURN` is `OP_RETURN` (1) + `OP_PUSHNUM_13`, the runestone magic number `0x5d` (1) + one push of a 24-byte payload (1 + 24) = 27 bytes. The payload is **six** tag/value pairs, and there is no Divisibility pair at all:
 
@@ -91,7 +91,7 @@ Values are LEB128, so a value costs ⌈bits ÷ 7⌉ bytes: the rune needs 35 bit
 
 **The tapscript is not a 6-byte bare push in a real batch.** ord's unit tests spend a leaf of `script::Builder::new().push_slice(rune.commitment())` — for `BUFFRUNE` that is `0x05` + `14 59 91 44 05`, six bytes. It is a useful floor and a clean way to derive the rest of the reveal, but canonical `ord wallet batch` wraps the reveal in an inscription envelope, so the real leaf also carries a 32-byte internal-pubkey push and `OP_CHECKSIG` and is tens of bytes longer: `T` ≈ 50–60 gives a witness of 153–163 and a reveal of **255–257 vB**. Measure it from `vin[0].txinwitness[1]` of the reveal rather than predicting it.
 
-**Total: 154 + 255 ≈ 409 vB nominal, band 380–460 vB.** The earlier figures said 355 because they were short in two places at once: a 26-byte payload (two bytes too many, in the *other* direction) and then a three-output reveal with a bare-push leaf, which undercounts by ~86 vB.
+**Total: 154 + 255 ≈ 409 vB nominal, band 380–460 vB.** The earlier 355 was short by 54 vB, from a three-output reveal with a bare-push leaf; its 26-byte payload had been two bytes too many, which pushed in the other direction.
 
 ### 4.3 What to assert
 
