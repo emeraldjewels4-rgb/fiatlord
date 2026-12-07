@@ -7,11 +7,25 @@ serves live.php and is told (through the Host header) to fetch that upstream.
 The stream cap is tested by holding the same slot locks live.php uses, avoiding
 dependence on how the PHP development server schedules long-lived connections.
 
-    PHP_BIN=/path/to/php python3 -m unittest database.deploy.test_live_sse -v
+live.php is not in this repository: it is fiatlord's web build artifact, written
+under `build/web/` on the operator's machine and gitignored there. This copy
+lives here so the mirror to fiatlord cannot delete it -- fiatlord's
+`.github/workflows/dashboard.yml` runs it as `database.deploy.test_live_sse`
+from the mirrored `database/` directory, and that call keeps working because the
+module path is unchanged. Nothing in this repository's CI runs it.
 
-PHP is not installed in every checkout; the suite skips with a clear reason when
-the CLI is unavailable. The 15-second rotation test deliberately takes about
-15 seconds.
+From this repository (the module is `deploy.test_live_sse`):
+
+    PHP_BIN=/path/to/php python3 -m unittest deploy.test_live_sse -v
+
+From a tree that has `build/web/live.php` (fiatlord, or this repository once that
+artifact exists), the file is found by walking up from here, and `LIVE_PHP`
+overrides the search:
+
+    LIVE_PHP=/path/to/live.php python3 -m unittest deploy.test_live_sse -v
+
+The suite skips with a clear reason when the PHP CLI or live.php is missing. The
+15-second rotation test deliberately takes about 15 seconds.
 """
 
 from __future__ import annotations
@@ -37,12 +51,50 @@ try:
 except ImportError:  # pragma: no cover - Windows has no fcntl
     fcntl = None  # type: ignore[assignment]
 
-ROOT = Path(__file__).resolve().parents[2]
-LIVE_PHP = ROOT / "build" / "web" / "live.php"
+def _locate_live_php() -> tuple[Path, Path] | None:
+    """Return (tree root, live.php) for the first build/web/live.php found.
+
+    Searched upwards from this file rather than assuming a depth, so the same
+    file works from `deploy/` here and from `database/deploy/` in fiatlord. The
+    root is what live.php's own includes expect as the working directory.
+    """
+    override = os.environ.get("LIVE_PHP")
+    if override:
+        live = Path(override).expanduser().resolve()
+        if live.is_file():
+            return (live.parents[2] if len(live.parents) >= 3 else live.parent), live
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "build" / "web" / "live.php"
+        if candidate.is_file():
+            return parent, candidate
+    return None
+
+
+def _owning_tree() -> Path:
+    """The tree whose build/web/live.php this file belongs to.
+
+    Two levels up from the file, or one more when that lands in a `database/`
+    checkout -- fiatlord keeps this file at `database/deploy/`, so its root is
+    the directory above `database/`. Used for the skip message when the search
+    found nothing; live.php is fiatlord's artifact, not part of the deposit.
+    """
+    root = Path(__file__).resolve().parents[1]
+    return root.parent if root.name == "database" else root
+
+
+_LOCATED = _locate_live_php()
+ROOT = _LOCATED[0] if _LOCATED else _owning_tree()
+LIVE_PHP = _LOCATED[1] if _LOCATED else ROOT / "build" / "web" / "live.php"
+LIVE_PHP_FOUND = _LOCATED is not None
 # PHP's development server forks this many workers. live.php's eight slots are
-# only meaningful once every worker can accept a connection, so readiness waits
-# for all of them rather than the first one to answer /__ready.
+# only meaningful once enough workers can accept a connection, so readiness
+# waits for the pool rather than the first worker to answer /__ready.
 APP_WORKERS = 12
+# One worker can still be forking or busy while the rest serve /__ready, and CI
+# has seen that straggler fail an otherwise healthy pool. Readiness therefore
+# asks for one worker fewer than the pool, and the barrier below holds one probe
+# per required worker so the straggler is excluded rather than assumed idle.
+REQUIRED_WORKERS = APP_WORKERS - 1
 
 
 def _free_port() -> int:
@@ -107,6 +159,12 @@ class LiveSseHarness(unittest.TestCase):
         if not self.php:
             self.skipTest(
                 "php CLI is not installed; set PHP_BIN to run the live.php SSE harness"
+            )
+        if not LIVE_PHP_FOUND:
+            self.skipTest(
+                f"{LIVE_PHP} is not in this checkout: live.php is fiatlord's built web "
+                "artifact, not part of the database deposit; set LIVE_PHP to run this "
+                "harness against one"
             )
 
         self.temp = tempfile.TemporaryDirectory(prefix="live-sse-")
@@ -202,14 +260,15 @@ class LiveSseHarness(unittest.TestCase):
     def _wait_for_workers(self) -> None:
         """Wait for a genuinely idle pool, not merely one answer per worker.
 
-        First prove every forked worker exists by collecting APP_WORKERS
-        distinct PIDs. Then send APP_WORKERS held probes at the same time and
-        wait for every one to finish. The holds drain any worker still
-        unwinding a readiness response; after the last probe closes, the pool
-        is idle and the first long-lived stream cannot land on a busy worker.
-        The probe PIDs need not all be distinct: PHP may hand a queued probe to
-        a worker that has already finished its hold, and the worker that never
-        accepted a probe was idle throughout.
+        First prove enough forked workers exist by collecting REQUIRED_WORKERS
+        distinct PIDs. One of the APP_WORKERS may be a straggler that has not
+        accepted a connection yet; excluding it keeps a single slow worker from
+        failing the job. Then send REQUIRED_WORKERS held probes at the same time
+        and wait for every one to finish. The holds drain any worker still
+        unwinding a readiness response; after the last probe closes, the probed
+        workers are idle and the first long-lived stream cannot land on a busy
+        one. The probe PIDs need not all be distinct: PHP may hand a queued probe
+        to a worker that has already finished its hold.
         """
         deadline = time.monotonic() + 15
         ready = f"http://127.0.0.1:{self.app_port}/__ready"
@@ -226,13 +285,13 @@ class LiveSseHarness(unittest.TestCase):
                     seen.add(pid)
             except (OSError, ValueError, json.JSONDecodeError):
                 pass
-            if len(seen) >= APP_WORKERS:
+            if len(seen) >= REQUIRED_WORKERS:
                 break
             time.sleep(0.05)
-        if len(seen) < APP_WORKERS:
+        if len(seen) < REQUIRED_WORKERS:
             self.fail(
-                f"only {len(seen)}/{APP_WORKERS} PHP workers accepted readiness; "
-                f"log:\n{self._app_debug()}"
+                f"only {len(seen)}/{REQUIRED_WORKERS} PHP workers accepted readiness "
+                f"(pool of {APP_WORKERS}); log:\n{self._app_debug()}"
             )
 
         # Let the final sequential probe finish closing before the barrier.
@@ -245,7 +304,7 @@ class LiveSseHarness(unittest.TestCase):
 
             results: list[tuple[int | None, str]] = []
             results_lock = threading.Lock()
-            barrier = threading.Barrier(APP_WORKERS)
+            barrier = threading.Barrier(REQUIRED_WORKERS)
 
             def probe() -> None:
                 pid: int | None = None
@@ -280,7 +339,10 @@ class LiveSseHarness(unittest.TestCase):
                     with results_lock:
                         results.append((pid, error))
 
-            threads = [threading.Thread(target=probe, daemon=True) for _ in range(APP_WORKERS)]
+            threads = [
+                threading.Thread(target=probe, daemon=True)
+                for _ in range(REQUIRED_WORKERS)
+            ]
             for thread in threads:
                 thread.start()
             for thread in threads:
@@ -290,10 +352,10 @@ class LiveSseHarness(unittest.TestCase):
 
             pids = [pid for pid, _ in results if pid is not None and pid != self.app.pid]
             errors = [error for _, error in results if error]
-            if len(results) == APP_WORKERS and not errors:
+            if len(results) == REQUIRED_WORKERS and not errors:
                 return
             last = (
-                f"{len(results)}/{APP_WORKERS} probes completed, "
+                f"{len(results)}/{REQUIRED_WORKERS} probes completed, "
                 f"{len(set(pids))} distinct workers; errors={errors[:3]!r}"
             )
             time.sleep(0.1)

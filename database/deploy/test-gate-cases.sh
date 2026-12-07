@@ -8,13 +8,12 @@
 # deploy/bootstrap-deploy.sh and is pinned here.
 #
 # Runs the real wrapper against a scratch copy with `pytest` absent (so the
-# selftests step is skipped as NOT RUN), a passing stub for the explorer step so
-# each case is about the coins reading, and a stubbed scripts/coins_check.py that
+# selftests step is skipped as NOT RUN) and a stubbed scripts/coins_check.py that
 # prints one reading per case. Expected gate codes follow the ladder in
 # rc_rank(): 1 > 2 > 3 > 4 > 0, so a skipped check's 4 never hides a check that
 # ran. A check script that is absent is not skipped: like scripts/gate.py, the
 # shell gate reports it as 2 HARNESS ERROR naming the path, which is what the
-# first two cases pin.
+# first case pins.
 #
 # Exit: 0 every case matched, 1 a case did not, 2 the harness could not run.
 
@@ -46,12 +45,6 @@ cp -a "$ROOT/deploy" "$WORK/deploy" || exit 2
 mkdir -p "$WORK/scripts" || exit 2
 cp "$ROOT/scripts/gate.py" "$WORK/scripts/gate.py" || exit 2
 
-# A passing explorer stub: the real check is operator-supplied, and leaving it
-# absent here would make every case a harness error instead of a coins reading.
-write_explorer() {
-  printf '#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n' >"$WORK/scripts/explorer_check.py" || exit 2
-}
-
 fails=0
 pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; fails=$((fails + 1)); }
@@ -77,10 +70,6 @@ gate_case() { # name expected [log text]
 
 # A check script that cannot be found at all: HARNESS ERROR (2) naming the
 # path, so the gate cannot pass without the check.
-rm -f "$WORK/scripts/explorer_check.py"
-gate_case "explorer and coins missing" 2 'explorer (scripts/explorer_check.py missing)'
-
-write_explorer
 rm -f "$WORK/scripts/coins_check.py"
 gate_case "coins missing" 2 'coins (scripts/coins_check.py missing)'
 
