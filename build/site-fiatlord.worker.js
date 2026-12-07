@@ -226,13 +226,6 @@ const UPSTREAM_TIMEOUT_MS = 6_000;
 const PRICES_PATH = "/api/coinspot/prices";
 const API_PREFIX = "/api/";
 
-// The dashboard's hub panel can load a chain list from the operator's own host.
-// Browsers cannot call it directly: fiatgod.x10.mx answers no CORS header, so
-// this same-origin route fetches it server-side. It is not a general proxy --
-// one host, https only, /api/ paths only, and no following redirects off it.
-const NETWORKS_PATH = "/api/networks";
-const NETWORKS_HOSTS = new Set(["fiatgod.x10.mx", "www.fiatgod.x10.mx"]);
-const NETWORKS_TIMEOUT_MS = 10_000;
 // The dashboard puts `error` straight in front of the user, so it has to read as
 // a sentence: "not implemented" looked like a bug report rather than an answer.
 const UNIMPLEMENTED_ERROR = "CoinSpot signing is not available on this host";
@@ -255,7 +248,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "663e0e126985";
+const WORKER_ID = "a2f44ce818b7";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -642,45 +635,6 @@ function withCacheHeaders(response, path) {
     status: response.status,
     statusText: response.statusText,
     headers,
-  });
-}
-
-async function networksRoute(request) {
-  const target = new URL(request.url).searchParams.get("endpoint");
-  if (!target) {
-    return json({ ok: false, error: "Add the fiatgod.x10.mx API endpoint first." }, 400);
-  }
-  let url;
-  try {
-    url = new URL(target);
-  } catch {
-    return json({ ok: false, error: "That endpoint is not a valid URL." }, 400);
-  }
-  if (url.protocol !== "https:" || !NETWORKS_HOSTS.has(url.hostname) || (url.port && url.port !== "443")) {
-    return json({ ok: false, error: "Only https://fiatgod.x10.mx endpoints can be loaded." }, 400);
-  }
-  if (!url.pathname.startsWith("/api/")) {
-    return json({ ok: false, error: "The endpoint must be an /api/ path on fiatgod.x10.mx." }, 400);
-  }
-  const headers = { accept: "application/json", "user-agent": "fiatlord-dashboard/1" };
-  const authorization = request.headers.get("authorization");
-  if (authorization) headers.authorization = authorization;
-  let upstream;
-  try {
-    upstream = await fetch(url.href, {
-      headers,
-      redirect: "manual",
-      signal: AbortSignal.timeout(NETWORKS_TIMEOUT_MS),
-    });
-  } catch {
-    return json({ ok: false, error: "fiatgod.x10.mx did not answer." }, 502);
-  }
-  return new Response(await upstream.text(), {
-    status: upstream.status,
-    headers: {
-      "content-type": upstream.headers.get("content-type") || "application/json; charset=utf-8",
-      "cache-control": "no-store",
-    },
   });
 }
 
