@@ -62,6 +62,8 @@ class Environment:
         self.constants: set[str] = set()
 
     def define(self, name: str, value: Any, const: bool = False) -> None:
+        if name in self.values and name in self.constants:
+            raise FusionRuntimeError(f"cannot redeclare constant {name!r}")
         self.values[name] = value
         if const:
             self.constants.add(name)
