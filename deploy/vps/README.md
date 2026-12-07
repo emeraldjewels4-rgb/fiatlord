@@ -113,6 +113,12 @@ ${PY:-python3} build/check_live.py --url http://127.0.0.1:8787
 `db` is reported as `"bound"` because `env.DB` exists; with SQLite there is no
 separate binding to forget.
 
+CI does this without a host: `python build/check_vps_host.py` rebuilds the
+bundle, boots `server.mjs` on loopback with a temporary `DATA_DIR`, and asserts
+`/api/version`, the shell's `no-cache`, an asset's `immutable` lifetime with its
+304 revalidation, and the 501 signing answers. Run it before changing the
+Worker or the shims.
+
 ## Data
 
 `/var/lib/fiatlord/prices.sqlite` holds one row: the last good price snapshot

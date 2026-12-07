@@ -11,10 +11,8 @@ export PY="/c/Users/suzig/AppData/Local/Programs/Python/Python312/python"
 ```
 
 `export` matters: without it the variable is set in the shell but not passed to
-child processes, so `build/deploy_vps.sh` (and anything else it spawns) would
-not see `$PY` and would fall back to the broken `python3` stub. If you would
-rather not export it, pass it on the command line instead:
-`PY="$PY" ./build/deploy_vps.sh`.
+child processes, so anything that shells out would not see `$PY` and would fall
+back to the broken `python3` stub.
 
 ## 0. Before anything moves
 
@@ -1014,12 +1012,10 @@ The dashboard also runs on a plain VPS: the pinned worker unchanged under Node,
 with `env.ASSETS` served from `public/` and `env.DB` replaced by SQLite. The
 sources, systemd unit, nginx template and full procedure are in
 [deploy/vps/README.md](deploy/vps/README.md). Build the bundle with
-`$PY build/make_vps_bundle.py` and install it from the extracted tarball with
-`sudo ./install.sh`; `build/deploy_vps.sh` does both over SSH once `VPS_HOST`,
-`VPS_USER` and `VPS_SSH_KEY` are set. The runbook exports `$PY` above, and the
-script reads it through `${PY:-python3}`; if `$PY` is set but not exported,
-run `PY="$PY" ./build/deploy_vps.sh` so the bundle build uses the right
-interpreter instead of the broken `python3` stub.
+`$PY build/make_vps_bundle.py`, copy `build/fiatlord-vps.tar.gz` to the host,
+extract it and run `sudo ./install.sh` from the extracted tree. Nothing in the
+repository connects to the host for you: SSH, DNS and the certificate are
+manual steps, documented in that README.
 
 The price snapshot is `/var/lib/fiatlord/prices.sqlite` (plus its `-wal` and
 `-shm` files), the only path the unit may write to. The five-minute carry window

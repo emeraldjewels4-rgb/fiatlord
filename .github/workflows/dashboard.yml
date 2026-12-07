@@ -60,6 +60,31 @@ jobs:
       - name: Line endings in the working tree
         run: git status --short
 
+  # The shim check above reads the source; this one runs it. The bundle is
+  # rebuilt from the checkout, booted on loopback with a throwaway DATA_DIR, and
+  # asked for the version, the shell, a pinned asset (including its 304) and the
+  # 501 signing routes. A bundle that is stale or will not boot fails here.
+  vps-host:
+    name: VPS host boots and serves the contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # install.sh refuses anything older than 22.13 because unflagged
+      # node:sqlite arrived there; pin what the host is documented to run on
+      # instead of relying on whatever the image ships.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Boot the bundle and assert what it serves
+        run: python build/check_vps_host.py
+
   php-regression:
     name: PHP live regressions
     runs-on: ubuntu-latest

@@ -124,17 +124,22 @@ def main() -> int:
     else:
         print(f"ok   chained: {len(chained)} call(s), all recognized")
 
-    # Staged copy should match the canonical worker.
+    # A staged copy that no longer matches the canonical worker is a stale
+    # bundle: it would deploy code the checkout no longer has. That is a
+    # failure, not a note -- check_vps_host.py rebuilds before booting, so a
+    # stale tree here means something else produced it.
     if STAGED.exists():
         if STAGED.read_bytes() != WORKER.read_bytes():
-            print(f"note  {STAGED.relative_to(ROOT)} differs from "
-                  f"{WORKER.relative_to(ROOT)} (rebuild the bundle before deploying)")
+            failed += 1
+            print(f"FAIL {STAGED.relative_to(ROOT)} differs from "
+                  f"{WORKER.relative_to(ROOT)}: stale bundle")
+            print("     rebuild: python build/make_vps_bundle.py")
         else:
             print(f"ok   staged worker matches canonical")
 
     if failed:
-        print(f"\n{failed} check(s) failed: the Worker uses a D1/asset binding "
-              "call the VPS shims do not implement.")
+        print(f"\n{failed} check(s) failed: the VPS bundle is stale, or the Worker "
+              "uses a D1/asset binding call the shims do not implement.")
         return 1
     print("\nall VPS shim binding calls are covered")
     return 0
