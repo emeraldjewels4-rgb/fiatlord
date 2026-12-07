@@ -13,8 +13,8 @@ import {
   computeMerkleRoot,
   difficultyTargetHex,
   headerHasher,
-  BLOCK_VERSION,
 } from "./block.ts";
+import { blockVersionAt } from "./lvr-fork.ts";
 import type { Chain } from "./chain.ts";
 import type { Mempool } from "./mempool.ts";
 import { errorMessage } from "./errors.ts";
@@ -75,13 +75,13 @@ export class Miner {
     const transactions = this.mempool.selectForBlock(
       this.chain.stateView,
       this.chain.config.mempool.maxBlockTransactions,
-      feePolicy?.surcharge ?? 0n,
-      feePolicy?.burnAddress,
+      feePolicy,
     );
+    const feePolicyHash = this.chain.feePolicyHashAt(height);
 
     const timestamp = Math.max(Date.now(), parent.header.timestamp + 1);
     const header: BlockHeader = {
-      version: BLOCK_VERSION,
+      version: blockVersionAt(height),
       chainId: this.chain.config.chainId,
       height,
       prevHash: blockHash(parent.header),
@@ -91,6 +91,7 @@ export class Miner {
       difficulty,
       nonce: 0,
       miner: this.address,
+      ...(feePolicyHash === null ? {} : { feePolicyHash }),
     };
 
     let included: SignedTx[] = transactions;

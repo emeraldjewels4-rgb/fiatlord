@@ -67,6 +67,8 @@ as untrusted data.
 - `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bitcoin, Bisq, p2pool, ord, Monero and Blink; CLI only)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
+- `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
+- `upgrade-planner.ts` — `parseUpgradeManifest`, `planUpgrades`, `renderFusionPolicy`, `UPGRADE_BOUNDARY` (height-gated schedule and empty automatic-update boundary; never applies)
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
 - `abort.ts` — `raceWithSignal` (one waiter's cancellation does not cancel a shared fetch)
 - `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask, outlier and spread helpers
@@ -167,12 +169,54 @@ when the operator allows it, one mining round.
 | GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`) |
 | GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`) |
 | GET | `/api/mempool` | Pending transactions |
+| GET | `/api/mining` | Local miner state, chain head, mempool size and difficulty |
 | GET | `/api/peers` | Connected peers |
 | POST | `/api/tx` | Submit a signed transaction |
 | POST | `/api/mine` | Mine one block (requires `rpc.mineEnabled`) |
 
 The list endpoints clamp nothing: `limit` accepts any positive integer and
 returns as many rows as exist.
+
+### Mining status
+
+`GET /api/mining` is a read-only snapshot of this node's local miner and chain.
+It never starts, stops or runs mining, and it spends no CPU. A node without a
+miner key answers normally with `miner.configured: false` and
+`miner.address: null`:
+
+```json
+{
+  "miner": { "configured": true, "running": true, "address": "fl…" },
+  "chain": {
+    "chainId": "loveriver-entangle",
+    "height": 1234,
+    "head": "…",
+    "difficulty": 6,
+    "timestamp": 1764547200000
+  },
+  "mempool": { "size": 2 },
+  "asOf": "2026-12-03T00:00:00.000Z"
+}
+```
+
+`miner.running` only says whether this process is mining continuously; a node
+with `rpc.mineEnabled` can answer a one-off `POST /api/mine` while running is
+false. `chain.height` and `chain.head` are the current tip, `chain.difficulty`
+is that block's difficulty, and `mempool.size` is the pending transaction count.
+
+Reach it the same way as the rest of the API: over loopback. The default bind
+is `127.0.0.1:8545`, so from the node host run
+`curl -fsS http://127.0.0.1:8545/api/mining`. From another machine, use an SSH
+tunnel rather than exposing the unauthenticated API:
+
+```bash
+ssh -N -L 8545:127.0.0.1:8545 user@node-host
+curl -fsS http://127.0.0.1:8545/api/mining
+```
+
+If a reverse proxy already publishes the explorer, expose this route only to
+the monitoring client that needs it (for example with proxy authentication or
+an IP allowlist). Do not bind `CHAIN_RPC_HOST=0.0.0.0` for this endpoint.
 
 `POST /api/tx` takes the same JSON the wallet signs:
 
@@ -605,6 +649,82 @@ per-source error stays in the payload. Responses use `Cache-Control: no-store`
 and never expose request headers or credentials. Unknown sources return 404 and
 non-GET requests return 405.
 
+Successful full captures can also be persisted through a `HubStore` supplied as
+`store` to `startHubServer`. The standalone `hub-server` command uses
+`MemoryStore`; an embedded server can pass `D1Store` with its D1 binding or
+`MySqlStore` with a MySQL client. Writes are limited to one every fifteen
+minutes by default (`storeIntervalMs`), because the HTTP cache refreshes every
+few seconds and a write per refresh would grow the projection tables for no
+benefit. Set it to `0` to persist every capture. A failed store write is logged
+and retried on the next capture; it never turns a readable snapshot into a 500.
+The implementations, including the source-health and Bisq market projections,
+are in `hub-store.ts`.
+
+## Upgrading the chain (advisory)
+
+`upgrade plan` evaluates a local manifest against a height. It reports releases
+that are ready, pending or blocked by a missing prerequisite and never downloads
+or applies code:
+
+```bash
+node src/cli.ts upgrade plan --manifest upgrade-manifest.json --height 120000
+node src/cli.ts upgrade plan --manifest upgrade-manifest.json --activated fees-v1
+node src/cli.ts upgrade plan --manifest upgrade-manifest.json --height 120000 --fusion
+```
+
+```json
+{
+  "version": 1,
+  "releases": [
+    {
+      "id": "fees-v2",
+      "title": "Fee policy v2",
+      "version": "0.2.0",
+      "activationHeight": 100000,
+      "requires": [],
+      "steps": ["review the diff", "restart one node", "verify the fee policy"],
+      "rollback": ["restore the previous config"]
+    }
+  ]
+}
+```
+
+Omitting `--height` reads the running node's current height. A deployment still
+has to be reviewed and performed by an operator; this command does not turn the
+node into a self-modifying system.
+
+`--fusion` turns the same plan into a small declarative Fusion policy instead of
+JSON. The policy is generated deterministically from the validated manifest, not
+from model output, and the node never interprets or executes it. Use `--out` to
+write the policy to a file. A checked-in example lives at
+`fusion/examples/upgrade_policy.fusion`; the Fusion tests parse it without
+running it, and the chain test checks that the planner reproduces it exactly.
+
+### Upgrade boundary
+
+No release is applied automatically. `upgrade plan` is a one-shot command that
+reads the manifest and prints or writes the requested plan; it never changes the
+node. No shipped timer, systemd unit or cron job reads the manifest or invokes
+it. `activationHeight` is a readiness gate only: reaching it moves a release
+from pending to ready (or leaves it blocked by a prerequisite). It does not
+deploy code, edit config, restart the node or activate the release. The plan
+carries this boundary as `boundary.automatic: []` and `boundary.requiresApproval`.
+
+| Action | Automatic? | Requires |
+| --- | --- | --- |
+| Generate JSON or a Fusion policy | No; only when the command is run | Operator runs `upgrade plan` |
+| Reach a release's `activationHeight` | No | Operator review; the release stays ready or blocked |
+| Deploy or restart chain code | No | Operator review and `deploy-remote.sh`, or a manual pull and restart |
+| Change configuration or environment values | No | Operator edit and restart |
+| Activate a release from the manifest | No | Operator action after review |
+| Apply database schema migrations | No | Operator runs the database `make upgrade` |
+| Apply a fee policy already in running code | At its compiled activation height | That code was deployed by an operator earlier; the policy itself is not configurable |
+
+That last row is not an upgrade: it is a rule already present in the deployed
+code. Nothing in the upgrade path changes automatically. Installing the code,
+changing its configuration, and activating a manifest release all require a
+human.
+
 ## Fiat quotes (AUD)
 
 The node can quote a trade instead of only serving chain data. One request is
@@ -743,6 +863,44 @@ transaction's own network fee** and credits it to `fees.wallets.lvr`. The miner
 still receives the transaction fee and block reward; only the surcharge goes to
 the fee wallet. This changes the state root, so every node on the chain must run
 the same compiled fee policy.
+
+### The LVR fee fork
+
+> **The three fork numbers are final.** `LVR_FORK_HEIGHT` (`172_800`),
+> `LVR_MINIMUM_FEE` (`0.66` LVR) and `LVR_MINER_BPS` / `LVR_TREASURY_BPS`
+> (`2_000` / `8_000`) are the approved policy, pinned by the tripwire test in
+> `test/lvr-fork.test.ts`. Each is a consensus value, so once a block at the fork
+> is mined, changing one is another fork, not a release note.
+
+`src/lvr-fork.ts` schedules one consensus change. From block
+`LVR_FORK_HEIGHT` a header must carry version `2` and the hash of the
+split fee policy; before it, a header must carry version `1`. Both versions are
+rejected at the wrong height, so the boundary is one block wide.
+
+- **The height** decides when version 2 begins, and with it the treasury
+  requirement, because a version-2 header commits to the treasury. `172_800`
+  with the configured genesis `2026-12-01T00:00:00Z` and a 15 s block target is
+  about 30 days of continuous mining -- late December 2026 at the earliest, later
+  whenever blocks run slow -- and well before the `2_000_000`-block first halving.
+- **The minimum fee** is the floor on a version-2 fee; a transaction under it is
+  refused (`fee_below_minimum`) and a header cannot claim the policy without it.
+  `0.66` LVR is the same amount version-1 blocks add on top of the network fee,
+  so the fork folds that surcharge into the fee instead of increasing it.
+- **The split** divides every version-2 fee: 20% to the block's miner, 80% to the
+  treasury (`2_000` and `8_000` basis points; the treasury share is floored and
+  the remainder never leaves the fee). Both bps and the treasury address are
+  inside the policy hash, so a header commits to the exact rates it was mined
+  under.
+- **The treasury is a precondition.** At and after the fork the chain needs
+  `fees.wallets.lvr`, because the header commits to its address; without it the
+  node refuses blocks with `missing_fee_treasury` instead of falling back to the
+  surcharge. Enabling that wallet is part of shipping the fork.
+
+The fork is inert on every chain this repository builds in a test -- reaching it
+would take a month of mining -- so `test/lvr-fork.test.ts` builds the boundary by
+hand: version-1 history up to one block before the fork, then the fork block and
+the block before it, each checked for the right version, the right policy hash,
+and rejection of the other version.
 
 For EVM quotes and swaps, the quote carries a `serviceFee` object (`asset`,
 integer `amount`, `wallet`, and the `bps` rate) when that asset has a configured
