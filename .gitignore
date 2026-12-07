@@ -30,6 +30,10 @@
 !/build/web/
 !/build/web/assets/
 
+# The SSE relay source, which the PHP live-regression job runs. It is the
+# page the host serves at /live.php; the tests need it in the checkout.
+!/build/web/live.php
+
 # Build tooling and the worker.
 !/build/check_live.py
 !/build/check_site_worker.mjs
