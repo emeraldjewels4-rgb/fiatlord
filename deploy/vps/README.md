@@ -191,7 +191,9 @@ changed.
 ## Not included
 
 SSH access, DNS, firewall changes and certificate issuance are deliberately not
-automated here. The deployment script (`build/deploy_vps.sh`) only connects when
-`VPS_HOST`, `VPS_USER` and `VPS_SSH_KEY` are supplied, and builds the bundle
-with `${PY:-python3}`; if `$PY` is set but not exported, run it as
-`PY="$PY" ./build/deploy_vps.sh`.
+automated here. Nothing in the repository connects to the host: build the
+bundle with `${PY:-python3} build/make_vps_bundle.py`, copy
+`build/fiatlord-vps.tar.gz` to the host, extract it and run `sudo ./install.sh`
+from the extracted tree. If `$PY` is set but not exported, pass it on the
+command line — `PY="$PY" "$PY" build/make_vps_bundle.py` — so the build uses
+the right interpreter instead of the broken `python3` stub.
