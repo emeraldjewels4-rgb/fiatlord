@@ -247,7 +247,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "d52591d322b7";
+const WORKER_ID = "10381c76024c";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -260,6 +260,54 @@ const NETWORKS_ERRORS = {
   path: "The endpoint must be an /api/ path on fiatgod.x10.mx.",
   traversal: "The endpoint path must not contain encoded traversal.",
 };
+
+const HUB_PATH = "/api/hub";
+const HUB_CAPTURE_PATH = "/api/hub/capture";
+const HUB_MIGRATE_PATH = "/api/hub/migrate";
+const HUB_CAPTURE_MIN_TOKEN_CHARS = 32;
+const HUB_AS_OF_MAX_FUTURE_MS = 5 * 60_000;
+const HUB_SOURCES = ["bitcoin", "bisq", "p2pool", "ord", "monero", "blink"];
+const HUB_LATEST_SQL =
+  "SELECT id, as_of, payload_json FROM hub_snapshots ORDER BY as_of DESC, created_at DESC LIMIT 1";
+const HUB_UTF8 = new TextEncoder();
+
+// Constant-time compare: a wrong token must not be narrowed by timing.
+function sameSecret(left, right) {
+  const a = HUB_UTF8.encode(left);
+  const b = HUB_UTF8.encode(right);
+  if (a.length !== b.length) return false;
+  let difference = 0;
+  for (let index = 0; index < a.length; index += 1) {
+    difference |= a[index] ^ b[index];
+  }
+  return difference === 0;
+}
+
+
+// build/site-fiatlord.schema.sql, statement for statement. The worker has no
+// filesystem and the Sites deploy has no migration step, so the DDL the migrate
+// route applies has to travel in the bundle; build/check_site_worker.mjs compares
+// this list with that file after normalising whitespace, so editing one without
+// the other fails the staging check instead of leaving the database stale. Every
+// statement is IF NOT EXISTS, which is what makes a second run a no-op.
+export const HUB_SCHEMA = [
+  SNAPSHOT_CREATE,
+  "CREATE TABLE IF NOT EXISTS hub_snapshots " +
+    "(id TEXT PRIMARY KEY, as_of TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS idx_hub_snapshots_as_of ON hub_snapshots (as_of DESC)",
+  "CREATE TABLE IF NOT EXISTS hub_source_status " +
+    "(snapshot_id TEXT NOT NULL, source TEXT NOT NULL, ok INTEGER NOT NULL, latency_ms INTEGER NOT NULL, " +
+    "error_code TEXT, error_message TEXT, PRIMARY KEY (snapshot_id, source))",
+  "CREATE INDEX IF NOT EXISTS idx_hub_source_status_source ON hub_source_status (source, snapshot_id)",
+  "CREATE TABLE IF NOT EXISTS bisq_markets " +
+    "(snapshot_id TEXT NOT NULL, market TEXT NOT NULL, quote TEXT NOT NULL, bid REAL, ask REAL, " +
+    "spread_bps INTEGER, quote_volume REAL, two_sided INTEGER NOT NULL, PRIMARY KEY (snapshot_id, market))",
+  "CREATE INDEX IF NOT EXISTS idx_bisq_markets_quote ON bisq_markets (snapshot_id, quote)",
+  "CREATE TABLE IF NOT EXISTS hub_events " +
+    "(id TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, observed_at TEXT NOT NULL, " +
+    "payload_json TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS idx_hub_events_observed_at ON hub_events (observed_at DESC)",
+];
 
 function toNumber(value) {
   const n = typeof value === "number" ? value : Number(value);
@@ -548,6 +596,347 @@ async function versionRoute(request, env) {
   });
 }
 
+function hubError(value) {
+  const code = typeof value?.code === "string" ? value.code.slice(0, 80) : "hub_source_error";
+  const raw = typeof value?.message === "string" ? value.message : message(value);
+  const text = raw.replace(
+    /([?&](?:api[_-]?key|token|key)=)[^&\s]+/gi,
+    "$1[redacted]",
+  );
+  return { code, message: text.slice(0, 240) };
+}
+
+function hubHealth(snapshot) {
+  const sources = {};
+  for (const name of HUB_SOURCES) {
+    const result = snapshot.sources?.[name];
+    if (!result || typeof result !== "object") {
+      sources[name] = {
+        ok: false,
+        latencyMs: 0,
+        error: { code: "missing_source", message: "source was not present in the snapshot" },
+      };
+    } else if (result.ok === true) {
+      sources[name] = { ok: true, latencyMs: Number(result.latencyMs) || 0 };
+    } else {
+      sources[name] = {
+        ok: false,
+        latencyMs: Number(result.latencyMs) || 0,
+        error: hubError(result.error),
+      };
+    }
+  }
+  return { asOf: String(snapshot.asOf), sources };
+}
+
+function isHubSource(value) {
+  return HUB_SOURCES.includes(value);
+}
+
+function quoteCode(market) {
+  const quote = market?.quote;
+  if (typeof quote === "string") return quote.toLowerCase();
+  if (quote && typeof quote === "object" && typeof quote.code === "string") {
+    return quote.code.toLowerCase();
+  }
+  return "";
+}
+
+/** Normalise a hub timestamp, rejecting malformed and far-future values. */
+function hubSnapshotAsOf(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 64) return null;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return null;
+  if (time > Date.now() + HUB_AS_OF_MAX_FUTURE_MS) return null;
+  return new Date(time).toISOString();
+}
+
+async function latestHub(db) {
+  if (!db) return { state: "unbound" };
+  try {
+    const row = await db.prepare(HUB_LATEST_SQL).first();
+    if (!row) return { state: "empty" };
+    const snapshot = JSON.parse(row.payload_json);
+    if (!snapshot || typeof snapshot !== "object" || !snapshot.sources
+        || typeof snapshot.sources !== "object") {
+      return { state: "unreadable" };
+    }
+    return { state: "present", snapshot, asOf: String(row.as_of || snapshot.asOf) };
+  } catch (error) {
+    return { state: "failed", error: message(error) };
+  }
+}
+
+function hubUnavailable(read) {
+  const error =
+    read.state === "unbound" ? "no database binding"
+      : read.state === "failed" ? `hub snapshot read failed: ${read.error}`
+      : read.state === "unreadable" ? "hub snapshot is unreadable"
+      : "no hub snapshot";
+  return json({ ok: false, error }, 502);
+}
+
+async function hubRoute(request, env, path) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "GET, HEAD" });
+  }
+
+  const url = new URL(request.url);
+  const read = await latestHub(env?.DB);
+  if (read.state !== "present") return hubUnavailable(read);
+  const snapshot = read.snapshot;
+
+  // /api/hub/snapshot is the same answer under the name the runbook and the
+  // 502 that an empty database produces both use; /api/hub stays the documented
+  // path the page reads.
+  if (path === HUB_PATH || path === `${HUB_PATH}/snapshot`) {
+    return json(snapshot);
+  }
+
+  if (path === `${HUB_PATH}/health`) {
+    return json(hubHealth(snapshot));
+  }
+
+  const sourceMatch = /^\/api\/hub\/sources\/([^/]+)$/.exec(path);
+  if (sourceMatch) {
+    let source;
+    try {
+      source = decodeURIComponent(sourceMatch[1]);
+    } catch {
+      return json({ ok: false, error: "malformed source name" }, 400);
+    }
+    if (!isHubSource(source)) {
+      return json({ ok: false, error: "unknown hub source" }, 404);
+    }
+    const result = snapshot.sources[source];
+    if (!result) return json({ ok: false, error: "source was not present" }, 502);
+    return json(result);
+  }
+
+  if (path === `${HUB_PATH}/markets`) {
+    const currency = (url.searchParams.get("currency") || "usd").trim().toLowerCase();
+    const rawLimit = Number(url.searchParams.get("limit") || 25);
+    const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : 25;
+    const bisq = snapshot.sources.bisq;
+    if (!bisq) return json({ ok: false, error: "Bisq source was not present" }, 502);
+    if (bisq.ok !== true) {
+      return json({
+        ok: false,
+        asOf: String(snapshot.asOf),
+        error: hubError(bisq.error),
+        latencyMs: Number(bisq.latencyMs) || 0,
+      });
+    }
+    const markets = Array.isArray(bisq.data)
+      ? bisq.data
+          .filter((market) => currency === "all" || quoteCode(market) === currency)
+          .slice(0, limit)
+      : [];
+    return json({
+      ok: true,
+      asOf: String(snapshot.asOf),
+      currency,
+      limit,
+      markets,
+    });
+  }
+
+  if (path === HUB_PATH || path.startsWith(`${HUB_PATH}/`)) {
+    return json({ ok: false, error: "not found" }, 404);
+  }
+  return null;
+}
+
+async function saveHubSnapshot(db, snapshot) {
+  if (!db) return;
+  const id = crypto.randomUUID();
+  const asOf = String(snapshot.asOf || new Date().toISOString());
+  const createdAt = new Date().toISOString();
+  const statements = [
+    db.prepare(
+      "INSERT OR REPLACE INTO hub_snapshots (id, as_of, payload_json, created_at) VALUES (?, ?, ?, ?)",
+    ).bind(id, asOf, JSON.stringify(snapshot), createdAt),
+  ];
+
+  for (const source of HUB_SOURCES) {
+    const result = snapshot.sources?.[source];
+    if (!result || typeof result !== "object") continue;
+    const error = result.ok === true ? null : hubError(result.error);
+    statements.push(
+      db.prepare(
+        "INSERT OR REPLACE INTO hub_source_status " +
+          "(snapshot_id, source, ok, latency_ms, error_code, error_message) VALUES (?, ?, ?, ?, ?, ?)",
+      ).bind(
+        id,
+        source,
+        result.ok === true ? 1 : 0,
+        Math.round(Number(result.latencyMs) || 0),
+        error?.code ?? null,
+        error?.message ?? null,
+      ),
+    );
+  }
+
+  const bisq = snapshot.sources?.bisq;
+  if (bisq?.ok === true && Array.isArray(bisq.data)) {
+    for (const market of bisq.data) {
+      const quote = quoteCode(market);
+      if (!quote || typeof market?.market !== "string") continue;
+      statements.push(
+        db.prepare(
+          "INSERT OR REPLACE INTO bisq_markets " +
+            "(snapshot_id, market, quote, bid, ask, spread_bps, quote_volume, two_sided) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(
+          id,
+          market.market,
+          quote,
+          market.bid ?? null,
+          market.ask ?? null,
+          market.spreadBps ?? null,
+          market.quoteVolume ?? null,
+          market.twoSided === true ? 1 : 0,
+        ),
+      );
+    }
+  }
+
+  if (typeof db.batch === "function") {
+    await db.batch(statements);
+  } else {
+    for (const statement of statements) await statement.run();
+  }
+}
+
+// Runs from the cron trigger in wrangler.jsonc on a Wrangler clone. The Sites
+// deploy manifest has no trigger field, so the same path is exposed as an
+// authenticated POST for an external scheduler; the manifest stays unchanged.
+// Without a URL or a DB binding there is nothing to capture, and the cron path
+// stays a no-op instead of failing a scheduled run; the last good snapshot
+// remains readable either way.
+async function captureHub(env) {
+  const base = typeof env?.HUB_API_URL === "string" ? env.HUB_API_URL.trim() : "";
+  if (!base) return { ok: false, status: 503, error: "HUB_API_URL is not configured" };
+  if (!env?.DB) return { ok: false, status: 503, error: "DB is not bound" };
+  try {
+    const response = await fetch(`${base.replace(/\/+$/, "")}${HUB_PATH}`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      return { ok: false, status: 502, error: `upstream returned HTTP ${response.status}` };
+    }
+    const snapshot = await response.json();
+    if (!snapshot || typeof snapshot !== "object" || !snapshot.sources
+        || typeof snapshot.sources !== "object") {
+      return { ok: false, status: 502, error: "upstream returned an invalid snapshot" };
+    }
+    await saveHubSnapshot(env.DB, snapshot);
+    return { ok: true, status: 200, asOf: String(snapshot.asOf ?? "") };
+  } catch {
+    return { ok: false, status: 502, error: "hub capture failed" };
+  }
+}
+
+async function scheduledHubCapture(event, env) {
+  await captureHub(env);
+}
+
+function hubCaptureAuthorized(request, env) {
+  const expected = typeof env?.HUB_CAPTURE_TOKEN === "string"
+    ? env.HUB_CAPTURE_TOKEN.trim()
+    : "";
+  if (expected.length < HUB_CAPTURE_MIN_TOKEN_CHARS) {
+    return { ok: false, status: 503, error: "hub capture is not configured" };
+  }
+  const match = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") || "");
+  const provided = match ? match[1].trim() : "";
+  if (!provided || !sameSecret(provided, expected)) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+  return { ok: true };
+}
+
+async function hubCaptureRoute(request, env) {
+  if (request.method !== "POST") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+  }
+  const auth = hubCaptureAuthorized(request, env);
+  if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+  const result = await captureHub(env);
+  return json(
+    result.ok ? { ok: true, asOf: result.asOf } : { ok: false, error: result.error },
+    result.status,
+  );
+}
+
+// One-shot schema bootstrap. Sites owns the D1 database and the deploy has no
+// migration step, so this is how build/site-fiatlord.schema.sql reaches
+// production. It takes the capture route's bearer, applies HUB_SCHEMA, reports
+// the tables it can see, and -- when the body carries a "snapshot" -- writes
+// that row through the same path a capture uses, so the read routes can be
+// proven before a public hub exists.
+async function hubMigrateRoute(request, env) {
+  if (request.method !== "POST") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+  }
+  const auth = hubCaptureAuthorized(request, env);
+  if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+  if (!env?.DB) return json({ ok: false, error: "DB is not bound" }, 503);
+
+  const text = await request.text().catch(() => "");
+  let payload = null;
+  if (text.trim()) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      return json({ ok: false, error: "body must be JSON" }, 400);
+    }
+  }
+  const snapshot = payload?.snapshot;
+  if (snapshot !== undefined
+      && (!snapshot || typeof snapshot !== "object"
+          || !snapshot.sources || typeof snapshot.sources !== "object")) {
+    return json({ ok: false, error: "snapshot must carry a sources object" }, 400);
+  }
+  const asOf = snapshot ? hubSnapshotAsOf(snapshot.asOf) : null;
+  if (snapshot && !asOf) {
+    return json(
+      { ok: false, error: "snapshot asOf is invalid or too far in the future" },
+      400,
+    );
+  }
+
+  try {
+    const statements = HUB_SCHEMA.map((sql) => env.DB.prepare(sql));
+    if (typeof env.DB.batch === "function") await env.DB.batch(statements);
+    else for (const statement of statements) await statement.run();
+  } catch {
+    return json({ ok: false, error: "migration failed" }, 500);
+  }
+
+  const answer = { ok: true, statements: HUB_SCHEMA.length, tables: [] };
+  try {
+    const rows = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN " +
+        "('price_snapshot','hub_snapshots','hub_source_status','bisq_markets','hub_events') ORDER BY name",
+    ).all();
+    answer.tables = (rows?.results || []).map((row) => String(row.name));
+  } catch {
+    // The table list is a report; the DDL above is the work.
+  }
+
+  if (snapshot) {
+    try {
+      await saveHubSnapshot(env.DB, { ...snapshot, asOf });
+    } catch {
+      return json({ ok: false, error: "snapshot write failed" }, 500);
+    }
+    answer.seededAsOf = asOf;
+  }
+  return json(answer);
+}
+
 async function pricesRoute(request, env, ctx) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return json({ ok: false, error: "method not allowed" }, 405);
@@ -666,6 +1055,28 @@ export default {
         return json({ ok: false, error: "internal error" }, 500);
       }
     }
+    if (path === HUB_CAPTURE_PATH || path === `${HUB_CAPTURE_PATH}/`) {
+      try {
+        return await hubCaptureRoute(request, env);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === HUB_MIGRATE_PATH || path === `${HUB_MIGRATE_PATH}/`) {
+      try {
+        return await hubMigrateRoute(request, env);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === HUB_PATH || path.startsWith(`${HUB_PATH}/`)) {
+      try {
+        const answer = await hubRoute(request, env, path.replace(/\/+$/, ""));
+        if (answer) return answer;
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
     if (path === "/api" || path.startsWith(API_PREFIX)) {
       return json(
         { ok: false, error: UNIMPLEMENTED_ERROR, reason: UNIMPLEMENTED_REASON },
@@ -673,5 +1084,9 @@ export default {
       );
     }
     return withCacheHeaders(await env.ASSETS.fetch(request), path);
+  },
+
+  async scheduled(event, env) {
+    return scheduledHubCapture(event, env);
   },
 };
