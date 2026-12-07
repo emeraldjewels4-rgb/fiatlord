@@ -77,7 +77,10 @@ git add -A
 
 cp deploy/secrets.env.example deploy/secrets.env
 check "step 1: cp deploy/secrets.env.example exits 0" 0 $?
-sed -i -E '/^[A-Z_]+=/ s/=.*/=placeholder/' deploy/secrets.env
+# Names may carry digits (X10_HOST, X10_PORT, X10_USER, X10_PASSWORD), so the
+# class is A-Z0-9_ rather than A-Z_: a bare X10_* would otherwise stay empty and
+# the preflight would read the deposit as BLOCKED rather than as deployable.
+sed -i -E '/^[A-Z0-9_]+=/ s/=.*/=placeholder/' deploy/secrets.env
 sed -i 's/^RECON_SCHEDULE_MINS=placeholder/RECON_SCHEDULE_MINS=15/' deploy/secrets.env
 # The example's last line carries no trailing newline and sed keeps it that
 # way; without this, the first probe below would be appended to it instead
@@ -241,7 +244,7 @@ gate_rc=$?
 pass "step 15: gate reports $gate_rc (the machine's code; see the decision table)"
 
 # --- the gate's fallback for a machine without scripts/gate.py --------------
-# That branch runs the three commands main called -- selftest, explorer, coins --
+# That branch runs the two commands the gate is made of -- selftest, coins --
 # from /opt/scripts, in order, worst severity wins, a missing command reported as
 # HARNESS ERROR (2) rather than skipped, the way scripts/gate.py reports a
 # missing script. A copy of deploy/ has no scripts/ beside it, and OPT_SCRIPTS
@@ -265,32 +268,31 @@ fb_gate() { # log
   OPT_SCRIPTS=$FB_TREE/bin ORDER=$ORDER "$FB_TREE/deploy/deploy" gate >"$1" 2>&1
 }
 
-fb_script selftest.sh 0
-fb_script explorer.sh 1
-fb_script coins-check.sh 3
-: >"$ORDER"
+fb_script selftest.sh 3
+fb_script coins-check.sh 1
+:>"$ORDER"
 fb_gate "$FB_TREE/both.log"
-check "fallback: worst of 0/1/3 is FAIL (1 > 3 in rc_rank)" 1 $?
-check "fallback: commands run in the order selftest, explorer, coins" \
-  "selftest.sh explorer.sh coins-check.sh " "$(tr '\n' ' ' <"$ORDER")"
+check "fallback: worst of 3/1 is FAIL (1 > 3 in rc_rank)" 1 $?
+check "fallback: commands run in the order selftest, coins" \
+  "selftest.sh coins-check.sh " "$(tr '\n' ' ' <"$ORDER")"
 
-rm -f "$FB_TREE/bin/explorer.sh"
-: >"$ORDER"
+rm -f "$FB_TREE/bin/coins-check.sh"
+:>"$ORDER"
 fb_gate "$FB_TREE/skip.log"
 check "fallback: the missing command is the worst code (2 > 3 in rc_rank)" 2 $?
-check "fallback: the remaining two still run in order" \
-  "selftest.sh coins-check.sh " "$(tr '\n' ' ' <"$ORDER")"
-if grep -q 'explorer.sh: HARNESS ERROR' "$FB_TREE/skip.log"; then
+check "fallback: the remaining command still runs" \
+  "selftest.sh " "$(tr '\n' ' ' <"$ORDER")"
+if grep -q 'coins-check.sh: HARNESS ERROR' "$FB_TREE/skip.log"; then
   pass "fallback: the missing command is named as a harness error"
 else
   fail "fallback: the missing command is not named as a harness error"
 fi
 
-fb_script explorer.sh 0
+fb_script selftest.sh 0
 fb_script coins-check.sh 0
-: >"$ORDER"
+:>"$ORDER"
 fb_gate "$FB_TREE/pass.log"
-check "fallback: all three passing is PASS" 0 $?
+check "fallback: both passing is PASS" 0 $?
 
 mkdir -p "$FB_TREE/empty"
 OPT_SCRIPTS=$FB_TREE/empty ORDER=$ORDER "$FB_TREE/deploy/deploy" gate >"$FB_TREE/none.log" 2>&1

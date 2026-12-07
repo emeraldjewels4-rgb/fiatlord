@@ -2,8 +2,8 @@
 """
 Pre-deploy gate.
 
-Runs selftests, explorer-check and coins_check in sequence and exits
-with the highest-severity child exit code.
+Runs selftests and coins_check in sequence and exits with the highest-severity
+child exit code.
 
 Severity ordering (from coins_check.py):
     0 fresh (PASS) < 4 not-run < 1 stale (FAIL) < 3 blocked
@@ -22,9 +22,13 @@ neither is a check that can start running once the machine is reachable:
   * a step that could not be launched at all (no interpreter, no permission).
     A 4 there would report "not run" for a check the gate never attempted.
 
-`scripts/explorer_check.py` is not in this repository, so this gate exits 2 on
-every run until it lands. The absence is a gap in the deposit, not a machine
-that happens to be unreachable.
+The explorer probe is not a step. This repository carries no explorer endpoint,
+payload shape or credential, so a probe written here could only be a stub that
+always passes -- worse than no check, because the gate would then report a
+verdict nothing produced. It stays an operator-supplied machine command, and
+deploy/DEPOSIT.md records the decision. The shell gate in
+deploy/bootstrap-deploy.sh runs the same two steps, so the two implementations
+cannot disagree about which checks the gate is.
 """
 
 import os
@@ -51,11 +55,6 @@ STEPS = (
         "selftests",
         None,
         [sys.executable, "-m", "pytest", "scripts/test_coins_check.py", "-v"],
-    ),
-    (
-        "explorer-check",
-        "scripts/explorer_check.py",
-        [sys.executable, "scripts/explorer_check.py", "--check"],
     ),
     (
         "coins_check",
