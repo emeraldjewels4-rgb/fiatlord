@@ -38,13 +38,30 @@
 !/build/site-fiatlord.schema.sql
 !/build/site-fiatlord.worker.js
 !/build/worker-id.mjs
+!/build/make_vps_bundle.py
+
+# Self-hosted VPS target: the Node host, its shims and the install files.
+# The bundle itself (build/vps-stage, build/fiatlord-vps.tar.gz) stays ignored.
+!/deploy/
+!/deploy/vps/
+!/deploy/vps/README.md
+!/deploy/vps/assets.mjs
+!/deploy/vps/env.example
+!/deploy/vps/fiatlord.service
+!/deploy/vps/install.sh
+!/deploy/vps/nginx.conf
+!/deploy/vps/package.json
+!/deploy/vps/server.mjs
+!/deploy/vps/sqlite-store.mjs
+!/build/deploy_vps.sh
+!/build/check_vps_shims.py
 
 # Staged site inputs (only what index.html references).
 !/build/web/ads.html
 !/build/web/ads.js
 !/build/web/index.html
 !/build/web/assets/index-6o21nwvo.css
-!/build/web/assets/index-87a7946b18f5.js
+!/build/web/assets/index-47a9e2aa9f75.js
 
 # The deployed page served at /. x10_deploy compares this copy with the host and
 # uploads it on push, so a change to the live page starts here as a reviewable

@@ -1,0 +1,13 @@
+{
+  "name": "fiatlord-vps",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted FiatLord dashboard: the pinned Worker running on Node with SQLite",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

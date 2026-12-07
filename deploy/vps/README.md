@@ -1,0 +1,191 @@
+# FiatLord on a VPS
+
+This directory is the self-hosted target for the same dashboard and Worker that
+run on Freebuff Sites. The Node process runs `worker.js` **unchanged** — the
+file is copied from `build/site-fiatlord.worker.js` when the bundle is built — so
+the prices route, its carry-over behaviour, the `?diag=stored` / `?diag=cold`
+probes, `/api/version`, the `/api/networks` proxy and the `501` answers for
+signing routes are the same code, not a reimplementation.
+
+Two Worker bindings are supplied by this directory:
+
+| Worker binding | On Sites | Here |
+| --- | --- | --- |
+| `env.ASSETS` | Sites asset store + SPA fallback | `assets.mjs`, reading `public/` with ETag/304 |
+| `env.DB` | Cloudflare D1 | `sqlite-store.mjs`, SQLite at `DATA_DIR/prices.sqlite` |
+
+No npm dependencies are needed. `node:sqlite` is built into Node 22.13+ (it is
+behind `--experimental-sqlite` before that version).
+
+## Requirements
+
+- Linux with systemd (Ubuntu 22.04/24.04 tested shape).
+- **Node 22.13 or newer** at `/usr/bin/node` (NodeSource's `node_22.x` or `node_24.x`).
+- Optional: nginx (or Caddy) for TLS. The Node process binds loopback only.
+- Outbound HTTPS for `www.coinspot.com.au` and `fiatgod.x10.mx`.
+
+## Layout after install
+
+```
+/opt/fiatlord/
+  server.mjs          Node entrypoint: HTTP -> worker.fetch()
+  worker.js           copy of build/site-fiatlord.worker.js
+  assets.mjs          env.ASSETS shim
+  sqlite-store.mjs    env.DB shim
+  public/             copy of build/web (shell, bundles, web9999)
+/etc/fiatlord.env     HOST, PORT, PUBLIC_DIR, DATA_DIR
+/var/lib/fiatlord/    prices.sqlite (+ WAL); the only writable path
+/etc/systemd/system/fiatlord.service
+```
+
+## Install
+
+Build the bundle on the machine that has the checkout (the runbook's `$PY` is the
+interpreter there; fall back to `python3` if it is unset):
+
+```bash
+${PY:-python3} build/make_vps_bundle.py
+# build/fiatlord-vps.tar.gz
+```
+
+On the VPS:
+
+```bash
+sudo mkdir -p /tmp/fiatlord && sudo tar -xzf fiatlord-vps.tar.gz -C /tmp/fiatlord
+sudo /tmp/fiatlord/install.sh
+```
+
+`install.sh` creates the `fiatlord` system user, installs the code, keeps
+`/var/lib/fiatlord`, writes `/etc/fiatlord.env` only if it is missing, installs
+the unit, and starts the service. Re-running it is the upgrade path.
+
+To test the installer without touching a host, set `ROOT` to a writable directory;
+no user is created and `systemctl` is skipped:
+
+```bash
+ROOT=/tmp/fiatlord-test NODE_BIN=/usr/local/bin/node ./install.sh
+```
+
+## TLS and the public hostname
+
+The Node host speaks plain HTTP on `127.0.0.1:8787`. Terminate TLS in front of
+it:
+
+```bash
+sudo cp /tmp/fiatlord/nginx.conf /etc/nginx/sites-available/fiatlord
+sudoedit /etc/nginx/sites-available/fiatlord        # server_name
+sudo ln -s /etc/nginx/sites-available/fiatlord /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d your.hostname
+```
+
+Do not enable nginx caching for this site: the Worker sets `immutable` on
+`/assets/` and `no-cache` on the shell, and a proxy cache in front would pin the
+old shell.
+
+Caddy equivalent, if preferred:
+
+```
+your.hostname {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+## Verify
+
+```bash
+curl -s http://127.0.0.1:8787/api/version
+# {"ok":true,"worker":"19ca0fd6378c","assets":"<12 hex>","db":"bound"}
+
+curl -s http://127.0.0.1:8787/api/coinspot/prices | head -c 200
+curl -s 'http://127.0.0.1:8787/api/coinspot/prices?diag=cold' | head -c 200
+curl -s 'http://127.0.0.1:8787/api/networks?endpoint=https%3A%2F%2Ffiatgod.x10.mx%2Fapi%2Fmarkets' | head -c 120
+curl -s http://127.0.0.1:8787/api/coinspot/sell    # JSON 501, unchanged
+```
+
+The repository's own live check works against it and asserts the same contract
+as production:
+
+```bash
+${PY:-python3} build/check_live.py --url http://127.0.0.1:8787
+```
+
+`db` is reported as `"bound"` because `env.DB` exists; with SQLite there is no
+separate binding to forget.
+
+## Data
+
+`/var/lib/fiatlord/prices.sqlite` holds one row: the last good price snapshot
+and its timestamp. The Worker ignores a row older than five minutes and writes
+at most once a minute, exactly as it does against D1.
+
+Back up by stopping the service and copying the directory (WAL included):
+
+```bash
+sudo systemctl stop fiatlord
+sudo tar -czf fiatlord-data.tar.gz -C /var/lib fiatlord
+sudo systemctl start fiatlord
+```
+
+Reset is deleting the file; the table is recreated by the next successful
+mirror:
+
+```bash
+sudo systemctl stop fiatlord && sudo rm -f /var/lib/fiatlord/prices.sqlite*
+sudo systemctl start fiatlord
+```
+
+Inspect it with the same Node that runs the host:
+
+```bash
+sudo node --input-type=module -e '
+  import { DatabaseSync } from "node:sqlite";
+  const db = new DatabaseSync("/var/lib/fiatlord/prices.sqlite");
+  console.log(db.prepare("select fetched_at, length(prices) as bytes from price_snapshot").all());
+'
+```
+
+## Update and rollback
+
+Update: build a new bundle, extract it, run `install.sh` again. The public tree
+and code are replaced; `/var/lib/fiatlord` and `/etc/fiatlord.env` survive.
+
+Rollback: keep the previous bundle directory (or tarball) and run its
+`install.sh`. The SQLite row is compatible across builds; the schema has not
+changed.
+
+## Differences from the Sites deployment
+
+- One Node process, no edge isolates and no CDN. `lastSnapshot` is process-wide;
+  a restart is a cold start and falls back to the SQLite row, which is the same
+  path a new isolate takes.
+- `/api/version`'s `worker` id is the Worker file's stamp, not a VPS build id.
+  The bundle also writes `BUILD.json` with the stamp, the shell hash and the
+  build time for comparison.
+- The `501` text for signing routes still says "this is a static host". It is
+  copied verbatim from the Worker; the behaviour (JSON 501, not the SPA shell)
+  is what matters.
+- `?diag=cold` clears the process-wide snapshot and reads SQLite. Concurrent
+  requests can therefore see the cleared moment; on Sites the same is true per
+  isolate.
+
+## Troubleshooting
+
+- **`node:sqlite` not found / ERR_UNKNOWN_BUILTIN_MODULE** — Node is older than
+  22.13. Install Node 22 LTS and re-run `install.sh`.
+- **502 from `/api/coinspot/prices`** — both CoinSpot tickers failed and there
+  is no recent row. Check outbound HTTPS, then `journalctl -u fiatlord`.
+- **Permission denied on `prices.sqlite`** — `/var/lib/fiatlord` must be owned
+  by `fiatlord:fiatlord`; `install.sh` sets this, a manual copy may not.
+- **Old page after deploy** — the shell is `no-cache`; check nginx is not
+  caching `/` and that `public/index.html` is the new file.
+- **Address already in use** — change `PORT` in `/etc/fiatlord.env` and restart,
+  then update the proxy target.
+
+## Not included
+
+SSH access, DNS, firewall changes and certificate issuance are deliberately not
+automated here. The deployment script (`build/deploy_vps.sh`) only connects when
+`VPS_HOST`, `VPS_USER` and `VPS_SSH_KEY` are supplied, and builds the bundle
+with `${PY:-python3}`; if `$PY` is set but not exported, run it as
+`PY="$PY" ./build/deploy_vps.sh`.

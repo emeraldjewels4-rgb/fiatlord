@@ -7,8 +7,14 @@ README-level: `transfer.py` (sweep + reports), `newwallet.py` (keys), `balances.
 Use this interpreter — the `python3` on PATH is a broken Windows Store stub:
 
 ```
-PY="/c/Users/suzig/AppData/Local/Programs/Python/Python312/python"
+export PY="/c/Users/suzig/AppData/Local/Programs/Python/Python312/python"
 ```
+
+`export` matters: without it the variable is set in the shell but not passed to
+child processes, so `build/deploy_vps.sh` (and anything else it spawns) would
+not see `$PY` and would fall back to the broken `python3` stub. If you would
+rather not export it, pass it on the command line instead:
+`PY="$PY" ./build/deploy_vps.sh`.
 
 ## 0. Before anything moves
 
@@ -877,11 +883,12 @@ python build/check_live.py                        # the production host
 python build/check_live.py --url http://127.0.0.1:8787
 ```
 
-- `GET /api/version` must report a 12-hex page id and say `db: "bound"`. For a
-  host built from this checkout, `worker` must equal the value from
-  `node build/worker-id.mjs`; the documented 30 November hub build
-  (`19ca0fd6378c` / `42bd57698900`) is the one accepted exception, and only
-  when the page id and binding are healthy too.
+- `GET /api/version` must name the worker that `node build/worker-id.mjs`
+  computes from this checkout, report a 12-hex page id, and say
+  `db: "bound"`.
+- `GET /api/networks?endpoint=...` must proxy an https `/api/` URL on
+  `fiatgod.x10.mx` and refuse every other host, so the hub panel can load a chain
+  feed the browser could not fetch itself (that host sends no CORS header).
 - An ordinary prices GET must answer quotes; that is what writes the row.
 - `GET /api/coinspot/prices?diag=cold` must then read the row back and carry it
   inside the five-minute window. It is retried for a few seconds because the
@@ -968,10 +975,10 @@ never recovered (`fiatgod.x10.mx` is unreachable and no archive snapshot
 exists), so the shell's `src` was repointed at the build that was actually
 here.
 
-That bundle has since been patched by hand, because the one thing the page could
-not say was whether its prices were live or carried: the feed chip read
-`CoinSpot live` after any successful poll, a replay of the stored snapshot
-included. The patch is three expressions and nothing else:
+That bundle has since been patched by hand. The first patch fixed the one thing
+the page could not say, whether its prices were live or carried: the feed chip
+read `CoinSpot live` after any successful poll, a replay of the stored snapshot
+included. Those three expressions are:
 
 - `yk()` returns `carriedAll`, true when every price in the answer carries
   `source: "carried"`.
@@ -979,8 +986,12 @@ included. The patch is three expressions and nothing else:
 - The chip renders a third state, `Carried prices`, with the row's age and `not
   live`, in sky where live is emerald and simulated is amber.
 
-That is the whole UI change; no other bytes differ. The patched file is
-`assets/index-87a7946b18f5.js`, named by the first 12 hex of the sha256 of its
+A second patch extended the default network list from 8 to 38: the `Me` array
+now also carries Arbitrum One, Gnosis, Polygon zkEVM, zkSync Era, Linea, Scroll, Mantle, opBNB, Fantom, Celo, Moonbeam, Aurora, Arbitrum Nova, Manta Pacific, Mode, Zora, Taiko, Sei, Berachain, Sonic, Unichain, Fraxtal, Metis, Kaia, Rootstock, Cronos, Kava, BOB, Ink and World Chain, each with its public RPC and
+explorer domain. A third patch lets the shell's network-API form feed extra chains in: `Me` now
+merges `localStorage["fiatlord.customNetworks"]` ahead of the built-in list, so a
+saved feed appears in the selector without a rebuild. The
+patched file is `assets/index-47a9e2aa9f75.js`, named by the first 12 hex of the sha256 of its
 own bytes rather than by Vite's hash -- the file is not a build output, so the
 name says what it is and still matches the bytes. `.github/check_shell_bytes.py`
 and `build/check_site_worker.mjs` name the current bundle: an intended change to
@@ -989,13 +1000,52 @@ both checks.
 
 | file | bytes | sha256 |
 | --- | --- | --- |
-| `assets/index-87a7946b18f5.js` | 974,646 | `87a7946b18f59404ff97c7cb594b66fffa9d9f34c763afa6056fb7e0bea3de7f` |
+| `assets/index-47a9e2aa9f75.js` | 978,534 | `47a9e2aa9f753428c680b8ee373c09606c32ef8ab3030c109fe2365ce256ecae` |
 | `assets/index-6o21nwvo.css` | 77,158 | `7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0` |
 
 The CSS name is the one the shell asked for; the JS name is not. Treat both as
 a pinned snapshot: they are not rebuilt from `build/web/*.php`, so a PHP change
 published through `x10_deploy.py push` does not reach this page until a newer
 bundle can be fetched and staged.
+
+### Self-hosted VPS
+
+The dashboard also runs on a plain VPS: the pinned worker unchanged under Node,
+with `env.ASSETS` served from `public/` and `env.DB` replaced by SQLite. The
+sources, systemd unit, nginx template and full procedure are in
+[deploy/vps/README.md](deploy/vps/README.md). Build the bundle with
+`$PY build/make_vps_bundle.py` and install it from the extracted tarball with
+`sudo ./install.sh`; `build/deploy_vps.sh` does both over SSH once `VPS_HOST`,
+`VPS_USER` and `VPS_SSH_KEY` are set. The runbook exports `$PY` above, and the
+script reads it through `${PY:-python3}`; if `$PY` is set but not exported,
+run `PY="$PY" ./build/deploy_vps.sh` so the bundle build uses the right
+interpreter instead of the broken `python3` stub.
+
+The price snapshot is `/var/lib/fiatlord/prices.sqlite` (plus its `-wal` and
+`-shm` files), the only path the unit may write to. The five-minute carry window
+and one-minute mirror interval are the Worker's own, unchanged, and
+`?diag=cold` reads this file -- so
+`$PY build/check_live.py --url http://127.0.0.1:8787` exercises the same contract
+as production.
+
+Back up by stopping the unit so the WAL is closed, then copying the directory:
+
+```
+sudo systemctl stop fiatlord
+sudo tar -czf fiatlord-data.tar.gz -C /var/lib fiatlord
+sudo systemctl start fiatlord
+```
+
+Reset by deleting the file; the next successful fetch recreates the table and
+seeds the row:
+
+```
+sudo systemctl stop fiatlord && sudo rm -f /var/lib/fiatlord/prices.sqlite*
+sudo systemctl start fiatlord
+```
+
+A reset costs the carry-over only: live quotes keep working, and
+`?diag=stored` reports `present:false` until the next mirror write.
 
 ### Drift reporting: x10_agent
 

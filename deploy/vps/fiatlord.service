@@ -1,0 +1,27 @@
+[Unit]
+Description=FiatLord dashboard (Node host for the pinned Worker)
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fiatlord
+Group=fiatlord
+WorkingDirectory=/opt/fiatlord
+EnvironmentFile=/etc/fiatlord.env
+ExecStart=/usr/bin/node /opt/fiatlord/server.mjs
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+
+# The code is read-only to the service; only the snapshot directory is writable.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fiatlord
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

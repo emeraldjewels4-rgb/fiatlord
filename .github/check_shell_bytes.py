@@ -28,13 +28,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # build/web. An intended change to the page means new bytes here as well - that
 # is the point: the hash cannot drift without someone saying so.
 PINNED = {
-    "build/web/index.html": "3cf4bdcd06c015fbf10b6c23d34bdac1421fddc45c028878b297b85f88daf435",
+    "build/web/index.html": "42bd57698900719b26c731c5b3d0dc09008c4a75a1938ebac6a774305de6270a",
     "build/web/ads.html": "b084a4ec91d0fbb3bf47d4ea5450fb289ccce30a253d1354a86d6affbe929922",
     "build/web/ads.js": "977d35b73e215bb4955e8c5655f05264cf471bca13d9579dc8e7389b868174dd",
     "build/web/assets/index-6o21nwvo.css":
         "7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0",
-    "build/web/assets/index-87a7946b18f5.js":
-        "87a7946b18f59404ff97c7cb594b66fffa9d9f34c763afa6056fb7e0bea3de7f",
+    "build/web/assets/index-47a9e2aa9f75.js":
+        "47a9e2aa9f753428c680b8ee373c09606c32ef8ab3030c109fe2365ce256ecae",
 }
 
 

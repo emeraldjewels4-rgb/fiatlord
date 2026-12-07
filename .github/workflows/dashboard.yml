@@ -49,6 +49,12 @@ jobs:
       - name: Checked-out files are still the published bytes
         run: python .github/check_shell_bytes.py
 
+      # The VPS host runs this Worker unchanged through shims (deploy/vps/).
+      # A new D1/asset binding call in the Worker would build fine but fail at
+      # runtime on the self-hosted host, so fail here instead.
+      - name: Worker binding calls are covered by the VPS shims
+        run: python build/check_vps_shims.py
+
       # A checkout that rewrote endings would leave the staged tree clean (it is
       # build output and stays ignored), so show what the runner actually got.
       - name: Line endings in the working tree
