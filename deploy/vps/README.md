@@ -17,6 +17,12 @@ Two Worker bindings are supplied by this directory:
 No npm dependencies are needed. `node:sqlite` is built into Node 22.13+ (it is
 behind `--experimental-sqlite` before that version).
 
+The `live.php` server-sent events (SSE) endpoint and pages that depend on its
+live stream are an **x10-host-only feature**. The Node VPS host does not execute
+PHP: it serves `live.php` as a static file with `application/octet-stream`, not
+as an SSE endpoint. Use the x10 host for those live streams; the VPS bundle is
+not a PHP/SSE failover.
+
 ## Requirements
 
 - Linux with systemd (Ubuntu 22.04/24.04 tested shape).

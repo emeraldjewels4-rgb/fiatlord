@@ -85,6 +85,38 @@ jobs:
       - name: Boot the bundle and assert what it serves
         run: python build/check_vps_host.py
 
+      - name: Reject a bundle with a stale worker stamp
+        run: |
+          python build/make_vps_bundle.py
+          python - <<'PY'
+          import io
+          import json
+          import pathlib
+          import subprocess
+          import sys
+          import tarfile
+
+          bundle = pathlib.Path('build/fiatlord-vps.tar.gz')
+          with tarfile.open(bundle, 'r:gz') as archive:
+              members = [(member, archive.extractfile(member).read() if member.isfile() else None)
+                         for member in archive.getmembers()]
+          with tarfile.open(bundle, 'w:gz') as archive:
+              for member, data in members:
+                  if member.name == 'BUILD.json':
+                      stamp = json.loads(data)
+                      stamp['worker'] = 'deliberately-stale'
+                      data = json.dumps(stamp).encode()
+                      member.size = len(data)
+                  archive.addfile(member, io.BytesIO(data) if data is not None else None)
+
+          result = subprocess.run([sys.executable, 'build/check_vps_host.py'],
+                                  capture_output=True, text=True)
+          print(result.stdout, end='')
+          print(result.stderr, end='', file=sys.stderr)
+          if result.returncode != 1 or "FAIL bundle worker is 'deliberately-stale'" not in result.stdout:
+              raise SystemExit(f'Expected stale-worker failure with exit 1; got {result.returncode}')
+          PY
+
   php-regression:
     name: PHP live regressions
     runs-on: ubuntu-latest
