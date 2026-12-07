@@ -616,8 +616,9 @@ export function validateConfig(config: ChainConfig): void {
   ] as const) {
     if (!isPlainObject(value)) fail(`fees.${field} must be an object`);
     for (const [asset, address] of Object.entries(value)) {
-      // Runtime lookup accepts an all-lowercase or all-uppercase key. Reject
-      // mixed case here so a key like `LvR` cannot skip the LVR address check.
+      // Fee lookup accepts an all-lowercase or all-uppercase key; version-1
+      // consensus reads lowercase `lvr` only. Reject mixed case here so a key
+      // like `LvR` cannot skip the LVR address check.
       if (!/^(?:[a-z0-9]{1,16}|[A-Z0-9]{1,16})$/.test(asset)) {
         fail(`fees.${field} keys must be lowercase or uppercase asset codes`);
       }

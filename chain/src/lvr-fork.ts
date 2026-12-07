@@ -132,9 +132,20 @@ export function blockVersionAt(height: number): number {
     : LVR_LEGACY_BLOCK_VERSION;
 }
 
-/** The LVR treasury, accepting either lower- or upper-case config keys. */
+/** The fork treasury, accepting either lower- or upper-case config keys. */
 export function lvrFeeTreasury(config: ChainConfig): string | null {
   return feeWalletAddress(config.fees, "lvr");
+}
+
+/**
+ * The version-1 fee wallet: the literal lowercase `lvr` key only.
+ *
+ * Version-1 consensus has always read this key without case folding. The
+ * case-insensitive lookup above belongs to the fork treasury, so an
+ * uppercase-only `LVR` config must not silently activate the legacy surcharge.
+ */
+export function lvrLegacyFeeTreasury(config: ChainConfig): string | null {
+  return config.fees.wallets.lvr ?? null;
 }
 
 /** Refuse to activate a fork whose consensus values are still placeholders. */
@@ -153,19 +164,47 @@ export function assertLvrForkApprovedReachable(nextHeight: number): void {
 }
 
 /**
- * Refuse to start a node whose next block is at or after the fork without a
- * treasury. Reaching that height later still fails at the block boundary; this
- * check moves the failure to startup while the operator can still fix the
- * config, rather than after the node has begun serving a chain it cannot extend.
+ * The fork schedule the node is running under. Production always uses the
+ * compiled constants; tests pass an approved, finite schedule so the activation
+ * behavior can be exercised while the shipped fork stays inert.
  */
-export function assertLvrFeeTreasuryReachable(config: ChainConfig, nextHeight: number): void {
-  if (nextHeight < LVR_FORK_HEIGHT) return;
-  if (!lvrFeeTreasury(config)) {
-    throw new ChainError(
-      `block ${nextHeight} is at or after the LVR fork, but fees.wallets.lvr is not configured`,
-      "missing_fee_treasury",
-    );
-  }
+export interface LvrForkSchedule {
+  approved: boolean;
+  height: number;
+}
+
+const COMPILED_LVR_FORK: LvrForkSchedule = {
+  approved: LVR_FORK_POLICY_APPROVED,
+  height: LVR_FORK_HEIGHT,
+};
+
+/**
+ * Refuse to start a node that cannot extend past an approved fork because the
+ * treasury is missing.
+ *
+ * At or after the fork a block fails (`missing_fee_treasury`) without that
+ * wallet, so the check moves the failure to startup while the operator can
+ * still fix the config. Once the fork is approved and finite the treasury is
+ * required at every startup, not only when the next block is already at the
+ * boundary: a node started before it would otherwise pass here and halt when
+ * the chain arrives, with no later startup to catch it. While unapproved the
+ * active height is `Infinity`, so the guard stays dormant.
+ */
+export function assertLvrFeeTreasuryReachable(
+  config: ChainConfig,
+  nextHeight: number,
+  fork: LvrForkSchedule = COMPILED_LVR_FORK,
+): void {
+  const approvedAndScheduled = fork.approved && Number.isFinite(fork.height);
+  if (!approvedAndScheduled && nextHeight < fork.height) return;
+  if (lvrFeeTreasury(config)) return;
+  const where = approvedAndScheduled
+    ? `the LVR fork is approved at height ${fork.height}`
+    : `block ${nextHeight} is at or after the LVR fork`;
+  throw new ChainError(
+    `${where}, but fees.wallets.lvr is not configured`,
+    "missing_fee_treasury",
+  );
 }
 
 /**

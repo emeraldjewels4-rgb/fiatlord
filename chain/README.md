@@ -744,6 +744,14 @@ still receives the transaction fee and block reward; only the surcharge goes to
 the fee wallet. This changes the state root, so every node on the chain must run
 the same compiled fee policy.
 
+For consensus, the case-insensitive `lvr`/`LVR` lookup belongs to the fork
+treasury: if both keys exist the lowercase one wins, and mixed-case keys are
+rejected when the config loads. Version-1 blocks are unchanged: their fee policy
+reads only the literal lowercase `lvr` key, so an uppercase-only `LVR`
+configuration does not activate the legacy surcharge. The CLI and EVM fee paths
+keep their existing case-insensitive lookup; keep `lvr` lowercase for version-1
+consensus.
+
 ### The LVR fee fork
 
 > **The three fork numbers are placeholders.** `LVR_FORK_HEIGHT_PLACEHOLDER`
@@ -791,8 +799,10 @@ requiring version `2` and the split policy hash.
   the chain needs `fees.wallets.lvr`, because the header commits to its address;
   without it the node refuses blocks with `missing_fee_treasury` instead of
   falling back to the surcharge. Enabling that wallet is part of shipping the
-  fork. A node whose next block reaches the active fork also refuses to start
-  without it. While unapproved the active height is `Infinity`, so this guard is
+  fork. Once the fork is approved and finite, every startup requires that wallet
+  -- not only a startup whose next block is already at or after the boundary --
+  so a node started months early cannot serve until the fork and then halt when
+  it arrives. While unapproved the active height is `Infinity`, so this guard is
   dormant.
 
 The fork is inert on every chain this repository builds in a test -- reaching it
@@ -832,8 +842,10 @@ private key and wallet address unchanged.
 For an EVM wallet, `--token` records the ERC-20 contract in the key file;
 `fee-wallet burn` and `fee-wallet burn-all` then use that contract without a
 second flag. Omit it for a native EVM asset. Add the resulting addresses to
-`fees.wallets` (lowercase asset keys) and to
-the deployed node's config. For LVR, set `fees.burnAddresses.lvr` to the same
+`fees.wallets` using all-lowercase or all-uppercase asset keys (mixed case is
+rejected) and to the deployed node's config. For the version-1 LVR surcharge the
+wallet key must be lowercase `lvr`; the fork treasury accepts either case. For
+LVR, set `fees.burnAddresses.lvr` to the same
 address you burn to: before the LVR fee fork the state transition leaves that
 address uncredited, so the burn actually removes the coins from total supply.
 Transfers to any other address are credited normally. From the first block that

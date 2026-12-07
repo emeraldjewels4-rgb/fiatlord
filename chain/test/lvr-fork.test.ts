@@ -290,13 +290,23 @@ test("blocks at the proposed height stay version 1", async () => {
   assert.throws(() => validateBlock(early, history, config), /must use version 1/);
 });
 
-test("an uppercase LVR key is still resolved while the fork is inactive", async () => {
+test("an uppercase-only LVR key does not activate the version-1 surcharge", async () => {
+  const config = await forkConfig("LVR");
+  const chain = await openChain(config);
+  try {
+    assert.equal(chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER), null);
+  } finally {
+    await chain.close();
+  }
+});
+
+test("an uppercase LVR key is resolved for the fork treasury, not the version-1 surcharge", async () => {
   const config = await forkConfig("LVR");
   const chain = await openChain(config);
   try {
     assert.equal(lvrFeeTreasury(config), treasury.address);
     assert.doesNotThrow(() => assertLvrFeeTreasuryReachable(config, LVR_FORK_HEIGHT_PLACEHOLDER));
-    assert.equal(chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER)?.mode ?? "legacy", "legacy");
+    assert.equal(chain.feePolicyAt(LVR_FORK_HEIGHT_PLACEHOLDER), null);
   } finally {
     await chain.close();
   }
@@ -328,6 +338,32 @@ test("the treasury startup guard stays dormant while the fork is inactive", asyn
   );
   assert.doesNotThrow(() => assertLvrForkApprovedReachable(LVR_FORK_HEIGHT_PLACEHOLDER));
   assert.throws(() => assertLvrForkApproved(), /unapproved placeholder/);
+});
+
+test("an approved fork requires the treasury at startup before the boundary", async () => {
+  const approved = { approved: true, height: LVR_FORK_HEIGHT_PLACEHOLDER };
+  const earlyHeight = LVR_FORK_HEIGHT_PLACEHOLDER - 10_000;
+  const withoutTreasury = await testConfig({
+    fees: {
+      enabled: false,
+      activationHeight: 0,
+      wallets: {},
+      burnAddresses: {},
+      dir: "./fee-wallets",
+    },
+  });
+
+  // A node started months before the boundary has to fail here: it would
+  // otherwise serve until the fork and then halt on `missing_fee_treasury`.
+  assert.throws(
+    () => assertLvrFeeTreasuryReachable(withoutTreasury, earlyHeight, approved),
+    /approved at height 1000000, but fees\.wallets\.lvr is not configured/,
+  );
+
+  const withTreasury = await forkConfig();
+  assert.doesNotThrow(() =>
+    assertLvrFeeTreasuryReachable(withTreasury, earlyHeight, approved),
+  );
 });
 
 test("an LVR burn is refused once a split block would credit the burn address", () => {

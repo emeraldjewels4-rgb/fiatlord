@@ -34,6 +34,7 @@ import {
   LVR_FORK_HEIGHT,
   lvrFeePolicy,
   lvrFeeTreasury,
+  lvrLegacyFeeTreasury,
 } from "./lvr-fork.ts";
 import { DECIMALS } from "./units.ts";
 import { BlockStore } from "./store.ts";
@@ -256,7 +257,9 @@ export class Chain {
       return lvrFeePolicy(treasury);
     }
     if (!fees.enabled || height < fees.activationHeight) return null;
-    const wallet = lvrFeeTreasury(this.config);
+    // Version-1 consensus reads only the literal lowercase key; the
+    // case-insensitive lookup is reserved for the fork treasury above.
+    const wallet = lvrLegacyFeeTreasury(this.config);
     if (!wallet) return null;
     return {
       wallet,
