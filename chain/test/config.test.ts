@@ -4,6 +4,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { configuredFiatVenues, loadConfig } from "../src/config.ts";
 import { generateKeyPair } from "../src/crypto.ts";
+import { feeWalletAddress } from "../src/fees.ts";
+import {
+  assertLvrFeeTreasuryReachable,
+  LVR_FORK_HEIGHT,
+  LVR_FORK_HEIGHT_PLACEHOLDER,
+} from "../src/lvr-fork.ts";
 import { fiatPriceSource } from "../src/prices.ts";
 import { tempDir } from "./helpers.ts";
 
@@ -13,6 +19,17 @@ async function writeConfig(body: unknown): Promise<string> {
   await writeFile(path, JSON.stringify(body), "utf8");
   return path;
 }
+
+test("the shipped config is safe because the unapproved fork never activates", () => {
+  const config = loadConfig("chain.config.json", {});
+
+  assert.equal(feeWalletAddress(config.fees, "lvr"), null);
+  assert.equal(LVR_FORK_HEIGHT, Number.POSITIVE_INFINITY);
+  assert.doesNotThrow(() => assertLvrFeeTreasuryReachable(config, 1));
+  assert.doesNotThrow(() =>
+    assertLvrFeeTreasuryReachable(config, LVR_FORK_HEIGHT_PLACEHOLDER),
+  );
+});
 
 test("reads an ISO-8601 genesis timestamp as epoch milliseconds", async () => {
   const directory = await tempDir();
@@ -63,6 +80,18 @@ test("accepts valid LVR fee and burn addresses", async () => {
   const config = loadConfig(path, {});
   assert.equal(config.fees.wallets.lvr, address);
   assert.equal(config.fees.burnAddresses.lvr, address);
+});
+
+test("accepts an uppercase LVR fee wallet key", async () => {
+  const address = generateKeyPair().address;
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: { wallets: { LVR: address } },
+  });
+
+  const config = loadConfig(path, {});
+  assert.equal(config.fees.wallets.LVR, address);
+  assert.equal(feeWalletAddress(config.fees, "lvr"), address);
 });
 
 test("rejects an invalid LVR fee wallet even when fees are disabled", async () => {

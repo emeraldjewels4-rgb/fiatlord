@@ -4,7 +4,9 @@
  * A fee wallet is an ordinary key file plus `asset` and `kind` metadata. LVR
  * wallets use the chain's ed25519 format; EVM wallets use an ethers key. The
  * monthly burn sends the whole balance to the configured burn address and,
- * after the transfer confirms, deletes the local key file.
+ * after the transfer confirms, deletes the local key file. LVR burns are
+ * refused once the fee fork makes a split block credit the burn address; see
+ * `assertLvrBurnReducesSupply`.
  *
  * BTC and AUD are deliberately not signable here: this project has no Bitcoin
  * transaction signer and no custody of fiat. Their fee addresses can still be
@@ -17,6 +19,7 @@ import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/pro
 import { dirname, resolve } from "node:path";
 import type { ChainConfig } from "./config.ts";
 import { ChainError, errorMessage } from "./errors.ts";
+import { assertLvrBurnReducesSupply } from "./lvr-fork.ts";
 import { createWallet } from "./wallet.ts";
 import type { WalletFile } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
@@ -293,6 +296,11 @@ export async function burnFeeWallet(
   options: BurnOptions,
 ): Promise<BurnResult> {
   const wallet = await readFeeWallet(config, asset);
+  if (wallet.kind === "lvr") {
+    const base = options.rpcUrl.replace(/\/+$/, "");
+    const status = await rpcJson<{ height: number }>(`${base}/api/status`);
+    assertLvrBurnReducesSupply(status.height + 1);
+  }
   const burnAddress = options.burnAddress ?? config.fees.burnAddresses[wallet.asset];
   if (!burnAddress) {
     throw new ChainError(
@@ -320,7 +328,10 @@ export async function burnFeeWallet(
 /**
  * Burn every local fee wallet, continuing past an asset that cannot burn. This
  * is the monthly systemd-timer entry point: one failure does not strand the
- * others, and the caller can alert on any `ok: false` row.
+ * others, and the caller can alert on any `ok: false` row. Once the LVR fee
+ * fork is active the LVR row is expected to fail (`burn_disabled_after_fork`),
+ * because the split block credits the burn address; that row is the signal to
+ * retire the LVR burn timer rather than a wallet problem.
  */
 export async function burnAllFeeWallets(
   config: ChainConfig,

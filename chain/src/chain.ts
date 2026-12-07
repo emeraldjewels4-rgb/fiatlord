@@ -28,7 +28,14 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { State } from "./state.ts";
 import type { FeePolicy } from "./state.ts";
-import { feeUnits, LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
+import { feeUnits } from "./fees.ts";
+import {
+  assertLvrForkApproved,
+  LVR_FORK_HEIGHT,
+  lvrFeePolicy,
+  lvrFeeTreasury,
+  lvrLegacyFeeTreasury,
+} from "./lvr-fork.ts";
 import { DECIMALS } from "./units.ts";
 import { BlockStore } from "./store.ts";
 import { txHash } from "./tx.ts";
@@ -228,18 +235,44 @@ export class Chain {
     return this.state;
   }
 
-  /** The protocol fee in force for a block at `height`; null before activation. */
+  /**
+   * The fee policy in force at `height`.
+   *
+   * At and after the fork the compiled split policy wins regardless of the
+   * legacy fee switch, and its treasury is committed by the v2 header. Before
+   * the fork the old surcharge remains configurable only because historical
+   * blocks already commit to it through their state roots.
+   */
   feePolicyAt(height: number): FeePolicy | null {
     const fees = this.config.fees;
-    if (!fees.enabled || height < LVR_FEE_ACTIVATION_HEIGHT) return null;
-    const wallet = fees.wallets.lvr;
+    if (height >= LVR_FORK_HEIGHT) {
+      const treasury = lvrFeeTreasury(this.config);
+      if (!treasury) {
+        throw new ChainError(
+          `block ${height} is at or after the LVR fork, but fees.wallets.lvr is not configured`,
+          "missing_fee_treasury",
+        );
+      }
+      assertLvrForkApproved();
+      return lvrFeePolicy(treasury);
+    }
+    if (!fees.enabled || height < fees.activationHeight) return null;
+    // Version-1 consensus reads only the literal lowercase key; the
+    // case-insensitive lookup is reserved for the fork treasury above.
+    const wallet = lvrLegacyFeeTreasury(this.config);
     if (!wallet) return null;
     return {
       wallet,
       surcharge: feeUnits(DECIMALS),
-      activationHeight: LVR_FEE_ACTIVATION_HEIGHT,
+      activationHeight: fees.activationHeight,
       burnAddress: fees.burnAddresses.lvr,
     };
+  }
+
+  /** The v2 policy hash for a block height, or null before the fork. */
+  feePolicyHashAt(height: number): string | null {
+    const policy = this.feePolicyAt(height);
+    return policy?.mode === "split" ? policy.policyHash : null;
   }
 
   get chainId(): string {

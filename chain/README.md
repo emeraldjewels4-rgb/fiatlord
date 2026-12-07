@@ -744,6 +744,74 @@ still receives the transaction fee and block reward; only the surcharge goes to
 the fee wallet. This changes the state root, so every node on the chain must run
 the same compiled fee policy.
 
+For consensus, the case-insensitive `lvr`/`LVR` lookup belongs to the fork
+treasury: if both keys exist the lowercase one wins, and mixed-case keys are
+rejected when the config loads. Version-1 blocks are unchanged: their fee policy
+reads only the literal lowercase `lvr` key, so an uppercase-only `LVR`
+configuration does not activate the legacy surcharge. The CLI and EVM fee paths
+keep their existing case-insensitive lookup; keep `lvr` lowercase for version-1
+consensus.
+
+### The LVR fee fork
+
+> **The three fork numbers are placeholders.** `LVR_FORK_HEIGHT_PLACEHOLDER`
+> (`1_000_000`), `LVR_MINIMUM_FEE_PLACEHOLDER` (`0.66` LVR) and
+> `LVR_MINER_BPS_PLACEHOLDER` / `LVR_TREASURY_BPS_PLACEHOLDER` (`8_000` / `2_000`)
+> are unapproved mechanism defaults. Each becomes a consensus value when the fork
+> activates, so changing one after that is another fork. Replace the name and the
+> value together in the release carrying the approval, and update the tripwire
+> test in `test/lvr-fork.test.ts` in the same commit; never promote a placeholder
+> by dropping the suffix alone.
+
+`src/lvr-fork.ts` schedules one consensus change, but the active height
+`LVR_FORK_HEIGHT` is `Infinity` while `LVR_FORK_POLICY_APPROVED` is false. No
+finite block can activate the fork: `blockVersionAt`, `sendFeeAt`, chain replay,
+block validation, startup and `wallet send` all compare against the active
+height, so every chain stays on version 1 until approval. When approval lands,
+`LVR_FORK_HEIGHT` becomes `LVR_FORK_HEIGHT_PLACEHOLDER` and the same paths start
+requiring version `2` and the split policy hash.
+
+- **The height** is only a proposal while unapproved. Once active it decides when
+  version 2 begins, and with it the treasury requirement, because a version-2
+  header commits to the treasury. `1_000_000` with the configured genesis
+  `2026-12-01T00:00:00Z` and a 15 s block target is about 173 days of continuous
+  mining -- late May 2027 at the earliest, later whenever blocks run slow -- and
+  half the `2_000_000`-block first halving.
+- **The minimum fee** is the floor on a version-2 fee; a transaction under it is
+  refused (`fee_below_minimum`) and a header cannot claim the policy without it.
+  `0.66` LVR is the same amount version-1 blocks add on top of the network fee,
+  so the fork folds that surcharge into the fee instead of increasing it.
+- **The split** divides every version-2 fee: 80% to the block's miner, 20% to the
+  treasury (`8_000` and `2_000` basis points; the treasury share is floored and
+  the remainder never leaves the fee). Both bps and the treasury address are
+  inside the policy hash, so a header commits to the exact rates it was mined
+  under.
+- **Burning is legacy-only.** A version-1 block leaves `fees.burnAddresses.lvr`
+  uncredited, so `fee-wallet burn` removes LVR from supply. A version-2 block
+  credits every address normally, so the same transfer only moves coins to an
+  address whose key is discarded. `fee-wallet burn` refuses LVR from the first
+  height that would be version 2 (`burn_disabled_after_fork`), and `burn-all`
+  reports that asset as failed. Sweep any remaining LVR balance to the treasury
+  with `wallet send --key <fee-wallet path> --to <treasury> --amount <balance>`
+  and retire that wallet; the shared monthly timer keeps burning the EVM fee
+  wallets.
+- **The treasury is a precondition after approval.** At and after the active fork
+  the chain needs `fees.wallets.lvr`, because the header commits to its address;
+  without it the node refuses blocks with `missing_fee_treasury` instead of
+  falling back to the surcharge. Enabling that wallet is part of shipping the
+  fork. Once the fork is approved and finite, every startup requires that wallet
+  -- not only a startup whose next block is already at or after the boundary --
+  so a node started months early cannot serve until the fork and then halt when
+  it arrives. While unapproved the active height is `Infinity`, so this guard is
+  dormant.
+
+The fork is inert on every chain this repository builds in a test -- reaching it
+would take months of mining -- so `test/lvr-fork.test.ts` builds the proposed
+boundary by hand: version-1 history up to one block before the proposed height,
+then checks that the proposed block must still be version 1 while unapproved and
+rejects a version-2 block there. The policy hash and split mechanics are checked
+separately.
+
 For EVM quotes and swaps, the quote carries a `serviceFee` object (`asset`,
 integer `amount`, `wallet`, and the `bps` rate) when that asset has a configured
 wallet. The amount is `floor(fromAmount * bps / 10000)` in the source asset's
@@ -774,12 +842,18 @@ private key and wallet address unchanged.
 For an EVM wallet, `--token` records the ERC-20 contract in the key file;
 `fee-wallet burn` and `fee-wallet burn-all` then use that contract without a
 second flag. Omit it for a native EVM asset. Add the resulting addresses to
-`fees.wallets` (lowercase asset keys) and to
-the deployed node's config. For LVR, set `fees.burnAddresses.lvr` to the same
-address you burn to: the state transition leaves that address uncredited, so
-the burn actually removes the coins from total supply. Transfers to any other
-address are credited normally. To burn a wallet's whole balance and delete its
-key:
+`fees.wallets` using all-lowercase or all-uppercase asset keys (mixed case is
+rejected) and to the deployed node's config. For the version-1 LVR surcharge the
+wallet key must be lowercase `lvr`; the fork treasury accepts either case. For
+LVR, set `fees.burnAddresses.lvr` to the same
+address you burn to: before the LVR fee fork the state transition leaves that
+address uncredited, so the burn actually removes the coins from total supply.
+Transfers to any other address are credited normally. From the first block that
+would use version 2, every transfer is credited normally -- including the burn
+address -- so `fee-wallet burn` refuses LVR (`burn_disabled_after_fork`)
+instead of deleting the key behind a transfer that no longer changes supply.
+See [The LVR fee fork](#the-lvr-fee-fork). To burn a wallet's whole balance and
+delete its key:
 
 ```bash
 node src/cli.ts fee-wallet burn --asset LVR --rpc http://127.0.0.1:8545
@@ -797,7 +871,10 @@ The VPS bootstrap installs `loveriver-entangle-fee-burn.service` and
 the first of each month at 03:00 server local time, with `Persistent=true` so a
 run missed during downtime happens after the server returns. It burns every
 local fee wallet, continues past a failed asset, and exits non-zero if any row
-failed so monitoring can alert.
+failed so monitoring can alert. Once the LVR fee fork is active the LVR row
+fails by design (`burn_disabled_after_fork`). Sweep its balance to the treasury
+and retire the LVR fee wallet; keep the timer for the EVM assets, which still
+burn normally.
 
 ```bash
 systemctl list-timers loveriver-entangle-fee-burn.timer

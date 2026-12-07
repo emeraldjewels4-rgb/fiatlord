@@ -13,6 +13,7 @@ import { resolve } from "node:path";
 import { isAddress } from "ethers";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
+import { LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
 import { isUnitString, parseUnits } from "./units.ts";
 
 export interface GenesisAllocation {
@@ -76,9 +77,15 @@ export interface MempoolConfig {
  */
 export interface FeesConfig {
   enabled: boolean;
-  /** Receiving address by lower-case asset symbol. */
+  /**
+   * The height the legacy surcharge starts at. Compiled in `fees.ts` as
+   * LVR_FEE_ACTIVATION_HEIGHT and refused from raw config, so it appears here
+   * as a parsed value the fee-policy lookup can read without importing fees.
+   */
+  activationHeight: number;
+  /** Receiving address by lower- or upper-case asset symbol. */
   wallets: Record<string, string>;
-  /** Monthly burn destination by lower-case asset symbol. */
+  /** Monthly burn destination by lower- or upper-case asset symbol. */
   burnAddresses: Record<string, string>;
   /** Local directory holding the per-asset fee wallet files. */
   dir: string;
@@ -209,6 +216,7 @@ export function defaultConfig(): ChainConfig {
     mempool: { maxTransactions: 5000, maxBlockTransactions: 500 },
     fees: {
       enabled: false,
+      activationHeight: LVR_FEE_ACTIVATION_HEIGHT,
       wallets: {},
       burnAddresses: {},
       dir: "./fee-wallets",
@@ -608,8 +616,9 @@ export function validateConfig(config: ChainConfig): void {
   ] as const) {
     if (!isPlainObject(value)) fail(`fees.${field} must be an object`);
     for (const [asset, address] of Object.entries(value)) {
-      // Runtime lookup accepts an all-lowercase or all-uppercase key. Reject
-      // mixed case here so a key like `LvR` cannot skip the LVR address check.
+      // Fee lookup accepts an all-lowercase or all-uppercase key; version-1
+      // consensus reads lowercase `lvr` only. Reject mixed case here so a key
+      // like `LvR` cannot skip the LVR address check.
       if (!/^(?:[a-z0-9]{1,16}|[A-Z0-9]{1,16})$/.test(asset)) {
         fail(`fees.${field} keys must be lowercase or uppercase asset codes`);
       }
