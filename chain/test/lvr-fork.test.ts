@@ -26,6 +26,7 @@ import { loadConfig, type ChainConfig } from "../src/config.ts";
 import { EMPTY_MERKLE_ROOT, generateKeyPair, merkleRoot, ZERO_HASH } from "../src/crypto.ts";
 import { parseAssetAmount } from "../src/fees.ts";
 import {
+  assertLvrBurnReducesSupply,
   assertLvrFeeTreasuryReachable,
   assertLvrForkApproved,
   assertLvrForkApprovedReachable,
@@ -327,6 +328,18 @@ test("the treasury startup guard stays dormant while the fork is inactive", asyn
   );
   assert.doesNotThrow(() => assertLvrForkApprovedReachable(LVR_FORK_HEIGHT_PLACEHOLDER));
   assert.throws(() => assertLvrForkApproved(), /unapproved placeholder/);
+});
+
+test("an LVR burn is refused once a split block would credit the burn address", () => {
+  const fork = LVR_FORK_HEIGHT_PLACEHOLDER;
+
+  assert.doesNotThrow(() => assertLvrBurnReducesSupply(fork - 1, fork));
+  assert.throws(
+    () => assertLvrBurnReducesSupply(fork, fork),
+    /split block credits every transfer, including the burn address/,
+  );
+  // The shipped fork is inactive, so the monthly burn still runs.
+  assert.doesNotThrow(() => assertLvrBurnReducesSupply(LVR_FORK_HEIGHT_PLACEHOLDER));
 });
 
 test("the chain's fee policy stays legacy at the proposed height", async () => {

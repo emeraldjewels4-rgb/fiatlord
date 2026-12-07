@@ -169,6 +169,29 @@ export function assertLvrFeeTreasuryReachable(config: ChainConfig, nextHeight: n
 }
 
 /**
+ * Refuse an LVR fee-wallet burn that would land at or after the fork.
+ *
+ * Before the fork the state transition leaves the burn address uncredited, so
+ * sending the wallet's balance there removes it from supply. A version-2 block
+ * instead splits the fee and credits every transfer normally, including the
+ * burn address: the coins still move, but total supply does not change, and
+ * `fee-wallet burn` would delete the key after reporting a burn that was not
+ * one. Refusing keeps the key and makes the monthly timer fail loudly instead
+ * of logging a false success. `forkHeight` is injectable so the activation path
+ * can be tested while the shipped fork is inactive (`Infinity`).
+ */
+export function assertLvrBurnReducesSupply(
+  nextHeight: number,
+  forkHeight: number = LVR_FORK_HEIGHT,
+): void {
+  if (nextHeight < forkHeight) return;
+  throw new ChainError(
+    `the LVR fee fork is active at height ${forkHeight}; a split block credits every transfer, including the burn address, so fee-wallet burn no longer removes coins from supply. Sweep the LVR fee wallet to the treasury and retire it instead.`,
+    "burn_disabled_after_fork",
+  );
+}
+
+/**
  * Splits a version-2 fee the way `State.executeSplit` does. Throws below the
  * minimum so a caller learns why the mempool will refuse the transaction,
  * rather than printing a split of a fee that can never be mined.

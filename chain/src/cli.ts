@@ -80,7 +80,7 @@ Commands:
   fee-wallet list      List fee wallets without private keys.
   fee-wallet show      Show one fee wallet address.
   fee-wallet set-token Record or update an EVM wallet's ERC-20 contract.
-  fee-wallet burn      Burn a fee wallet and delete its key.
+  fee-wallet burn      Burn a fee wallet and delete its key (LVR: pre-fork only).
   fee-wallet burn-all  Burn every fee wallet (used by the monthly systemd timer).
   ordiscan inscription <id>   Read one inscription from Ordiscan.
   ordiscan address <btc>      Inscriptions held by a Bitcoin address.

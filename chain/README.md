@@ -778,6 +778,15 @@ requiring version `2` and the split policy hash.
   the remainder never leaves the fee). Both bps and the treasury address are
   inside the policy hash, so a header commits to the exact rates it was mined
   under.
+- **Burning is legacy-only.** A version-1 block leaves `fees.burnAddresses.lvr`
+  uncredited, so `fee-wallet burn` removes LVR from supply. A version-2 block
+  credits every address normally, so the same transfer only moves coins to an
+  address whose key is discarded. `fee-wallet burn` refuses LVR from the first
+  height that would be version 2 (`burn_disabled_after_fork`), and `burn-all`
+  reports that asset as failed. Sweep any remaining LVR balance to the treasury
+  with `wallet send --key <fee-wallet path> --to <treasury> --amount <balance>`
+  and retire that wallet; the shared monthly timer keeps burning the EVM fee
+  wallets.
 - **The treasury is a precondition after approval.** At and after the active fork
   the chain needs `fees.wallets.lvr`, because the header commits to its address;
   without it the node refuses blocks with `missing_fee_treasury` instead of
@@ -825,10 +834,14 @@ For an EVM wallet, `--token` records the ERC-20 contract in the key file;
 second flag. Omit it for a native EVM asset. Add the resulting addresses to
 `fees.wallets` (lowercase asset keys) and to
 the deployed node's config. For LVR, set `fees.burnAddresses.lvr` to the same
-address you burn to: the state transition leaves that address uncredited, so
-the burn actually removes the coins from total supply. Transfers to any other
-address are credited normally. To burn a wallet's whole balance and delete its
-key:
+address you burn to: before the LVR fee fork the state transition leaves that
+address uncredited, so the burn actually removes the coins from total supply.
+Transfers to any other address are credited normally. From the first block that
+would use version 2, every transfer is credited normally -- including the burn
+address -- so `fee-wallet burn` refuses LVR (`burn_disabled_after_fork`)
+instead of deleting the key behind a transfer that no longer changes supply.
+See [The LVR fee fork](#the-lvr-fee-fork). To burn a wallet's whole balance and
+delete its key:
 
 ```bash
 node src/cli.ts fee-wallet burn --asset LVR --rpc http://127.0.0.1:8545
@@ -846,7 +859,10 @@ The VPS bootstrap installs `loveriver-entangle-fee-burn.service` and
 the first of each month at 03:00 server local time, with `Persistent=true` so a
 run missed during downtime happens after the server returns. It burns every
 local fee wallet, continues past a failed asset, and exits non-zero if any row
-failed so monitoring can alert.
+failed so monitoring can alert. Once the LVR fee fork is active the LVR row
+fails by design (`burn_disabled_after_fork`). Sweep its balance to the treasury
+and retire the LVR fee wallet; keep the timer for the EVM assets, which still
+burn normally.
 
 ```bash
 systemctl list-timers loveriver-entangle-fee-burn.timer
