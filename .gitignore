@@ -24,6 +24,7 @@
 !/.github/workflows/live-check.yaml
 !/.github/workflows/hub-capture.yaml
 !/.github/workflows/chain-ci.yml
+!/.github/workflows/contracts-ci.yml
 
 # Directories must be unignored before any file inside them can be.
 !/build/
@@ -98,3 +99,17 @@
 # build state out of the repository.
 !/database/
 !/database/**
+
+# The MetaKakoon settlement contract. Source only: compiler output, ABIs and
+# deployment files are build products and stay out. The directory has to be
+# unignored before the file inside it can be.
+!/contracts/
+!/contracts/MetaKakoon.sol
+!/contracts/MetaKakoon.build.json
+!/contracts/build.cjs
+!/contracts/package.json
+!/contracts/package-lock.json
+!/contracts/test/
+!/contracts/test/cycle.test.cjs
+# Dependencies are installed, never committed.
+/contracts/node_modules/

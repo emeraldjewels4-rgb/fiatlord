@@ -1,0 +1,61 @@
+name: contracts
+
+# MetaKakoon is cited in the plan's Phase 3 gate by bytecode hash, so a change
+# to its cycle rules has to be compiled and exercised here rather than on the
+# machine that changes it. The suite pins the chain clock to a fixed slot, so it
+# is deterministic: a failed assertion fails the job, not just the log.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cycle-tests:
+    name: MetaKakoon cycle tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: contracts/package-lock.json
+
+      # npm ci installs exactly the pinned ethers, ganache and solc from the
+      # committed lockfile. solc 0.8.24 is the version the recorded creation and
+      # runtime hashes were produced with, so the suite compiles the same source
+      # with the same compiler instead of whatever is newest.
+      - name: Install contract test dependencies
+        run: npm ci --no-audit --no-fund
+
+      # The Phase 3 gate cites creation and runtime digests, so a source edit
+      # that forgets to rebuild has to fail here rather than at deployment time.
+      - name: Recorded bytecode hashes still match
+        id: hashes
+        run: npm run check
+
+      # npm test exits non-zero on the first failed assertion, which fails the
+      # step and therefore the check.
+      - name: Run MetaKakoon cycle tests
+        id: cycle
+        run: npm test
+
+      - name: Report cycle test result
+        if: always()
+        run: |
+          {
+            echo "### MetaKakoon contract checks"
+            echo
+            echo "- Command: \`npm run check\` in \`contracts/\`"
+            echo "- Result: \`${{ steps.hashes.outcome }}\`"
+            echo "- Command: \`npm test\` in \`contracts/\`"
+            echo "- Result: \`${{ steps.cycle.outcome }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

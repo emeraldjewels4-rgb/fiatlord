@@ -1,0 +1,16 @@
+{
+  "name": "metakakoon-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MetaKakoon settlement contract, its pinned build record and its cycle-rule tests.",
+  "scripts": {
+    "build": "node build.cjs",
+    "check": "node build.cjs --check",
+    "test": "node test/cycle.test.cjs"
+  },
+  "devDependencies": {
+    "ethers": "6.17.0",
+    "ganache": "7.9.2",
+    "solc": "0.8.24"
+  }
+}
