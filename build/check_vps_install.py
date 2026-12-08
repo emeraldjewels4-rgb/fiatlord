@@ -26,9 +26,11 @@ untouched. Exit 0 means the installer is safe to run over an existing host.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -217,6 +219,18 @@ def http_get(url: str) -> tuple[int | None, bytes]:
         return None, b""
 
 
+def request(url: str, headers: dict[str, str] | None = None) -> tuple[int | None, dict[str, str], bytes]:
+    """Return (status, lower-cased headers, body), including for 4xx/5xx."""
+    req = urllib.request.Request(url, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as res:
+            return res.status, {k.lower(): v for k, v in res.headers.items()}, res.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()
+    except (urllib.error.URLError, OSError):
+        return None, {}, b""
+
+
 def assert_serves(installed: pathlib.Path, data_dir: pathlib.Path, expected: bytes) -> None:
     """Boot the installed host and read /: the previous tree must still serve."""
     port = free_port()
@@ -264,6 +278,215 @@ def assert_serves(installed: pathlib.Path, data_dir: pathlib.Path, expected: byt
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
+SHELL_CACHE = "no-cache"
+
+
+def installed_asset_path(index_bytes: bytes) -> str | None:
+    """The single JS bundle the installed shell names."""
+    text = index_bytes.decode("utf-8", errors="replace")
+    found = re.findall(r"assets/[A-Za-z0-9][A-Za-z0-9._-]*\.js", text)
+    unique = sorted(set(found))
+    if len(unique) != 1:
+        fail(f"installed shell names {len(unique)} JS bundles, expected 1: {unique}")
+        return None
+    return "/" + unique[0]
+
+
+def smoke_installed(
+    installed: pathlib.Path,
+    data_dir: pathlib.Path,
+    node_bin: str,
+    expected_worker: str,
+    index_bytes: bytes,
+    label: str,
+) -> None:
+    """Boot the installed host and probe /, /api/version and the asset hash."""
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    env = dict(os.environ)
+    env.update(
+        {
+            "HOST": "127.0.0.1",
+            "PORT": str(port),
+            "DATA_DIR": str(data_dir),
+            "PUBLIC_DIR": str(installed / "public"),
+        }
+    )
+    log_fd, log_name = tempfile.mkstemp(prefix="fiatlord-smoke-")
+    os.close(log_fd)
+    log_path = pathlib.Path(log_name)
+    proc = subprocess.Popen(
+        [node_bin, str(installed / "server.mjs")],
+        cwd=str(installed),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=log_path.open("wb"),
+        stderr=subprocess.STDOUT,
+    )
+    assets_id = hashlib.sha256(index_bytes).hexdigest()[:12]
+    try:
+        # Wait for the health route.
+        version = None
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                fail(f"{label}: host exited with {proc.returncode} before answering")
+                break
+            status, _, body = request(base + "/api/version")
+            if status == 200:
+                version = body
+                break
+            time.sleep(0.2)
+        if version is None:
+            if proc.poll() is None:
+                fail(f"{label}: host did not answer /api/version within 20s")
+            return
+        ok(f"{label}: host answering on {base}")
+
+        # Health route assertions.
+        try:
+            payload = json.loads(version)
+        except json.JSONDecodeError as exc:
+            fail(f"{label}: /api/version is not JSON: {exc}")
+            payload = None
+        if payload is not None:
+            if payload.get("ok") is not True:
+                fail(f"{label}: /api/version ok is {payload.get('ok')!r}, not true")
+            else:
+                ok(f"{label}: /api/version ok")
+            if payload.get("worker") != expected_worker:
+                fail(
+                    f"{label}: /api/version worker is {payload.get('worker')!r}, "
+                    f"expected {expected_worker!r}"
+                )
+            else:
+                ok(f"{label}: /api/version worker {expected_worker}")
+            if payload.get("assets") != assets_id:
+                fail(
+                    f"{label}: /api/version assets is {payload.get('assets')!r}, "
+                    f"expected {assets_id!r}"
+                )
+            else:
+                ok(f"{label}: /api/version assets {assets_id}")
+            if payload.get("db") != "bound":
+                fail(f"{label}: /api/version db is {payload.get('db')!r}, expected 'bound'")
+            else:
+                ok(f"{label}: /api/version db bound")
+
+        # Shell.
+        status, headers, body = request(base + "/")
+        if status != 200:
+            fail(f"{label}: / answered {status}, expected 200")
+        else:
+            ok(f"{label}: / answered 200")
+        content_type = headers.get("content-type", "")
+        if "text/html" not in content_type:
+            fail(f"{label}: / content-type is {content_type!r}, expected text/html")
+        else:
+            ok(f"{label}: / is text/html")
+        if headers.get("cache-control") != SHELL_CACHE:
+            fail(
+                f"{label}: / cache-control is {headers.get('cache-control')!r}, "
+                f"expected {SHELL_CACHE!r}"
+            )
+        else:
+            ok(f"{label}: / cache-control {SHELL_CACHE}")
+        if body != index_bytes:
+            fail(f"{label}: / body differs from the installed shell")
+        else:
+            ok(f"{label}: / body is the installed shell")
+
+        # Asset hash + immutable + 304.
+        asset = installed_asset_path(index_bytes)
+        if asset:
+            source = installed / "public" / asset.lstrip("/")
+            if not source.is_file():
+                fail(f"{label}: shell names {asset}, which is missing from the install")
+            else:
+                status, headers, body = request(base + asset)
+                if status != 200:
+                    fail(f"{label}: {asset} answered {status}, expected 200")
+                else:
+                    ok(f"{label}: {asset} answered 200")
+                if headers.get("cache-control") != IMMUTABLE_CACHE:
+                    fail(
+                        f"{label}: {asset} cache-control is "
+                        f"{headers.get('cache-control')!r}, expected {IMMUTABLE_CACHE!r}"
+                    )
+                else:
+                    ok(f"{label}: {asset} cache-control immutable")
+                if "javascript" not in headers.get("content-type", ""):
+                    fail(
+                        f"{label}: {asset} content-type is "
+                        f"{headers.get('content-type')!r}, expected javascript"
+                    )
+                if source.is_file() and body != source.read_bytes():
+                    fail(f"{label}: {asset} body differs from the installed file")
+                else:
+                    ok(f"{label}: {asset} body matches the installed file")
+                etag = headers.get("etag")
+                if not etag:
+                    fail(f"{label}: {asset} has no ETag")
+                else:
+                    status2, headers2, body2 = request(
+                        base + asset, {"If-None-Match": etag}
+                    )
+                    if status2 != 304:
+                        fail(f"{label}: {asset} revalidation answered {status2}, expected 304")
+                    elif headers2.get("cache-control") != IMMUTABLE_CACHE:
+                        fail(
+                            f"{label}: {asset} 304 cache-control is "
+                            f"{headers2.get('cache-control')!r}, expected {IMMUTABLE_CACHE!r}"
+                        )
+                    elif body2:
+                        fail(f"{label}: {asset} 304 carried {len(body2)} bytes")
+                    else:
+                        ok(f"{label}: {asset} revalidates to 304 with immutable")
+
+        # Signing routes must not fall through to the shell.
+        for path in ("/api/coinspot/sell", "/api/coinspot/buy"):
+            status, headers, body = request(base + path)
+            if status != 501:
+                fail(f"{label}: {path} answered {status}, expected 501")
+                continue
+            if "application/json" not in headers.get("content-type", ""):
+                fail(
+                    f"{label}: {path} content-type is "
+                    f"{headers.get('content-type')!r}, expected JSON"
+                )
+                continue
+            if body == index_bytes:
+                fail(f"{label}: {path} answered with the SPA shell instead of JSON")
+                continue
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                fail(f"{label}: {path} body is not JSON: {body[:80]!r}")
+                continue
+            if payload.get("ok") is not False or not payload.get("error"):
+                fail(f"{label}: {path} JSON is {payload!r}, expected ok:false")
+            else:
+                ok(f"{label}: {path} answers 501 JSON")
+
+        if proc.poll() is not None:
+            fail(f"{label}: host exited during the smoke with code {proc.returncode}")
+        else:
+            ok(f"{label}: host stayed up for the whole smoke")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        try:
+            log_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def main() -> int:
@@ -343,6 +566,15 @@ def main() -> int:
         same(public / "index.html", original_index, "fresh install")
         same(installed / "BUILD.json", original_stamp, "fresh install")
 
+        smoke_installed(
+            installed,
+            root / "var" / "lib" / "fiatlord",
+            node_bin,
+            expected_worker,
+            original_index,
+            "fresh install",
+        )
+
         if not seed_row(node_bin, data_db):
             return 1
         with env_file.open("ab") as handle:
@@ -402,6 +634,15 @@ def main() -> int:
             fail(f"upgrade did not preserve the snapshot row: {row!r}")
         else:
             ok("upgrade preserved the price_snapshot row")
+
+        smoke_installed(
+            installed,
+            root / "var" / "lib" / "fiatlord",
+            node_bin,
+            expected_worker,
+            upgraded_index,
+            "upgrade install",
+        )
 
         # --- failed copy ---------------------------------------------------
         # A copy that dies halfway must leave the previous tree serving. The

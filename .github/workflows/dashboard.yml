@@ -10,6 +10,7 @@ name: dashboard
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -171,7 +172,7 @@ jobs:
   # failover starts with a download instead of a rebuild.
   vps-bundle:
     name: Publish the break-glass bundle
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
