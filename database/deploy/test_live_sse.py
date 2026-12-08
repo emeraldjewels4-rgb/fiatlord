@@ -202,18 +202,23 @@ class LiveSseHarness(unittest.TestCase):
     def _wait_for_workers(self) -> None:
         """Wait for a genuinely idle pool, not merely one answer per worker.
 
-        First prove every forked worker exists by collecting APP_WORKERS
-        distinct PIDs. Then send APP_WORKERS held probes at the same time and
-        wait for every one to finish. The holds drain any worker still
-        unwinding a readiness response; after the last probe closes, the pool
-        is idle and the first long-lived stream cannot land on a busy worker.
-        The probe PIDs need not all be distinct: PHP may hand a queued probe to
-        a worker that has already finished its hold, and the worker that never
-        accepted a probe was idle throughout.
+        Phase 1 is a simple liveness check: the master process can absorb
+        sequential requests, so distinct worker PIDs are not a reliable gate.
+        We only need to know that something in the pool answers. Phase 2 then
+        sends APP_WORKERS held probes at the same time and waits for every one
+        to finish. The holds drain any worker still unwinding a readiness
+        response; after the last probe closes, the pool is idle and the first
+        long-lived stream cannot land on a busy worker. The probe PIDs need not
+        all be distinct: PHP may hand a queued probe to a worker that has
+        already finished its hold, and the worker that never accepted a probe
+        was idle throughout.
         """
         deadline = time.monotonic() + 15
         ready = f"http://127.0.0.1:{self.app_port}/__ready"
-        seen: set[int] = set()
+        # Phase 1 is a simple liveness check: the master process can absorb
+        # sequential requests, so distinct worker PIDs are not a reliable
+        # gate. We only need to know that *something* in the pool answers.
+        alive = False
         while time.monotonic() < deadline:
             if self.app.poll() is not None:
                 break
@@ -222,20 +227,13 @@ class LiveSseHarness(unittest.TestCase):
                 with urllib.request.urlopen(request, timeout=1) as response:
                     payload = json.load(response) if response.status == 200 else None
                 pid = payload.get("pid") if isinstance(payload, dict) else None
-                if isinstance(pid, int) and pid != self.app.pid:
-                    seen.add(pid)
+                if isinstance(pid, int):
+                    alive = True
+                    break
             except (OSError, ValueError, json.JSONDecodeError):
                 pass
-            if len(seen) >= APP_WORKERS:
-                break
             time.sleep(0.05)
-        # PHP's forked pool does not always let every worker answer a
-        # sequential readiness probe within the window (the master process
-        # can absorb some of those requests), so a count below APP_WORKERS is
-        # not by itself a failure. The simultaneous probe below is the real
-        # readiness gate; size it to the workers that actually answered.
-        worker_count = max(len(seen), 1)
-        if len(seen) == 0:
+        if not alive:
             self.fail(
                 f"no PHP worker accepted readiness; log:\n{self._app_debug()}"
             )
@@ -250,7 +248,7 @@ class LiveSseHarness(unittest.TestCase):
 
             results: list[tuple[int | None, str]] = []
             results_lock = threading.Lock()
-            barrier = threading.Barrier(worker_count)
+            barrier = threading.Barrier(APP_WORKERS)
 
             def probe() -> None:
                 pid: int | None = None
@@ -285,7 +283,7 @@ class LiveSseHarness(unittest.TestCase):
                     with results_lock:
                         results.append((pid, error))
 
-            threads = [threading.Thread(target=probe, daemon=True) for _ in range(worker_count)]
+            threads = [threading.Thread(target=probe, daemon=True) for _ in range(APP_WORKERS)]
             for thread in threads:
                 thread.start()
             for thread in threads:
@@ -295,7 +293,7 @@ class LiveSseHarness(unittest.TestCase):
 
             pids = [pid for pid, _ in results if pid is not None and pid != self.app.pid]
             errors = [error for _, error in results if error]
-            if len(results) == worker_count and not errors:
+            if len(results) == APP_WORKERS and not errors:
                 return
             last = (
                 f"{len(results)}/{APP_WORKERS} probes completed, "
