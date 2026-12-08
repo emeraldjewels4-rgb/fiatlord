@@ -65,9 +65,16 @@ jobs:
   # asked for the version, the shell, a pinned asset (including its 304) and the
   # 501 signing routes. A bundle that is stale or will not boot fails here.
   vps-host:
-    name: VPS host boots and serves the contract
+    name: VPS host boots and serves the contract (node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22.13 is the floor install.sh and package.json document: unflagged
+        # node:sqlite arrived there. Running only 24 would leave the stated
+        # minimum untested, so both lines boot the bundle.
+        node: ["22.13", "24"]
     steps:
       - uses: actions/checkout@v4
 
@@ -75,15 +82,17 @@ jobs:
         with:
           python-version: "3.12"
 
-      # install.sh refuses anything older than 22.13 because unflagged
-      # node:sqlite arrived there; pin what the host is documented to run on
-      # instead of relying on whatever the image ships.
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: ${{ matrix.node }}
 
       - name: Boot the bundle and assert what it serves
         run: python build/check_vps_host.py
+
+      # The other half of the boot contract: a corrupt or read-only DATA_DIR
+      # must exit with a clear fatal line, not stay up answering failures.
+      - name: Reject a corrupt or read-only DATA_DIR
+        run: python build/check_vps_failfast.py
 
       - name: Reject a bundle with a stale worker stamp
         run: |
@@ -116,6 +125,72 @@ jobs:
           if result.returncode != 1 or "FAIL bundle worker is 'deliberately-stale'" not in result.stdout:
               raise SystemExit(f'Expected stale-worker failure with exit 1; got {result.returncode}')
           PY
+
+  # install.sh is the file a human actually runs on the VPS, and check_vps_host
+  # boots the stage directory instead of it. This job runs the installer from
+  # the extracted tarball twice -- fresh, then upgrade -- with a prefixed ROOT,
+  # and asserts the snapshot row and /etc/fiatlord.env survive while the worker,
+  # page and build stamp are replaced.
+  vps-install:
+    name: VPS installer preserves data across an upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install, upgrade, and check the shipped tarball
+        run: python build/check_vps_install.py
+
+  # Break-glass: the tarball only exists if someone builds it, and an outage is
+  # the worst time to need a checkout, Python and Node. Every push to main
+  # publishes the exact bundle CI built, with its checksum and build stamp, so
+  # failover starts with a download instead of a rebuild.
+  vps-bundle:
+    name: Publish the break-glass bundle
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Build the bundle
+        run: python build/make_vps_bundle.py
+
+      # The checksum is written from inside build/ so `sha256sum -c` works on a
+      # downloaded artefact. cmp proves the BUILD.json being published is the
+      # one inside the tarball, not just a file that happens to share its name.
+      - name: Checksum the tarball and verify its build stamp
+        run: |
+          (cd build && sha256sum fiatlord-vps.tar.gz > fiatlord-vps.tar.gz.sha256)
+          cp build/vps-stage/BUILD.json build/fiatlord-vps.BUILD.json
+          tar -xOf build/fiatlord-vps.tar.gz BUILD.json | cmp - build/fiatlord-vps.BUILD.json
+          cat build/fiatlord-vps.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fiatlord-vps-bundle
+          path: |
+            build/fiatlord-vps.tar.gz
+            build/fiatlord-vps.tar.gz.sha256
+            build/fiatlord-vps.BUILD.json
+          if-no-files-found: error
+          retention-days: 90
 
   php-regression:
     name: PHP live regressions

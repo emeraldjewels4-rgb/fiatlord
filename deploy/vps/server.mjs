@@ -28,7 +28,19 @@ const DATA_DIR =
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
 
-const store = openStore(DATA_DIR);
+// An unusable DATA_DIR must fail immediately and say which path failed: a
+// process that starts and then answers 500s looks healthy to systemd while
+// every request is broken. The unit's StartLimitBurst turns repeated exits
+// into a visible failed state instead of a silent loop.
+let store;
+try {
+  store = openStore(DATA_DIR);
+} catch (error) {
+  console.error(
+    `fatal: cannot open the snapshot store at ${DATA_DIR}: ${error?.message || error}`,
+  );
+  process.exit(1);
+}
 const assets = createAssets(PUBLIC_DIR);
 const env = { ASSETS: assets, DB: store.DB };
 

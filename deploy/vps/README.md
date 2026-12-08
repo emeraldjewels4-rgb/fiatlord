@@ -54,6 +54,11 @@ ${PY:-python3} build/make_vps_bundle.py
 # build/fiatlord-vps.tar.gz
 ```
 
+Pushes to `main` also publish that tarball as the `fiatlord-vps-bundle` workflow
+artifact, next to its `fiatlord-vps.tar.gz.sha256` and `fiatlord-vps.BUILD.json`
+(90-day retention). During an outage, download the artifact and check it with
+`sha256sum -c fiatlord-vps.tar.gz.sha256` instead of rebuilding from a checkout.
+
 On the VPS:
 
 ```bash
@@ -71,6 +76,13 @@ no user is created and `systemctl` is skipped:
 ```bash
 ROOT=/tmp/fiatlord-test NODE_BIN=/usr/local/bin/node ./install.sh
 ```
+
+CI runs exactly that against the shipped artefact:
+`python build/check_vps_install.py` rebuilds `build/fiatlord-vps.tar.gz`,
+extracts it, installs the extracted `install.sh` with a prefixed `ROOT`, seeds a
+snapshot row and an env-file marker, then installs a second (mutated) bundle over
+the first. It passes only when the row and `/etc/fiatlord.env` survive and
+`worker.js`, `public/` and `BUILD.json` are replaced.
 
 ## TLS and the public hostname
 
@@ -122,8 +134,10 @@ separate binding to forget.
 CI does this without a host: `python build/check_vps_host.py` rebuilds the
 bundle, boots `server.mjs` on loopback with a temporary `DATA_DIR`, and asserts
 `/api/version`, the shell's `no-cache`, an asset's `immutable` lifetime with its
-304 revalidation, and the 501 signing answers. Run it before changing the
-Worker or the shims.
+304 revalidation, and the 501 signing answers. `build/check_vps_failfast.py`
+boots the same host against a corrupt `prices.sqlite` and a read-only
+`DATA_DIR`, and requires each to exit with status 1 and the fatal line naming
+the store. Run both before changing the Worker or the shims.
 
 ## Data
 
@@ -189,6 +203,12 @@ changed.
   is no recent row. Check outbound HTTPS, then `journalctl -u fiatlord`.
 - **Permission denied on `prices.sqlite`** — `/var/lib/fiatlord` must be owned
   by `fiatlord:fiatlord`; `install.sh` sets this, a manual copy may not.
+- **Unit failed with `start request repeated too quickly`** — the host could not
+  open its store (corrupt `prices.sqlite`, wrong ownership, or a missing
+  directory). `journalctl -u fiatlord -n 50` shows
+  `fatal: cannot open the snapshot store at …`. Fix the path or permissions, or
+  reset the file as under Data. `StartLimitBurst=5` is what stops the loop and
+  marks the unit failed instead of retrying forever.
 - **Old page after deploy** — the shell is `no-cache`; check nginx is not
   caching `/` and that `public/index.html` is the new file.
 - **Address already in use** — change `PORT` in `/etc/fiatlord.env` and restart,

@@ -86,12 +86,15 @@ fi
 
 install -m 0644 "${code_owner[@]}" "$here/fiatlord.service" "$systemd_dir/fiatlord.service"
 
-if command -v systemctl >/dev/null 2>&1; then
+# A prefixed test install must never touch the host's systemd: the unit was
+# written under $ROOT/etc/systemd/system, which the real manager cannot see, so
+# `enable` would fail and `set -e` would abort the install.
+if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
   systemctl enable fiatlord >/dev/null
   systemctl restart fiatlord
 else
-  echo "systemctl not found; skipping service registration (test install)."
+  echo "skipping service registration (test install, or systemctl not found)."
 fi
 
 # Report the one answer that proves both the code and the store are up.

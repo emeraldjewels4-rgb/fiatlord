@@ -4,6 +4,13 @@ Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
 After=network-online.target
 Wants=network-online.target
 
+# Restart=always keeps the host up, but an unusable DATA_DIR would otherwise
+# crash-loop forever while the unit still looked like it was trying. Five
+# starts in a minute makes systemd mark the unit failed instead; `journalctl
+# -u fiatlord` then has the fatal line naming the store it could not open.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
 [Service]
 Type=simple
 User=fiatlord

@@ -59,6 +59,8 @@
 !/deploy/vps/sqlite-store.mjs
 !/build/check_vps_shims.py
 !/build/check_vps_host.py
+!/build/check_vps_install.py
+!/build/check_vps_failfast.py
 
 # Staged site inputs (only what index.html references).
 !/build/web/ads.html
