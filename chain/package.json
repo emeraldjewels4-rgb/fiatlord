@@ -1,5 +1,5 @@
 {
-  "name": "loveriver-entangle",
+  "name": "the.loveweb.connection",
   "version": "0.1.0",
   "private": true,
   "description": "A self-contained proof-of-work blockchain node: consensus, P2P, JSON-RPC, wallet CLI and VPS deploy files.",

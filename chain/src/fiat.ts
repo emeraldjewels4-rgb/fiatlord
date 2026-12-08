@@ -197,9 +197,10 @@ export function applySpread(amount: number, spreadBps: number): number {
 /** The same rule on an integer amount, floored so a quote never claims a unit it cannot pay. */
 export function applySpreadUnits(amount: bigint, spreadBps: number): bigint {
   if (amount <= 0n) return 0n;
-  const bps = BigInt(
-    Number.isInteger(spreadBps) && spreadBps > 0 ? Math.min(spreadBps, 9_999) : 0,
-  );
+  if (!Number.isInteger(spreadBps) || spreadBps < 0 || spreadBps >= 10_000) {
+    throw new RangeError("spreadBps must be an integer from 0 to 9999");
+  }
+  const bps = BigInt(spreadBps);
   return (amount * (10_000n - bps)) / 10_000n;
 }
 
