@@ -146,6 +146,22 @@ jobs:
         with:
           node-version: "24"
 
+      # Unit directives are only meaningful in the right section: a
+      # StartLimitBurst under [Service] is ignored by systemd, and plain verify
+      # still exits 0 for that warning. --recursive-errors=no turns warnings in
+      # this file into a failure without inheriting unrelated units' diagnostics
+      # from the runner. verify also resolves ExecStart, and setup-node installs
+      # Node outside /usr/bin, so link it where the unit expects it. A missing
+      # systemd-analyze is an error, not a silent pass.
+      - name: Verify the systemd unit
+        run: |
+          if ! command -v systemd-analyze >/dev/null 2>&1; then
+            echo "::error::systemd-analyze is not installed on this runner; fiatlord.service was not verified"
+            exit 1
+          fi
+          sudo ln -sf "$(command -v node)" /usr/bin/node
+          systemd-analyze verify --recursive-errors=no deploy/vps/fiatlord.service
+
       - name: Install, upgrade, and check the shipped tarball
         run: python build/check_vps_install.py
 

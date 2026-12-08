@@ -66,9 +66,29 @@ mkdir -p "$opt_dir" "$data_dir" "$etc_dir" "$systemd_dir"
 chmod 0755 "$opt_dir"
 chmod 0750 "$data_dir"
 
-# Replace the code and assets, keep the data.
-rm -rf "$opt_dir/public"
-cp -a "$here/public" "$opt_dir/public"
+# Stage the page tree beside the live one and swap only after the copy
+# succeeds. Deleting public/ first would leave the host with no page at all if
+# cp failed halfway; staging means a failed copy changes nothing. The tree from
+# before the upgrade is kept at public.old for a manual rollback.
+public_dir="$opt_dir/public"
+public_new="$opt_dir/public.new"
+public_old="$opt_dir/public.old"
+rm -rf "$public_new"
+cp -a "$here/public" "$public_new"
+if [ -e "$public_dir" ]; then
+  rm -rf "$public_old"
+  mv "$public_dir" "$public_old"
+fi
+if ! mv "$public_new" "$public_dir"; then
+  echo "could not activate the staged public tree; restoring the previous one" >&2
+  if [ -e "$public_old" ]; then
+    mv "$public_old" "$public_dir"
+  fi
+  exit 1
+fi
+if [ -e "$public_old" ]; then
+  echo "previous page tree kept at $public_old"
+fi
 install -m 0644 "${code_owner[@]}" \
   "$here/server.mjs" \
   "$here/assets.mjs" \

@@ -39,6 +39,7 @@ not a PHP/SSE failover.
   assets.mjs          env.ASSETS shim
   sqlite-store.mjs    env.DB shim
   public/             copy of build/web (shell, bundles, web9999)
+  public.old/         the page tree replaced by the last upgrade
 /etc/fiatlord.env     HOST, PORT, PUBLIC_DIR, DATA_DIR
 /var/lib/fiatlord/    prices.sqlite (+ WAL); the only writable path
 /etc/systemd/system/fiatlord.service
@@ -173,12 +174,21 @@ sudo node --input-type=module -e '
 
 ## Update and rollback
 
-Update: build a new bundle, extract it, run `install.sh` again. The public tree
-and code are replaced; `/var/lib/fiatlord` and `/etc/fiatlord.env` survive.
+Update: build a new bundle, extract it, run `install.sh` again. The page tree is
+copied to `/opt/fiatlord/public.new` and swapped in only after the copy
+finishes, so a failed copy leaves the live tree serving. The code is replaced;
+`/var/lib/fiatlord` and `/etc/fiatlord.env` survive. The tree from before the
+upgrade is kept at `/opt/fiatlord/public.old`.
 
-Rollback: keep the previous bundle directory (or tarball) and run its
-`install.sh`. The SQLite row is compatible across builds; the schema has not
-changed.
+Rollback: run the previous bundle's `install.sh`, or put the kept tree back
+without reinstalling:
+
+```bash
+sudo mv /opt/fiatlord/public /opt/fiatlord/public.broken
+sudo mv /opt/fiatlord/public.old /opt/fiatlord/public
+```
+
+The SQLite row is compatible across builds; the schema has not changed.
 
 ## Differences from the Sites deployment
 

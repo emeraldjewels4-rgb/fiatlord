@@ -30,10 +30,14 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
+import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
@@ -197,6 +201,71 @@ def read_row(node_bin: str, db: pathlib.Path) -> dict[str, object] | None:
         return None
 
 
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def http_get(url: str) -> tuple[int | None, bytes]:
+    try:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+    except (urllib.error.URLError, OSError):
+        return None, b""
+
+
+def assert_serves(installed: pathlib.Path, data_dir: pathlib.Path, expected: bytes) -> None:
+    """Boot the installed host and read /: the previous tree must still serve."""
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    env = dict(os.environ)
+    env.update(
+        {
+            "HOST": "127.0.0.1",
+            "PORT": str(port),
+            "DATA_DIR": str(data_dir),
+            "PUBLIC_DIR": str(installed / "public"),
+        }
+    )
+    proc = subprocess.Popen(
+        ["node", str(installed / "server.mjs")],
+        cwd=str(installed),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                fail(
+                    "failed copy: the installed host exited with "
+                    f"{proc.returncode} instead of serving"
+                )
+                return
+            status, body = http_get(base + "/")
+            if status == 200:
+                if body == expected:
+                    ok("failed copy: the installed host still serves the previous page")
+                else:
+                    fail("failed copy: the host serves different bytes than the previous tree")
+                return
+            time.sleep(0.2)
+        fail("failed copy: the installed host did not answer within 20s")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def main() -> int:
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -307,6 +376,18 @@ def main() -> int:
         differs(installed / "BUILD.json", original_stamp, "upgrade")
         same(installed / "BUILD.json", upgraded_stamp, "upgrade")
 
+        old_tree = installed / "public.old"
+        if not (old_tree / "index.html").is_file():
+            fail("upgrade did not keep the previous page tree at public.old")
+        elif (old_tree / "index.html").read_bytes() != original_index:
+            fail("public.old is not the tree the upgrade replaced")
+        else:
+            ok("upgrade kept the previous page tree at public.old")
+        if (installed / "public.new").exists():
+            fail("upgrade left a staged public.new behind")
+        else:
+            ok("upgrade left no public.new behind")
+
         if not env_file.is_file():
             fail("upgrade removed /etc/fiatlord.env")
         elif env_file.read_bytes() != env_after_marker:
@@ -321,6 +402,41 @@ def main() -> int:
             fail(f"upgrade did not preserve the snapshot row: {row!r}")
         else:
             ok("upgrade preserved the price_snapshot row")
+
+        # --- failed copy ---------------------------------------------------
+        # A copy that dies halfway must leave the previous tree serving. The
+        # installer stages beside the live tree and swaps only after cp exits 0,
+        # so a failure here must leave both the tree and the worker untouched.
+        index_source = bundle / "public" / "index.html"
+        index_source.chmod(0o000)
+        try:
+            if os.access(index_source, os.R_OK):
+                print(
+                    "note failed-copy case: skipped because this user (root) can read a "
+                    "0000 file"
+                )
+            else:
+                third = install(bundle, root, node_bin)
+                if third.returncode == 0:
+                    fail("failed copy: install.sh exited 0 with an unreadable page")
+                else:
+                    ok(f"failed copy: install.sh exited {third.returncode}")
+                combined = third.stdout + third.stderr
+                if "index.html" not in combined:
+                    fail("failed copy: the error does not name the page it could not copy")
+                else:
+                    ok("failed copy: the error names the page file")
+                if (public / "index.html").read_bytes() != upgraded_index:
+                    fail("failed copy: the live tree changed even though the copy failed")
+                else:
+                    ok("failed copy: the live page is still the upgraded tree")
+                if (installed / "worker.js").read_bytes() != upgraded_worker:
+                    fail("failed copy: the worker changed even though the copy failed")
+                else:
+                    ok("failed copy: the worker was not touched")
+                assert_serves(installed, root / "var" / "lib" / "fiatlord", upgraded_index)
+        finally:
+            index_source.chmod(0o644)
 
         if failures:
             return 1
