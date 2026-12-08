@@ -107,9 +107,32 @@ jobs:
 
       # The SSE harness starts the real PHP server with its worker pool and
       # holds all eight stream slots, so it needs the php-cli package above
-      # instead of skipping on a runner without PHP.
+      # instead of skipping on a runner without PHP. It also fails on any
+      # skipped test: the readiness tolerance only guards anything while it
+      # runs, and unittest exits 0 when everything skips.
       - name: Run live.php SSE harness
-        run: python3 -m unittest database.deploy.test_live_sse -v
+        run: |
+          set -euo pipefail
+          # Which PHP the worker pool and the stream timings ran against.
+          php -v
+          python3 - <<'PY'
+          import sys
+          import unittest
+
+          suite = unittest.defaultTestLoader.loadTestsFromName(
+              "database.deploy.test_live_sse"
+          )
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          for test, reason in result.skipped:
+              print(f"::error::{test} was skipped: {reason}")
+          if result.skipped:
+              print(
+                  f"::error::{len(result.skipped)} live.php harness test(s) were "
+                  "skipped; PHP is installed above and live.php is checked in, so "
+                  "every test should run, and a skip is not coverage"
+              )
+          sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)
+          PY
 
   fusion:
     name: Fusion language tests
