@@ -39,15 +39,31 @@ README = ROOT / "deploy" / "vps" / "README.md"
 SENTINEL = "install-ran.marker"
 
 
+# The exact shape of the documented gate. Any other change to the README's
+# chain fails here instead of matching a different command by accident.
+EXPECTED_CHAIN = [
+    "sha256sum -c fiatlord-vps.tar.gz.sha256 \\",
+    "  && sudo mkdir -p /tmp/fiatlord \\",
+    "  && sudo tar -xzf fiatlord-vps.tar.gz -C /tmp/fiatlord \\",
+    "  && sudo /tmp/fiatlord/install.sh",
+]
+
+
 def documented_chain() -> str:
     text = README.read_text(encoding="utf-8")
-    match = re.search(r"```bash\n(sha256sum -c fiatlord-vps\.tar\.gz\.sha256.*?)```", text, re.S)
-    if not match:
-        raise SystemExit("gate: no sha256sum chain found in deploy/vps/README.md")
-    chain = match.group(1)
-    if "tar -xzf fiatlord-vps.tar.gz" not in chain or "/install.sh" not in chain:
-        raise SystemExit("gate: documented chain no longer extracts then runs install.sh")
-    return chain
+    blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
+    chains = [b for b in blocks if "sha256sum -c fiatlord-vps.tar.gz.sha256" in b]
+    if len(chains) != 1:
+        raise SystemExit(
+            f"gate: expected exactly one sha256sum chain in deploy/vps/README.md, found {len(chains)}"
+        )
+    lines = [line.rstrip() for line in chains[0].strip().splitlines()]
+    if lines != EXPECTED_CHAIN:
+        raise SystemExit(
+            "gate: documented chain changed shape; update EXPECTED_CHAIN and the "
+            "README together\n" + "\n".join(lines)
+        )
+    return "\n".join(lines) + "\n"
 
 
 def make_bundle(workdir: pathlib.Path) -> None:
