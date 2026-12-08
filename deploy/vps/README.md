@@ -230,6 +230,5 @@ SSH access, DNS, firewall changes and certificate issuance are deliberately not
 automated here. Nothing in the repository connects to the host: build the
 bundle with `${PY:-python3} build/make_vps_bundle.py`, copy
 `build/fiatlord-vps.tar.gz` to the host, extract it and run `sudo ./install.sh`
-from the extracted tree. If `$PY` is set but not exported, pass it on the
-command line — `PY="$PY" "$PY" build/make_vps_bundle.py` — so the build uses
-the right interpreter instead of the broken `python3` stub.
+from the extracted tree. (`$PY` is the interpreter the runbook exports; on a
+machine without it, `${PY:-python3}` falls back to `python3`.)
