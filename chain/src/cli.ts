@@ -17,6 +17,7 @@ import { createBitcoinDbClient } from "./bitcoin-db.ts";
 import { createBlinkClient } from "./blink.ts";
 import { createBtcRpcExplorerClient } from "./btc-rpc-explorer.ts";
 import { createDataHub } from "./data-hub.ts";
+import { createChainAiAdvisor } from "./ai-advisor.ts";
 import { startHubServer } from "./hub-server.ts";
 import { scanLoveriverEntangle } from "./loveriver-scan.ts";
 import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
@@ -160,12 +161,14 @@ Commands:
   quote-server         Run the standalone quote service (no chain node).
   rune preflight       Check a Rune etch offline (no signing, funding or broadcast).
   rune plan            Build and sign a Rune commit/reveal plan offline (no broadcast).
+  ai advise                    Advisory AI review of a running node; no chain writes.
   help                 Show this help.
 
 Options:
   --config <path>      Chain config (default: ./chain.config.json).
   --key <path>         Wallet file, for mine/wallet/send.
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
+  --model <name>       Model for ai advise (default: CHAIN_AI_MODEL or gpt-4o-mini).
   --out <path>         Where to write output (wallet new, ordiscan).
   --to <address>       Recipient address for wallet send.
   --amount <n>         LVR for wallet send; integer units for quote/rune.
@@ -268,7 +271,7 @@ Environment:
   CHAIN_FEES_ENABLED, CHAIN_FEES_DIR, CHAIN_FEES_WALLETS (JSON object),
   CHAIN_FEES_BURN_ADDRESSES (JSON object),
   ORDISCAN_API_KEY, ORD_SERVER_URL, BLINK_API_KEY, BLINK_API_URL,
-  MONERO_RPC_URL,
+  MONERO_RPC_URL, CHAIN_AI_API_BASE, CHAIN_AI_API_KEY, CHAIN_AI_MODEL,
   BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY,
   BITCOIN_EXPLORER_URL, BITCOIN_EXPLORER_USERNAME, BITCOIN_EXPLORER_PASSWORD,
   BISQ_MARKETS_URL, P2POOL_URL
@@ -1371,6 +1374,19 @@ async function hub(flags: Map<string, string>): Promise<void> {
   await writeJsonOutput(result, flags);
 }
 
+async function ai(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  if (action !== "advise") {
+    throw new ChainError("usage: ai advise [--model <name>] [--out <path>]", "bad_command");
+  }
+  const status = await rpcGet<Record<string, unknown>>(rpcBase(flags), "/api/status");
+  const model = flags.get("model");
+  const advisor = createChainAiAdvisor(process.env, {
+    ...(model && model !== "true" ? { model } : {}),
+  });
+  await writeJsonOutput(await advisor.advise(status), flags);
+}
+
 async function quote(flags: Map<string, string>): Promise<void> {
   const config = loadConfig(flags.get("config"));
   const service = createQuoteService(config.fiat, { fees: config.fees });
@@ -1726,6 +1742,9 @@ async function main(argv: readonly string[]): Promise<void> {
       if (action === "send") return walletSend(args.flags);
       throw new ChainError(`unknown wallet action ${action}`, "bad_command");
     }
+    case "ai":
+      await ai(args.flags, args.positional);
+      return;
     case "help":
     case "--help":
     case "-h":
