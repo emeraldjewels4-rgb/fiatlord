@@ -524,6 +524,7 @@ true fails here instead of on a node.
 | `deploy/dry-run.sh` | authored here: replays this checklist in a throwaway copy |
 | `deploy/test-gate-cases.sh` | authored here: pins the gate's decision table, run by `deploy/dry-run.sh` |
 | `deploy/test_live_sse.py` | taken from fiatlord: the live.php SSE harness its `dashboard.yml` runs as `database.deploy.test_live_sse`. Carried here so a mirror run cannot delete it; it is not part of a node deposit |
+| `deploy/test_live_origin.py` | taken from fiatlord: the live.php origin cases its `dashboard.yml` runs as `database.deploy.test_live_origin`. Carried here so a mirror run cannot delete it; it is not part of a node deposit |
 | `scripts/gate.py`, `scripts/coins_check.py` | authored here; `gate.py` is also pinned byte-for-byte to `ops/gate.py` in `lovewebconnection-cli` by `.github/workflows/byte-identity-check.yml` |
 | `scripts/sql_reader_check.py`, `scripts/test_*.py` | authored here: the reader guard and the Python tests it and `coins_check.py` / `apply_consumer.py` are covered by |
 | `sql/verify-keys.sql`, `docs/soft-delete-recon.md` | authored here: the read-only key probe and the soft-delete design note |
