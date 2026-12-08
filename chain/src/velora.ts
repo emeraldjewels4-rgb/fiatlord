@@ -11,7 +11,7 @@
  * The adapter uses the fused GET /swap endpoint: it returns both the
  * priceRoute and the ready-to-broadcast txParams in one call, and does not
  * require the wallet to have an allowance or balance. That is the right
- * trade-off for a fallback; it gives up RFQ liquidity and some rate limit.
+ * trade-off for a fallback; it gives up RFQ routing and some rate limit.
  *
  * The Market API is same-chain only. A cross-chain request is refused here so
  * the fallback tries the next provider instead of pretending to bridge;
