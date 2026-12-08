@@ -60,12 +60,19 @@ artifact, next to its `fiatlord-vps.tar.gz.sha256` and `fiatlord-vps.BUILD.json`
 (90-day retention). During an outage, download the artifact and check it with
 `sha256sum -c fiatlord-vps.tar.gz.sha256` instead of rebuilding from a checkout.
 
-On the VPS:
+On the VPS, run these from the directory holding the tarball and its `.sha256`
+(`sha256sum -c` reads the filename recorded inside the `.sha256`):
 
 ```bash
-sudo mkdir -p /tmp/fiatlord && sudo tar -xzf fiatlord-vps.tar.gz -C /tmp/fiatlord
-sudo /tmp/fiatlord/install.sh
+sha256sum -c fiatlord-vps.tar.gz.sha256 \
+  && sudo mkdir -p /tmp/fiatlord \
+  && sudo tar -xzf fiatlord-vps.tar.gz -C /tmp/fiatlord \
+  && sudo /tmp/fiatlord/install.sh
 ```
+
+The `&&` chain is the gate: if the checksum does not match, nothing is extracted,
+and `install.sh` (which stops the running service) never starts. `install.sh`
+cannot make this check itself, because it only sees the already-extracted tree.
 
 `install.sh` creates the `fiatlord` system user, installs the code, keeps
 `/var/lib/fiatlord`, writes `/etc/fiatlord.env` only if it is missing, installs
