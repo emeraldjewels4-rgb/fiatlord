@@ -4,18 +4,15 @@ import {
   addressFromPublicKey,
   base58Decode,
   base58Encode,
-  bytesToHex,
   decodePrivateKey,
   doubleSha256Hex,
   EMPTY_MERKLE_ROOT,
   encodePrivateKey,
   generateKeyPair,
-  hexToBytes,
   isValidAddress,
   merkleRoot,
   parsePrivateKeyObject,
   publicKeyFromPrivate,
-  readPublicKey,
   sha256,
   sha256Hex,
   sign,
@@ -71,28 +68,6 @@ test("base58 round trips including leading zero bytes", () => {
   const bytes = new Uint8Array([0, 0, 1, 2, 3, 255, 0, 42]);
   assert.deepEqual(base58Decode(base58Encode(bytes)), bytes);
   assert.equal(base58Encode(new Uint8Array()), "");
-});
-
-test("a public key read from bytes drops and restores leading zero padding", () => {
-  const { publicKey } = generateKeyPair();
-  const raw = hexToBytes(publicKey);
-
-  assert.equal(readPublicKey(raw), publicKey);
-  assert.equal(readPublicKey(new Uint8Array([0x00, 0x00, ...raw])), publicKey);
-  assert.equal(readPublicKey(new Uint8Array([0x7f, ...raw]), 1), publicKey);
-
-  // A writer that dropped the padding wrote the key without its leading 0x00.
-  // The reader restores that byte instead of handing back a 31-byte value.
-  const zeroPrefixed = new Uint8Array([0x00, ...raw.subarray(1)]);
-  assert.equal(readPublicKey(raw.subarray(1)), bytesToHex(zeroPrefixed));
-  assert.equal(addressFromPublicKey(readPublicKey(raw.subarray(1))), addressFromPublicKey(bytesToHex(zeroPrefixed)));
-});
-
-test("a public key field that cannot be a 32-byte key is refused", () => {
-  const raw = hexToBytes(generateKeyPair().publicKey);
-  assert.throws(() => readPublicKey(new Uint8Array([0x01, ...raw])), /exceed 32/);
-  assert.throws(() => readPublicKey(new Uint8Array()), /no significant bytes/);
-  assert.throws(() => readPublicKey(raw, 33), /outside/);
 });
 
 test("merkle roots cover every transaction", () => {

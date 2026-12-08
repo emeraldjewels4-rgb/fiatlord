@@ -52,6 +52,69 @@ async function expectRevert(thunk, name) {
   assert.fail(`expected revert ${name}, but the call succeeded`);
 }
 
+// A fresh chain makes this observation independent of test 7's real rotation.
+// eth_call discards all simulated writes: four calls are not four stored votes.
+// Earlier harness runs reported ethers CALL_EXCEPTION / "missing revert data"
+// on the transaction path. That means the RPC/estimation path supplied no
+// decodable revert payload; it does not establish a Solidity Panic or its cause.
+// Transaction-based rotation has since passed (including test 7), so the earlier
+// failure is not reproduced here. This test deliberately uses staticCall only
+// for approveReplacement and checks non-persistence, not fifth-vote completion.
+async function testAdministrativeRotationUnderFive() {
+  const provider = ganache.provider({
+    logging: { quiet: true },
+    chain: { time: new Date(NOW * 1000) },
+    wallet: { deterministic: true }
+  });
+  const rpc = new ethers.BrowserProvider(provider);
+  try {
+    const signers = await Promise.all(Array.from({ length: 10 }, (_, i) => rpc.getSigner(i)));
+    const addresses = await Promise.all(signers.map((signer) => signer.getAddress()));
+    const { abi, bytecode } = compile();
+    const token = await new ethers.ContractFactory(abi, bytecode, signers[0]).deploy(
+      'MetaKakoon', 'MKK', addresses[9], addresses[9], addresses[9], addresses.slice(0, 9), EPOCH
+    );
+    await token.waitForDeployment();
+    const seats = await Promise.all(Array.from({ length: 9 }, (_, i) => token.admins(i)));
+    const signerByAddress = new Map(addresses.map((address, i) => [address.toLowerCase(), signers[i]]));
+    const approvers = seats.slice(0, 4).map((seat) => {
+      const signer = signerByAddress.get(seat.toLowerCase());
+      assert.ok(signer, `no local signer for deployed admin ${seat}`);
+      return signer;
+    });
+    const outgoing = seats[2];
+    // Deterministic address with no key generation or signer attached.
+    const incoming = '0x0000000000000000000000000000000000001234';
+    const id = await token.rotationId(outgoing, incoming);
+    assert.equal(await token.APPROVALS_REQUIRED(), 5n);
+    const blockBefore = await provider.request({ method: 'eth_blockNumber', params: [] });
+    const assertUnchanged = async () => {
+      assert.equal(await token.rotationCount(id), 0n, 'static calls must not store approval counts');
+      assert.equal(await token.rotated(id), false, 'static calls must not complete a rotation');
+      assert.equal(await token.isAdmin(outgoing), true, 'outgoing admin stays seated');
+      assert.equal(await token.isAdmin(incoming), false, 'incoming address stays unseated');
+      for (let i = 0; i < seats.length; i++) {
+        assert.equal(await token.admins(i), seats[i], 'all seats remain unchanged');
+        assert.equal(await token.rotationApprovals(id, seats[i]), false, 'no approval is persisted');
+      }
+    };
+    await assertUnchanged();
+    for (const signer of approvers) {
+      await token.connect(signer).approveReplacement.staticCall(outgoing, incoming);
+      await assertUnchanged();
+    }
+    // Repeating a caller still cannot accumulate a vote through eth_call.
+    await token.connect(approvers[0]).approveReplacement.staticCall(outgoing, incoming);
+    await assertUnchanged();
+    assert.equal(await provider.request({ method: 'eth_blockNumber', params: [] }), blockBefore,
+      'rotation observations must not send transactions or mine blocks');
+    console.log('ok 14 - rotation under five approvals: staticCall-only observations leave state unchanged');
+  } finally {
+    rpc.destroy();
+    await provider.disconnect();
+  }
+}
+
 async function main() {
   const provider = ganache.provider({
     logging: { quiet: true },
@@ -98,7 +161,7 @@ async function main() {
   const fees = await token.balanceOf(feeWallet);
   assert.equal(fees, 500n, 'transfer should have moved 5% into the fee wallet');
   const supplyBefore = await token.totalSupply();
-  const id = idFor(YEAR, OPEN_CYCLE);
+  const id = await idFor(YEAR, OPEN_CYCLE);
 
   for (let i = 0; i < 4; i++) await settles(i, YEAR, OPEN_CYCLE);
   assert.equal(await token.settled(id), false, 'four approvals must not settle');
@@ -134,7 +197,7 @@ async function main() {
   const [nextYear, nextCycle] = await token.openCycle();
   assert.equal(Number(nextYear), YEAR);
   assert.equal(Number(nextCycle), OPEN_CYCLE + 1, 'time should have moved one slot on');
-  const nextId = idFor(YEAR, OPEN_CYCLE + 1);
+  const nextId = await idFor(YEAR, OPEN_CYCLE + 1);
   assert.equal(await token.balanceOf(feeWallet), 0n, 'fee wallet should be empty here');
 
   await refuses(0, YEAR, OPEN_CYCLE + 1, 'NothingToBurn');
@@ -254,10 +317,50 @@ async function main() {
   assert.equal(zeroEvents.filter((e) => e.name === 'Fee').length, 0, 'no fee is charged on zero');
   console.log('ok 9 - zero-value transfer succeeds and moves nothing');
 
-  console.log('\n9 passed');
+  // ---- 10. Finite allowances spend the full debit, including its fee.
+  const spender = signers[2];
+  await (await token.connect(payer).approve(addresses[2], VALUE)).wait();
+  const allowanceRecipientBefore = await token.balanceOf(feeRecipient);
+  await (await token.connect(spender).transferFrom(payerAddress, feeRecipient, VALUE)).wait();
+  assert.equal(await token.allowance(payerAddress, addresses[2]), 0n);
+  assert.equal(await token.balanceOf(feeRecipient), allowanceRecipientBefore + NET);
+  console.log('ok 10 - finite allowance decreases by the full transfer value');
+
+  // ---- 11. Solidity's uint256 maximum allowance is never decremented.
+  await (await token.connect(payer).approve(addresses[2], ethers.MaxUint256)).wait();
+  await (await token.connect(spender).transferFrom(payerAddress, feeRecipient, VALUE)).wait();
+  assert.equal(await token.allowance(payerAddress, addresses[2]), ethers.MaxUint256);
+  console.log('ok 11 - maximum uint256 allowance is preserved');
+
+  // ---- 12. Insufficient allowance refuses the transfer without moving funds.
+  await (await token.connect(payer).approve(addresses[2], 1n)).wait();
+  const protectedBalance = await token.balanceOf(payerAddress);
+  await expectRevert(
+    () => token.connect(spender).transferFrom.staticCall(payerAddress, feeRecipient, VALUE),
+    'InsufficientAllowance'
+  );
+  assert.equal(await token.balanceOf(payerAddress), protectedBalance);
+  assert.equal(await token.allowance(payerAddress, addresses[2]), 1n);
+  console.log('ok 12 - insufficient allowance rejects without changing balances');
+
+  // ---- 13. Direct deposits to the collector incur no second fee.
+  const collectorBefore = await token.balanceOf(feeWallet);
+  const directReceipt = await (await token.connect(payer).transfer(feeWallet, VALUE)).wait();
+  assert.equal(await token.balanceOf(feeWallet), collectorBefore + VALUE);
+  assert.equal(eventsOf(directReceipt).filter((event) => event.name === 'Transfer').length, 1);
+  assert.equal(eventsOf(directReceipt).filter((event) => event.name === 'Fee').length, 0);
+  console.log('ok 13 - direct fee-wallet deposits are fee-free');
+
+  await testAdministrativeRotationUnderFive();
+  console.log('\n14 passed');
+  rpc.destroy();
+  await provider.disconnect();
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+main().then(
+  () => process.exit(0),
+  (err) => {
+    console.error(err);
+    process.exit(1);
+  }
+);

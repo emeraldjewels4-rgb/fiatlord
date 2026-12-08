@@ -29,6 +29,37 @@ jobs:
           cache: npm
           cache-dependency-path: contracts/package-lock.json
 
+      # The contracts .gitignore is a whitelist (it ignores everything except
+      # the tracked set). A new contract, library, deploy helper or test file can
+      # therefore be silently dropped by `git status` and never reach the recorded
+      # build or this suite. Confirm the files this job depends on are present and
+      # not gitignored before installing or compiling anything.
+      - name: Verify contracts dependency files are tracked
+        working-directory: contracts
+        run: |
+          set -o pipefail
+          REPO_ROOT=$(git rev-parse --show-toplevel)
+          missing=0
+          for p in MetaKakoon.sol MetaKakoon.build.json build.cjs package.json package-lock.json test/cycle.test.cjs; do
+            rel="contracts/$p"
+            if [ ! -e "$REPO_ROOT/$rel" ]; then
+              echo "MISSING: $rel"; missing=1; continue
+            fi
+            if git -C "$REPO_ROOT" check-ignore --quiet "$rel" 2>/dev/null; then
+              echo "IGNORED: $rel"; missing=1; continue
+            fi
+            if ! git -C "$REPO_ROOT" ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+              echo "UNTRACKED: $rel"; missing=1; continue
+            fi
+            echo "tracked: $rel"
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo
+            echo "FAIL: contracts dependency files are missing, ignored or untracked."
+            echo "The .gitignore whitelist may be silently dropping a file."
+            exit 1
+          fi
+
       # npm ci installs exactly the pinned ethers, ganache and solc from the
       # committed lockfile. solc 0.8.24 is the version the recorded creation and
       # runtime hashes were produced with, so the suite compiles the same source

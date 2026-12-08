@@ -11,9 +11,15 @@
     "test:mining": "playwright test mining.spec.mjs",
     "test:web": "playwright test web9999.spec.mjs mining.spec.mjs",
     "db:hub:local": "node build/hub_d1_local.mjs migrate",
-    "test:hub:local": "node build/hub_d1_local.mjs test"
+    "test:hub:local": "node build/hub_d1_local.mjs test",
+    "build:worker": "node build/worker-id.mjs --check && esbuild build/site-fiatlord.worker.js --bundle --format=esm --platform=browser --target=es2022 --outfile=build/site-fiatlord.worker.bundle.js",
+    "test:supabase": "node --test build/supabase.test.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2"
+    "@playwright/test": "^1.65.2",
+    "esbuild": "0.28.2"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.0"
   }
 }

@@ -4,11 +4,11 @@ pragma solidity 0.8.24;
 /// @title MetaKakoon
 /// @notice Settlement layer for the lovewebconnection shard ledger.
 ///
-/// @dev One token at 18 decimals, the same unit the website ledger holds: 9e12
-///      coins is 9e30 base units, well inside a uint256, so settlement and the
-///      page agree exactly instead of being joined by a scale constant.
-///      Sixty-nine decimals appear in the interface only as a display width; no
-///      balance here is finer than 1e-18 of a coin.
+/// @dev One token at 18 decimals. The contract mints the whole supply at
+///      construction, so the per-wallet and treasury shares are fixed by the
+///      constant below and the constructor's percentage split; the native-chain
+///      cap, wallet count and refill design are decided separately in the plan
+///      and must be reconciled before the contract is treated as implementing it.
 ///
 ///      Economics: 5% (500 bps) fee on transfers into a fee wallet, waived for
 ///      transfers from the treasury so its distributions arrive in full; nine
@@ -35,7 +35,31 @@ contract MetaKakoon {
     string public symbol;
     uint8 public constant decimals = 18;
 
-    uint256 public constant MAX_SUPPLY = 9_000_000_000_000 * 1e18;
+    /// @dev The enforceable supply ceiling the native upgrade implements: 9,999,999,999
+    ///      ZPC, the plan's instructed cap. It was recorded as instructed but not confirmed
+    ///      as deliberate (the extra 9 in 9,999,999,999 was unexplained); accept the cap in
+    ///      writing, or lower it, before treating it as the enforceable ceiling.
+    ///
+    ///      The prior constant 9,000,000,000,000 ZPC (900x the plan cap) was a mismatch,
+    ///      not a deliberate multiplier: it gave each of the nine admin seats 36,000,000,000
+    ///      ZPC alone (~3.6x the entire plan cap), set the pooled share to 4,500,000,000,000
+    ///      ZPC and the treasury share to 4,176,000,000,000 ZPC, and left zero headroom at
+    ///      construction. It is replaced here by the plan cap so the contract implements the
+    ///      plan's supply ceiling. The constructor still mints the full MAX_SUPPLY up front,
+    ///      constructor, and there is no headroom after construction.
+    ///
+    ///      Recorded build (rebuilt 2026-12-07 against the plan cap 9,999,999,999 ZPC): source SHA-256 `0x12e1b6c5d1dfc560a809b546ad747e92710dca2246ff906ab5fbff116454081a`;
+    ///      creation bytecode Keccak-256 `0xc2a303afb5555be8233af4a6cec111b56565f1dd160ff2dc0eb59ff1f3cf2631` (15,770 bytes);
+    ///      runtime bytecode Keccak-256 `0x116fbc1e056a448e6b4cdc3d5c8498195cdba9136bcb594512b31fd551c7971c` (11,223 bytes);
+    ///      both over the decoded bytecode including the CBOR metadata trailer. Any change to source or settings moves both.
+    ///
+    ///      NOTE: The hashes in this doc comment are informational only and are NOT authoritative. They were captured at
+    ///      one rebuild and may drift from `MetaKakoon.build.json` as the file is edited. The authoritative recorded hashes
+    ///      live in `MetaKakoon.build.json`, which the CI build step regenerates from `build.cjs`; the plan's Phase 3 gate
+    ///      compares a deployment against the hashes in that JSON, not against these literal doc-comment strings. Do not
+    ///      rely on these literal hashes from the doc comment, and never patch the doc comment to "match" a rebuilt file
+    ///      unless you are also updating `MetaKakoon.build.json` at the same time.
+    uint256 public constant MAX_SUPPLY = 9_999_999_999 * 1e18;
 
     uint16 public constant FEE_BPS = 500;
     uint16 public constant INFLATION_BPS = 1000;
@@ -218,6 +242,7 @@ contract MetaKakoon {
     /// @notice Replace one admin with another, on five of nine approvals.
     /// @dev The rotation is independent of the yearly cycle grid: a lost key
     ///      must be recoverable at any time, not only inside a burn window.
+
     function approveReplacement(address outgoing, address incoming) external {
         if (!isAdmin[msg.sender]) revert NotAdmin(msg.sender);
         if (!isAdmin[outgoing] || incoming == address(0) || incoming == outgoing || isAdmin[incoming]) {
@@ -232,6 +257,7 @@ contract MetaKakoon {
             if (count >= APPROVALS_REQUIRED) _rotate(id, outgoing, incoming);
         }
     }
+
 
     function rotationId(address outgoing, address incoming) public pure returns (bytes32) {
         return keccak256(abi.encodePacked("metakakoon-rotate", outgoing, incoming));

@@ -1,3 +1,5 @@
+import { createClient } from "@supabase/supabase-js";
+
 // Static host for the FiatLord shell, plus the prices route and a build-identity
 // answer.
 //
@@ -247,7 +249,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "10381c76024c";
+const WORKER_ID = "b70107d8abd8";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -1026,6 +1028,35 @@ function withCacheHeaders(response, path) {
   });
 }
 
+// Verify each access token with Supabase Auth; never trust decoded JWT claims.
+// A new client per request prevents sessions leaking between Worker requests.
+export async function supabaseSessionRoute(request, env) {
+  const reply = (body, status) => new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "private, no-store" },
+  });
+  if (request.method !== "GET") return reply({ ok: false, error: "method not allowed" }, 405);
+  const match = /^Bearer ([^\s]+)$/i.exec(request.headers.get("authorization") || "");
+  if (!match) return reply({ ok: false, error: "Supabase access token required" }, 401);
+  if (!env?.SUPABASE_URL || !env?.SUPABASE_PUBLISHABLE_KEY) {
+    return reply({ ok: false, error: "Supabase is not configured" }, 503);
+  }
+  try {
+    const client = createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    const { data, error } = await client.auth.getUser(match[1]);
+    if (error) {
+      const unavailable = !error.status || error.status >= 500;
+      return reply({ ok: false, error: unavailable ? "Supabase Auth unavailable" : "Invalid Supabase access token" }, unavailable ? 502 : 401);
+    }
+    if (!data.user) return reply({ ok: false, error: "Invalid Supabase access token" }, 401);
+    return reply({ ok: true, user: { id: data.user.id } }, 200);
+  } catch {
+    return reply({ ok: false, error: "Supabase Auth unavailable or misconfigured" }, 502);
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
@@ -1034,6 +1065,9 @@ export default {
     // with the shell and a 200, which is the exact failure the branches exist to
     // prevent. Anything spelled as an /api path gets an /api answer.
     const path = pathname.toLowerCase();
+    if (path === "/api/supabase/session" || path === "/api/supabase/session/") {
+      return supabaseSessionRoute(request, env);
+    }
     if (path === VERSION_PATH || path === `${VERSION_PATH}/`) {
       try {
         return await versionRoute(request, env);

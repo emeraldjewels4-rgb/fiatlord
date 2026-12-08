@@ -111,5 +111,24 @@
 !/contracts/package-lock.json
 !/contracts/test/
 !/contracts/test/cycle.test.cjs
+#!/contracts/cycle.test.cjs
+!/contracts/immut2.js
+!/contracts/immut5.js
+!/contracts/immut8.js
+!/contracts/mutability.js
 # Dependencies are installed, never committed.
 /contracts/node_modules/
+
+# Audit trail: if a new contracts/ source file is added here, add it to the
+# whitelist above too. Any contracts/ source file not listed in the
+# `!/contracts/` lines is silently dropped by the top-level `*` rule and will
+# not reach a clone — the CI step is not the safety net, this file is.
+
+# Audit trail: if a new contracts/ source file is added here, add it to the
+# whitelist above too. Any contracts/ file not listed in the `!/contracts/`
+# whitelist stays silently ignored by the `*` rule and will not reach a clone;
+# this file (not a CI job) is the repo's only contracts/ source safety net.
+
+# Supabase integration sources; local credentials and generated bundles stay ignored.
+!/build/supabase.test.mjs
+!/.env.example
