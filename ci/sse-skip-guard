@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Wrapper for database.deploy.test_live_origin that fails on any skip
+# and prints ::error:: annotations, so a green suite doesn't mask missing PHP.
+
+set -euo pipefail
+
+TEST_NAME="database.deploy.test_live_origin"
+UNITTEST_CMD=(python3 -m unittest "$TEST_NAME" -v)
+
+# Run the test and capture output
+OUTPUT=$("${UNITTEST_CMD[@]}" 2>&1) || TEST_EXIT=$?
+TEST_EXIT=${TEST_EXIT:-0}
+
+# Check if the test was skipped (PHP not installed or other skip reason)
+if echo "$OUTPUT" | grep -qi "skip"; then
+    echo "::error file=$TEST_NAME::Test skipped - PHP CLI may not be installed; the live-origin test requires PHP to run the Host/X-Forwarded-* cases."
+    exit 1
+fi
+
+# If we get here, the test ran without skipping
+if [ "$TEST_EXIT" -ne 0 ]; then
+    # Re-output the failure for visibility
+    echo "$OUTPUT"
+    exit $TEST_EXIT
+fi
+
+# Test passed
+echo "$OUTPUT"
+exit 0
