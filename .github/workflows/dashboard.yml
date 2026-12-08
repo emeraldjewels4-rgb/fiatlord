@@ -166,12 +166,16 @@ jobs:
       - name: Install, upgrade, and check the shipped tarball
         run: python build/check_vps_install.py
 
+      - name: Check the README checksum gate stops a bad tarball
+        run: python build/check_vps_gate.py
+
   # Break-glass: the tarball only exists if someone builds it, and an outage is
   # the worst time to need a checkout, Python and Node. Every push to main
   # publishes the exact bundle CI built, with its checksum and build stamp, so
   # failover starts with a download instead of a rebuild.
   vps-bundle:
     name: Publish the break-glass bundle
+    needs: [vps-host, vps-install, php-regression]
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10

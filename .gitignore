@@ -61,6 +61,7 @@
 !/build/check_vps_host.py
 !/build/check_vps_install.py
 !/build/check_vps_failfast.py
+!/build/check_vps_gate.py
 
 # Staged site inputs (only what index.html references).
 !/build/web/ads.html
