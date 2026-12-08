@@ -427,14 +427,14 @@ if ($slot['handle'] === null && $slot['opened']) {
 
 $origin = live_origin();
 $topics = live_topics();
-$deadline = time() + LIVE_MAX_SECONDS;
+$deadline = microtime(true) + LIVE_MAX_SECONDS;
 $lastRevision = null;
 $lastPing = 0;
 $sequence = 0;
 
 echo "retry: 1000\n\n";
 
-while (!connection_aborted() && time() < $deadline) {
+while (!connection_aborted() && microtime(true) < $deadline) {
     $snapshot = live_snapshot($origin, $topics);
     if ($snapshot['revision'] !== $lastRevision) {
         $sequence += 1;
@@ -445,7 +445,7 @@ while (!connection_aborted() && time() < $deadline) {
         live_send('ping', ['t' => time()]);
         $lastPing = time();
     }
-    $remaining = $deadline - time();
+    $remaining = $deadline - microtime(true);
     if ($remaining <= 0) {
         break;
     }
