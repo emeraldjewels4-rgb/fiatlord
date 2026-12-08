@@ -449,7 +449,7 @@ while (!connection_aborted() && microtime(true) < $deadline) {
     if ($remaining <= 0) {
         break;
     }
-    usleep(min(LIVE_CHECK_INTERVAL_US, $remaining * 1_000_000));
+    usleep((int) min(LIVE_CHECK_INTERVAL_US, $remaining * 1_000_000));
 }
 
 live_send('bye', ['reason' => 'rotate']);
