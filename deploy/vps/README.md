@@ -92,6 +92,26 @@ snapshot row and an env-file marker, then installs a second (mutated) bundle ove
 the first. It passes only when the row and `/etc/fiatlord.env` survive and
 `worker.js`, `public/` and `BUILD.json` are replaced.
 
+### Why `install.sh` takes no expected build flag
+
+We considered an `install.sh --expect-build <worker-id>` flag that would stop
+before the service restarts if the bundle's `BUILD.json` did not match an
+identity the operator supplies. We did not add it:
+
+- The checksum gate above already proves the tarball is the one the build
+  published. A wrong or corrupted bundle fails there, before anything is
+  extracted or the service stops.
+- The flag only checks a value the operator types, from `BUILD.json` or the
+  artifact. It cannot tell a wrong bundle from a right one unless the operator
+  copies the right identity, so it adds a step during an outage without adding
+  a guarantee.
+- `install.sh` only sees the extracted tree, so it cannot check the tarball it
+  came from.
+
+The cost is that a correct checksum over the wrong release still installs. To
+check which release is running after an install, compare `BUILD.json` with the
+artifact's `fiatlord-vps.BUILD.json` by hand.
+
 ## TLS and the public hostname
 
 The Node host speaks plain HTTP on `127.0.0.1:8787`. Terminate TLS in front of
