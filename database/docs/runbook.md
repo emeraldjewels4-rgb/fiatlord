@@ -15,20 +15,25 @@ yet, the line says so instead of assuming it.
 - `deploy/DEPOSIT.md` — what is still missing, and how each gap is proved.
 
 ## Pre-Deploy Gate (sequential, no short-circuit by default)
-Two implementations, the same three checks in the same order: `deploy/deploy gate` (node-less;
+Two implementations, the same two checks in the same order: `deploy/deploy gate` (node-less;
 `deploy/bootstrap-deploy.sh` runs it) and `scripts/gate.py` (reference implementation).
 
 1. **Selftests** — `python3 -m pytest scripts/test_coins_check.py -v`. The shell path skips this
    with `4` when `pytest` cannot be imported, and names the reason.
-2. **Explorer** — `python3 scripts/explorer_check.py --check`. That file is not in this
-   repository. `gate.py` checks for it before running and returns `2 HARNESS ERROR`, naming the
-   missing path: a step that cannot exist yet is not a step that merely did not run, and `4`
-   ranks below a failure, so counting it as not-run would let the gate pass without it. The
-   shell path does the same: it names the missing script and reports `2 HARNESS ERROR`, so
-   neither implementation lists a missing check as skipped.
-3. **Coins** — `scripts/coins_check.py --coins-check --json`. The shell path treats
+2. **Coins** — `scripts/coins_check.py --coins-check --json`. The shell path treats
    "unreadable-timestamp with no source" (no timestamp provider configured) as `4 NOT RUN` and
    uses any other code as-is; `gate.py` passes the checker no data at all, so its coins step is `2`.
+
+A step whose script is absent is not skipped: both implementations test for the file first and
+report `2 HARNESS ERROR` naming the path, because `4` ranks below a failure and would let the
+gate pass without the check.
+
+The explorer probe is **not** a gate step. This repository carries no explorer endpoint, payload
+shape or credential, so a probe written here could only be a stub that always passed — the gate
+would report a verdict nothing produced. Both implementations therefore run selftests and coins,
+and the gate's code no longer depends on a file this repository does not have. Restoring the step
+is a deliberate change to `scripts/gate.py`, the shell gate, `deploy/test-gate-cases.sh` and this
+list.
 
 A step that was not run, or could not be run, is always named in the `== gate: <code> ==`
 summary: `; harness error: <list>` for a check script that is missing, `; skipped: <list>` for one
@@ -79,7 +84,16 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - Apply `sql/soft-delete.sql` after `sql/schema.sql` on every node: it adds `deleted_at` and an
   index to `accounts` and `settings`, leaves their other columns and keys alone, and is guarded,
   so re-running it is a no-op. Readers then filter `deleted_at IS NULL` on every node — a filter
-  on one side only turns a soft-deleted row into phantom drift.
+  on one side only turns a soft-deleted row into phantom drift. The `Schema Check (MariaDB)`
+  workflow applies it twice against throwaway `accounts`/`settings` tables and asserts the
+  column, both indexes, the no-op re-run, and that a soft-deleted row revives on upsert; it also
+  applies it to a database with neither table, where the file must report `1146` and exit `0`
+  without creating anything, and to one that has only `accounts`, where exactly one `1146` — for
+  `settings` — must be reported and `accounts` must still receive its column. Each note count is
+  then fed to the same assertion with the other run's expectation, so the count is known to fail
+  the job, not merely to pass it. `SHOW CREATE TABLE` is read through a helper that refuses to
+  answer for a table it cannot read, so a table whose definition goes missing fails the re-run
+  comparison instead of comparing two empty strings.
 
 - Database `fiatgodx_scan`, user `'scan'@'%'`.
 - Grants: the documented pair is `SELECT, INSERT, UPDATE ON fiatgodx_scan.*` **and**
@@ -103,7 +117,9 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   rationale and the two limits it cannot close — a delete applied by row-based replication on a
   replica, and `TRUNCATE`/`DROP` — are stated once, beside the trigger in `sql/schema.sql`, and
   not repeated here. The `Schema Check (MariaDB)` workflow applies the schema to a throwaway
-  MariaDB and asserts the refusal and the balance behaviour.
+  MariaDB and asserts the refusal and the balance behaviour, after checking that exactly these
+  two triggers exist (`balance_after_insert` `AFTER INSERT`, `ledger_entries_no_delete`
+  `BEFORE DELETE`).
 - Cross-node id collisions are **not** solved here: `sql/schema.sql` uses plain
   `AUTO_INCREMENT`, and no `auto_increment_offset`/`increment` is set anywhere. Two nodes can
   mint the same `id`.
@@ -294,8 +310,9 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - Install `deploy/cron.d/recon-wrapper` and `deploy/logrotate.d/recon-wrapper` on the hosts
 - Install `scripts/recon_check.py` as `/usr/local/bin/recon_check.py` — the checker is written,
   the install and its `/etc/recon/config` entry are not
-- `scripts/explorer_check.py` — absent, so both gate implementations exit `2 HARNESS ERROR` and
-  name the path rather than reporting the step as `4 NOT RUN`
+- An explorer probe — out of scope for the gate, which runs selftests and coins only: this
+  repository has no endpoint or payload contract to test against, and a stub that always passes
+  would be a verdict nothing produced
 - Hand the coins check a live status/body — the gate supplies neither today
 - Cross-node `id` allocation — the schema has no offset or UUID strategy
 - Kafka Connect: a real 3-node worker config, DLQ/`errors.*` settings, origin filtering as

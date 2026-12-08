@@ -18,8 +18,8 @@
 # re-applies config and restarts only the affected connector.
 #
 #   bootstrap-deploy.sh gate              the pre-deploy gate on its own, no
-#                                        node: selftests, explorer, coins,
-#                                        highest severity wins
+#                                        node: selftests, coins, highest
+#                                        severity wins
 #
 # 'verify' and 'recon' exist only so that 'make verify' / 'make recon' have one
 # implementation to call. They are not separate operator procedures, and 'gate'
@@ -130,8 +130,8 @@ usage: $PROG <install|upgrade|verify|recon> <node>
             table drops, connectors re-registered under the same names
   verify    run this node's share of the common checks ('make verify')
   recon     read-only drift report ('make recon')
-  gate      pre-deploy gate on its own: selftests, explorer, coins, worst
-            severity wins; install and upgrade run it before anything else.
+  gate      pre-deploy gate on its own: selftests, coins, worst severity
+            wins; install and upgrade run it before anything else.
             No node: the gate checks the machine, not a node
 
   <node>    node name; the connector files are deploy/connectors/source-mariadb-<node>.json,
@@ -418,7 +418,7 @@ cmd_deploy() {
   printf '== %s node %s ==\n' "$MODE" "$NODE"
 
   # The pre-deploy gate is its own target, not a step here. Its checks are about
-  # the machine -- pytest, the explorer probe, a live coins endpoint -- and none
+  # the machine -- pytest, a live coins endpoint -- and none
   # of them is a prerequisite for provisioning a database and a worker, so
   # gating this path on them kept install from ever reaching its own NOT RUN
   # steps on a machine without that tooling. It is named rather than silently
@@ -590,11 +590,15 @@ cmd_recon() {
 
 # -------------------------------------------------------- pre-deploy gate
 
-# main's bootstrap-deploy.sh ran the gate as three sequential calls under
-# `set -e`: selftests, then the explorer check, then the coins check, stopping
-# at the first failure. The sequence and the highest-severity result are kept;
-# the short-circuit is deliberately dropped, so one failure does not hide the
-# state of the other two checks.
+# main's bootstrap-deploy.sh ran the gate as sequential calls under `set -e`,
+# stopping at the first failure. The sequence and the highest-severity result
+# are kept; the short-circuit is deliberately dropped, so one failure does not
+# hide the state of the other check.
+#
+# It runs two checks: selftests and coins. The explorer probe is not one of
+# them -- this repository carries no explorer endpoint or payload contract, so a
+# probe here could only be a stub that always passes. It stays an
+# operator-supplied machine command; see the note in scripts/gate.py.
 #
 # The checks are run here rather than by handing over to scripts/gate.py,
 # because the gate has one reading gate.py cannot express: a coins check that
@@ -666,20 +670,13 @@ run_gate() {
 
     # The probes look where the checks will run: the repository root, not the
     # directory this wrapper happens to be invoked from.
-    local pytest_reason= explorer_missing= coins_missing=
+    local pytest_reason= coins_missing=
     ( cd "$ROOT_DIR" && python3 -c 'import pytest' ) >/dev/null 2>&1 || \
       pytest_reason='pytest not installed'
-    [ -f "$ROOT_DIR/scripts/explorer_check.py" ] || \
-      explorer_missing=$ROOT_DIR/scripts/explorer_check.py
     [ -f "$ROOT_DIR/scripts/coins_check.py" ] || \
       coins_missing=$ROOT_DIR/scripts/coins_check.py
 
     gate_check selftests "$pytest_reason" python3 -m pytest scripts/test_coins_check.py -v
-    if [ -n "$explorer_missing" ]; then
-      gate_harness explorer scripts/explorer_check.py "$explorer_missing"
-    else
-      gate_check explorer '' python3 scripts/explorer_check.py --check
-    fi
 
     if [ -n "$coins_missing" ]; then
       gate_harness coins scripts/coins_check.py "$coins_missing"
@@ -703,10 +700,11 @@ run_gate() {
   fi
 
   # No gate.py in this checkout: fall back to the machine-side commands main's
-  # bootstrap-deploy.sh called, with the same sequence and aggregation.
+  # bootstrap-deploy.sh called, keeping the gate's two steps -- selftests, then
+  # coins -- with the same sequence and aggregation.
   if [ -x "$OPT_SCRIPTS/selftest.sh" ]; then
     local cmd
-    for cmd in "$OPT_SCRIPTS/selftest.sh" "$OPT_SCRIPTS/explorer.sh" "$OPT_SCRIPTS/coins-check.sh"; do
+    for cmd in "$OPT_SCRIPTS/selftest.sh" "$OPT_SCRIPTS/coins-check.sh"; do
       if [ -x "$cmd" ]; then
         note "$cmd: running"
         bash "$cmd"
