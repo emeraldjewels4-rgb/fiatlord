@@ -1,2 +1,26 @@
-bun run typecheck
-bun run test:tatum:derive
+#!/bin/sh
+# Pre-commit checks: the root typecheck and the Tatum key-derivation test.
+#
+# Both need bun. The typecheck also needs tsc and chain/node_modules. A fresh
+# clone may have none of them. Skip a check with a clear message in that case,
+# so a missing toolchain never blocks a commit without an explanation.
+
+if ! command -v bun >/dev/null 2>&1; then
+  echo "pre-commit: bun is not installed. Skipped typecheck and Tatum tests."
+  echo "pre-commit: install bun (https://bun.sh), then run npm ci to enable them."
+  exit 0
+fi
+
+if ! command -v tsc >/dev/null 2>&1 || [ ! -d chain/node_modules ]; then
+  echo "pre-commit: tsc or chain/node_modules is missing. Skipped typecheck."
+  echo "pre-commit: run npm ci at the repo root and in chain/ to enable it."
+else
+  bun run typecheck || exit 1
+fi
+
+if [ ! -d tatum/node_modules ]; then
+  echo "pre-commit: tatum/node_modules is missing. Skipped the Tatum test."
+  echo "pre-commit: run npm ci in tatum/ to enable it."
+else
+  bun run test:tatum:derive || exit 1
+fi
