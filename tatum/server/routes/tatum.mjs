@@ -6,6 +6,10 @@ import { loadUsers, saveUsers } from '../wallet-store.mjs'
 
 const router = express.Router()
 
+function requestId() {
+  return crypto.randomUUID()
+}
+
 function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex')
 }
@@ -51,13 +55,15 @@ const auditActions = {
 }
 
 router.use((req, res, next) => {
+  const rid = crypto.randomUUID()
   const action = req.method === 'POST' ? auditActions[req.path] : null
   if (action) {
     res.on('finish', () => {
-      const entry = { timestamp: new Date().toISOString(), action, status: res.statusCode }
+      const entry = { timestamp: new Date().toISOString(), action, status: res.statusCode, requestId: rid }
       console.log(JSON.stringify(entry))
     })
   }
+  res.locals.requestId = rid
   next()
 })
 
