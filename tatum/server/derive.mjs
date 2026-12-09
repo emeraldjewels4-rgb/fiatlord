@@ -1,5 +1,9 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
-import { keccak256 } from 'js-sha3'
+// js-sha3 is CommonJS. A default import works in both Node and Bun; a named
+// import from it fails in Node's ES module loader.
+import jsSha3 from 'js-sha3'
+
+const { keccak256 } = jsSha3
 
 function hexToBytes(hex) {
   const clean = hex.startsWith('0x') ? hex.slice(2) : hex
