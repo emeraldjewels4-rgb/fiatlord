@@ -256,5 +256,18 @@ jobs:
       - name: Install Tatum dependencies
         run: bun install --no-save
 
+      # The OpenAPI document is part of the API. If a route or a response field
+      # changes without the document, these steps fail instead of letting the
+      # code and its docs drift apart.
+      - name: Validate the OpenAPI document
+        run: |
+          bun -e "import { openapi } from './server/openapi.mjs'; await Bun.write('/tmp/openapi.json', JSON.stringify(openapi, null, 2))"
+          npx --yes @apidevtools/swagger-cli@4.0.4 validate /tmp/openapi.json
+
+      - name: OpenAPI sync tests
+        run: |
+          bun test server/tatum.test.mjs --timeout 20000 -t "stays in sync with the real routes"
+          bun test server/tatum.test.mjs --timeout 20000 -t "match their documented schemas"
+
       - name: Run Tatum server tests
         run: bun test server/*.test.mjs --timeout 20000
