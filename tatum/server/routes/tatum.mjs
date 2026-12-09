@@ -113,6 +113,23 @@ router.use((req, res, next) => {
 
 router.use(rateLimitMiddleware)
 
+let lastWalletKeyFingerprint = ''
+
+function walletKeyFingerprint() {
+  const hex = process.env.TATUM_WALLET_KEY
+  return hex ? hex.slice(0, 8) + '...' : 'none'
+}
+
+function logWalletKeyChange() {
+  const fp = walletKeyFingerprint()
+  if (fp !== lastWalletKeyFingerprint) {
+    lastWalletKeyFingerprint = fp
+    console.log('Wallet key change: ' + fp)
+  }
+}
+
+logWalletKeyChange()
+
 function validAmount(v) {
   const n = Number(v)
   return Number.isFinite(n) && n > 0 && n <= MAX_AMOUNT ? n : null
