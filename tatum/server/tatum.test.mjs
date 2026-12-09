@@ -140,6 +140,9 @@ test('read route responses match their documented schemas', async () => {
     }
     if (typeof value === 'object') {
       if (!schema.properties) return
+      for (const key of schema.required || []) {
+        if (!(key in value)) problems.push(`${label}.${key}: required field is missing`)
+      }
       for (const [key, child] of Object.entries(value)) {
         if (!(key in schema.properties)) problems.push(`${label}.${key}: field is not documented`)
         else check(`${label}.${key}`, child, schema.properties[key])
