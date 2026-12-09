@@ -450,8 +450,47 @@ router.get('/openapi.json', (_req, res) => {
   res.json(openapi)
 })
 
+// On-chain balances are cached per address for a short time. /state answers
+// from this cache at once and refreshes stale entries in the background, so a
+// slow Tatum call never delays the response.
+const BALANCE_CACHE_MS = Number(process.env.TATUM_BALANCE_CACHE_MS || 30_000)
+const balanceCache = new Map()
+
+function cachedBalance(address, fallback) {
+  const entry = balanceCache.get(address)
+  return entry && entry.balance !== null ? entry.balance : fallback
+}
+
+function refreshBalances(addresses) {
+  if (!process.env.TATUM_API_KEY) return
+  const now = Date.now()
+  for (const address of addresses) {
+    const entry = balanceCache.get(address)
+    if (entry && (entry.refreshing || now - entry.at < BALANCE_CACHE_MS)) continue
+    balanceCache.set(address, {
+      balance: entry ? entry.balance : null,
+      at: entry ? entry.at : 0,
+      refreshing: true,
+    })
+    tatumFetch(`/v4/data/blockchains/balance?chain=ethereum-mainnet&address=${address}`)
+      .then(async (resp) => {
+        if (!resp.ok) return
+        const data = await resp.json()
+        const value = Number.parseFloat(data.balance || '0')
+        if (!Number.isNaN(value)) balanceCache.set(address, { balance: value, at: Date.now(), refreshing: false })
+      })
+      .catch(() => {})
+      .finally(() => {
+        const current = balanceCache.get(address)
+        if (current && current.refreshing) balanceCache.set(address, { ...current, refreshing: false })
+      })
+  }
+}
+
 // State (private keys are never returned)
-router.get('/state', async (req, res) => {
+// Read handlers do not take the lock. They never change a balance, so a slow
+// network fetch here must not block wallet writes.
+router.get('/state', (req, res) => {
   let user
   try {
     user = getUser(req, res)
@@ -459,22 +498,12 @@ router.get('/state', async (req, res) => {
     return res.status(500).json({ error: err.message })
   }
   if (!user) return
-  // Fetch real on-chain balances from Tatum API when available
-  const wallets = await Promise.all(user.wallets.map(async (w) => {
-    let balance = w.balance
-    if (process.env.TATUM_API_KEY) {
-      try {
-        const resp = await tatumFetch(`/v4/data/blockchains/balance?chain=ethereum-mainnet&address=${w.address}`)
-        if (resp.ok) {
-          const data = await resp.json()
-          balance = parseFloat(data.balance || '0')
-        }
-      } catch {
-        // Fall back to simulated balance
-      }
-    }
-    return { address: w.address, label: w.label, balance }
+  const wallets = user.wallets.map((w) => ({
+    address: w.address,
+    label: w.label,
+    balance: cachedBalance(w.address, w.balance),
   }))
+  refreshBalances(user.wallets.map((w) => w.address))
   res.json({ wallets, count: wallets.length })
 })
 

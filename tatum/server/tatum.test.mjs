@@ -1091,6 +1091,87 @@ test('daily operator topup cap is per user', async () => {
   }
 })
 
+test('/state answers before the balance refresh finishes', async () => {
+  const file = path.join(TEST_DIR, 'state-cache.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousAuth = process.env.TATUM_AUTH_PASSWORD
+  const previousApiKey = process.env.TATUM_API_KEY
+  const previousCacheMs = process.env.TATUM_BALANCE_CACHE_MS
+  process.env.TATUM_WALLETS_FILE = file
+  delete process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_API_KEY = 'testkey123'
+  process.env.TATUM_BALANCE_CACHE_MS = '50'
+
+  const { default: stateRouter } = await import('./routes/tatum.mjs?state-cache')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', stateRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const getState = async () => (await fetch(base + '/state')).json()
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  const originalFetch = global.fetch
+  let balanceCalls = 0
+  let releaseBalance
+  const balanceGate = new Promise((resolve) => { releaseBalance = resolve })
+  global.fetch = async (url, init) => {
+    if (String(url).includes('/v4/data/blockchains/balance')) {
+      balanceCalls += 1
+      await balanceGate
+      return new Response(JSON.stringify({ balance: '5' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return originalFetch(url, init)
+  }
+
+  try {
+    const gen = await fetch(base + '/wallets/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ count: 1 }),
+    })
+    expect(gen.status).toBe(200)
+
+    // The response must not wait for the slow balance call.
+    const startedAt = Date.now()
+    const first = await getState()
+    expect(Date.now() - startedAt).toBeLessThan(1000)
+    expect(first.wallets[0].balance).toBe(0)
+    expect(balanceCalls).toBe(1)
+
+    releaseBalance()
+    let refreshed = first
+    for (let i = 0; i < 100 && refreshed.wallets[0].balance !== 5; i++) {
+      await sleep(10)
+      refreshed = await getState()
+    }
+    expect(refreshed.wallets[0].balance).toBe(5)
+
+    // Inside the cache window the cached value is served without a new call.
+    expect((await getState()).wallets[0].balance).toBe(5)
+    expect(balanceCalls).toBe(1)
+
+    // After the cache window a new background refresh starts.
+    await sleep(70)
+    expect((await getState()).wallets[0].balance).toBe(5)
+    for (let i = 0; i < 100 && balanceCalls < 2; i++) await sleep(10)
+    expect(balanceCalls).toBe(2)
+  } finally {
+    releaseBalance()
+    global.fetch = originalFetch
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousAuth
+    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
+    else process.env.TATUM_API_KEY = previousApiKey
+    if (previousCacheMs === undefined) delete process.env.TATUM_BALANCE_CACHE_MS
+    else process.env.TATUM_BALANCE_CACHE_MS = previousCacheMs
+  }
+})
 
 
 test('admin backup copies the encrypted store and ignores a path from the body', async () => {
