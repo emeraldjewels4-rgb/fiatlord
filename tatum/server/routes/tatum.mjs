@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 import { loadUsers, saveUsers } from '../wallet-store.mjs'
 import { tatumFetch, MissingApiKeyError } from '../tatum-client.mjs'
+import { openapi } from '../openapi.mjs'
 
 const router = express.Router()
 
@@ -365,6 +366,11 @@ router.post('/auth/login', (req, res) => {
 // Status
 router.get('/status', (_req, res) => {
   res.json({ status: 'ok', hasKey: Boolean(process.env.TATUM_API_KEY), authRequired: Boolean(process.env.TATUM_AUTH_PASSWORD) })
+})
+
+// OpenAPI description of this API.
+router.get('/openapi.json', (_req, res) => {
+  res.json(openapi)
 })
 
 // State (private keys are never returned)

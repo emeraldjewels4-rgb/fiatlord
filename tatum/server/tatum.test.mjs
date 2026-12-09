@@ -52,6 +52,13 @@ test('status is public and reports authRequired false in dev mode', async () => 
   expect(data.authRequired).toBe(false)
 })
 
+test('openapi.json is served', async () => {
+  const { status, data } = await j('GET', '/openapi.json')
+  expect(status).toBe(200)
+  expect(data.openapi).toBe('3.0.3')
+  expect(data.paths['/wallets/topup']).toBeDefined()
+})
+
 test('dev mode: generate and state work without token', async () => {
   const g = await j('POST', '/wallets/generate', { count: 1 })
   expect(g.status).toBe(200)
@@ -489,6 +496,9 @@ test('actual server binds only 127.0.0.1 and migrates a legacy token', async () 
     })
     expect(response.status).toBe(200)
     expect((await response.json()).wallets).toEqual([{ address: 'legacy-address', balance: 4 }])
+    const spec = await fetch(`http://127.0.0.1:${port}/openapi.json`)
+    expect(spec.status).toBe(200)
+    expect((await spec.json()).openapi).toBe('3.0.3')
     const raw = fs.readFileSync(file, 'utf8')
     expect(raw).not.toContain(token)
     const stored = JSON.parse(raw)
@@ -683,6 +693,7 @@ test('onchain-balance accepts supported chains and rejects unknown ones', async 
   const def = await fetch(baseUrl + `/wallets/onchain-balance?address=${address}`, { headers })
   expect(def.status).not.toBe(400)
 })
+
 
 test('concurrent topups for one user do not lose balance changes', async () => {
   const file = path.join(TEST_DIR, 'lock-concurrent.json')

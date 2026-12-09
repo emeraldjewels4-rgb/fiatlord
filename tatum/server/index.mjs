@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createServer as createViteServer } from 'vite'
 import { credentialGuard } from './credential-guard.mjs'
+import { openapi } from './openapi.mjs'
 import tatumRouter from './routes/tatum.mjs'
 
 const PORT = Number(process.env.PORT) || 3000
@@ -13,6 +14,7 @@ const root = process.cwd()
 const app = express()
 app.use(express.json())
 app.use(credentialGuard)
+app.get('/openapi.json', (_req, res) => res.json(openapi))
 app.use('/api/tatum', tatumRouter)
 
 async function start() {
