@@ -1,8 +1,13 @@
 import express from 'express'
+import crypto from 'node:crypto'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 import { loadUsers, saveUsers } from '../wallet-store.mjs'
 
 const router = express.Router()
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex')
+}
 
 const MAX_AMOUNT = 100
 const MAX_ADDRESSES = 1000
@@ -56,6 +61,20 @@ function validAddresses(v) {
 // User store: token -> { userId, wallets }. Loaded from disk on start; saved after every mutation.
 const users = loadUsers()
 
+// Migrate legacy plaintext token keys to hashed keys at rest.
+{
+  let migrated = false
+  const entries = [...users.entries()]
+  for (const [key, value] of entries) {
+    if (!/^[0-9a-f]{64}$/.test(key)) {
+      users.delete(key)
+      users.set(hashToken(key), value)
+      migrated = true
+    }
+  }
+  if (migrated) saveUsers(users)
+}
+
 function getToken(req) {
   const h = req.headers.authorization || ''
   const m = h.match(/^Bearer\s+(.+)$/i)
@@ -75,11 +94,11 @@ function getUser(req, res) {
     return users.get('__default__')
   }
   const token = getToken(req)
-  if (!token || !users.has(token)) {
+  if (!token || !users.has(hashToken(token))) {
     res.status(401).json({ error: 'unauthorized' })
     return null
   }
-  return users.get(token)
+  return users.get(hashToken(token))
 }
 
 // Login: issue a non-guessable token bound to a user id.
@@ -91,7 +110,7 @@ router.post('/auth/login', (req, res) => {
   }
   const token = crypto.randomUUID()
   const userId = crypto.randomUUID()
-  users.set(token, { userId, wallets: [] })
+  users.set(hashToken(token), { userId, wallets: [] })
   saveUsers(users)
   res.json({ token, userId })
 })

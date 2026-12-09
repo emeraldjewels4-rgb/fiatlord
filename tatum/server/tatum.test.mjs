@@ -177,6 +177,20 @@ test('private keys never appear in responses', async () => {
   }
 })
 
+test('auth tokens are stored hashed', async () => {
+  process.env.TATUM_AUTH_PASSWORD = 'secret3'
+  const l = await j('POST', '/auth/login', { password: 'secret3' })
+  expect(l.status).toBe(200)
+  const token = l.data.token
+  const fs = await import('node:fs')
+  const crypto = await import('node:crypto')
+  const raw = fs.readFileSync(process.env.TATUM_WALLETS_FILE, 'utf8')
+  const hash = crypto.createHash('sha256').update(token).digest('hex')
+  expect(raw).toContain(hash)
+  expect(raw).not.toContain(token)
+  delete process.env.TATUM_AUTH_PASSWORD
+})
+
 test('rate limiting returns 429', async () => {
   delete process.env.TATUM_AUTH_PASSWORD
   let saw429 = false
