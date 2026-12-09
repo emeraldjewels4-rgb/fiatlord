@@ -1,18 +1,22 @@
 import { test, expect } from 'bun:test'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
-process.env.TATUM_WALLETS_FILE = '/tmp/scratchpad/ws-test.json'
+const TEST_DIR = path.join(os.tmpdir(), 'tatum-ws-test')
+const TEST_FILE = path.join(TEST_DIR, 'wallets.json')
+process.env.TATUM_WALLETS_FILE = TEST_FILE
 process.env.TATUM_API_KEY = 'testkey123'
 delete process.env.TATUM_AUTH_PASSWORD
 delete process.env.TATUM_WALLET_KEY
 
 const { loadUsers, saveUsers } = await import('./wallet-store.mjs')
 
-const FILE = process.env.TATUM_WALLETS_FILE
+const FILE = TEST_FILE
 
 function cleanup() {
-  try { fs.unlinkSync(FILE) } catch {}
-  try { fs.unlinkSync(FILE + '.tmp') } catch {}
+  try { fs.rmSync(TEST_DIR, { recursive: true, force: true }) } catch {}
+  try { fs.mkdirSync(TEST_DIR, { recursive: true }) } catch {}
 }
 
 test('loadUsers returns empty map when store file is missing', () => {

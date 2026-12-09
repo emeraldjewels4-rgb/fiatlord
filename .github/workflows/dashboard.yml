@@ -256,5 +256,5 @@ jobs:
       - name: Install Tatum dependencies
         run: bun install --no-save
 
-      - name: Run keccak256 derivation test
-        run: bun test server/derive.test.mjs
+      - name: Run Tatum server tests
+        run: bun test server/*.test.mjs
