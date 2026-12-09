@@ -90,6 +90,24 @@ class SolidarityTest(unittest.TestCase):
             "fusion/data/solidarity.json; run python fusion/tools/generate_solidarity.py",
         )
 
+    def test_glossary_data_has_no_duplicate_units_or_lexicon_groups(self) -> None:
+        data = generator.load()
+
+        unit_names = [unit["name"] for unit in data["units"]]
+        self.assertEqual(
+            len(unit_names),
+            len(set(unit_names)),
+            f"duplicate unit names: "
+            f"{sorted({n for n in unit_names if unit_names.count(n) > 1})}",
+        )
+
+        groups = [tuple(group) for group in data["lexicon"]]
+        self.assertEqual(
+            len(groups),
+            len(set(groups)),
+            "repeated lexicon group in fusion/data/solidarity.json",
+        )
+
     def test_contract_text_matches_the_bytecode_output(self) -> None:
         data = generator.load()
         constants = solidity_constants(generator.SOLIDITY.read_text(encoding="utf-8"))

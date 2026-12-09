@@ -24,7 +24,21 @@ SUPERSCRIPT_DIGITS = "¹²³⁴⁵⁶⁷⁸⁹"
 
 def load(path: Path = DATA) -> dict:
     with path.open(encoding="utf-8") as handle:
-        return json.load(handle)
+        data = json.load(handle)
+    validate(data)
+    return data
+
+
+def validate(data: dict) -> None:
+    """Reject duplicate unit names and repeated lexicon groups in the source."""
+    names = [unit["name"] for unit in data["units"]]
+    if len(names) != len(set(names)):
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        raise ValueError(f"duplicate unit names in solidarity.json: {duplicates}")
+
+    groups = [tuple(group) for group in data["lexicon"]]
+    if len(groups) != len(set(groups)):
+        raise ValueError("repeated lexicon group in solidarity.json")
 
 
 def numbers_line(data: dict) -> str:
