@@ -216,3 +216,27 @@ jobs:
       - name: Run chain tests
         working-directory: chain
         run: npm test
+
+  fusion-native:
+    name: Fusion native build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build C# VM and CSharp runner
+        run: |
+          dotnet build fusion/native/managed/Vm/Fusion.Bytecode.csproj
+          dotnet build fusion/native/managed/CSharp/Fusion.Bytecode.CSharp.csproj
+
+      - name: Build VisualBasic runner
+        run: dotnet build fusion/native/managed/VisualBasic/Fusion.Bytecode.VisualBasic.vbproj
+
+      - name: Build C++ bytecode tool
+        run: |
+          cmake -S fusion/native/cpp -B fusion/native/cpp/build
+          cmake --build fusion/native/cpp/build
