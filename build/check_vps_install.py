@@ -561,7 +561,9 @@ def main() -> int:
         ok("BUILD.json indexSha256 matches the shipped shell")
 
         installed = root / "opt" / "fiatlord"
-        public = installed / "public"
+        current = installed / "current"
+        releases = installed / "releases"
+        public = current / "public"
         env_file = root / "etc" / "fiatlord.env"
         unit = root / "etc" / "systemd" / "system" / "fiatlord.service"
         data_db = root / "var" / "lib" / "fiatlord" / "prices.sqlite"
@@ -569,6 +571,7 @@ def main() -> int:
         original_worker = (bundle / "worker.js").read_bytes()
         original_index = (bundle / "public" / "index.html").read_bytes()
         original_stamp = build_stamp.read_bytes()
+        original_release = None
 
         # --- fresh install -------------------------------------------------
         first = install(bundle, root, node_bin)
@@ -584,10 +587,10 @@ def main() -> int:
             ok("fresh install wrote the env file")
 
         for path, label in (
-            (installed / "server.mjs", "server"),
-            (installed / "assets.mjs", "assets shim"),
-            (installed / "sqlite-store.mjs", "sqlite shim"),
-            (installed / "BUILD.json", "build stamp"),
+            (current / "server.mjs", "server"),
+            (current / "assets.mjs", "assets shim"),
+            (current / "sqlite-store.mjs", "sqlite shim"),
+            (current / "BUILD.json", "build stamp"),
             (unit, "systemd unit"),
         ):
             if path.is_file():
@@ -595,12 +598,24 @@ def main() -> int:
             else:
                 fail(f"fresh install did not write {label}: {path}")
 
-        same(installed / "worker.js", original_worker, "fresh install")
+        if not current.is_symlink():
+            fail("fresh install did not create the current symlink")
+            return 1
+        else:
+            ok("fresh install created the current symlink")
+        if (len(list(releases.iterdir())) if releases.is_dir() else 0) != 1:
+            fail(f"fresh install created {len(list(releases.iterdir())) if releases.is_dir() else 0} releases, expected 1")
+            return 1
+        else:
+            ok("fresh install created one release")
+        original_release = current.resolve()
+
+        same(current / "worker.js", original_worker, "fresh install")
         same(public / "index.html", original_index, "fresh install")
-        same(installed / "BUILD.json", original_stamp, "fresh install")
+        same(current / "BUILD.json", original_stamp, "fresh install")
 
         smoke_installed(
-            installed,
+            current,
             root / "var" / "lib" / "fiatlord",
             node_bin,
             expected_worker,
@@ -629,6 +644,7 @@ def main() -> int:
         stamp["upgradeDrill"] = True
         # Keep the build identity consistent with the mutated shell, so the
         # installer's identity check still passes on a valid new build.
+        stamp["assets"] = hashlib.sha256(upgraded_index).hexdigest()[:12]
         stamp["indexSha256"] = hashlib.sha256(upgraded_index).hexdigest()
         build_stamp.write_text(json.dumps(stamp, indent=2) + "\n")
         upgraded_stamp = build_stamp.read_bytes()
@@ -637,20 +653,34 @@ def main() -> int:
         if not check_install(second, "upgrade install"):
             return 1
 
-        differs(installed / "worker.js", original_worker, "upgrade")
-        same(installed / "worker.js", upgraded_worker, "upgrade")
+        differs(current / "worker.js", original_worker, "upgrade")
+        same(current / "worker.js", upgraded_worker, "upgrade")
         differs(public / "index.html", original_index, "upgrade")
         same(public / "index.html", upgraded_index, "upgrade")
-        differs(installed / "BUILD.json", original_stamp, "upgrade")
-        same(installed / "BUILD.json", upgraded_stamp, "upgrade")
+        differs(current / "BUILD.json", original_stamp, "upgrade")
+        same(current / "BUILD.json", upgraded_stamp, "upgrade")
 
-        old_tree = installed / "public.old"
-        if not (old_tree / "index.html").is_file():
-            fail("upgrade did not keep the previous page tree at public.old")
-        elif (old_tree / "index.html").read_bytes() != original_index:
-            fail("public.old is not the tree the upgrade replaced")
+        if (len(list(releases.iterdir())) if releases.is_dir() else 0) != 2:
+            fail(f"upgrade left {len(list(releases.iterdir())) if releases.is_dir() else 0} releases, expected 2")
         else:
-            ok("upgrade kept the previous page tree at public.old")
+            ok("upgrade kept exactly two releases")
+        if current.resolve() == original_release:
+            fail("upgrade did not move current to a new release")
+        else:
+            ok("upgrade moved current to a new release")
+        previous_release = installed / "previous"
+        if previous_release.is_symlink() and previous_release.resolve() == original_release:
+            ok("upgrade recorded the previous release")
+        else:
+            fail("upgrade did not record the previous release")
+        old_release = previous_release.resolve() if previous_release.is_symlink() else None
+        if old_release is not None and (old_release / "public" / "index.html").is_file():
+            if (old_release / "public" / "index.html").read_bytes() == original_index:
+                ok("upgrade kept the previous release tree")
+            else:
+                fail("previous release tree is not the one the upgrade replaced")
+        else:
+            fail("upgrade did not keep the previous release")
         if (installed / "public.new").exists():
             fail("upgrade left a staged public.new behind")
         else:
@@ -672,7 +702,7 @@ def main() -> int:
             ok("upgrade preserved the price_snapshot row")
 
         smoke_installed(
-            installed,
+            current,
             root / "var" / "lib" / "fiatlord",
             node_bin,
             expected_worker,
@@ -707,11 +737,11 @@ def main() -> int:
                     fail("failed copy: the live tree changed even though the copy failed")
                 else:
                     ok("failed copy: the live page is still the upgraded tree")
-                if (installed / "worker.js").read_bytes() != upgraded_worker:
+                if (current / "worker.js").read_bytes() != upgraded_worker:
                     fail("failed copy: the worker changed even though the copy failed")
                 else:
                     ok("failed copy: the worker was not touched")
-                assert_serves(installed, root / "var" / "lib" / "fiatlord", upgraded_index)
+                assert_serves(current, root / "var" / "lib" / "fiatlord", upgraded_index)
         finally:
             index_source.chmod(0o644)
 

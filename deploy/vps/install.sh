@@ -13,6 +13,10 @@
 # is then installed system-wide, no user is created and systemctl is skipped:
 #
 #     ROOT=/tmp/fiatlord-test NODE_BIN=/usr/local/bin/node ./install.sh
+#
+# Roll back to the previous release:
+#
+#     sudo ./install.sh --rollback
 set -euo pipefail
 
 # ROOT prefixes every destination path. Empty (the default) means a real install.
@@ -40,20 +44,175 @@ if ! "$node_bin" -e '
   exit 1
 fi
 
+# Parse the one optional flag.
+ROLLBACK=0
+for arg in "$@"; do
+  case "$arg" in
+    --rollback) ROLLBACK=1 ;;
+    *)
+      echo "unknown argument: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
+
+opt_dir="$ROOT/opt/fiatlord"
+releases_dir="$opt_dir/releases"
+current_link="$opt_dir/current"
+previous_link="$opt_dir/previous"
+data_dir="$ROOT/var/lib/fiatlord"
+etc_dir="$ROOT/etc"
+env_file="$ROOT/etc/fiatlord.env"
+systemd_dir="$ROOT/etc/systemd/system"
+
+schema_value() {
+  # Print a BUILD.json field value (empty if absent or unreadable).
+  "$node_bin" -e '
+    const fs = require("fs");
+    try {
+      const b = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      process.stdout.write(String(b[process.argv[2]] ?? ""));
+    } catch (e) {
+      process.stdout.write("");
+    }
+  ' "$1" "$2" 2>/dev/null || true
+}
+
+is_schema_changed_flag() {
+  case "$1" in
+    true|True|TRUE|1|yes|Yes|YES|changed|breaking|bump) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+schema_changed() {
+  # Refuse rollback when a release says its schema changed.
+  local build="$1/BUILD.json"
+  [ -f "$build" ] || return 1
+  for key in schemaChanged schema_changed schemaBump breakingSchema dbSchemaChanged schema; do
+    local val
+    val=$(schema_value "$build" "$key")
+    if is_schema_changed_flag "$val"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+schema_versions_differ() {
+  local cur="$1" prev="$2"
+  local cur_ver prev_ver
+  for key in schemaVersion schema_version dbSchema schema; do
+    cur_ver=$(schema_value "$cur/BUILD.json" "$key")
+    prev_ver=$(schema_value "$prev/BUILD.json" "$key")
+    if [ -n "$cur_ver" ] && [ -n "$prev_ver" ] && [ "$cur_ver" != "$prev_ver" ]; then
+      # Only treat as a schema change when the values look like versions/ids,
+      # not the "changed" flags already handled above.
+      if ! is_schema_changed_flag "$cur_ver" && ! is_schema_changed_flag "$prev_ver"; then
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+do_rollback() {
+  if [ ! -L "$current_link" ]; then
+    echo "no current release to roll back from" >&2
+    exit 1
+  fi
+  if [ ! -L "$previous_link" ]; then
+    echo "no previous release to roll back to" >&2
+    exit 1
+  fi
+  local current_target previous_target
+  current_target=$(readlink -f "$current_link")
+  previous_target=$(readlink -f "$previous_link")
+  if [ -z "$previous_target" ] || [ ! -d "$previous_target" ]; then
+    echo "previous release directory is missing: $previous_target" >&2
+    exit 1
+  fi
+  if [ "$current_target" = "$previous_target" ]; then
+    echo "current and previous release are the same; nothing to roll back" >&2
+    exit 1
+  fi
+
+  # Refuse when either release says the schema changed, or their schema
+  # versions disagree, because the shared SQLite row may not be readable.
+  if schema_changed "$previous_target" || schema_changed "$current_target"; then
+    echo "rollback refused: a release reports a schema change; the shared SQLite row may not be readable by the older code." >&2
+    exit 1
+  fi
+  if schema_versions_differ "$current_target" "$previous_target"; then
+    echo "rollback refused: the releases disagree on schema version; the shared SQLite row may not be readable." >&2
+    exit 1
+  fi
+
+  # Swap the two symlinks. Nothing is deleted.
+  local tmp_prev tmp_cur
+  tmp_prev="$opt_dir/.previous.new.$$"
+  tmp_cur="$opt_dir/.current.new.$$"
+  ln -sfn "$current_target" "$tmp_prev"
+  mv -Tf "$tmp_prev" "$previous_link"
+  ln -sfn "$previous_target" "$tmp_cur"
+  mv -Tf "$tmp_cur" "$current_link"
+
+  echo "rolled back: current -> $previous_target"
+
+  # Restart and health-check (real installs only).
+  local health_ok=0
+  if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl restart fiatlord
+    health_ok=1
+  else
+    health_ok=1
+  fi
+
+  if [ -n "$ROOT" ] || ! command -v curl >/dev/null 2>&1; then
+    health_ok=1
+  fi
+
+  if [ "$health_ok" -eq 1 ] && command -v curl >/dev/null 2>&1 && [ -z "$ROOT" ]; then
+    health_ok=0
+    for _ in $(seq 1 20); do
+      if curl -fsS --max-time 2 http://127.0.0.1:8787/api/version >/dev/null 2>&1; then
+        health_ok=1
+        break
+      fi
+      sleep 0.5
+    done
+  fi
+
+  if [ "$health_ok" -ne 1 ]; then
+    echo "rollback: health check did not pass" >&2
+    exit 1
+  fi
+  echo "rollback health check passed."
+}
+
 # Verify the bundle's build identity before touching the host: BUILD.json's
 # indexSha256 must match the sha256 of the shipped shell. A mismatch means a
 # corrupted or mixed bundle, so refuse to proceed instead of installing it.
-if [ -f "$here/BUILD.json" ] && [ -f "$here/public/index.html" ]; then
-  expected_index=$(
-    "$node_bin" -e 'const fs=require("fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).indexSha256 || "");' \
-      "$here/BUILD.json"
-  )
-  actual_index=$(sha256sum "$here/public/index.html" | awk '{print $1}')
-  if [ -z "$expected_index" ] || [ "$expected_index" != "$actual_index" ]; then
-    echo "BUILD.json indexSha256 (${expected_index:-<missing>}) does not match public/index.html (${actual_index}); refusing to install." >&2
-    exit 1
+verify_identity() {
+  if [ -f "$here/BUILD.json" ] && [ -f "$here/public/index.html" ]; then
+    expected_index=$(
+      "$node_bin" -e 'const fs=require("fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).indexSha256 || "");' \
+        "$here/BUILD.json"
+    )
+    actual_index=$(sha256sum "$here/public/index.html" | awk '{print $1}')
+    if [ -z "$expected_index" ] || [ "$expected_index" != "$actual_index" ]; then
+      echo "BUILD.json indexSha256 (${expected_index:-<missing>}) does not match public/index.html (${actual_index}); refusing to install." >&2
+      exit 1
+    fi
   fi
+}
+
+if [ "$ROLLBACK" -eq 1 ]; then
+  do_rollback
+  exit 0
 fi
+
+verify_identity
 
 # Ownership: a real install runs as root and uses the service account; a
 # prefixed test install runs as the current user.
@@ -67,89 +226,120 @@ else
   env_owner=()
 fi
 
-opt_dir="$ROOT/opt/fiatlord"
-data_dir="$ROOT/var/lib/fiatlord"
-etc_dir="$ROOT/etc"
-env_file="$ROOT/etc/fiatlord.env"
-systemd_dir="$ROOT/etc/systemd/system"
-
 if [ -z "$ROOT" ] && ! id -u fiatlord >/dev/null 2>&1; then
   useradd --system --home-dir /opt/fiatlord --shell /usr/sbin/nologin fiatlord
 fi
 
-mkdir -p "$opt_dir" "$data_dir" "$etc_dir" "$systemd_dir"
+mkdir -p "$opt_dir" "$releases_dir" "$data_dir" "$etc_dir" "$systemd_dir"
 chmod 0755 "$opt_dir"
 chmod 0750 "$data_dir"
 
-# Stage the page tree beside the live one and swap only after the copy
-# succeeds. Deleting public/ first would leave the host with no page at all if
-# cp failed halfway; staging means a failed copy changes nothing. The tree from
-# before the upgrade is kept at public.old for a manual rollback.
-public_dir="$opt_dir/public"
-public_new="$opt_dir/public.new"
-public_old="$opt_dir/public.old"
-rm -rf "$public_new"
-cp -a "$here/public" "$public_new"
-if [ -e "$public_dir" ]; then
-  rm -rf "$public_old"
-  mv "$public_dir" "$public_old"
+# Build id for this release: worker stamp plus asset id, so two different
+# bundles never share a release directory.
+build_stamp_id=$("$node_bin" -e '
+  const fs = require("fs");
+  const b = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  process.stdout.write((b.worker || "unknown") + "-" + (b.assets || "unknown"));
+' "$here/BUILD.json" 2>/dev/null || true)
+build_hash=$(sha256sum "$here/BUILD.json" 2>/dev/null | awk '{print substr($1,1,8)}')
+if [ -z "$build_stamp_id" ]; then
+  build_id="release-$(date +%s)"
+else
+  build_id="${build_stamp_id}-${build_hash}"
 fi
-if ! mv "$public_new" "$public_dir"; then
-  echo "could not activate the staged public tree; restoring the previous one" >&2
-  if [ -e "$public_old" ]; then
-    mv "$public_old" "$public_dir"
-  fi
+build_id=$(printf '%s' "$build_id" | tr -c 'A-Za-z0-9._-' '-')
+release_dir="$releases_dir/$build_id"
+
+# Stage this bundle as a new release beside the others.
+rm -rf "$release_dir"
+mkdir -p "$release_dir"
+if ! cp -a "$here"/. "$release_dir"/; then
+  rm -rf "$release_dir"
+  echo "install.sh: could not copy the bundle into $release_dir" >&2
   exit 1
 fi
-if [ -e "$public_old" ]; then
-  echo "previous page tree kept at $public_old"
-fi
-install -m 0644 "${code_owner[@]}" \
-  "$here/server.mjs" \
-  "$here/assets.mjs" \
-  "$here/sqlite-store.mjs" \
-  "$here/worker.js" \
-  "$here/package.json" \
-  "$here/README.md" \
-  "$here/BUILD.json" \
-  "$opt_dir/"
+chmod 0755 "$release_dir/install.sh"
 
-# The service reads the environment file as root before dropping privileges.
+# Remember the release we are replacing, so rollback can return to it.
+if [ -L "$current_link" ]; then
+  old_target=$(readlink -f "$current_link" || true)
+  if [ -n "$old_target" ] && [ "$old_target" != "$release_dir" ]; then
+    ln -sfn "$old_target" "$previous_link"
+  fi
+fi
+
+# Switch current to the new release with a single rename.
+tmp_link="$opt_dir/.current.new.$$"
+ln -sfn "$release_dir" "$tmp_link"
+mv -Tf "$tmp_link" "$current_link"
+
+# Shared env file: written once, then left alone.
 if [ ! -f "$env_file" ]; then
-  install -m 0640 "${env_owner[@]}" "$here/env.example" "$env_file"
+  install -m 0640 "${env_owner[@]}" "$release_dir/env.example" "$env_file"
 fi
 
-install -m 0644 "${code_owner[@]}" "$here/fiatlord.service" "$systemd_dir/fiatlord.service"
+# Shared unit: points at current so a switch needs no unit edit.
+install -m 0644 "${code_owner[@]}" "$release_dir/fiatlord.service" "$systemd_dir/fiatlord.service"
 
-# A prefixed test install must never touch the host's systemd: the unit was
-# written under $ROOT/etc/systemd/system, which the real manager cannot see, so
-# `enable` would fail and `set -e` would abort the install.
+health_ok=0
+# A prefixed test install must never touch the host's systemd.
 if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
   systemctl enable fiatlord >/dev/null
-  systemctl restart fiatlord
+  if systemctl restart fiatlord; then
+    health_ok=1
+  else
+    echo "service restart failed" >&2
+    exit 1
+  fi
 else
   echo "skipping service registration (test install, or systemctl not found)."
+  health_ok=1
 fi
 
 # Report the one answer that proves both the code and the store are up.
 if command -v curl >/dev/null 2>&1 && [ -z "$ROOT" ]; then
+  health_ok=0
   for _ in $(seq 1 20); do
-    if curl -fsS --max-time 2 http://127.0.0.1:8787/api/version; then
-      echo
+    if curl -fsS --max-time 2 http://127.0.0.1:8787/api/version >/dev/null 2>&1; then
+      health_ok=1
       break
     fi
     sleep 0.5
   done
+  if [ "$health_ok" -ne 1 ]; then
+    echo "health check did not pass after restart" >&2
+    exit 1
+  fi
+else
+  health_ok=1
+fi
+
+# Prune to the last two releases after a successful restart and health check.
+if [ "$health_ok" -eq 1 ]; then
+  current_target=$(readlink -f "$current_link")
+  previous_target=""
+  if [ -L "$previous_link" ]; then
+    previous_target=$(readlink -f "$previous_link" || true)
+  fi
+  for d in "$releases_dir"/*/; do
+    [ -d "$d" ] || continue
+    resolved=$(cd "$d" && pwd -P)
+    if [ "$resolved" = "$current_target" ]; then continue; fi
+    if [ -n "$previous_target" ] && [ "$resolved" = "$previous_target" ]; then continue; fi
+    rm -rf "$d"
+  done
 fi
 
 echo
-echo "installed to ${ROOT:-/}."
+echo "installed release $build_id to ${ROOT:-/}."
 if [ -n "$ROOT" ]; then
   echo "test install; run the host with:"
-  echo "  PORT=8787 HOST=127.0.0.1 DATA_DIR=$data_dir PUBLIC_DIR=$opt_dir/public $node_bin $opt_dir/server.mjs"
+  echo "  PORT=8787 HOST=127.0.0.1 DATA_DIR=$data_dir PUBLIC_DIR=$opt_dir/current/public $node_bin $opt_dir/current/server.mjs"
 fi
 echo "next (real install):"
 echo "  systemctl status fiatlord --no-pager"
 echo "  journalctl -u fiatlord -n 50 --no-pager"
 echo "  nginx: copy nginx.conf, set server_name, enable the site, run certbot"
+echo "rollback:"
+echo "  sudo $opt_dir/current/install.sh --rollback   (or the previous release's install.sh)"

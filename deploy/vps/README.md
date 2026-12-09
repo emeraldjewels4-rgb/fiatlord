@@ -34,12 +34,16 @@ not a PHP/SSE failover.
 
 ```
 /opt/fiatlord/
-  server.mjs          Node entrypoint: HTTP -> worker.fetch()
-  worker.js           copy of build/site-fiatlord.worker.js
-  assets.mjs          env.ASSETS shim
-  sqlite-store.mjs    env.DB shim
-  public/             copy of build/web (shell, bundles, web9999)
-  public.old/         the page tree replaced by the last upgrade
+  current -> releases/<build-id>/   active release (symlink)
+  previous -> releases/<build-id>/  release current came from (symlink)
+  releases/
+    <build-id>/
+      server.mjs          Node entrypoint: HTTP -> worker.fetch()
+      worker.js           copy of build/site-fiatlord.worker.js
+      assets.mjs          env.ASSETS shim
+      sqlite-store.mjs    env.DB shim
+      public/             copy of build/web (shell, bundles, web9999)
+      BUILD.json          build stamp for this release
 /etc/fiatlord.env     HOST, PORT, PUBLIC_DIR, DATA_DIR
 /var/lib/fiatlord/    prices.sqlite (+ WAL); the only writable path
 /etc/systemd/system/fiatlord.service
@@ -209,10 +213,10 @@ sudo node --input-type=module -e '
 
 ## Update and rollback
 
-Design (chosen, not yet implemented): keep the last two releases under
-`/opt/fiatlord/releases/<build-id>/` and switch between them through the
-`/opt/fiatlord/current` symlink. The page tree lives inside the release, so
-one switch covers code, worker and pages together.
+Implemented: keep the last two releases under `/opt/fiatlord/releases/<build-id>/`
+and switch between them through the `/opt/fiatlord/current` symlink. The page
+ tree lives inside the release, so one switch covers code, worker and pages
+together.
 
 Update: build a new bundle, extract it, run `install.sh` again. The new
 release is staged beside the others; `current` is switched with a single
