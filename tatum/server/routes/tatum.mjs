@@ -445,7 +445,6 @@ router.post('/wallets/generate', async (req, res) => {
     if (typeof l !== 'string') return null
     const trimmed = l.trim()
     if (trimmed.length === 0 || trimmed.length > 64) return null
-    if (!/^[a-zA-Z0-9 _-]+$/.test(trimmed)) return null
     return trimmed
   }) : []
   if (validLabels.some((l) => l === null)) {

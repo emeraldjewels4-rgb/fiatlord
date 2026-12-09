@@ -635,3 +635,26 @@ test('rate limiting returns 429', async () => {
   }
   expect(saw429).toBe(true)
 })
+
+test('CSV export properly escapes labels with commas, quotes, and newlines', async () => {
+  // Use a unique auth header to avoid rate limiting from other tests
+  const headers = { Authorization: 'Bearer csv-export-test-token' }
+  // Generate a wallet with a label containing special characters
+  const g = await j('POST', '/wallets/generate', { count: 1, labels: ['a,b"c\nd'] }, headers)
+  expect(g.status).toBe(200)
+  const address = g.data.wallets[0].address
+
+  // Fetch CSV export
+  const res = await fetch(baseUrl + '/wallets/export?format=csv', { headers: { Authorization: 'Bearer csv-export-test-token' } })
+  expect(res.status).toBe(200)
+  const csv = await res.text()
+
+  // Verify header
+  expect(csv).toContain('address,label,balance')
+
+  // Verify the label is properly escaped per RFC 4180
+  // A field containing comma, quote, or newline must be wrapped in double quotes
+  // and any internal double quotes must be doubled
+  const expectedLabel = '"a,b""c\nd"'
+  expect(csv).toContain(expectedLabel)
+})
