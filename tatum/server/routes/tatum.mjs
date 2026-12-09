@@ -372,6 +372,32 @@ router.post('/admin/backup', (req, res) => {
   }
 })
 
+router.get('/healthz', (_req, res) => {
+  res.json({ status: 'ok', walletsFile: process.env.TATUM_WALLETS_FILE, hasKey: Boolean(process.env.TATUM_WALLET_KEY) })
+})
+
+router.get('/readyz', (_req, res) => {
+  const checks = { ready: true }
+  // Check wallet store is accessible
+  const walletsFile = process.env.TATUM_WALLETS_FILE
+  if (walletsFile) {
+    try {
+      const fs = require('fs')
+      checks.walletStoreAccessible = fs.existsSync(walletsFile)
+    } catch {
+      checks.walletStoreAccessible = false
+    }
+  } else {
+    checks.walletStoreAccessible = false
+  }
+  // Check wallet key is set
+  checks.hasWalletKey = Boolean(process.env.TATUM_WALLET_KEY)
+  // Check auth password is set (if configured)
+  checks.hasAuthPassword = Boolean(process.env.TATUM_AUTH_PASSWORD)
+  const allOk = checks.ready && checks.walletStoreAccessible && checks.hasWalletKey
+  res.status(allOk ? 200 : 503).json(checks)
+})
+
 router.use((err, req, res, next) => {
   const snapshot = res.locals.walletSnapshot
   if (snapshot) {
