@@ -55,7 +55,6 @@ router.use((req, res, next) => {
   if (action) {
     res.on('finish', () => {
       const entry = { timestamp: new Date().toISOString(), action, status: res.statusCode }
-      if (res.locals.auditUserId) entry.userId = res.locals.auditUserId
       console.log(JSON.stringify(entry))
     })
   }
@@ -151,7 +150,6 @@ function getUser(req, res) {
       saveUsers(users)
       res.locals.walletSnapshot = structuredClone(users)
     }
-    res.locals.auditUserId = users.get('__default__').userId
     return users.get('__default__')
   }
   const token = getToken(req)
@@ -160,7 +158,6 @@ function getUser(req, res) {
     return null
   }
   const user = users.get(hashToken(token))
-  res.locals.auditUserId = user.userId
   return user
 }
 
@@ -174,7 +171,6 @@ router.post('/auth/login', (req, res) => {
   const token = crypto.randomUUID()
   const userId = crypto.randomUUID()
   users.set(hashToken(token), { userId, wallets: [] })
-  res.locals.auditUserId = userId
   saveUsers(users)
   res.json({ token, userId })
 })

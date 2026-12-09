@@ -215,7 +215,7 @@ test('audit logs actions and outcomes without secrets', async () => {
       ['login', 401], ['login', 200], ['generate', 200], ['topup', 200],
       ['fill-sequence', 200], ['refill', 200], ['reset', 200],
     ])
-    expect(entries[2].userId).toBe(login.data.userId)
+    expect(entries[2].userId).toBeUndefined()
     expect(entries.every((entry) => !Number.isNaN(Date.parse(entry.timestamp)))).toBe(true)
     const text = logs.join('\n')
     for (const secret of ['audit-password', 'wrong-password', login.data.token, 'privateKey', process.env.TATUM_WALLET_KEY, process.env.TATUM_API_KEY]) {
@@ -224,6 +224,44 @@ test('audit logs actions and outcomes without secrets', async () => {
   } finally {
     console.log = originalLog
     delete process.env.TATUM_AUTH_PASSWORD
+  }
+})
+
+test('audit logs do not expose legacy or malformed user IDs', async () => {
+  const file = path.join(TEST_DIR, 'audit-legacy.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousPassword = process.env.TATUM_AUTH_PASSWORD
+  const originalLog = console.log
+  const logs = []
+  const token = 'legacy-audit-token'
+  const malformedId = `prefix-${token}-suffix`
+  process.env.TATUM_WALLETS_FILE = file
+  process.env.TATUM_AUTH_PASSWORD = 'audit-secret'
+  try {
+    fs.writeFileSync(file, JSON.stringify({ [token]: { userId: malformedId, wallets: [] } }))
+    const { default: auditRouter } = await import('./routes/tatum.mjs?audit-legacy')
+    const app = express()
+    app.use(express.json())
+    app.use(auditRouter)
+    const listener = app.listen(0, '127.0.0.1')
+    console.log = (line) => logs.push(line)
+    try {
+      const response = await fetch(`http://127.0.0.1:${listener.address().port}/wallets/reset`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}` },
+      })
+      expect(response.status).toBe(200)
+      expect(logs).toHaveLength(1)
+      expect(JSON.parse(logs[0]).userId).toBeUndefined()
+      expect(logs.join('')).not.toContain(token)
+      expect(logs.join('')).not.toContain(malformedId)
+    } finally {
+      listener.close()
+    }
+  } finally {
+    console.log = originalLog
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousPassword
   }
 })
 

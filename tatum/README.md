@@ -61,7 +61,7 @@ Server listens on `http://localhost:3000` with routes under `/api/tatum`.
 
 ## Audit log
 
-The server writes one JSON line to standard output for each login, generate, topup, fill-sequence, refill, and reset request. Each line includes the time, action, HTTP status, and user ID when known. It does not include passwords, tokens, or private keys. Configure your server to collect and protect this output if you need to keep it.
+The server writes one JSON line to standard output for each login, generate, topup, fill-sequence, refill, and reset request. Each line includes the time, action, and HTTP status. It does not include user IDs, passwords, tokens, or private keys. Configure your server to collect and protect this output if you need to keep it.
 
 ## Address derivation
 
