@@ -108,7 +108,20 @@ export async function getBalance(chain, address) {
 }
 
 export async function getEthereumBalance(address) {
-  return getBalance('ethereum-mainnet', address)
+  // Prefer the recommended v4 endpoint; fall back to the v3 path if it fails.
+  try {
+    return await getBalance('ethereum-mainnet', address)
+  } catch {
+    const response = await tatumFetch(`/v3/ethereum/account/balance/${address}`)
+    if (!response.ok) {
+      throw new Error(`Tatum balance check failed: ${response.status}`)
+    }
+    const body = await response.json()
+    // Normalize v3 response to the v4 shape.
+    if (body && typeof body.balance !== 'undefined') return { balance: body.balance }
+    if (body && typeof body.data !== 'undefined') return { balance: body.data }
+    return body
+  }
 }
 
 
