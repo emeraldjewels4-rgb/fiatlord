@@ -53,6 +53,9 @@ SOURCE = ROOT / "build" / "web"
 DEST = ROOT / "build" / "site-fiatlord"
 MANIFEST = ROOT / "build" / "site-fiatlord.deploy.json"
 WORKER = ROOT / "build" / "site-fiatlord.worker.js"
+# `npm run build:worker` bundles the worker and inlines the pinned Supabase SDK;
+# the manifest deploys that bundle, as wrangler.jsonc does with the same pair.
+WORKER_BUNDLE = ROOT / "build" / "site-fiatlord.worker.bundle.js"
 WORKER_CHECK = ROOT / "build" / "check_site_worker.mjs"
 ENTRY = "index.html"
 PRICES_ROUTE = "/api/coinspot/prices"
@@ -186,9 +189,9 @@ def route_faults() -> list[str]:
     if module.get("type") != "esm":
         return [f"{MANIFEST.name}: {entry} is {module.get('type')!r}, not esm; {why}"]
     deployed = (MANIFEST.parent / str(module.get("path", ""))).resolve()
-    if deployed != WORKER.resolve():
+    if deployed not in {WORKER.resolve(), WORKER_BUNDLE.resolve()}:
         return [f"{MANIFEST.name}: {entry} deploys {module.get('path')!r}, not "
-                f"{WORKER.name}; {why}"]
+                f"{WORKER.name} or {WORKER_BUNDLE.name}; {why}"]
     return []
 
 
