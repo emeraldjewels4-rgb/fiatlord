@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-type Wallet = { address: string; privateKey: string; balance: number }
+type Wallet = { address: string; balance: number }
 
 const API = '/api/tatum'
 

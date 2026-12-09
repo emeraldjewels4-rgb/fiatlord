@@ -7,7 +7,7 @@ import { createServer as createViteServer } from 'vite'
 import { credentialGuard } from './credential-guard.mjs'
 import tatumRouter from './routes/tatum.mjs'
 
-const PORT = 3000
+const PORT = Number(process.env.PORT) || 3000
 const root = process.cwd()
 
 const app = express()
