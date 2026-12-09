@@ -17,9 +17,14 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "@types/bun": "latest"
   },
   "dependencies": {
-    "@supabase/supabase-js": "2.120.0"
+    "@supabase/supabase-js": "2.120.0",
+    "elliptic": "^6.6.1"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
   }
 }

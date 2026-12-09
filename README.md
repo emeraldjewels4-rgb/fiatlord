@@ -21,6 +21,27 @@ directly, and it has its own README, tests and ignore rules. The database tree
 needs MariaDB and Kafka Connect, has not been deployed, and keeps its own
 README and ignore rules.
 
+### Fee-consolidation dry run
+
+```bash
+bun .scripts/apply-receiving-representations.cjs --plan "artifacts/fee-consolidation-plan.json" --workspace-root "."
+```
+
+`--workspace-root` is required in plan mode. Point it at the existing directory
+that contains `.secrets/operator-treasury-fees/`. Each row’s `localKeyFile` is
+resolved relative to that root, not the launch directory or the plan’s parent,
+and must stay inside the wallet-record directory. Relative CLI paths themselves
+are resolved from the launch directory; use absolute paths when launching from
+elsewhere. The updater does not sign or broadcast transactions.
+
+Use `--report-only` separately to generate the representation report in the
+launch directory’s `artifacts/` folder without checking wallets or updating a plan.
+
+#### Unimplemented features
+- AI advisor
+- Binary bytecode scanning
+- Real‑on‑chain balance verification (placeholder only)
+
 ### Supabase integration
 
 The dashboard Worker provides `GET /api/supabase/session`. Supply a Supabase

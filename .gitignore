@@ -16,6 +16,11 @@
 !/package-lock.json
 !/web9999.spec.mjs
 
+# Fee-consolidation source only; wallet records, keys and generated plans stay ignored.
+!/.scripts/
+!/.scripts/apply-receiving-representations.cjs
+!/.scripts/readiness.test.cjs
+
 # CI.
 !/.github/
 !/.github/workflows/
@@ -73,6 +78,7 @@
 # local host, so it belongs with the check rather than with the pipeline tests.
 !/test_check_live_undeployed.py
 !/requirements.txt
+!/pyproject.toml
 
 # The Fusion language: a dependency-free interpreter with its own docs, examples
 # and tests. Python bytecode caches are generated, not source, so they stay out.
