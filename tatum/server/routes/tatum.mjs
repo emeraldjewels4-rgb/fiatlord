@@ -434,7 +434,7 @@ router.get('/wallets/export', (req, res) => {
 })
 
 // Generate wallet addresses (private keys stay server-side)
-router.post('/wallets/generate', (req, res) => {
+router.post('/wallets/generate', async (req, res) => {
   const user = getUser(req, res)
   if (!user) return
   const { count = 1 } = req.body || {}
@@ -451,16 +451,42 @@ router.post('/wallets/generate', (req, res) => {
   if (validLabels.some((l) => l === null)) {
     return res.status(400).json({ error: 'labels must be strings of 1-64 chars containing only letters, numbers, spaces, hyphens, and underscores' })
   }
+  const beforeWallets = [...user.wallets]
   const newWallets = []
-  for (let i = 0; i < n; i++) {
-    const priv = randomPrivateKey()
-    const addr = deriveAddress(priv)
-    const label = i < validLabels.length ? validLabels[i] : `wallet-${i + 1}`
-    user.wallets.push({ address: addr, privateKey: priv, balance: 0, label })
-    newWallets.push({ address: addr, balance: 0, label })
+  try {
+    for (let i = 0; i < n; i++) {
+      const label = i < validLabels.length ? validLabels[i] : `wallet-${i + 1}`
+      let addr, priv
+      // Try to use real Tatum API when available
+      if (process.env.TATUM_API_KEY) {
+        try {
+          const resp = await tatumFetch('/v3/ethereum/wallet', { method: 'POST' })
+          if (resp.ok) {
+            const data = await resp.json()
+            addr = data.address
+            priv = data.privateKey || randomPrivateKey()
+          }
+        } catch {
+          // Fall back to local generation
+        }
+      }
+      if (!addr) {
+        priv = randomPrivateKey()
+        addr = deriveAddress(priv)
+      }
+      user.wallets.push({ address: addr, privateKey: priv, balance: 0, label })
+      newWallets.push({ address: addr, balance: 0, label })
+    }
+    persistUsers(res)
+    res.json({ generated: newWallets.length, wallets: newWallets })
+  } catch (e) {
+    // Restore previous state on failure
+    user.wallets = beforeWallets
+    if (e instanceof MissingApiKeyError) {
+      return res.status(503).json({ error: 'Tatum API key not configured' })
+    }
+    res.status(500).json({ error: e.message })
   }
-  persistUsers(res)
-  res.json({ generated: newWallets.length, wallets: newWallets })
 })
 
 // Fill sequence: top up a list of addresses
