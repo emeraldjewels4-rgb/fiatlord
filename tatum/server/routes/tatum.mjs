@@ -3,9 +3,38 @@ import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 
 const router = express.Router()
 
-const MAX_AMOUNT = 1e6
+const MAX_AMOUNT = 100
 const MAX_ADDRESSES = 1000
 const ADDR_RE = /^0x[0-9a-fA-F]{40}$/
+
+// Simple in-memory rate limiter: per key, sliding window of 60s, max 60 requests.
+const RATE_LIMIT = 60
+const RATE_WINDOW_MS = 60_000
+const rateBuckets = new Map()
+
+function rateLimit(key) {
+  const now = Date.now()
+  let bucket = rateBuckets.get(key)
+  if (!bucket) {
+    bucket = []
+    rateBuckets.set(key, bucket)
+  }
+  // drop old entries
+  while (bucket.length && now - bucket[0] > RATE_WINDOW_MS) bucket.shift()
+  if (bucket.length >= RATE_LIMIT) return false
+  bucket.push(now)
+  return true
+}
+
+function rateLimitMiddleware(req, res, next) {
+  const key = (req.headers.authorization || req.ip || 'anon')
+  if (!rateLimit(key)) {
+    return res.status(429).json({ error: 'too many requests' })
+  }
+  next()
+}
+
+router.use(rateLimitMiddleware)
 
 function validAmount(v) {
   const n = Number(v)
