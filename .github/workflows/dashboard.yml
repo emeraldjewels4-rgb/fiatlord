@@ -29,6 +29,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      # build/check_site_worker.mjs imports the worker, and the worker imports
+      # the pinned Supabase SDK. Without the install the import fails and the
+      # check reports a missing package instead of a worker fault.
+      - name: Install worker dependencies
+        run: npm ci --no-audit --no-fund
+
       # Node runs build/check_site_worker.mjs from inside --check. The runners
       # ship it; if it went missing, --check says so rather than passing.
       - name: Toolchain
@@ -61,11 +72,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # node:sqlite is built into Node 24; the harness only uses built-ins and
-      # repository files, so this check needs no npm install.
+      # node:sqlite is built into Node 24, but the harness imports the worker,
+      # and the worker imports the pinned Supabase SDK, so it needs the install.
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: npm
+
+      - name: Install worker dependencies
+        run: npm ci --no-audit --no-fund
 
       - name: Run local hub migration and route checks
         id: hub
