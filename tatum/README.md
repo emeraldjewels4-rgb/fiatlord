@@ -18,6 +18,21 @@ Set these before running:
 - `TATUM_AUTH_PASSWORD` — when set, all wallet routes require `Authorization: Bearer <token>` from `POST /auth/login`.
 - `TATUM_WALLET_KEY` — required: 64-character hex string (32 bytes) used to encrypt private keys at rest in the wallet store. The server fails to start without it.
 
+Generate a key and store it in your environment (do not commit it):
+
+```bash
+# Linux/macOS
+openssl rand -hex 32
+# or, with Node/Bun
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+Then export it before starting the server:
+
+```bash
+export TATUM_WALLET_KEY=<generated 64-hex value>
+```
+
 ## Key rotation and recovery
 
 Private keys are encrypted at rest with `TATUM_WALLET_KEY`. If that key is lost, the stored wallets cannot be recovered: back up the key (and the store file) in a safe place.
