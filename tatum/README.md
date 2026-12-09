@@ -16,6 +16,7 @@ Set these before running:
 - `TATUM_API_KEY` — Tatum API key.
 - `PORT` — server port (default 3000).
 - `TATUM_AUTH_PASSWORD` — when set, all wallet routes require `Authorization: Bearer <token>` from `POST /auth/login`.
+- `TATUM_WALLET_KEY` — required: 64-character hex string (32 bytes) used to encrypt private keys at rest in the wallet store. The server fails to start without it.
 
 ## Run
 
@@ -33,5 +34,5 @@ Verified against private key `0x...0001` -> `0x7E5F4552091A69125d5DfCb7b8C265902
 ## Test
 
 ```bash
-bun test server/derive.test.mjs
+bun test server/*.test.mjs
 ```

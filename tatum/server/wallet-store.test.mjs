@@ -7,8 +7,8 @@ const TEST_DIR = path.join(os.tmpdir(), 'tatum-ws-test')
 const TEST_FILE = path.join(TEST_DIR, 'wallets.json')
 process.env.TATUM_WALLETS_FILE = TEST_FILE
 process.env.TATUM_API_KEY = 'testkey123'
+process.env.TATUM_WALLET_KEY = '0'.repeat(64)
 delete process.env.TATUM_AUTH_PASSWORD
-delete process.env.TATUM_WALLET_KEY
 
 const { loadUsers, saveUsers } = await import('./wallet-store.mjs')
 

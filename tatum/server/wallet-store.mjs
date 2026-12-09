@@ -6,15 +6,16 @@ const FILE = process.env.TATUM_WALLETS_FILE || path.resolve(process.cwd(), 'data
 
 const ALG = 'aes-256-gcm'
 const PREFIX = 'enc:v1:'
-const SALT = 'tatum-wallet-salt'
 
 function deriveKey() {
   const hex = process.env.TATUM_WALLET_KEY
-  if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) {
-    return Buffer.from(hex, 'hex')
+  if (!hex) {
+    throw new Error('TATUM_WALLET_KEY is required: set a 64-character hex string (32 bytes)')
   }
-  const pw = process.env.TATUM_AUTH_PASSWORD || process.env.TATUM_API_KEY || 'dev-insecure-default'
-  return crypto.scryptSync(pw, SALT, 32)
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) {
+    throw new Error('TATUM_WALLET_KEY must be exactly 64 hex characters (32 bytes)')
+  }
+  return Buffer.from(hex, 'hex')
 }
 
 const KEY = deriveKey()
