@@ -97,15 +97,18 @@ export async function deriveEthereumAddress(xpub, index) {
   return address
 }
 
-export async function getEthereumBalance(address) {
-  const response = await tatumFetch(`/v3/ethereum/account/balance/${address}`)
+export async function getBalance(chain, address) {
+  const c = chain || 'ethereum-mainnet'
+  const response = await tatumFetch(`/v4/data/blockchains/balance?chain=${encodeURIComponent(c)}&address=${encodeURIComponent(address)}`)
   if (!response.ok) {
     throw new Error(`Tatum balance check failed: ${response.status}`)
   }
   const body = await response.json()
-  if (body && typeof body.balance !== 'undefined') return body.balance
-  if (body && typeof body.data !== 'undefined') return body.data
   return body
+}
+
+export async function getEthereumBalance(address) {
+  return getBalance('ethereum-mainnet', address)
 }
 
 

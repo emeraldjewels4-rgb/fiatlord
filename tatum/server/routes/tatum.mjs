@@ -1,7 +1,7 @@
 import express from 'express'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 import { loadUsers, saveUsers } from '../wallet-store.mjs'
-import { generateEthereumWallet, deriveEthereumAddress, getEthereumBalance, deriveEthereumPrivateKey } from '../tatum-client.mjs'
+import { generateEthereumWallet, deriveEthereumAddress, getBalance, getEthereumBalance, deriveEthereumPrivateKey } from '../tatum-client.mjs'
 
 const router = express.Router()
 
@@ -229,31 +229,52 @@ router.post('/operator/refill', (req, res) => {
   res.json({ refilled: results.length, results })
 })
 
-// Real balance check via the Tatum API.
-router.get('/balance/:address', async (req, res) => {
-  const addr = req.params.address
-  if (typeof addr !== 'string' || !ADDR_RE.test(addr)) {
-    return res.status(400).json({ error: 'address must be a valid hex address' })
+function validChain(v) {
+  return typeof v === 'string' && v.length > 0 && v.length <= 64
+}
+
+function validBalanceAddress(chain, addr) {
+  if (typeof addr !== 'string' || addr.length === 0) return false
+  // Ethereum-style chains use 0x addresses; other chains have their own formats.
+  if (chain.startsWith('ethereum') || chain.startsWith('bsc') || chain.startsWith('polygon') ||
+      chain.startsWith('base') || chain.startsWith('arb') || chain.startsWith('optimism') ||
+      chain.startsWith('avalanche') || chain.startsWith('fantom') || chain.startsWith('celo')) {
+    return ADDR_RE.test(addr)
+  }
+  return true
+}
+
+async function handleBalance(req, res, chain, addr) {
+  const c = chain || req.query.chain || 'ethereum-mainnet'
+  if (!validChain(c)) {
+    return res.status(400).json({ error: 'chain must be a non-empty string' })
+  }
+  if (!validBalanceAddress(c, addr)) {
+    return res.status(400).json({ error: 'address is not valid for the given chain' })
   }
   try {
-    const balance = await getEthereumBalance(addr)
-    res.json({ address: addr, balance })
+    const data = await getBalance(c, addr)
+    res.json({ address: addr, chain: c, balance: data && data.balance, data })
   } catch (e) {
     res.status(502).json({ error: e && e.message ? e.message : 'balance check failed' })
   }
+}
+
+// Real balance check via the Tatum API. Chain defaults to ethereum-mainnet.
+router.get('/balance/:address', async (req, res) => {
+  await handleBalance(req, res, req.query.chain, req.params.address)
+})
+
+router.get('/balance/:chain/:address', async (req, res) => {
+  await handleBalance(req, res, req.params.chain, req.params.address)
 })
 
 router.get('/wallets/:address/balance', async (req, res) => {
-  const addr = req.params.address
-  if (typeof addr !== 'string' || !ADDR_RE.test(addr)) {
-    return res.status(400).json({ error: 'address must be a valid hex address' })
-  }
-  try {
-    const balance = await getEthereumBalance(addr)
-    res.json({ address: addr, balance })
-  } catch (e) {
-    res.status(502).json({ error: e && e.message ? e.message : 'balance check failed' })
-  }
+  await handleBalance(req, res, req.query.chain, req.params.address)
+})
+
+router.get('/wallets/:chain/:address/balance', async (req, res) => {
+  await handleBalance(req, res, req.params.chain, req.params.address)
 })
 
 export default router
