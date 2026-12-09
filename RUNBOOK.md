@@ -324,7 +324,7 @@ optional but keeps a failed refresh visible.
 
 Direct CLI execution refreshes the coins: `coins.php` treats `PHP_SAPI ===
 'cli'` as a refresh request and skips the HTTP token check entirely. No
-`WEB9999_REFRESH_TOKEN` is needed for this path. Add `--chain=bitcoin` to
+`WEB9999_REFRESH_TOKEN` is needed for this path. Add `--chain=<name>` to
 refresh one chain instead of all of them.
 
 #### Manual fallback: token caller (HTTP)
@@ -344,7 +344,7 @@ curl -fsS --max-time 120 -X POST \
 The endpoint does not read a request body and does not require
 `Content-Type`; `--data '{}'` would be ignored. It checks the header with
 `hash_equals`, answers `503` when the host has no configured token, and `403`
-when the header is missing or wrong. Add `?chain=bitcoin` to refresh one chain.
+when the header is missing or wrong. Add `?chain=<name>` to refresh one chain.
 A full refresh visits 17 chains with a two-second pause between calls, so allow
 at least 120 seconds.
 
@@ -513,7 +513,7 @@ message and install instruction instead of an import stack trace.
 so it makes no network request. It applies the real schema, runs the worker's
 `scheduled()` path to populate `hub_snapshots`, `hub_source_status` and
 `bisq_markets`, and asserts `/api/hub`, `/api/hub/health`,
-`/api/hub/sources/bitcoin` and `/api/hub/markets?currency=usd&limit=1` against
+`/api/hub/sources/<source>` and `/api/hub/markets?currency=usd&limit=1` against
 that database. Pass `--keep` to retain the temporary database, or `--db <path>`
 to choose one.
 

@@ -3,32 +3,28 @@
 the.loveweb.connection is the project name for the Loveriver Entangle native
 chain. Its native currency remains LVR, and its existing network identifier
 `loveriver-entangle-1` is preserved so the rename does not create a new network.
-The native node RPC remains separate from the read-only Bitcoin Electrum client,
-whose default endpoint is `https://bitcoin-mainnet-electrs.gateway.tatum.io`.
-This connection reads Bitcoin data; it does not merge consensus, collect fees
-from other blockchains, or establish a price for LVR.
+The native node RPC remains separate from the read-only Monero daemon client.
+This connection reads Monero chain and peer data; it does not merge consensus,
+collect fees from other blockchains, or establish a price for LVR.
 
 A complete, self-contained proof-of-work blockchain node: consensus, peer
 network, HTTP API, block explorer, wallet CLI, and the files to run it on a VPS.
 It needs **no runtime dependencies for the chain itself** — Node.js 24 runs
 the TypeScript sources directly — so deploying a node is `git clone` plus a
-service. The optional `swap` command loads [ethers](https://ethers.org/) for
-EVM signing, and the optional `db` command loads the SQL Server driver for
-read-only database queries; `npm install` provides both, and the node runs
-without either.
+service. The optional `swap` command loads [ethers](https://ethers.org/) for EVM
+signing; `npm install` provides it, and the node runs without it.
 
 > **Status: experimental.** This is a working chain, not an audited one. It has
 > no economic security budget, no light clients and no exchange trading or
 > custody integration.
 > Do not treat its coins as valuable.
 
-## External Bitcoin software
+## External software
 
-This repository does not vendor, build or execute Bitcoin Core,
-btc-rpc-explorer, p2pool, ord or other external Bitcoin projects. The optional
-integrations are thin clients that call only documented read-only APIs; they do
-not download or run code from those repositories. Treat every external response
-as untrusted data.
+This repository does not vendor, build or execute Monero, Bisq, p2pool, Blink or
+other external projects. The optional integrations are thin clients that call
+only documented read-only APIs; they do not download or run code from those
+repositories. Treat every external response as untrusted data.
 
 ## What is here
 
@@ -43,8 +39,6 @@ as untrusted data.
 | P2P | TCP, newline-delimited JSON, handshake on chain id + genesis, locator sync, relay | `src/p2p.ts` |
 | API | JSON endpoints plus a self-contained explorer page at `/` | `src/rpc.ts`, `src/explorer.ts` |
 | CLI | Run a node, mine, create wallets, send transfers, read status, quote fiat and on-chain trades | `src/cli.ts` |
-| Ordinals CLI | Read-only Ordiscan lookups from the command line; outside the chain entirely | `src/ordiscan.ts` |
-| Bitcoin DB | Fixed read-only SQL Server queries over a BitcoinDatabaseGenerator database | `src/bitcoin-db.ts` |
 
 ### Module API
 
@@ -59,21 +53,12 @@ as untrusted data.
   `applyTx`, `applyBlock`, `root`, `topAccounts`, `totalSupply`
 - `units.ts` — `DECIMALS`, `UNIT`, `parseAmount`, `formatAmount`
 - `log.ts` — `createLogger(level, scope)`, `loggerFor(scope)`, `Logger`
-- `ordiscan.ts` — `OrdiscanClient`, `createOrdiscanClient` (CLI only, never the node)
-- `rune-etch.ts` — `parseRuneName`, `formatRuneName`, `minimumRuneAtHeight`, `runeUnlockHeight`, `preflightRuneEtch`, `encodeEtching`, `planRuneEtch`, `witnessCommitsToRune` (Rune preflight and commit/reveal helpers)
-- [ord etch path](docs/ord-etch-path.md) — reference source map for ord's Rune commit/reveal, taproot and Runestone path
-- `bitcoin-address.ts` — `electrumScripthash` (mainnet base58check and bech32 address decoding)
-- `blk-dat.ts` — `scanBlkBlocks`, `scanBlkTransactions`, `listBlkBlocks`, `listBlkTransactions` (read-only Bitcoin Core blk*.dat scanner)
-- `bitcoin-db.ts` — `BitcoinDbClient`, `createBitcoinDbClient`, `sqlServerConfig` (read-only SQL Server client for BitcoinDatabaseGenerator output, CLI only)
-- `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin over Electrum JSON-RPC, CLI only)
-- `btc-rpc-explorer.ts` — `BtcRpcExplorerClient`, `createBtcRpcExplorerClient` (read-only btc-rpc-explorer JSON API, CLI only)
 - `read-only-json.ts` — `ReadOnlyJsonClient`, `ReadOnlyJsonProfile` (shared read-only requests, timeout, JSON and HTTP error handling)
 - `bisq-markets.ts` — `BisqMarketsClient`, `createBisqMarketsClient` (read-only public Bisq Markets REST API, CLI only)
 - `p2pool.ts` — `P2PoolClient`, `createP2PoolClient` (read-only p2pool local web API, CLI only)
-- `ord.ts` — `OrdClient`, `createOrdClient` (read-only ord JSON API, CLI only)
 - `blink.ts` — `BlinkClient`, `createBlinkClient` (read-only Blink GraphQL API, CLI only)
 - `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
-- `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bitcoin, Bisq, p2pool, ord, Monero and Blink; CLI only)
+- `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bisq, p2pool, Monero and Blink; CLI only)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
 - `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
 - `upgrade-planner.ts` — `parseUpgradeManifest`, `planUpgrades`, `renderFusionPolicy`, `UPGRADE_BOUNDARY` (height-gated schedule and empty automatic-update boundary; never applies)
@@ -237,205 +222,6 @@ an IP allowlist). Do not bind `CHAIN_RPC_HOST=0.0.0.0` for this endpoint.
 }
 ```
 
-## Bitcoin Ordinals (Ordiscan CLI)
-
-Ordinals data lives on Bitcoin and is unrelated to this chain. The CLI can read
-it from [Ordiscan](https://ordiscan.com/docs/api) without involving the node,
-the ledger or a wallet:
-
-```bash
-export ORDISCAN_API_KEY=...            # https://ordiscan.com/docs/api
-node src/cli.ts ordiscan inscription b61b0172…i0
-node src/cli.ts ordiscan address bc1p… --page 1
-node src/cli.ts ordiscan runes bc1p…
-node src/cli.ts ordiscan rune UNCOMMON•GOODS
-node src/cli.ts ordiscan tx <bitcoin-txid> --out ordinals/tx.json
-```
-
-Each command makes one `GET https://api.ordiscan.com/v1/…` request with the key
-in a bearer header and prints the `data` payload as JSON. The free tier allows
-1,000 requests a month at 100 a minute; the client does not retry, poll or
-cache. The key is read from `ORDISCAN_API_KEY`, never printed and never written
-to disk. `ORDISCAN_API_BASE` exists for testing against a local stub.
-
-The node itself never calls Ordiscan: an API key belongs to an operator, not to
-a server that also answers public traffic.
-
-## Rune etch preflight (offline)
-
-`rune preflight` applies the protocol checks that do not need a wallet or a
-Bitcoin node: the name's sliding minimum at the expected reveal height, its
-unlock height on the selected network, and a positive non-overflowing supply
-(`premine + cap × amount`). It prints a JSON report with `ok`, per-check
-booleans, the computed minimum and supply, and any errors. It does not build,
-sign or fund a commit/reveal, broadcast, or run an indexer.
-
-```bash
-node src/cli.ts rune preflight \
-  --rune BUFFRUNE --network mainnet --height 1050000 \
-  --premine 1000 --cap 100 --amount 1
-```
-
-`--height` is the block height at which the reveal is expected to confirm.
-`--network` is `mainnet` (default), `testnet`, `signet` or `regtest`. The other
-optional flags are `--divisibility`, `--symbol` and `--turbo`.
-
-`rune plan` builds and signs the commit/reveal transactions offline; it never
-broadcasts. It reads the taproot and funding keys from files:
-
-```bash
-node src/cli.ts rune plan \
-  --rune BUFFRUNE --internal-key internal.key \
-  --funding-txid <txid> --funding-vout 0 --funding-amount 100000 \
-  --funding-key funding.key --change-script 0014... \
-  --sighash single --fee-rate 2
-```
-
-`--sighash` accepts `default`, `all`, `none`, `single`, or one of those with
-`|anyonecanpay`. Non-default types append the sighash byte to the reveal
-signature, producing a 65-byte witness item and pricing its extra virtual size
-into the reveal fee. The plan is JSON with hex-encoded keys, scripts and
-witnesses.
-
-## Bitcoin RPC
-
-Use `node src/cli.ts bitcoin broadcast --signed-tx <file>` to submit an already-signed Bitcoin transaction in hexadecimal format to the configured Electrum endpoint. A returned transaction ID acknowledges submission. Use a confirmed receipt before treating funds as settled.
-
-`https://bitcoin-mainnet-electrs.gateway.tatum.io` is **Electrum JSON-RPC over
-POST**, not Esplora REST: a GET is refused with 405, and `server.version`
-answers `electrs/0.12.1`. The CLI is a thin read-only client for it:
-
-```bash
-export BITCOIN_RPC_URL=https://bitcoin-mainnet-electrs.gateway.tatum.io
-export TATUM_API_KEY=...              # optional; raises the request limit
-
-node src/cli.ts bitcoin tip
-node src/cli.ts bitcoin header 978274
-node src/cli.ts bitcoin tx <bitcoin-txid>
-node src/cli.ts bitcoin tx <bitcoin-txid> --hex
-node src/cli.ts bitcoin fees --blocks 6
-node src/cli.ts bitcoin scripthash <hex>
-node src/cli.ts bitcoin balance <scripthash>
-node src/cli.ts bitcoin utxos <scripthash>
-node src/cli.ts bitcoin history <scripthash>
-```
-
-`balance`, `utxos` and `history` take a raw Electrum **scripthash**
-(`sha256(scriptPubKey)`, byte-reversed, hex). The client validates the
-64-character hex value and lowercases it; Bitcoin addresses are not accepted at
-the wire boundary. Use `electrumScripthash` from `bitcoin-address.ts` if you
-need to derive one from a mainnet address.
-
-Without a key the gateway allows **5 requests a minute**, so a 429 is reported,
-never retried. Most commands make one request; `bitcoin scripthash` makes three
-(balance, UTXOs and history) and reports the UTXO and history counts.
-`TATUM_API_KEY` or `BITCOIN_API_KEY` is sent as `x-api-key`; `--rpc-url`
-overrides the host for one command. `bitcoin tip` computes the display hash from the raw header
-(double SHA-256, byte-reversed), so it needs no extra request.
-
-These are **lookups only**. Nothing signs or broadcasts, and the node never
-calls this endpoint: Bitcoin data cannot affect this chain's consensus.
-
-## Bitcoin Core blk*.dat (read-only)
-
-The CLI can inspect a local Bitcoin Core datadir without RPC, .NET, SQL Server
-or a separate index. It reads `<datadir>/blocks/blkNNNNN.dat` directly:
-
-```bash
-node src/cli.ts bitcoin blocks --datadir ~/.bitcoin --limit 20
-node src/cli.ts bitcoin transactions --datadir ~/.bitcoin --limit 100
-```
-
-`blocks` lists each block's file, offset, size, hash, header fields and txids.
-`transactions` lists each txid with its block hash, file, block offset,
-transaction offset and serialized size. Both default to 100 rows; `--limit`
-accepts 1 to 1,000,000. The scanner stops at zero padding, rejects unknown
-network magic or truncated records, and handles SegWit witness data; txids
-exclude witness data as required. It is read-only and does not open LevelDB,
-wallets or indexes, call RPC, validate proof of work or merkle roots, execute
-scripts, sign, or broadcast.
-
-## BitcoinDatabaseGenerator SQL Server (read-only)
-
-BitcoinDatabaseGenerator writes a fixed schema to SQL Server. The optional
-`db` command reads a database generated elsewhere; it does not create or modify
-the schema, import blocks, or connect to Bitcoin Core. The schema is documented
-in the [BitcoinDatabaseGenerator wiki](https://github.com/ladimolnar/BitcoinDatabaseGenerator/wiki/Database-schema).
-
-```bash
-export BITCOIN_DB_SERVER='localhost\SQLEXPRESS'   # default: localhost
-export BITCOIN_DB_DATABASE=Bitcoin
-export BITCOIN_DB_USER=bitcoin_reader
-export BITCOIN_DB_PASSWORD=...
-# Optional: BITCOIN_DB_PORT=1433, BITCOIN_DB_ENCRYPT=true,
-# BITCOIN_DB_TRUST_SERVER_CERTIFICATE=true, BITCOIN_DB_INSTANCE=SQLEXPRESS,
-# BITCOIN_DB_CONNECT_TIMEOUT_MS=10000, BITCOIN_DB_REQUEST_TIMEOUT_MS=15000
-
-node src/cli.ts db blocks --limit 20
-node src/cli.ts db block 840000
-node src/cli.ts db block <64-character-block-hash>
-node src/cli.ts db transactions 840000 --limit 50
-node src/cli.ts db transaction <txid>
-```
-
-`db blocks` returns the latest blocks by descending `BlockId`; `db block`
-returns the block plus its `View_BlockAggregated` row; `db transactions`
-returns transactions in one block; and `db transaction` returns the transaction
-plus its inputs, outputs and `View_TransactionAggregated` row. Row limits are
-1 to 1,000 and default to 100. `--db-server` and `--db-database` override the
-environment for one command; the CLI reads credentials only from the environment.
-
-The client maps just the documented tables (`Block`, `BitcoinTransaction`,
-`TransactionInput`, `TransactionInputSource`, `TransactionOutput`) and the two
-aggregate views. Hashes are returned as the lower-case hex stored by the
-generator, which already uses display order, and output scripts are returned as
-hex. It issues only fixed, parameterized `SELECT` statements and has no
-arbitrary-SQL, write, DDL or stored-procedure path. The connection requests
-read-only routing (`readOnlyIntent`), but SQL Server permissions are still the
-enforcement boundary: use a login that has only `SELECT` rights on this
-database.
-
-## Bitcoin explorer (btc-rpc-explorer)
-
-[btc-rpc-explorer](https://github.com/janoside/btc-rpc-explorer) is a separate,
-self-hosted Bitcoin Core explorer. This repository does not bundle or launch
-it; the CLI can read a running instance's JSON API for blocks, headers,
-transactions, addresses and fee estimates. The explorer still needs its own
-Bitcoin Core RPC connection and is independent of this chain.
-
-The default base is the explorer's normal local bind, `http://127.0.0.1:3002`.
-Point `BITCOIN_EXPLORER_URL` (or `--explorer-url`) at the UI root if it runs
-elsewhere. A non-root `BTCEXP_BASEURL` is supported: give the same prefix, for
-example `http://127.0.0.1:3002/btc/`, and the client appends `/api/...`.
-
-A protected instance can use HTTP Basic authentication. Set
-`BITCOIN_EXPLORER_PASSWORD` to the explorer's `BTCEXP_BASIC_AUTH_PASSWORD`;
-btc-rpc-explorer accepts any username, so `BITCOIN_EXPLORER_USERNAME` is
-optional and defaults to `btc-rpc-explorer`. Set both when a reverse proxy
-requires a specific username. Credentials are read only from the environment:
-they are never accepted in `BITCOIN_EXPLORER_URL` or `--explorer-url`, and the
-client sends them only in the `Authorization` header. Setting a username
-without a password is an error.
-
-```bash
-export BITCOIN_EXPLORER_URL=http://127.0.0.1:3002
-export BITCOIN_EXPLORER_PASSWORD=...   # only for a protected instance
-# export BITCOIN_EXPLORER_USERNAME=... # optional; defaults to btc-rpc-explorer
-node src/cli.ts bitcoin explorer tip
-node src/cli.ts bitcoin explorer block 840000
-node src/cli.ts bitcoin explorer header 840000
-node src/cli.ts bitcoin explorer tx <bitcoin-txid>
-node src/cli.ts bitcoin explorer address <bitcoin-address>
-node src/cli.ts bitcoin explorer fees
-```
-
-The client calls the explorer's public `/api/blocks/tip`, `/api/block/...`,
-`/api/block/header/...`, `/api/tx/...`, `/api/address/...` and
-`/api/mempool/fees` routes. It is read-only, sends no credentials unless the
-environment variables above are set, and never signs or broadcasts. URLs with
-embedded credentials are refused rather than logged; use the environment
-variables instead.
-
 ## Bisq Markets (read-only)
 
 [Bisq](https://bisq.network/) is a decentralized, non-custodial Bitcoin
@@ -500,38 +286,6 @@ node src/cli.ts p2pool uptime
 p2pool's documented `/global_stats`, `/local_stats`, `/rate`, `/users`,
 `/peer_addresses`, `/recent_blocks`, `/fee`, `/current_payouts` and `/uptime`
 monitoring paths. It has no wallet, share-submission or Bitcoin RPC access.
-
-## ord indexer (read-only)
-
-[ord](https://github.com/ordinals/ord) is a separate Rust indexer for Bitcoin
-ordinals and runes. This repository does not build, update or embed that
-index; the CLI reads the JSON API of a running `ord server`:
-
-```bash
-export ORD_SERVER_URL=http://127.0.0.1:8080  # set this to your ord server
-node src/cli.ts ord status
-node src/cli.ts ord blockcount
-node src/cli.ts ord blocks
-node src/cli.ts ord block 840000
-node src/cli.ts ord tx <bitcoin-txid>
-node src/cli.ts ord decode <bitcoin-txid>
-node src/cli.ts ord address <bitcoin-address>
-node src/cli.ts ord rune UNCOMMONGOODS
-node src/cli.ts ord runes
-node src/cli.ts ord runes 1
-node src/cli.ts ord inscription <inscription-id>
-node src/cli.ts ord output <txid:vout>
-```
-
-`ord server` listens on port 80 by default; a common local setup is
-`ord server --http-port 8080`. Point `ORD_SERVER_URL` (or `--ord-url`) at that
-root. Address data needs `--index-addresses`; rune data needs `--index-runes`.
-
-This is a lookup client only. It calls `/status`, `/blockcount`, `/blocks`,
-`/block/...`, `/tx/...`, `/decode/...`, `/address/...`, `/rune/...`, `/runes`,
-`/inscription/...` and `/output/...`; it never inscribes, etches, mints, signs,
-broadcasts or updates the index. It does not replace the Rune preflight, which
-remains offline and requires no ord server.
 
 ## Blink wallet (read-only)
 
@@ -607,20 +361,17 @@ wallet RPC and cannot spend, transfer, mine or change daemon settings.
 ## Unified data hub (read-only)
 
 `hub` joins the optional read-only sources into one normalized snapshot. Each
-source is captured independently, so a missing p2pool node or ord index does
-not suppress Bitcoin, Bisq, Monero or Blink data:
+source is captured independently, so a missing p2pool node does not suppress
+Bisq, Monero or Blink data:
 
 ```bash
 node src/cli.ts hub
 node src/cli.ts hub --limit 10 --blocks 6
 ```
 
-Bitcoin uses the Tatum Electrum gateway by default (`TATUM_API_KEY` raises its
-rate limit); `BITCOIN_RPC_URL` points it at another Electrum server. The
-snapshot includes the tip and fee estimate, the joined Bisq market overview,
-p2pool global statistics, ord status, Monero daemon info and the public Blink
-BTC price. Every source reports `ok`, `data` and `latencyMs`, or an isolated
-error code and message.
+The snapshot includes the joined Bisq market overview, p2pool global
+statistics, Monero daemon info and the public Blink BTC price. Every source
+reports `ok`, `data` and `latencyMs`, or an isolated error code and message.
 
 This is a read-only aggregation. It does not place offers, submit shares, sign,
 broadcast or mutate a wallet. The later dashboard can serve the same shape from
@@ -741,7 +492,7 @@ The node can quote a trade instead of only serving chain data. One request is
 priced against every venue it has: LI.FI for an executable on-chain route,
 Velora as an independent same-chain executable fallback, and a live AUD book
 merged from the venues in `fiat.venues` for a fiat reference, including
-Bitcoin. LI.FI is the only cross-chain provider; if it is unavailable, a
+BTC. LI.FI is the only cross-chain provider; if it is unavailable, a
 cross-chain request returns no executable route rather than pretending the
 same-chain fallback can bridge. The rules are fixed and visible in the answer:
 
@@ -817,7 +568,7 @@ same-chain fallback can bridge. The rules are fixed and visible in the answer:
 `quote` runs the desk without starting a node:
 
 ```bash
-# One bitcoin into AUD at the best bid across the configured venues.
+# One BTC into AUD at the best bid across the configured venues.
 node src/cli.ts quote --from BTC --to AUD --amount 100000000 --from-decimals 8
 
 # USDC is quoted by whatever configured venue carries an AUD line for it.

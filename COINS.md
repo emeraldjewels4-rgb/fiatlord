@@ -1,13 +1,11 @@
 # Coins and assets
 
 This repository creates **one coin: LVR**. Everything else below is either a
-planned Bitcoin Rune, a legacy mirror label, or an external asset that the
-dashboard and quote desk read.
+legacy mirror label or an external asset that the dashboard and quote desk read.
 
 | Name | What it is | Status |
 | --- | --- | --- |
 | **LVR** | Native coin of the Loveriver Entangle chain | Experimental chain coin |
-| **BUFFRUNE** | Planned Bitcoin Rune | Not etched or deployed here |
 | **LWC/AUD**, `LWCBridged` | Legacy x10 mirror labels | Not a coin issued here |
 | **BTC, ETH, USDC, USDT, AVAX, AUD** | External market and quote assets | Not issued here |
 
@@ -21,17 +19,6 @@ and is the unit shown by the wallet, API and explorer.
 - Initial block reward: 50 LVR, halving every 2,000,000 blocks.
 - The chain is experimental and unaudited. It has no exchange or custody
   integration, and its coins should not be treated as valuable.
-
-## BUFFRUNE — a planned Bitcoin Rune
-
-BUFFRUNE is the Bitcoin Rune name used by the repository's Rune documentation,
-tests and offline tooling. It is **not** the LVR chain's coin and is **not** an
-asset on Loveriver Entangle.
-
-`rune preflight` and `rune plan` can check and build a commit/reveal plan
-offline, but this repository does not etch BUFFRUNE or broadcast a Bitcoin
-transaction. If it is ever etched, it will be a Bitcoin Rune with its own
-issuer and protocol rules, separate from this chain.
 
 ## LWC/AUD and `LWCBridged` — legacy mirror labels
 
@@ -70,6 +57,6 @@ be configured for disclosure but cannot be burned by this repository.
 
 ## Short version
 
-**LVR is the only coin this repository creates.** BUFFRUNE is a planned Bitcoin
-Rune; LWC/AUD is a legacy mirror label; BTC, ETH, USDC, USDT, AVAX and AUD are
-external assets used for pricing and routing.
+**LVR is the only coin this repository creates.** LWC/AUD is a legacy mirror
+label; BTC, ETH, USDC, USDT, AVAX and AUD are external assets used for pricing
+and routing.
