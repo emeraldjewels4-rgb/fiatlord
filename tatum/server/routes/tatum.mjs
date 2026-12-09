@@ -255,7 +255,7 @@ router.get('/status', (_req, res) => {
 router.get('/state', (req, res) => {
   const user = getUser(req, res)
   if (!user) return
-  res.json({ wallets: user.wallets.map((w) => ({ address: w.address, balance: w.balance })), count: user.wallets.length })
+  res.json({ wallets: user.wallets.map((w) => ({ address: w.address, label: w.label, balance: w.balance })), count: user.wallets.length })
 })
 
 // Generate wallet addresses (private keys stay server-side)
@@ -264,12 +264,14 @@ router.post('/wallets/generate', (req, res) => {
   if (!user) return
   const { count = 1 } = req.body || {}
   const n = Math.max(1, Math.min(100, Number(count) || 1))
+  const { labels = [] } = req.body || {}
   const newWallets = []
   for (let i = 0; i < n; i++) {
     const priv = randomPrivateKey()
     const addr = deriveAddress(priv)
-    user.wallets.push({ address: addr, privateKey: priv, balance: 0 })
-    newWallets.push({ address: addr, balance: 0 })
+    const label = i < labels.length ? labels[i] : `wallet-${i + 1}`
+    user.wallets.push({ address: addr, privateKey: priv, balance: 0, label })
+    newWallets.push({ address: addr, balance: 0, label })
   }
   persistUsers(res)
   res.json({ generated: newWallets.length, wallets: newWallets })
@@ -289,7 +291,7 @@ router.post('/wallets/fill-sequence', (req, res) => {
     const w = user.wallets.find((x) => x.address === addr)
     if (w) {
       w.balance += amt
-      results.push({ address: addr, balance: w.balance })
+      results.push({ address: addr, balance: w.balance, label: w.label })
     } else {
       results.push({ address: addr, error: 'not found' })
     }
@@ -312,7 +314,7 @@ router.post('/wallets/topup', (req, res) => {
   if (!w) return res.status(404).json({ error: 'wallet not found' })
   w.balance += amt
   persistUsers(res)
-  res.json({ address, balance: w.balance })
+  res.json({ address, balance: w.balance, label: w.label })
 })
 
 // Reset all wallets for this user
