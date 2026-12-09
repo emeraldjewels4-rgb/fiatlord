@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import express from 'express'
 import crypto from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -325,6 +326,50 @@ router.post('/operator/refill', (req, res) => {
   }
   persistUsers(res)
   res.json({ refilled: results.length, results })
+})
+
+// Admin: trigger encrypted wallet backup to second file
+router.post('/admin/backup', (req, res) => {
+  try {
+    const adminPassword = process.env.TATUM_ADMIN_PASSWORD
+    const providedPassword = req.headers['x-admin-password'] || ''
+    if (adminPassword && providedPassword !== adminPassword) {
+      return res.status(401).json({ error: 'unauthorized' })
+    }
+    const walletsFile = process.env.TATUM_WALLETS_FILE || path.resolve(process.cwd(), 'data', 'wallets.json')
+    const backupFile = req.body.backupFile || walletsFile + '.bak'
+    const walletKey = process.env.TATUM_WALLET_KEY
+    if (!walletKey) {
+      return res.status(500).json({ error: 'TATUM_WALLET_KEY not set; cannot encrypt backup' })
+    }
+    const key = Buffer.from(walletKey, 'hex')
+    // Read current store
+    let obj = {}
+    if (fs.existsSync(walletsFile)) {
+      const raw = fs.readFileSync(walletsFile, 'utf8')
+      obj = JSON.parse(raw)
+    }
+    // Encrypt each wallet's private key
+    for (const [token, u] of Object.entries(obj)) {
+      if (!u || typeof u !== 'object') continue
+      u.wallets = (u.wallets || []).map((w) => {
+        if (!w || typeof w !== 'object' || !w.privateKey) return w
+        return encryptPrivateKey(w.privateKey, key)
+      })
+    }
+    // Write to backup file atomically
+    const dir = path.dirname(backupFile)
+    fs.mkdirSync(dir, { recursive: true })
+    const tmp = backupFile + '.tmp'
+    const fd = fs.openSync(tmp, 'w')
+    fs.writeSync(fd, JSON.stringify(obj, null, 2))
+    fs.fsyncSync(fd)
+    fs.closeSync(fd)
+    fs.renameSync(tmp, backupFile)
+    res.json({ status: 'ok', backupFile, entries: Object.keys(obj).length })
+  } catch (e) {
+    res.status(500).json({ error: 'backup failed', cause: e.message })
+  }
 })
 
 router.use((err, req, res, next) => {
