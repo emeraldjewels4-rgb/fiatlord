@@ -89,7 +89,7 @@ test('validation: operator/refill rejects bad input', async () => {
   let r = await j('POST', '/operator/refill', { addresses: ['bad'], amount: 1 })
   expect(r.status).toBe(400)
   r = await j('POST', '/operator/refill', { addresses: [], amount: 1000 })
-  expect(r.status).toBe(200)
+  expect(r.status).toBe(400)
 })
 
 test('reset clears wallets', async () => {
