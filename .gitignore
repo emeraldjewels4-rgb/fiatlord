@@ -93,6 +93,9 @@
 # wallets and logs still stay out of the repo even though the directory is in.
 !/chain/
 !/chain/**
+!/tatum/
+!/tatum/**
+/tatum/node_modules/
 /chain/node_modules/
 /chain/data/
 /chain/keys/
