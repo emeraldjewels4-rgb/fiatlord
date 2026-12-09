@@ -1,0 +1,60 @@
+// Fill the user wallets from the admin wallets, 50 wallets per block.
+//
+// Coins can only come from block rewards. One "cap" wallet mines every block
+// and holds the unminted supply. When an admin runs low, the cap wallet sends it
+// a refill; the admin then pays its share of the batch. Admins take turns in
+// order, and each batch of 50 sends lands in one block, so the order is easy to
+// follow.
+//
+// Run: node scripts/fill-wallets.mjs --cap 1200 --per-wallet 0.1 --batch 50
+import { fillWallets, formatUnits, UNIT } from "../src/fill-wallets.ts";
+
+function flag(name, fallback) {
+  const index = process.argv.indexOf(`--${name}`);
+  return index === -1 ? fallback : process.argv[index + 1];
+}
+
+function units(value) {
+  const [whole, fraction = ""] = String(value).split(".");
+  if (fraction.length > 8) throw new Error(`${value} has more than 8 decimals`);
+  return BigInt(whole) * UNIT + BigInt(fraction.padEnd(8, "0"));
+}
+
+const cap = units(flag("cap", "1200"));
+const perWallet = units(flag("per-wallet", "0.1"));
+const batchSize = Number(flag("batch", "50"));
+const userCount = Number(flag("users", "999"));
+const adminCount = Number(flag("admins", "9"));
+const walletDir = flag("dir", "keys/generated");
+const dataDir = flag("data", undefined);
+
+console.log(`cap       ${formatUnits(cap)} NIGHTOWL`);
+console.log(`reward    1 NIGHTOWL per block, no halving`);
+console.log(`users     ${userCount}, ${formatUnits(perWallet)} NIGHTOWL each`);
+console.log(`batch     ${batchSize} user wallets per block\n`);
+
+let result;
+try {
+  result = await fillWallets({
+    cap,
+    perWallet,
+    batchSize,
+    userCount,
+    adminCount,
+    walletDir,
+    ...(dataDir === undefined ? {} : { dataDir }),
+    log: (line) => console.log(line),
+  });
+} catch (error) {
+  console.error(`\nstopped: ${error.message}`);
+  process.exit(1);
+}
+
+console.log(`\nfilled    ${result.filled}/${result.users.length} user wallets`);
+console.log(`refills   ${result.refills}`);
+console.log(`blocks    ${result.blocks} mined`);
+console.log(`supply    ${formatUnits(result.supply)} of ${formatUnits(cap)} NIGHTOWL`);
+console.log(`cap wallet ${formatUnits(result.capWalletBalance)} NIGHTOWL`);
+for (const [index, admin] of result.admins.entries()) {
+  console.log(`admin     ${admin.label} ${formatUnits(result.adminBalances[index] ?? 0n)} NIGHTOWL`);
+}
