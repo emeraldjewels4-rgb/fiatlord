@@ -139,7 +139,6 @@ test('mining page renders real network telemetry, not market labels or a browser
 
   await expect(page.getByRole('heading', { name: /Loveriver Entangle Mining/ })).toBeVisible();
   await expect(page.locator('#pow-count')).toHaveText('2');
-  await expect(page.locator('#btc-hashrate')).toHaveText('1.25 ZH/s');
   await expect(page.locator('#xmr-hashrate')).toHaveText('6.21 GH/s');
   await expect(page.locator('#feed')).toHaveText('stale · 2.0d');
   await expect(page.locator('#status')).toContainText('3 networks from /api/web9999/coins');
@@ -170,17 +169,16 @@ test('the coins SSE snapshot updates hashrate and freshness on the mining page',
     ...COINS,
     stale: false,
     coins: COINS.coins.map((coin) =>
-      coin.symbol === 'BTC'
-        ? { ...coin, hashrate: 2.5e21, age_seconds: 5 }
+      coin.symbol === 'XMR'
+        ? { ...coin, hashrate: 2.5e12, age_seconds: 5 }
         : { ...coin, age_seconds: 5 },
     ),
   };
 
   await openMining(page, { live: snapshot(updated) });
 
-  // The page caps the fraction at two digits and drops a trailing zero, so
-  // 2.5e21 reads "2.5 ZH/s" where 1.25e21 reads "1.25 ZH/s".
-  await expect(page.locator('#btc-hashrate')).toHaveText('2.5 ZH/s');
+  // The page prints the network hashrate with two digits at most.
+  await expect(page.locator('#xmr-hashrate')).toHaveText('2.5 TH/s');
   await expect(page.locator('#feed')).toHaveText('current');
   await expect(page.locator('#status')).toContainText('3 networks from /api/web9999/coins');
 });

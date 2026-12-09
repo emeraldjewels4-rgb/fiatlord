@@ -103,7 +103,6 @@
 
       <section class="grid" aria-live="polite">
         <div class="card"><div class="k">PoW networks</div><div class="v" id="pow-count">—</div></div>
-        <div class="card"><div class="k">Bitcoin hashrate</div><div class="v" id="btc-hashrate">—</div></div>
         <div class="card"><div class="k">Monero hashrate</div><div class="v" id="xmr-hashrate">—</div></div>
         <div class="card"><div class="k">Telemetry</div><div class="v" id="feed">reading…</div></div>
       </section>
@@ -303,13 +302,11 @@
           const pow = coins.filter(
             (coin) => typeof coin.hashrate === 'number' && Number.isFinite(coin.hashrate) && coin.hashrate > 0,
           );
-          const btc = coins.find((coin) => String(coin.symbol ?? '').toUpperCase() === 'BTC');
           const xmr = coins.find((coin) => String(coin.symbol ?? '').toUpperCase() === 'XMR');
           const ages = coins.map(ageOf).filter((age) => typeof age === 'number');
           const oldest = ages.length > 0 ? Math.max(...ages) : null;
 
           $('pow-count').textContent = count(pow.length);
-          $('btc-hashrate').textContent = hashrate(btc?.hashrate);
           $('xmr-hashrate').textContent = hashrate(xmr?.hashrate);
 
           if (payload.stale === true || (oldest !== null && oldest > 300)) {
@@ -325,7 +322,6 @@
         } catch (error) {
           coins.splice(0, coins.length);
           $('pow-count').textContent = '—';
-          $('btc-hashrate').textContent = '—';
           $('xmr-hashrate').textContent = '—';
           $('feed').textContent = 'unavailable';
           status.textContent = error?.message ?? 'the coins feed did not answer';
