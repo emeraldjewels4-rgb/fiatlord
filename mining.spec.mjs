@@ -178,7 +178,9 @@ test('the coins SSE snapshot updates hashrate and freshness on the mining page',
 
   await openMining(page, { live: snapshot(updated) });
 
-  await expect(page.locator('#btc-hashrate')).toHaveText('2.50 ZH/s');
+  // The page caps the fraction at two digits and drops a trailing zero, so
+  // 2.5e21 reads "2.5 ZH/s" where 1.25e21 reads "1.25 ZH/s".
+  await expect(page.locator('#btc-hashrate')).toHaveText('2.5 ZH/s');
   await expect(page.locator('#feed')).toHaveText('current');
   await expect(page.locator('#status')).toContainText('3 networks from /api/web9999/coins');
 });
