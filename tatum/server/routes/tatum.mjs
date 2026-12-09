@@ -2,7 +2,7 @@ import express from 'express'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 import { loadUsers, saveUsers } from '../wallet-store.mjs'
 import { appendAudit } from '../audit-log.mjs'
-import { generateEthereumWallet, deriveEthereumAddress, getBalance, getEthereumBalance, deriveEthereumPrivateKey, sendEthereumTransaction, sendTransaction, estimateGas } from '../tatum-client.mjs'
+import { generateEthereumWallet, deriveEthereumAddress, getBalance, getEthereumBalance, deriveEthereumPrivateKey, sendTransaction, estimateGas } from '../tatum-client.mjs'
 
 const router = express.Router()
 
@@ -167,14 +167,16 @@ router.post('/wallets/generate', async (req, res) => {
 })
 
 // Fill sequence: top up a list of addresses
-router.post('/wallets/fill-sequence', async (req, res) => {
+orouter.post('/wallets/fill-sequence', async (req, res) => {
   const user = getUser(req, res)
   if (!user) return
-  const { addresses = [], amount = 0.01 } = req.body || {}
+  const { addresses = [], amount = 0.01, chain } = req.body || {}
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const list = validAddresses(addresses)
   if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
+  const fillChain = (typeof chain === 'string' && chain.length > 0) ? chain : 'ethereum-mainnet'
+  if (!validChain(fillChain)) return res.status(400).json({ error: 'chain must be a non-empty string' })
   const fromKey = process.env.TATUM_FROM_PRIVATE_KEY
   const results = []
   for (const addr of list) {
@@ -184,7 +186,7 @@ router.post('/wallets/fill-sequence', async (req, res) => {
       let real = false
       if (fromKey) {
         try {
-          txId = await sendEthereumTransaction(addr, amt, fromKey)
+          txId = await sendTransaction(fillChain, addr, amt, fromKey)
           real = true
         } catch {
           real = false
@@ -200,7 +202,7 @@ router.post('/wallets/fill-sequence', async (req, res) => {
     }
   }
   saveUsers(users)
-  appendAudit({ event: 'wallet.fill-sequence', count: results.length, amount: amt })
+  appendAudit({ event: 'wallet.fill-sequence', count: results.length, amount: amt, chain: fillChain })
   res.json({ filled: results.length, results })
 })
 
@@ -220,12 +222,13 @@ router.post('/wallets/topup', async (req, res) => {
 
   // Try a real Tatum transaction when a source key is configured; fall back to
   // a simulated balance update when the API is unavailable or no key is set.
+  if (!validChain(topupChain)) return res.status(400).json({ error: 'chain must be a non-empty string' })
   const fromKey = process.env.TATUM_FROM_PRIVATE_KEY
   let txId = null
   let real = false
   if (fromKey) {
     try {
-      txId = await sendEthereumTransaction(address, amt, fromKey)
+      txId = await sendTransaction(topupChain, address, amt, fromKey)
       real = true
     } catch {
       real = false
@@ -247,18 +250,20 @@ router.post('/wallets/reset', (req, res) => {
   user.wallets.length = 0
   saveUsers(users)
   appendAudit({ event: 'wallet.reset' })
-  res.json({ reset: true, count: 0 })
+  res.json({ reset: true, count: 0  })
 })
 
 // Operator refill (alias)
-router.post('/operator/refill', async (req, res) => {
+router.post('.operator/refill', async (req, res) => {
   const user = getUser(req, res)
   if (!user) return
-  const { addresses = [], amount = 0.01 } = req.body || {}
+  const { addresses = [], amount = 0.01, chain } = req.body || {}
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const list = validAddresses(addresses)
   if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
+  const refillChain = (typeof chain === 'string' && chain.length > 0) ? chain : 'ethereum-mainnet'
+  if (!validChain(refillChain)) return res.status(400).json({ error: 'chain must be a non-empty string' })
   const fromKey = process.env.TATUM_FROM_PRIVATE_KEY
   const results = []
   for (const addr of list) {
@@ -268,7 +273,7 @@ router.post('/operator/refill', async (req, res) => {
       let real = false
       if (fromKey) {
         try {
-          txId = await sendEthereumTransaction(addr, amt, fromKey)
+          txId = await sendTransaction(refillChain, addr, amt, fromKey)
           real = true
         } catch {
           real = false
@@ -282,7 +287,7 @@ router.post('/operator/refill', async (req, res) => {
     }
   }
   saveUsers(users)
-  appendAudit({ event: 'wallet.refill', count: results.length, amount: amt })
+  appendAudit({ event: 'wallet.refill', count: results.length, amount: amt, chain: refillChain })
   res.json({ refilled: results.length, results })
 })
 
@@ -296,14 +301,14 @@ router.post('/wallets/send', async (req, res) => {
     return res.status(400).json({ error: 'from must be a valid hex address' })
   }
   if (typeof to !== 'string' || !ADDR_RE.test(to)) {
-    return res.status(400).json({ error: 'to must be a valid hex address' })
+    return res.status(400).json({ error: 'to must be a valid hex address })
   }
   if (from === to) {
     return res.status(400).json({ error: 'from and to must differ' })
   }
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
-  const c = (typeof chain === 'string' && chain.length > 0) ? chain : 'ethereum-mainnet'
+  const c = (typeof chain === 'string' && chain.length > 0) ? chain : 'ethereum-mainnet' 
   if (!validChain(c)) return res.status(400).json({ error: 'chain must be a non-empty string' })
   const w = user.wallets.find((x) => x.address === from)
   if (!w) return res.status(404).json({ error: 'wallet not found' })
@@ -343,7 +348,7 @@ router.post('/wallets/estimate', async (req, res) => {
   }
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
-  const c = (typeof chain === 'string' && chain.length > 0) ? chain : 'ethereum-mainnet'
+  const c = (typeof chain === 'string' && chain.length > 0) ? chain : 'ethereum-mainnet' 
   if (!validChain(c)) return res.status(400).json({ error: 'chain must be a non-empty string' })
   try {
     const est = await estimateGas(c, from, to, amt)
@@ -356,7 +361,7 @@ router.post('/wallets/estimate', async (req, res) => {
 })
 
 // Webhook receiver for incoming deposits (Tatum notifications).
-router.post('/webhooks/tatum', async (req, res) => {
+orouter.post('/webhooks/tatum', async (req, res) => {
   const secret = process.env.TATUM_WEBHOOK_SECRET
   if (secret) {
     const got = req.headers['x-webhook-secret'] || req.headers['x-tatum-webhook-secret']
@@ -400,7 +405,7 @@ function validBalanceAddress(chain, addr) {
 }
 
 async function handleBalance(req, res, chain, addr) {
-  const c = chain || req.query.chain || 'ethereum-mainnet'
+  const c = chain || req.query.chain || 'ethereum-mainnet' 
   if (!validChain(c)) {
     return res.status(400).json({ error: 'chain must be a non-empty string' })
   }
@@ -410,7 +415,7 @@ async function handleBalance(req, res, chain, addr) {
   try {
     const data = await getBalance(c, addr)
     appendAudit({ event: 'balance.check', chain: c, address: addr })
-    res.json({ address: addr, chain: c, balance: data && data.balance, data })
+    res.json({ address: addr, chain: c, balance: data && data.balance, data : data })
   } catch (e) {
     res.status(502).json({ error: e && e.message ? e.message : 'balance check failed' })
   }
