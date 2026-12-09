@@ -119,6 +119,64 @@ test('auth mode: routes require token', async () => {
   delete process.env.TATUM_AUTH_PASSWORD
 })
 
+test('two authenticated users cannot see each other wallets', async () => {
+  process.env.TATUM_AUTH_PASSWORD = 'secret2'
+  const la = await j('POST', '/auth/login', { password: 'secret2' })
+  const lb = await j('POST', '/auth/login', { password: 'secret2' })
+  const ta = la.data.token
+  const tb = lb.data.token
+  expect(ta).not.toBe(tb)
+
+  // User A generates a wallet.
+  const ga = await j('POST', '/wallets/generate', { count: 1 }, { Authorization: `Bearer ${ta}` })
+  expect(ga.status).toBe(200)
+  const addrA = ga.data.wallets[0].address
+
+  // User B sees no wallets.
+  const sb = await j('GET', '/state', null, { Authorization: `Bearer ${tb}` })
+  expect(sb.status).toBe(200)
+  expect(sb.data.count).toBe(0)
+  expect(sb.data.wallets).toHaveLength(0)
+
+  // User B cannot topup A's wallet.
+  const top = await j('POST', '/wallets/topup', { address: addrA, amount: 1 }, { Authorization: `Bearer ${tb}` })
+  expect(top.status).toBe(404)
+
+  // User A still has the wallet with original balance.
+  const sa = await j('GET', '/state', null, { Authorization: `Bearer ${ta}` })
+  expect(sa.data.count).toBe(1)
+  expect(sa.data.wallets[0].address).toBe(addrA)
+
+  // Clean up.
+  await j('POST', '/wallets/reset', null, { Authorization: `Bearer ${ta}` })
+  await j('POST', '/wallets/reset', null, { Authorization: `Bearer ${tb}` })
+  delete process.env.TATUM_AUTH_PASSWORD
+})
+
+test('private keys never appear in responses', async () => {
+  delete process.env.TATUM_AUTH_PASSWORD
+  const g = await j('POST', '/wallets/generate', { count: 2 })
+  expect(g.status).toBe(200)
+  const body = JSON.stringify(g.data)
+  expect(body).not.toContain('privateKey')
+  expect(body).not.toContain('private')
+
+  const endpoints = [
+    ['GET', '/status', null],
+    ['GET', '/state', null],
+    ['POST', '/wallets/topup', { address: g.data.wallets[0].address, amount: 1 }],
+    ['POST', '/wallets/fill-sequence', { addresses: [g.data.wallets[0].address], amount: 1 }],
+    ['POST', '/operator/refill', { addresses: [g.data.wallets[0].address], amount: 1 }],
+    ['POST', '/wallets/reset', null],
+  ]
+  for (const [m, p, b] of endpoints) {
+    const r = await j(m, p, b)
+    const text = JSON.stringify(r.data)
+    expect(text).not.toContain('privateKey')
+    expect(text).not.toContain('private')
+  }
+})
+
 test('rate limiting returns 429', async () => {
   delete process.env.TATUM_AUTH_PASSWORD
   let saw429 = false
