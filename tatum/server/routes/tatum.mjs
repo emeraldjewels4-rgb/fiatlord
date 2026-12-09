@@ -38,7 +38,10 @@ function rateLimit(key) {
 }
 
 function rateLimitMiddleware(req, res, next) {
-  const key = (req.headers.authorization || req.ip || 'anon')
+  let key = req.headers.authorization || req.ip || 'anon'
+  if (key && key !== 'anon') {
+    key = hashToken(key)
+  }
   if (!rateLimit(key)) {
     return res.status(429).json({ error: 'too many requests' })
   }
