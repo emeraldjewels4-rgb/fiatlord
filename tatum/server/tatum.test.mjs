@@ -683,3 +683,50 @@ test('onchain-balance accepts supported chains and rejects unknown ones', async 
   const def = await fetch(baseUrl + `/wallets/onchain-balance?address=${address}`, { headers })
   expect(def.status).not.toBe(400)
 })
+
+test('concurrent topups for one user do not lose balance changes', async () => {
+  const file = path.join(TEST_DIR, 'lock-concurrent.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousPassword = process.env.TATUM_AUTH_PASSWORD
+  const previousOp = process.env.TATUM_OPERATOR_PRIVATE_KEY
+  const previousApiKey = process.env.TATUM_API_KEY
+  process.env.TATUM_WALLETS_FILE = file
+  delete process.env.TATUM_AUTH_PASSWORD
+  delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+  // Skip the network balance lookup so the final state check stays fast.
+  process.env.TATUM_API_KEY = ''
+
+  const { default: lockRouter } = await import('./routes/tatum.mjs?user-lock')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', lockRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const post = (p, body) => fetch(base + p, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  try {
+    const generated = await (await post('/wallets/generate', { count: 1 })).json()
+    const address = generated.wallets[0].address
+    const parallel = 20
+    const responses = await Promise.all(
+      Array.from({ length: parallel }, () => post('/wallets/topup', { address, amount: 1 })),
+    )
+    expect(responses.every((response) => response.status === 200)).toBe(true)
+
+    const state = await (await fetch(`${base}/state`)).json()
+    expect(state.wallets).toHaveLength(1)
+    expect(state.wallets[0].balance).toBe(parallel)
+  } finally {
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousPassword
+    if (previousOp === undefined) delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+    else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
+    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
+    else process.env.TATUM_API_KEY = previousApiKey
+  }
+})

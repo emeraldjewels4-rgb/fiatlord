@@ -258,6 +258,50 @@ function persistUsers(res) {
   res.locals.walletSnapshot = structuredClone(users)
 }
 
+// Serialize wallet reads and writes per user. Without this, two requests can
+// read the same balance, add their own amount, and let the last write win.
+const userLocks = new Map()
+
+function withUserLock(userId, task) {
+  const key = String(userId)
+  const previous = userLocks.get(key) || Promise.resolve()
+  let release
+  const held = new Promise((resolve) => { release = resolve })
+  const tail = previous.then(() => held)
+  userLocks.set(key, tail)
+  return previous.then(async () => {
+    try {
+      return await task()
+    } finally {
+      release()
+      if (userLocks.get(key) === tail) userLocks.delete(key)
+    }
+  })
+}
+
+// Get the user first, then hold that user's lock for the whole handler.
+function locked(handler) {
+  return async (req, res, next) => {
+    let user
+    try {
+      user = getUser(req, res)
+    } catch (err) {
+      return res.status(500).json({ error: err.message })
+    }
+    if (!user) return
+    try {
+      return await withUserLock(user.userId, async () => {
+        // Capture state after the lock is held so an error rollback does not
+        // discard a change made by a request that finished earlier.
+        res.locals.walletSnapshot = structuredClone(users)
+        return handler(req, res, user)
+      })
+    } catch (err) {
+      next(err)
+    }
+  }
+}
+
 // Dry-run mode for migration preview
 router.post('/migration/dry-run', (req, res) => {
   try {
@@ -439,9 +483,7 @@ router.get('/wallets/export', (req, res) => {
 })
 
 // Generate wallet addresses (private keys stay server-side)
-router.post('/wallets/generate', async (req, res) => {
-  const user = getUser(req, res)
-  if (!user) return
+router.post('/wallets/generate', locked(async (req, res, user) => {
   const { count = 1 } = req.body || {}
   const n = Math.max(1, Math.min(100, Number(count) || 1))
   const { labels = [] } = req.body || {}
@@ -491,12 +533,10 @@ router.post('/wallets/generate', async (req, res) => {
     }
     res.status(500).json({ error: e.message })
   }
-})
+}))
 
 // Fill sequence: top up a list of addresses
-router.post('/wallets/fill-sequence', async (req, res) => {
-  const user = getUser(req, res)
-  if (!user) return
+router.post('/wallets/fill-sequence', locked(async (req, res, user) => {
   const { addresses = [], amount = 0.01 } = req.body || {}
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
@@ -541,12 +581,10 @@ router.post('/wallets/fill-sequence', async (req, res) => {
     }
     res.status(500).json({ error: e.message })
   }
-})
+}))
 
 // Topup a single wallet
-router.post('/wallets/topup', async (req, res) => {
-  const user = getUser(req, res)
-  if (!user) return
+router.post('/wallets/topup', locked(async (req, res, user) => {
   const { address, amount = 0.01 } = req.body || {}
   if (typeof address !== 'string' || !ADDR_RE.test(address)) {
     return res.status(400).json({ error: 'address must be a valid hex address' })
@@ -587,21 +625,17 @@ router.post('/wallets/topup', async (req, res) => {
     }
     res.status(500).json({ error: e.message })
   }
-})
+}))
 
 // Reset all wallets for this user
-router.post('/wallets/reset', (req, res) => {
-  const user = getUser(req, res)
-  if (!user) return
+router.post('/wallets/reset', locked(async (req, res, user) => {
   user.wallets.length = 0
   persistUsers(res)
   res.json({ reset: true, count: 0 })
-})
+}))
 
 // Operator refill (alias)
-router.post('/operator/refill', (req, res) => {
-  const user = getUser(req, res)
-  if (!user) return
+router.post('/operator/refill', locked(async (req, res, user) => {
   const { addresses = [], amount = 0.01 } = req.body || {}
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
@@ -617,7 +651,7 @@ router.post('/operator/refill', (req, res) => {
   }
   persistUsers(res)
   res.json({ refilled: results.length, results })
-})
+}))
 
 // Admin: trigger encrypted wallet backup to second file
 router.post('/admin/backup', (req, res) => {
