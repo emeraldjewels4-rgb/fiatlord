@@ -17,6 +17,7 @@ process.env.TATUM_WALLET_KEY = 'c'.repeat(64)
 delete process.env.TATUM_AUTH_PASSWORD
 
 const { default: router } = await import('./routes/tatum.mjs')
+const { openapi } = await import('./openapi.mjs')
 
 let server
 let baseUrl
@@ -57,6 +58,112 @@ test('openapi.json is served', async () => {
   expect(status).toBe(200)
   expect(data.openapi).toBe('3.0.3')
   expect(data.paths['/wallets/topup']).toBeDefined()
+})
+
+test('openapi document stays in sync with the real routes', async () => {
+  const specMethods = ['get', 'post', 'put', 'patch', 'delete']
+  const realRoutes = router.stack
+    .filter((layer) => layer.route)
+    .flatMap((layer) => Object.keys(layer.route.methods)
+      .map((method) => `${method.toUpperCase()} ${layer.route.path}`))
+  const specRoutes = Object.entries(openapi.paths)
+    .flatMap(([path, item]) => Object.keys(item)
+      .filter((method) => specMethods.includes(method))
+      .map((method) => `${method.toUpperCase()} ${path}`))
+  expect(specRoutes.sort()).toEqual(realRoutes.sort())
+
+  // Every operation must have a summary, a known tag, and a 2xx response with
+  // a schema. Every $ref must resolve. Report all problems at once.
+  const problems = []
+  const tagNames = new Set(openapi.tags.map((tag) => tag.name))
+  const resolveRef = (ref) => {
+    let node = openapi
+    for (const part of ref.replace('#/', '').split('/')) node = node && node[part]
+    return node
+  }
+  for (const [path, item] of Object.entries(openapi.paths)) {
+    for (const [method, operation] of Object.entries(item)) {
+      if (!specMethods.includes(method)) continue
+      const where = `${method.toUpperCase()} ${path}`
+      if (!operation.summary) problems.push(`${where}: no summary`)
+      for (const tag of operation.tags || []) {
+        if (!tagNames.has(tag)) problems.push(`${where}: unknown tag ${tag}`)
+      }
+      const success = Object.entries(operation.responses || {})
+        .filter(([code]) => code.startsWith('2'))
+      if (success.length === 0) problems.push(`${where}: no 2xx response`)
+      for (const [code, response] of success) {
+        const content = response.content || {}
+        if (Object.keys(content).length === 0) problems.push(`${where} ${code}: no content`)
+        for (const media of Object.values(content)) {
+          if (!media.schema) problems.push(`${where} ${code}: no schema`)
+        }
+      }
+    }
+  }
+  const collectRefs = (value) => {
+    if (Array.isArray(value)) return value.forEach(collectRefs)
+    if (!value || typeof value !== 'object') return
+    for (const [key, child] of Object.entries(value)) {
+      if (key === '$ref' && !resolveRef(child)) problems.push(`dangling $ref ${child}`)
+      else collectRefs(child)
+    }
+  }
+  collectRefs(openapi)
+  expect(problems).toEqual([])
+})
+
+test('read route responses match their documented schemas', async () => {
+  const resolveRef = (ref) => {
+    let node = openapi
+    for (const part of ref.replace('#/', '').split('/')) node = node && node[part]
+    return node
+  }
+  const problems = []
+
+  // Compare real response values with the schema: every field must be known
+  // and have the documented type. Arrays and nested objects are checked too.
+  const check = (label, value, schema) => {
+    if (!schema) {
+      problems.push(`${label}: no schema`)
+      return
+    }
+    if (schema.$ref) {
+      check(label, value, resolveRef(schema.$ref))
+      return
+    }
+    if (value === null || value === undefined) return
+    if (Array.isArray(value)) {
+      if (schema.type && schema.type !== 'array') problems.push(`${label}: expected ${schema.type}`)
+      value.forEach((item, index) => check(`${label}[${index}]`, item, schema.items))
+      return
+    }
+    if (typeof value === 'object') {
+      if (!schema.properties) return
+      for (const [key, child] of Object.entries(value)) {
+        if (!(key in schema.properties)) problems.push(`${label}.${key}: field is not documented`)
+        else check(`${label}.${key}`, child, schema.properties[key])
+      }
+      return
+    }
+    const expected = schema.type
+    const actual = typeof value === 'number' && Number.isInteger(value) ? 'integer' : typeof value
+    const ok = expected === 'number' ? actual === 'number' || actual === 'integer' : expected === actual
+    if (expected && !ok) problems.push(`${label}: expected ${expected}, got ${actual}`)
+  }
+
+  const checkRoute = async (path) => {
+    const { status, data } = await j('GET', path)
+    const responses = openapi.paths[path].get.responses
+    const response = responses[status] || responses['200']
+    if (!responses[status]) problems.push(`${path}: status ${status} is not documented`)
+    check(path, data, response?.content?.['application/json']?.schema)
+  }
+
+  for (const path of ['/status', '/healthz', '/readyz', '/metrics', '/wallets/export', '/state']) {
+    await checkRoute(path)
+  }
+  expect(problems).toEqual([])
 })
 
 test('dev mode: generate and state work without token', async () => {

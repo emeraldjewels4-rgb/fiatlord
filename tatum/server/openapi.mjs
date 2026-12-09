@@ -100,7 +100,7 @@ export const openapi = {
         required: ['address'],
         properties: {
           address: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$' },
-          amount: { type: 'number', exclusiveMinimum: 0, maximum: 200, default: 0.01 },
+          amount: { type: 'number', minimum: 0, exclusiveMinimum: true, maximum: 200, default: 0.01 },
         },
       },
       TopupResponse: {
@@ -122,7 +122,7 @@ export const openapi = {
             maxItems: 1000,
             items: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$' },
           },
-          amount: { type: 'number', exclusiveMinimum: 0, maximum: 200, default: 0.01 },
+          amount: { type: 'number', minimum: 0, exclusiveMinimum: true, maximum: 200, default: 0.01 },
         },
       },
       FillResult: {
@@ -188,6 +188,16 @@ export const openapi = {
           status: { type: 'string' },
           backupFile: { type: 'string' },
           entries: { type: 'integer' },
+        },
+      },
+      Readiness: {
+        type: 'object',
+        required: ['ready'],
+        properties: {
+          ready: { type: 'boolean' },
+          walletStoreAccessible: { type: 'boolean' },
+          hasWalletKey: { type: 'boolean' },
+          hasAuthPassword: { type: 'boolean' },
         },
       },
       Metrics: {
@@ -553,12 +563,12 @@ export const openapi = {
         responses: {
           200: {
             description: 'Ready to serve.',
-            content: { 'application/json': { schema: { type: 'object' } } },
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Readiness' } } },
           },
           429: { $ref: '#/components/responses/RateLimited' },
           503: {
             description: 'Not ready.',
-            content: { 'application/json': { schema: { type: 'object' } } },
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Readiness' } } },
           },
         },
       },

@@ -713,7 +713,6 @@ router.get('/readyz', (_req, res) => {
   const walletsFile = process.env.TATUM_WALLETS_FILE
   if (walletsFile) {
     try {
-      const fs = require('fs')
       checks.walletStoreAccessible = fs.existsSync(walletsFile)
     } catch {
       checks.walletStoreAccessible = false
