@@ -48,10 +48,12 @@ not a PHP/SSE failover.
 ## Install
 
 Build the bundle on the machine that has the checkout (the runbook's `$PY` is the
-interpreter there; fall back to `python3` if it is unset):
+interpreter there; fall back to `python3.12` if it is unset). The build and the
+checks require Python 3.12, the version CI pins: each script prints its
+interpreter version and refuses to run on any other.
 
 ```bash
-${PY:-python3} build/make_vps_bundle.py
+${PY:-python3.12} build/make_vps_bundle.py
 # build/fiatlord-vps.tar.gz
 ```
 
@@ -112,6 +114,12 @@ The cost is that a correct checksum over the wrong release still installs. To
 check which release is running after an install, compare `BUILD.json` with the
 artifact's `fiatlord-vps.BUILD.json` by hand.
 
+`install.sh` does refuse a bundle whose `BUILD.json` does not match the shell it
+ships: it compares `indexSha256` with the sha256 of `public/index.html` before
+copying anything. CI goes further and compares the extracted `BUILD.json` with
+the `.BUILD.json` sidecar published next to the tarball. Neither needs an
+operator-supplied build id, so the no-flag decision above stands.
+
 ## TLS and the public hostname
 
 The Node host speaks plain HTTP on `127.0.0.1:8787`. Terminate TLS in front of
@@ -153,7 +161,7 @@ The repository's own live check works against it and asserts the same contract
 as production:
 
 ```bash
-${PY:-python3} build/check_live.py --url http://127.0.0.1:8787
+${PY:-python3.12} build/check_live.py --url http://127.0.0.1:8787
 ```
 
 `db` is reported as `"bound"` because `env.DB` exists; with SQLite there is no
@@ -270,8 +278,7 @@ The SQLite row is compatible across builds; the schema has not changed.
 ## Not included
 
 SSH access, DNS, firewall changes and certificate issuance are deliberately not
-automated here. Nothing in the repository connects to the host: build the
-bundle with `${PY:-python3} build/make_vps_bundle.py`, copy
+automated here. Nothing in the repository connects to the host: build the bundle with `${PY:-python3.12} build/make_vps_bundle.py`, copy
 `build/fiatlord-vps.tar.gz` to the host, extract it and run `sudo ./install.sh`
 from the extracted tree. (`$PY` is the interpreter the runbook exports; on a
-machine without it, `${PY:-python3}` falls back to `python3`.)
+machine without it, `${PY:-python3.12}` falls back to `python3.12`.)

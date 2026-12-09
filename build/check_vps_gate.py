@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.12
 """Prove the README's sha256sum gate stops the VPS install on a bad tarball.
 
 `deploy/vps/README.md` tells the operator to run this chain from the directory
@@ -79,6 +79,13 @@ def run_chain(workdir: pathlib.Path, chain: str, shim_dir: pathlib.Path) -> int:
 
 
 def main() -> int:
+    print(f"python {sys.version.split()[0]}", flush=True)
+    if sys.version_info[:2] != (3, 12):
+        print(
+            f"FAIL requires Python 3.12, got "
+            f"{sys.version_info.major}.{sys.version_info.minor}"
+        )
+        return 1
     chain = documented_chain()
     with tempfile.TemporaryDirectory(prefix="vps-gate-") as tmp:
         base = pathlib.Path(tmp)

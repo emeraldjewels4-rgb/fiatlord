@@ -1,11 +1,11 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.12
 """Build the self-hosted VPS bundle.
 
 The bundle is the pinned Worker (copied verbatim, never edited here), the Node
 host and its two shims, the staged dashboard from build/web, and the install
 files from deploy/vps. `install.sh` expects this exact layout.
 
-    ${PY:-python3} build/make_vps_bundle.py
+    ${PY:-python3.12} build/make_vps_bundle.py
 
 Outputs:
     build/vps-stage/            the installed tree, ready to inspect
@@ -57,6 +57,13 @@ def sha256(path: pathlib.Path) -> str:
 
 
 def main() -> int:
+    print(f"python {sys.version.split()[0]}", flush=True)
+    if sys.version_info[:2] != (3, 12):
+        print(
+            f"FAIL requires Python 3.12, got "
+            f"{sys.version_info.major}.{sys.version_info.minor}"
+        )
+        return 1
     run("node", "build/worker-id.mjs", "--check")
     run(sys.executable, ".github/check_shell_bytes.py")
 

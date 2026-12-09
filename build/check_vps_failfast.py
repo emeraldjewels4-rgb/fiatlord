@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.12
 """Boot the host with an unusable DATA_DIR and require a fast, clear exit.
 
 `check_vps_host.py` proves the host serves the contract when its snapshot store
@@ -127,6 +127,13 @@ def check_case(label: str, data_dir: pathlib.Path, exited: bool, code: int | Non
 
 
 def main() -> int:
+    print(f"python {sys.version.split()[0]}", flush=True)
+    if sys.version_info[:2] != (3, 12):
+        print(
+            f"FAIL requires Python 3.12, got "
+            f"{sys.version_info.major}.{sys.version_info.minor}"
+        )
+        return 1
     if shutil.which("node") is None:
         fail("node is not on PATH; the host cannot be booted")
         return 1

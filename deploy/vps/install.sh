@@ -40,6 +40,21 @@ if ! "$node_bin" -e '
   exit 1
 fi
 
+# Verify the bundle's build identity before touching the host: BUILD.json's
+# indexSha256 must match the sha256 of the shipped shell. A mismatch means a
+# corrupted or mixed bundle, so refuse to proceed instead of installing it.
+if [ -f "$here/BUILD.json" ] && [ -f "$here/public/index.html" ]; then
+  expected_index=$(
+    "$node_bin" -e 'const fs=require("fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).indexSha256 || "");' \
+      "$here/BUILD.json"
+  )
+  actual_index=$(sha256sum "$here/public/index.html" | awk '{print $1}')
+  if [ -z "$expected_index" ] || [ "$expected_index" != "$actual_index" ]; then
+    echo "BUILD.json indexSha256 (${expected_index:-<missing>}) does not match public/index.html (${actual_index}); refusing to install." >&2
+    exit 1
+  fi
+fi
+
 # Ownership: a real install runs as root and uses the service account; a
 # prefixed test install runs as the current user.
 if [ -z "$ROOT" ]; then

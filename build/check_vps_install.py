@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.12
 """Install the shipped bundle, then upgrade it, and assert what survives.
 
 `check_vps_host.py` boots `build/vps-stage/server.mjs` directly, so it proves the
@@ -79,6 +79,13 @@ def build_bundle() -> bool:
         print(tail(done.stdout + done.stderr))
         return False
     ok("bundle built from the checkout")
+    # Publish the sidecar the way the break-glass workflow does, so the install
+    # check can prove the extracted BUILD.json matches it.
+    stage_stamp = BUILD / "vps-stage" / "BUILD.json"
+    sidecar = BUILD / "fiatlord-vps.BUILD.json"
+    if stage_stamp.is_file():
+        sidecar.write_bytes(stage_stamp.read_bytes())
+        ok("wrote the BUILD.json sidecar")
     return True
 
 
@@ -490,6 +497,13 @@ def smoke_installed(
 
 
 def main() -> int:
+    print(f"python {sys.version.split()[0]}", flush=True)
+    if sys.version_info[:2] != (3, 12):
+        print(
+            f"FAIL requires Python 3.12, got "
+            f"{sys.version_info.major}.{sys.version_info.minor}"
+        )
+        return 1
     node_bin = shutil.which("node")
     if node_bin is None:
         fail("node is not on PATH; the bundle cannot be installed")
@@ -526,6 +540,25 @@ def main() -> int:
             )
             return 1
         ok(f"tarball worker matches the checkout ({expected_worker})")
+
+        # Build identity: the extracted BUILD.json must match the sidecar the
+        # break-glass bundle publishes next to the tarball.
+        sidecar = BUILD / "fiatlord-vps.BUILD.json"
+        if sidecar.is_file():
+            if build_stamp.read_bytes() != sidecar.read_bytes():
+                fail("extracted BUILD.json does not match the .BUILD.json sidecar")
+                return 1
+            ok("extracted BUILD.json matches the .BUILD.json sidecar")
+
+        # And its indexSha256 must match the sha256 of the shipped shell.
+        actual_index_sha = hashlib.sha256((bundle / "public" / "index.html").read_bytes()).hexdigest()
+        if recorded.get("indexSha256") != actual_index_sha:
+            fail(
+                f"BUILD.json indexSha256 is {recorded.get('indexSha256')!r}, "
+                f"the shipped shell is {actual_index_sha!r}"
+            )
+            return 1
+        ok("BUILD.json indexSha256 matches the shipped shell")
 
         installed = root / "opt" / "fiatlord"
         public = installed / "public"
@@ -590,12 +623,15 @@ def main() -> int:
             handle.write(b"\n// upgrade-drill: replaced worker\n")
         with (bundle / "public" / "index.html").open("ab") as handle:
             handle.write(b"\n<!-- upgrade-drill: replaced shell -->\n")
-        stamp = json.loads(original_stamp)
-        stamp["upgradeDrill"] = True
-        build_stamp.write_text(json.dumps(stamp, indent=2) + "\n")
-        upgraded_stamp = build_stamp.read_bytes()
         upgraded_worker = (bundle / "worker.js").read_bytes()
         upgraded_index = (bundle / "public" / "index.html").read_bytes()
+        stamp = json.loads(original_stamp)
+        stamp["upgradeDrill"] = True
+        # Keep the build identity consistent with the mutated shell, so the
+        # installer's identity check still passes on a valid new build.
+        stamp["indexSha256"] = hashlib.sha256(upgraded_index).hexdigest()
+        build_stamp.write_text(json.dumps(stamp, indent=2) + "\n")
+        upgraded_stamp = build_stamp.read_bytes()
 
         second = install(bundle, root, node_bin)
         if not check_install(second, "upgrade install"):

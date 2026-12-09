@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.12
 """Build the VPS bundle, boot it, and assert what the host actually serves.
 
 `check_vps_shims.py` proves the Worker's binding calls are implemented by the
@@ -310,6 +310,13 @@ def assert_signing_routes(base: str, shell: bytes) -> None:
 
 
 def main() -> int:
+    print(f"python {sys.version.split()[0]}", flush=True)
+    if sys.version_info[:2] != (3, 12):
+        print(
+            f"FAIL requires Python 3.12, got "
+            f"{sys.version_info.major}.{sys.version_info.minor}"
+        )
+        return 1
     for tool in ("node",):
         if shutil.which(tool) is None:
             fail(f"{tool} is not on PATH; the VPS host cannot be booted")

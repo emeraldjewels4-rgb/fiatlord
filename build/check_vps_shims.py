@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.12
 """Fail if build/site-fiatlord.worker.js uses a D1/asset binding call that the
 VPS shims in deploy/vps/ do not implement.
 
@@ -74,6 +74,13 @@ def collect_chained(source: str) -> set[str]:
 
 
 def main() -> int:
+    print(f"python {sys.version.split()[0]}", flush=True)
+    if sys.version_info[:2] != (3, 12):
+        print(
+            f"FAIL requires Python 3.12, got "
+            f"{sys.version_info.major}.{sys.version_info.minor}"
+        )
+        return 1
     if not WORKER.exists():
         print(f"FAIL {WORKER}: not found")
         return 1
