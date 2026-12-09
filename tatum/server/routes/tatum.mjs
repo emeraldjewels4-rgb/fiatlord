@@ -135,6 +135,11 @@ router.use((req, res, next) => {
   next()
 })
 
+function persistUsers(res) {
+  saveUsers(users)
+  res.locals.walletSnapshot = structuredClone(users)
+}
+
 function getToken(req) {
   const h = req.headers.authorization || ''
   const m = h.match(/^Bearer\s+(.+)$/i)
@@ -147,8 +152,7 @@ function getUser(req, res) {
   if (!expected) {
     if (!users.has('__default__')) {
       users.set('__default__', { userId: 'default', wallets: [] })
-      saveUsers(users)
-      res.locals.walletSnapshot = structuredClone(users)
+      persistUsers(res)
     }
     return users.get('__default__')
   }
@@ -171,7 +175,7 @@ router.post('/auth/login', (req, res) => {
   const token = crypto.randomUUID()
   const userId = crypto.randomUUID()
   users.set(hashToken(token), { userId, wallets: [] })
-  saveUsers(users)
+  persistUsers(res)
   res.json({ token, userId })
 })
 
@@ -200,7 +204,7 @@ router.post('/wallets/generate', (req, res) => {
     user.wallets.push({ address: addr, privateKey: priv, balance: 0 })
     newWallets.push({ address: addr, balance: 0 })
   }
-  saveUsers(users)
+  persistUsers(res)
   res.json({ generated: newWallets.length, wallets: newWallets })
 })
 
@@ -223,7 +227,7 @@ router.post('/wallets/fill-sequence', (req, res) => {
       results.push({ address: addr, error: 'not found' })
     }
   }
-  saveUsers(users)
+  persistUsers(res)
   res.json({ filled: results.length, results })
 })
 
@@ -240,7 +244,7 @@ router.post('/wallets/topup', (req, res) => {
   const w = user.wallets.find((x) => x.address === address)
   if (!w) return res.status(404).json({ error: 'wallet not found' })
   w.balance += amt
-  saveUsers(users)
+  persistUsers(res)
   res.json({ address, balance: w.balance })
 })
 
@@ -249,7 +253,7 @@ router.post('/wallets/reset', (req, res) => {
   const user = getUser(req, res)
   if (!user) return
   user.wallets.length = 0
-  saveUsers(users)
+  persistUsers(res)
   res.json({ reset: true, count: 0 })
 })
 
@@ -270,7 +274,7 @@ router.post('/operator/refill', (req, res) => {
       results.push({ address: addr, balance: w.balance })
     }
   }
-  saveUsers(users)
+  persistUsers(res)
   res.json({ refilled: results.length, results })
 })
 

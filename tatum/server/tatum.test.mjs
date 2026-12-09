@@ -450,7 +450,7 @@ test('migration write failure prevents startup and preserves the original store'
   }
 })
 
-test('actual server migrates a legacy token and accepts it', async () => {
+test('actual server binds only 127.0.0.1 and migrates a legacy token', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tatum-server-migration-'))
   const file = path.join(dir, 'wallets.json')
   const token = 'legacy-server-token'
@@ -474,6 +474,15 @@ test('actual server migrates a legacy token and accepts it', async () => {
       if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Server exited: ${output}`)
       if (Date.now() > deadline) throw new Error(`Server did not start: ${output}`)
       await Bun.sleep(50)
+    }
+    // A wildcard listener would prevent a separate listener on 127.0.0.2.
+    // Bind a second loopback address rather than relying on network interfaces.
+    const probe = net.createServer()
+    try {
+      await new Promise((resolve, reject) => probe.once('error', reject).listen(port, '127.0.0.2', resolve))
+      expect(probe.address().address).toBe('127.0.0.2')
+    } finally {
+      if (probe.listening) await new Promise((resolve, reject) => probe.close((err) => err ? reject(err) : resolve()))
     }
     const response = await fetch(`http://127.0.0.1:${port}/api/tatum/state`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -546,6 +555,43 @@ test('failed saves do not retain login or wallet changes in memory', async () =>
     expect((await request('/wallets/topup', { address, amount: 1 }, token)).status).toBe(200)
     expect((await (await request('/state', undefined, token)).json()).wallets[0].balance).toBe(1)
   } finally {
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousPassword
+  }
+})
+
+test('failed wallet save after default creation keeps disk and memory in sync', async () => {
+  const file = path.join(TEST_DIR, 'rollback-default-second-save.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousPassword = process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_WALLETS_FILE = file
+  delete process.env.TATUM_AUTH_PASSWORD
+  const { default: rollbackRouter } = await import('./routes/tatum.mjs?rollback-default-second-save')
+  const app = express()
+  app.use(express.json())
+  app.use(rollbackRouter)
+  app.use((err, req, res, next) => res.status(500).end())
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}`
+  const originalRename = fs.renameSync
+  let writes = 0
+  try {
+    fs.renameSync = (...args) => {
+      if (++writes === 2) throw new Error('second save failed')
+      return originalRename(...args)
+    }
+    const response = await fetch(`${base}/wallets/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count: 1 }) })
+    expect(response.status).toBe(500)
+    expect(writes).toBe(2)
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).__default__.wallets).toEqual([])
+    const disk = fs.readFileSync(file, 'utf8')
+    const state = await fetch(`${base}/state`)
+    expect(await state.json()).toEqual({ wallets: [], count: 0 })
+    expect(fs.readFileSync(file, 'utf8')).toBe(disk)
+  } finally {
+    fs.renameSync = originalRename
     listener.close()
     process.env.TATUM_WALLETS_FILE = previousFile
     if (previousPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
