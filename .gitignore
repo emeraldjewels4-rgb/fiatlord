@@ -16,6 +16,8 @@
 !/package.json
 !/package-lock.json
 !/web9999.spec.mjs
+!/mining.spec.mjs
+!/playwright.config.mjs
 
 # Fee-consolidation source only; wallet records, keys and generated plans stay ignored.
 !/.scripts/
