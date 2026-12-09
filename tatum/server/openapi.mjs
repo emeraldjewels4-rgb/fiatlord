@@ -533,6 +533,10 @@ export const openapi = {
           401: { $ref: '#/components/responses/Unauthorized' },
           429: { $ref: '#/components/responses/RateLimited' },
           500: { $ref: '#/components/responses/ServerError' },
+          503: {
+            description: 'TATUM_ADMIN_PASSWORD is not configured.',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+          },
         },
       },
     },
@@ -560,6 +564,10 @@ export const openapi = {
           },
           429: { $ref: '#/components/responses/RateLimited' },
           500: { $ref: '#/components/responses/ServerError' },
+          503: {
+            description: 'TATUM_ADMIN_PASSWORD is not configured.',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+          },
         },
       },
     },

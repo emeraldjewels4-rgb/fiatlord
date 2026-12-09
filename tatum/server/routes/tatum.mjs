@@ -412,11 +412,7 @@ function locked(handler) {
 // Dry-run mode for migration preview
 router.post('/migration/dry-run', (req, res) => {
   try {
-    const adminPassword = process.env.TATUM_ADMIN_PASSWORD
-    const providedPassword = req.headers['x-admin-password'] || ''
-    if (adminPassword && providedPassword !== adminPassword) {
-      return res.status(401).json({ error: 'unauthorized' })
-    }
+    if (!requireAdmin(req, res)) return
     const changes = migrateUsers(true)
     res.json({ status: 'dry-run', changes })
   } catch (e) {
@@ -817,11 +813,7 @@ router.post('/operator/refill', locked(async (req, res, user) => {
 // Admin: copy the encrypted wallet store to a fixed backup file next to it.
 router.post('/admin/backup', (req, res) => {
   try {
-    const adminPassword = process.env.TATUM_ADMIN_PASSWORD
-    const providedPassword = req.headers['x-admin-password'] || ''
-    if (adminPassword && providedPassword !== adminPassword) {
-      return res.status(401).json({ error: 'unauthorized' })
-    }
+    if (!requireAdmin(req, res)) return
     const walletsFile = process.env.TATUM_WALLETS_FILE || path.resolve(process.cwd(), 'data', 'wallets.json')
     if (!fs.existsSync(walletsFile)) {
       return res.status(404).json({ error: 'wallet store not found' })

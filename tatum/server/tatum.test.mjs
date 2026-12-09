@@ -1375,6 +1375,20 @@ test('admin backup copies the encrypted store and ignores a path from the body',
     const denied = await call('/admin/backup', {}, { 'x-admin-password': 'wrong' })
     expect(denied.status).toBe(401)
 
+    // With no configured password both admin routes refuse everyone.
+    delete process.env.TATUM_ADMIN_PASSWORD
+    const backupClosed = await call('/admin/backup', {}, { 'x-admin-password': 'backup-password' })
+    expect(backupClosed.status).toBe(503)
+    const dryRunClosed = await call('/migration/dry-run', {})
+    expect(dryRunClosed.status).toBe(503)
+
+    process.env.TATUM_ADMIN_PASSWORD = 'backup-password'
+    const dryRunDenied = await call('/migration/dry-run', {}, { 'x-admin-password': 'wrong' })
+    expect(dryRunDenied.status).toBe(401)
+    const dryRun = await call('/migration/dry-run', {}, { 'x-admin-password': 'backup-password' })
+    expect(dryRun.status).toBe(200)
+    expect(dryRun.data.status).toBe('dry-run')
+
     process.env.TATUM_WALLETS_FILE = path.join(TEST_DIR, 'no-store.json')
     const missing = await call('/admin/backup', {}, { 'x-admin-password': 'backup-password' })
     expect(missing.status).toBe(404)
