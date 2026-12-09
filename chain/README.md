@@ -297,7 +297,9 @@ signature, producing a 65-byte witness item and pricing its extra virtual size
 into the reveal fee. The plan is JSON with hex-encoded keys, scripts and
 witnesses.
 
-## Bitcoin RPC (read-only)
+## Bitcoin RPC
+
+Use `node src/cli.ts bitcoin broadcast --signed-tx <file>` to submit an already-signed Bitcoin transaction in hexadecimal format to the configured Electrum endpoint. A returned transaction ID acknowledges submission. Use a confirmed receipt before treating funds as settled.
 
 `https://bitcoin-mainnet-electrs.gateway.tatum.io` is **Electrum JSON-RPC over
 POST**, not Esplora REST: a GET is refused with 405, and `server.version`
@@ -1422,8 +1424,7 @@ API. CI runs the same commands plus a Docker build on every change under
 ## AUD application fee assessment
 
 Quotes disclose `audTradeFee` separately from existing route/network fees and
-spread. The rate is 69.6666 basis points (0.696666%) of input market value in AUD;
-BTC input trades use half, 34.8333 basis points (0.348333%). Each asset keeps its
+spread. The rate is 69.9991 basis points (0.699991%) of input market value in AUD for every asset, including BTC. Each asset keeps its
 own observed price. A Bitcoin reference does not assign Bitcoin's price to LVR.
 Market value is floored to integer AUD cents; the fee is then floored to cents.
 Half goes to the Loveriver allocation, with any odd cent assigned to the Bitcoin

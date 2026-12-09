@@ -41,7 +41,7 @@ import { createQuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
 import type { RuneEtchSpec, RuneNetwork } from "./rune-etch.ts";
 import { startQuoteServer } from "./quote-server.ts";
-import { createWallet, readWallet } from "./wallet.ts";
+import { createWallet, publicKeyWords, readWallet, walletLabel } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
 import { DECIMALS, formatAmount, parseAmount } from "./units.ts";
 import {
@@ -111,6 +111,7 @@ Commands:
   monero mempool                Monero mempool statistics.
   monero peers                  Monero known peers.
   bitcoin tip                 Bitcoin tip height and block hash (read-only).
+  bitcoin broadcast --signed-tx <file>  Submit a signed Bitcoin transaction (hex).
   bitcoin header <height>     One block header, hex.
   bitcoin tx <txid>           One transaction; add --hex for the raw bytes.
   bitcoin blocks              List blocks from a local blk*.dat datadir.
@@ -164,6 +165,7 @@ Commands:
 
 Options:
   --config <path>      Chain config (default: ./chain.config.json).
+  --label <name>       Local public-key label for wallet new or show.
   --key <path>         Wallet file, for mine/wallet/send.
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
   --out <path>         Where to write output (wallet new, ordiscan).
@@ -430,7 +432,7 @@ async function runNode(flags: Map<string, string>, mine: boolean | undefined): P
 }
 
 async function walletNew(flags: Map<string, string>): Promise<void> {
-  const wallet = createWallet();
+  const wallet = createWallet(flags.get("label"));
   const out = flags.get("out");
 
   if (out) {
@@ -442,6 +444,7 @@ async function walletNew(flags: Map<string, string>): Promise<void> {
     process.stdout.write(`${JSON.stringify(wallet, null, 2)}\n`);
   }
 
+  process.stdout.write(`public words ${publicKeyWords(wallet.publicKey)}\n`);
   if (flags.get("print-key") === "true") {
     process.stdout.write(`private key  ${wallet.privateKey}\n`);
   } else if (out) {
@@ -452,7 +455,9 @@ async function walletNew(flags: Map<string, string>): Promise<void> {
 
 async function walletShow(flags: Map<string, string>): Promise<void> {
   const wallet = readWallet(requireFlag(flags, "key"));
-  process.stdout.write(`address      ${wallet.address}\npublic key   ${wallet.publicKey}\n`);
+  const label = flags.get("label") ?? wallet.label;
+  if (label !== undefined) process.stdout.write(`label        ${walletLabel(label)}\n`);
+  process.stdout.write(`address      ${wallet.address}\npublic key   ${wallet.publicKey}\npublic words ${publicKeyWords(wallet.publicKey)}\n`);
 }
 
 async function walletBalance(flags: Map<string, string>): Promise<void> {
@@ -874,6 +879,11 @@ async function bitcoin(flags: Map<string, string>, positional: string[]): Promis
 
   let result: JsonValue;
   switch (action) {
+    case "broadcast": {
+      const raw = (await readFile(resolve(requireFlag(flags, "signed-tx")), "utf8")).trim();
+      result = { txid: await client.broadcastTransaction(raw) };
+      break;
+    }
     case "tip": {
       const tip = await client.tip();
       result = { height: tip.height, header: tip.header, hash: tip.hash };
