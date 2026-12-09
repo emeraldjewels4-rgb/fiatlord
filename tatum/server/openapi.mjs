@@ -287,6 +287,10 @@ export const openapi = {
       get: {
         tags: ['Wallets'],
         summary: 'List wallets and balances',
+        description:
+          'Balances can come from a short cache instead of a fresh on-chain read. ' +
+          'The cache lasts TATUM_BALANCE_CACHE_MS milliseconds, 30 seconds by default. ' +
+          'A cached value is returned at once and refreshed in the background, so the same wallet can show a different balance on a later call.',
         responses: {
           200: {
             description: 'Current wallets.',
