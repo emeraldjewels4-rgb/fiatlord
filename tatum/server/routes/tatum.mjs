@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 import { loadUsers, saveUsers } from '../wallet-store.mjs'
+import { tatumFetch, MissingApiKeyError } from '../tatum-client.mjs'
 
 const router = express.Router()
 
@@ -323,6 +324,54 @@ router.get('/state', (req, res) => {
   res.json({ wallets: user.wallets.map((w) => ({ address: w.address, label: w.label, balance: w.balance })), count: user.wallets.length })
 })
 
+// Check real on-chain balance for an address using Tatum API
+router.get('/wallets/onchain-balance', async (req, res) => {
+  const user = getUser(req, res)
+  if (!user) return
+  const { address } = req.query
+  if (typeof address !== 'string' || !ADDR_RE.test(address)) {
+    return res.status(400).json({ error: 'address must be a valid hex address' })
+  }
+  // Verify the address belongs to this user
+  const w = user.wallets.find((x) => x.address === address)
+  if (!w) return res.status(404).json({ error: 'wallet not found' })
+  try {
+    const resp = await tatumFetch(`/v3/ethereum/account/balance/${address}`)
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => ({}))
+      return res.status(resp.status).json({ error: body.message || 'Tatum API error' })
+    }
+    const data = await resp.json()
+    res.json({ address, onchainBalance: data.balance || '0', label: w.label })
+  } catch (e) {
+    if (e instanceof MissingApiKeyError) {
+      return res.status(503).json({ error: 'Tatum API key not configured' })
+    }
+    res.status(502).json({ error: 'Failed to fetch on-chain balance: ' + e.message })
+  }
+})
+
+// Export wallets in a standard format (JSON with address, label, balance - no private keys)
+router.get('/wallets/export', (req, res) => {
+  const user = getUser(req, res)
+  if (!user) return
+  const format = req.query.format || 'json'
+  if (format === 'json') {
+    const exported = user.wallets.map((w) => ({
+      address: w.address,
+      label: w.label,
+      balance: w.balance,
+    }))
+    res.json({ exported: exported.length, wallets: exported, format: 'json' })
+  } else if (format === 'csv') {
+    const header = 'address,label,balance'
+    const rows = user.wallets.map((w) => `${w.address},${w.label},${w.balance}`)
+    res.type('text/csv').send([header, ...rows].join('\n'))
+  } else {
+    res.status(400).json({ error: 'format must be json or csv' })
+  }
+})
+
 // Generate wallet addresses (private keys stay server-side)
 router.post('/wallets/generate', (req, res) => {
   const user = getUser(req, res)
@@ -330,11 +379,22 @@ router.post('/wallets/generate', (req, res) => {
   const { count = 1 } = req.body || {}
   const n = Math.max(1, Math.min(100, Number(count) || 1))
   const { labels = [] } = req.body || {}
+  // Validate labels: max 64 chars, alphanumeric + spaces/hyphens/underscores only
+  const validLabels = Array.isArray(labels) ? labels.map((l) => {
+    if (typeof l !== 'string') return null
+    const trimmed = l.trim()
+    if (trimmed.length === 0 || trimmed.length > 64) return null
+    if (!/^[a-zA-Z0-9 _-]+$/.test(trimmed)) return null
+    return trimmed
+  }) : []
+  if (validLabels.some((l) => l === null)) {
+    return res.status(400).json({ error: 'labels must be strings of 1-64 chars containing only letters, numbers, spaces, hyphens, and underscores' })
+  }
   const newWallets = []
   for (let i = 0; i < n; i++) {
     const priv = randomPrivateKey()
     const addr = deriveAddress(priv)
-    const label = i < labels.length ? labels[i] : `wallet-${i + 1}`
+    const label = i < validLabels.length ? validLabels[i] : `wallet-${i + 1}`
     user.wallets.push({ address: addr, privateKey: priv, balance: 0, label })
     newWallets.push({ address: addr, balance: 0, label })
   }
@@ -480,6 +540,27 @@ router.get('/readyz', (_req, res) => {
   checks.hasAuthPassword = Boolean(process.env.TATUM_AUTH_PASSWORD)
   const allOk = checks.ready && checks.walletStoreAccessible && checks.hasWalletKey
   res.status(allOk ? 200 : 503).json(checks)
+})
+
+let errorCount = 0
+let requestCount = 0
+
+router.use((req, res, next) => {
+  requestCount++
+  res.on('finish', () => {
+    if (res.statusCode >= 500) errorCount++
+  })
+  next()
+})
+
+router.get('/metrics', (_req, res) => {
+  res.json({
+    requestCount,
+    errorCount,
+    errorRate: requestCount > 0 ? (errorCount / requestCount).toFixed(4) : '0',
+    uptime: process.uptime(),
+    timestamp: new Date().toISOString(),
+  })
 })
 
 router.use((err, req, res, next) => {

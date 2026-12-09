@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install
+      - name: Typecheck
+        run: |
+          bunx tsc -p chain/tsconfig.json --noEmit
+          bunx tsc -p tatum/tsconfig.json --noEmit
+      - name: Run Tatum tests
+        run: cd tatum && bun test server/tatum.test.mjs --timeout 30000
+      - name: Run reconcile tests
+        run: cd tatum && bun test server/reconcile.test.mjs --timeout 30000
