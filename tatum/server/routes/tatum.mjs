@@ -284,8 +284,14 @@ function getUser(req, res) {
   // Dev mode: no password configured -> shared default user, no auth required.
   if (!expected) {
     if (!users.has('__default__')) {
-      users.set('__default__', { userId: 'default', wallets: [] })
-      persistUsers(res)
+      const newUser = { userId: 'default', wallets: [] }
+      users.set('__default__', newUser)
+      try {
+        persistUsers(res)
+      } catch (e) {
+        users.delete('__default__')
+        throw e
+      }
     }
     return users.get('__default__')
   }
@@ -318,10 +324,31 @@ router.get('/status', (_req, res) => {
 })
 
 // State (private keys are never returned)
-router.get('/state', (req, res) => {
-  const user = getUser(req, res)
+router.get('/state', async (req, res) => {
+  let user
+  try {
+    user = getUser(req, res)
+  } catch (err) {
+    return res.status(500).json({ error: err.message })
+  }
   if (!user) return
-  res.json({ wallets: user.wallets.map((w) => ({ address: w.address, label: w.label, balance: w.balance })), count: user.wallets.length })
+  // Fetch real on-chain balances from Tatum API when available
+  const wallets = await Promise.all(user.wallets.map(async (w) => {
+    let balance = w.balance
+    if (process.env.TATUM_API_KEY) {
+      try {
+        const resp = await tatumFetch(`/v3/ethereum/account/balance/${w.address}`)
+        if (resp.ok) {
+          const data = await resp.json()
+          balance = parseFloat(data.balance || '0')
+        }
+      } catch {
+        // Fall back to simulated balance
+      }
+    }
+    return { address: w.address, label: w.label, balance }
+  }))
+  res.json({ wallets, count: wallets.length })
 })
 
 // Check real on-chain balance for an address using Tatum API
