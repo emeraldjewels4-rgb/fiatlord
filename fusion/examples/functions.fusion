@@ -1,0 +1,19 @@
+// Functions, frames, strings and a for-loop in one bytecode-friendly program.
+
+def fib(n) {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+def apply(f, value) { return f(value) }
+
+let total = 0
+for i in range(10) { total += i }
+
+let label = "fusion" + "-" + "vm"
+
+print(fib(10))
+print(total)
+print(label)
+print(apply(fib, 7))
+print(abs(-7) + min(3, 5) + max(2, 9))

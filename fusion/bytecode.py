@@ -139,6 +139,10 @@ def compile_source(source: str, filename: str | None = None) -> bytes:
     try:
         tokens = Lexer(source).tokenize()
         program = Parser(tokens).parse()
+        if filename is not None:
+            from .modules import expand_program
+
+            program = expand_program(program, filename)
         return compile_program(program)
     except RecursionError as exc:
         raise FusionBytecodeError("source is too deeply nested") from exc

@@ -25,6 +25,143 @@ Run the tests with:
 python -m unittest discover -s fusion/tests -v
 ```
 
+To install the interpreter and the `fusion` console command from the repository
+root:
+
+```bash
+python -m pip install -e .
+fusion fusion/examples/hello.fusion
+```
+
+## One source, several targets
+
+The interpreter stays dependency-free. A bytecode subset can be compiled to
+the versioned FUS2 format, including `if`/`elif`/`else`, `while`, `for ... in
+range(...)`, `break`, `continue`, comparisons, compound assignments, `def`
+functions with `return`, `CALL`/`RET`/`CALL_INDIRECT` frames, strings and
+i32-only `abs`/`min`/`max`. The polyglot emitters accept the narrower
+straight-line subset below.
+
+```bash
+python -m fusion fusion/examples/polyglot.fusion --emit-bytecode build/polyglot.fbc
+python -m fusion fusion/examples/polyglot.fusion --emit-polyglot build/generated
+python -m fusion fusion/examples/arithmetic.fusion --emit-bytecode build/arithmetic.fbc
+python -m fusion --run-bytecode build/polyglot.fbc
+python -m fusion --disassemble build/polyglot.fbc
+python -m fusion --verify build/polyglot.fbc
+python -m fusion --hash build/polyglot.fbc
+```
+
+### FUS2 wire format
+
+A file starts with `FUS2` (four bytes) and one version byte (currently `1`).
+A little-endian uint32 line-table count follows, then that many
+`(uint32 code_offset, uint32 line)` pairs, then the code section.  Code offsets
+in the line table and every jump, call and function operand are relative to
+the start of the code section.
+
+Operands are signed little-endian int32 for `PUSH_I32`, jumps and calls,
+unsigned little-endian uint16 for slots and string lengths, and one byte for
+`CALL_INDIRECT` argument counts. Strings are UTF-8.  `STORE_U16` appends at
+`len(slots)` or updates an existing slot, so a declaration inside a loop can run
+again on each iteration.
+
+Functions use frames.  `CALL target argc` pops `argc` arguments into the new
+frame's slots, and `RET` restores the caller frame and pushes one return value.
+`CALL_INDIRECT argc` pops an integer function reference, so `let f = add` and
+`f(1, 2)` work.  A function reference is encoded as `-(code_offset + 1)`, which
+keeps it distinct from ordinary integers; a non-negative target is a runtime
+error.  `HALT` ends the main frame; function chunks follow it.
+
+Limits: 4096 stack values, 256 frames, 65536 slots per frame, and 16 million
+instructions per run.  The reference VM reports the source line of an error
+from the line table.
+
+Old `FUS1` files still run: they have no line table and their jump and call
+operands are absolute file offsets.  This keeps pre-versioning bytecode
+working while new bytecode carries functions, strings and source lines.
+
+`--emit-polyglot` writes `program.cpp`, `program.cs`, `program.vb`,
+`program.rs`, `program.js`, `program.ts`, `program.py`, `program.swift`,
+`program.kt`, `program.java`, `program.rb`, `program.go`, and the FUS2 binary
+`program.fbc`. The emitters
+only understand integer literals, integer bindings, `print` with one argument,
+unary `+`/`-`, and binary `+`/`-`/`*`. They generate source; they do not
+install or invoke a toolchain for each language.
+
+### Tooling
+
+- `--disassemble PATH` prints labelled instructions, jump targets and source lines.
+- `--verify PATH` checks the header, opcodes, line table and jump targets.
+- `--hash PATH` prints the SHA-256 of the bytecode for reproducible builds.
+- `fusion diff a.fbc b.fbc` compares two disassemblies and exits 1 on changes.
+- `fusion pack DIR -o bundle.fusp` / `fusion unpack bundle.fusp -o DIR` move a
+  directory as a zip archive with a `manifest.json`.
+- `fusion bench` times the interpreter and every built runner on one workload.
+- `fusion lsp` starts a small language server that publishes syntax diagnostics.
+- `--repl` (or `python -m fusion` with no file on a terminal) starts an
+  interactive session with persistent bindings.
+- `--run-bytecode PATH --trace` prints each executed instruction.
+- `--run-bytecode PATH --debug` steps interactively (`s`, `c`, `q`).
+- `import "other.fusion"` inlines another file's statements; paths are relative
+  to the importing file and cycles are errors.
+
+The small native runners live in `fusion/native/`:
+
+- `fusion/native/cpp/` — standalone C++17 runner, CMake project
+- `fusion/native/managed/` — shared C# bytecode VM plus C# and Visual Basic
+  entry points targeting .NET 8
+
+The native runners and the Bun runner implement the same FUS2 contract,
+including the instruction limit, and print `42` for `build/polyglot/program.fbc`
+when built. The toolchains are not bundled with this repository.
+
+```bash
+g++ -std=c++17 -O2 -static -o build/fusion-bytecode-cpp.exe fusion/native/cpp/main.cpp
+build/fusion-bytecode-cpp.exe build/polyglot/program.fbc
+
+dotnet build fusion/native/managed/CSharp/Fusion.Bytecode.CSharp.csproj -c Release
+dotnet fusion/native/managed/CSharp/bin/Release/net8.0/Fusion.Bytecode.CSharp.dll build/polyglot/program.fbc
+
+dotnet build fusion/native/managed/VisualBasic/Fusion.Bytecode.VisualBasic.vbproj -c Release
+dotnet fusion/native/managed/VisualBasic/bin/Release/net8.0/Fusion.Bytecode.VisualBasic.dll build/polyglot/program.fbc
+
+bun fusion/js/fus1-vm.ts build/polyglot/program.fbc
+```
+
+`fusion/examples/quantum.fusion` is a classical state-vector simulation of a
+Bell circuit. It uses only the normal Fusion interpreter and does not claim to
+run on quantum hardware. `fusion/examples/green_dragon.fusion` is a
+deterministic Green Dragon text-adventure demo that exercises functions,
+objects, loops and string building without input or randomness.
+
+## Bun, elliptic and optional GPT drafting
+
+The Bun entry points do not touch the chain, wallets or any database:
+
+```bash
+bun fusion/js/elliptic-demo.ts
+bun fusion/js/fus1-vm.ts build/polyglot/program.fbc
+```
+
+`elliptic-demo.ts` creates an ephemeral `secp256k1` key in memory, signs a
+message, verifies it, and prints only the public key. It never writes a key.
+`fus1-vm.ts` is a reference runner for the FUS2 binary emitted above.
+
+## Toolchains
+
+The polyglot emitters write source for C++, C#, Visual Basic, Rust,
+Node/JavaScript, TypeScript, Python, Swift, Kotlin, Java, Ruby, and Go. Bun is
+available here. GCC and the .NET 8
+SDK were installed temporarily to verify the C++, C#, and Visual Basic runners,
+then removed. The Rust, Java, Ruby, and Go files are generated source, not
+tested builds.
+
+Q, Q#, Viper, Dart, and SQL emitters were removed because their toolchains are
+not available here and the project will not claim untested support for them.
+Install a target's own toolchain before using any generated file; Fusion does
+not bundle or install them.
+
 ## A fused syntax
 
 Python-style and JavaScript-style spellings are both accepted:
@@ -116,7 +253,8 @@ defined.
 | `keys(object)`, `values(object)`, `has(container, key)` | object/collection helpers |
 | `join(list[, separator])`, `split(string[, separator])` | string/list conversion |
 | `upper`, `lower`, `trim` | string helpers |
-| `abs`, `min`, `max`, `sum` | numeric helpers |
+| `abs`, `min`, `max`, `sum`, `sqrt`, `floor`, `ceil` | numeric helpers |
+| `slice(value, start[, end])` | substring or sub-list |
 
 ## Solidarity glossary
 
@@ -138,8 +276,17 @@ the data file.
 
 This is an interpreter for experiments, not a production language:
 
-- no modules, imports, classes, exceptions, generators or async
+- no classes, exceptions, generators or async
+- imports are textual inlining; there are no namespaces
 - no operator overloading or user-defined types
 - no garbage-collection concerns beyond Python's own
-- no line numbers on runtime errors (syntax errors do carry line/column)
+- interpreter runtime errors carry no line numbers; bytecode errors do
 - recursion depth and `range()` size are bounded only by Python
+- bytecode supports only i32 values, UTF-8 strings, `abs`/`min`/`max`, and
+  `for ... in range(...)`; arrays, objects, closures and float math stay in
+  the interpreter
+- there is no WebAssembly target and no self-hosting milestone yet
+- the language server publishes syntax diagnostics only; completion, hover and
+  go-to-definition are not implemented
+- the optimizer does constant folding, dead-code elimination after
+  unconditional jumps, and jump threading

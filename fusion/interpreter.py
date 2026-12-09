@@ -202,6 +202,13 @@ class Interpreter:
             self._execute(statement, scope)
 
     def _execute(self, statement: Stmt, env: Environment) -> None:
+        if isinstance(statement, Import):
+            from .modules import parse_file
+
+            program = parse_file(statement.path)
+            self._execute_block(program.body, env, scoped=False)
+            return
+
         if isinstance(statement, Let):
             value = None if statement.value is None else self._evaluate(statement.value, env)
             env.define(statement.name, value, statement.const)
