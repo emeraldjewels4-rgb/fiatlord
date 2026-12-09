@@ -87,6 +87,8 @@
 /fusion/__pycache__/
 /fusion/tests/__pycache__/
 /fusion/**/*.pyc
+/fusion/native/managed/*/bin/
+/fusion/native/managed/*/obj/
 
 # The chain: a self-contained Node project with its own lockfile, tests and
 # deploy files. It has no runtime dependencies, but node_modules, chain data,
