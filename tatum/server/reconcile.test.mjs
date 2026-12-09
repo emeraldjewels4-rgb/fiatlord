@@ -131,3 +131,19 @@ test('reconcile: handles missing key gracefully', () => {
   expect(result.status).not.toBe(0)
   fs.rmSync(dir, { recursive: true, force: true })
 })
+test('reconcile: --online flag attempts API connectivity check without crashing', () => {
+  const { file, dir } = makeWalletFile({
+    __default__: [
+      { address: '0x1111111111111111111111111111111111111111', privateKey: 'pk-online', label: 'w1' },
+    ],
+  })
+  const result = runScript(file, KEY_HEX, ['--online'])
+  expect(result.status).toBe(0)
+  expect(result.stdout).toContain('Mode: online')
+  expect(result.stdout).toContain('Online mode: checking Tatum API connectivity...')
+  // Either the API responded or the check failed gracefully
+  const hasResponse = result.stdout.includes('API response status:')
+  const hasFailure = result.stdout.includes('API check failed')
+  expect(hasResponse || hasFailure).toBe(true)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
