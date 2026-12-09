@@ -1,6 +1,7 @@
 import express from 'express'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 import { loadUsers, saveUsers } from '../wallet-store.mjs'
+import { appendAudit } from '../audit-log.mjs'
 import { generateEthereumWallet, deriveEthereumAddress, getBalance, getEthereumBalance, deriveEthereumPrivateKey, sendEthereumTransaction } from '../tatum-client.mjs'
 
 const router = express.Router()
@@ -94,6 +95,7 @@ router.post('/auth/login', (req, res) => {
   const userId = crypto.randomUUID()
   users.set(token, { userId, wallets: [] })
   saveUsers(users)
+  appendAudit({ event: 'auth.login', userId })
   res.json({ token, userId })
 })
 
@@ -156,6 +158,7 @@ router.post('/wallets/generate', async (req, res) => {
     newWallets.push({ address: addr, balance: 0 })
   }
   saveUsers(users)
+  appendAudit({ event: 'wallet.generate', count: newWallets.length })
   res.json({ generated: newWallets.length, wallets: newWallets })
 })
 
@@ -193,6 +196,7 @@ router.post('/wallets/fill-sequence', async (req, res) => {
     }
   }
   saveUsers(users)
+  appendAudit({ event: 'wallet.fill-sequence', count: results.length, amount: amt })
   res.json({ filled: results.length, results })
 })
 
@@ -224,6 +228,7 @@ router.post('/wallets/topup', async (req, res) => {
   }
   w.balance += amt
   saveUsers(users)
+  appendAudit({ event: 'wallet.topup', address, amount: amt, txId: txId || null, simulated: !real })
   const payload = { address, balance: w.balance }
   if (txId) payload.txId = txId
   if (!real) payload.simulated = true
@@ -236,6 +241,7 @@ router.post('/wallets/reset', (req, res) => {
   if (!user) return
   user.wallets.length = 0
   saveUsers(users)
+  appendAudit({ event: 'wallet.reset' })
   res.json({ reset: true, count: 0 })
 })
 
@@ -271,6 +277,7 @@ router.post('/operator/refill', async (req, res) => {
     }
   }
   saveUsers(users)
+  appendAudit({ event: 'wallet.refill', count: results.length, amount: amt })
   res.json({ refilled: results.length, results })
 })
 
@@ -299,6 +306,7 @@ async function handleBalance(req, res, chain, addr) {
   }
   try {
     const data = await getBalance(c, addr)
+    appendAudit({ event: 'balance.check', chain: c, address: addr })
     res.json({ address: addr, chain: c, balance: data && data.balance, data })
   } catch (e) {
     res.status(502).json({ error: e && e.message ? e.message : 'balance check failed' })
