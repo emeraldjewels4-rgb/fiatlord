@@ -956,6 +956,14 @@ test('a login writes one audit line', async () => {
   }
 })
 
+test('the routes module does not depend on require', () => {
+  // Bun defines require, Node does not do so in an ES module. A require call
+  // would pass here in Bun and crash the server under Node.
+  const source = fs.readFileSync(new URL('./routes/tatum.mjs', import.meta.url), 'utf8')
+  expect(source).toContain("import fs from 'node:fs'")
+  expect(source).not.toMatch(/\brequire\s*\(/)
+})
+
 test('operator refill requires the admin password', async () => {
   const file = path.join(TEST_DIR, 'refill-admin.json')
   const previousFile = process.env.TATUM_WALLETS_FILE
