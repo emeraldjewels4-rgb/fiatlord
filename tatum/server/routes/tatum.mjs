@@ -483,6 +483,9 @@ router.get('/openapi.json', (_req, res) => {
 // from this cache at once and refreshes stale entries in the background, so a
 // slow Tatum call never delays the response.
 const BALANCE_CACHE_MS = Number(process.env.TATUM_BALANCE_CACHE_MS || 30_000)
+// Addresses that have not been seen for this long are dropped from the cache.
+const BALANCE_CACHE_TTL_MS = Number(process.env.TATUM_BALANCE_CACHE_TTL_MS || 10 * 60 * 1000)
+const MAX_BALANCE_CACHE_ENTRIES = 5000
 const balanceCache = new Map()
 
 function cachedBalance(address, fallback) {
@@ -490,15 +493,34 @@ function cachedBalance(address, fallback) {
   return entry && entry.balance !== null ? entry.balance : fallback
 }
 
+function pruneBalanceCache(now) {
+  for (const [address, entry] of balanceCache) {
+    if (now - entry.seen > BALANCE_CACHE_TTL_MS) balanceCache.delete(address)
+  }
+  if (balanceCache.size > MAX_BALANCE_CACHE_ENTRIES) {
+    const oldest = [...balanceCache.entries()].sort((a, b) => a[1].seen - b[1].seen)
+    for (const [address] of oldest.slice(0, balanceCache.size - MAX_BALANCE_CACHE_ENTRIES)) {
+      balanceCache.delete(address)
+    }
+  }
+}
+
+// Size of the cache. Used by tests and operation checks.
+export function balanceCacheSize() {
+  return balanceCache.size
+}
+
 function refreshBalances(addresses) {
   if (!process.env.TATUM_API_KEY) return
   const now = Date.now()
   for (const address of addresses) {
     const entry = balanceCache.get(address)
+    if (entry) entry.seen = now
     if (entry && (entry.refreshing || now - entry.at < BALANCE_CACHE_MS)) continue
     balanceCache.set(address, {
       balance: entry ? entry.balance : null,
       at: entry ? entry.at : 0,
+      seen: now,
       refreshing: true,
     })
     tatumFetch(`/v4/data/blockchains/balance?chain=ethereum-mainnet&address=${address}`)
@@ -506,7 +528,10 @@ function refreshBalances(addresses) {
         if (!resp.ok) return
         const data = await resp.json()
         const value = Number.parseFloat(data.balance || '0')
-        if (!Number.isNaN(value)) balanceCache.set(address, { balance: value, at: Date.now(), refreshing: false })
+        if (!Number.isNaN(value)) {
+          const current = balanceCache.get(address)
+          balanceCache.set(address, { balance: value, at: Date.now(), seen: current ? current.seen : Date.now(), refreshing: false })
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -533,6 +558,7 @@ router.get('/state', (req, res) => {
     balance: cachedBalance(w.address, w.balance),
   }))
   refreshBalances(user.wallets.map((w) => w.address))
+  pruneBalanceCache(Date.now())
   res.json({ wallets, count: wallets.length })
 })
 
