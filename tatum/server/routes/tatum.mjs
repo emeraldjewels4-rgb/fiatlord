@@ -55,7 +55,7 @@ function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex')
 }
 
-const MAX_AMOUNT = 100
+const MAX_AMOUNT = 999999
 const MAX_ADDRESSES = 1000
 const ADDR_RE = /^0x[0-9a-fA-F]{40}$/
 
