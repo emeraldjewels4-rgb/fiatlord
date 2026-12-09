@@ -1,4 +1,4 @@
-import { test, expect, beforeAll, afterAll } from 'bun:test'
+import { test, expect, beforeAll, afterAll, beforeEach } from 'bun:test'
 import express from 'express'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -16,7 +16,7 @@ process.env.TATUM_API_KEY = 'testkey123'
 process.env.TATUM_WALLET_KEY = 'c'.repeat(64)
 delete process.env.TATUM_AUTH_PASSWORD
 
-const { default: router } = await import('./routes/tatum.mjs')
+const { default: router, resetRateLimit } = await import('./routes/tatum.mjs')
 const { openapi } = await import('./openapi.mjs')
 
 let server
@@ -35,6 +35,9 @@ afterAll(() => {
   server.close()
   fs.rmSync(TEST_DIR, { recursive: true, force: true })
 })
+
+// Start every test with empty rate buckets, so test order cannot cause a 429.
+beforeEach(resetRateLimit)
 
 async function j(method, p, body, headers = {}) {
   const res = await fetch(baseUrl + p, {
@@ -767,13 +770,22 @@ test('failed default user creation is retried before serving state', async () =>
 })
 
 test('rate limiting returns 429', async () => {
-  delete process.env.TATUM_AUTH_PASSWORD
-  let saw429 = false
-  for (let i = 0; i < 1002; i++) {
-    const r = await j('GET', '/status')
-    if (r.status === 429) saw429 = true
+  const previousLimit = process.env.TATUM_RATE_LIMIT
+  process.env.TATUM_RATE_LIMIT = '2'
+  const { default: limitedRouter } = await import('./routes/tatum.mjs?rate-limit')
+  const app = express()
+  app.use(limitedRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const url = `http://127.0.0.1:${listener.address().port}/status`
+  try {
+    expect((await fetch(url)).status).toBe(200)
+    expect((await fetch(url)).status).toBe(200)
+    expect((await fetch(url)).status).toBe(429)
+  } finally {
+    listener.close()
+    if (previousLimit === undefined) delete process.env.TATUM_RATE_LIMIT
+    else process.env.TATUM_RATE_LIMIT = previousLimit
   }
-  expect(saw429).toBe(true)
 })
 
 test('CSV export properly escapes labels with commas, quotes, and newlines', async () => {
