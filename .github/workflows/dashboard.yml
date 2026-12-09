@@ -196,9 +196,15 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       # --with-deps installs Chromium's shared libraries as well as the browser,
-      # so both Playwright specs can launch on a bare ubuntu-latest runner.
+      # so both Playwright specs can launch on a bare ubuntu-latest runner. The
+      # apt output fills pages of the log and hides the spec results below it,
+      # so it goes to a file and is printed only when the install fails.
       - name: Install Chromium and its system dependencies
-        run: npx playwright install --with-deps chromium
+        run: |
+          if ! npx playwright install --with-deps chromium > "$RUNNER_TEMP/pw-install.log" 2>&1; then
+            tail -40 "$RUNNER_TEMP/pw-install.log"
+            exit 1
+          fi
 
       # test:web runs web9999.spec.mjs and mining.spec.mjs. The list reporter
       # prints every test and assertion result even when a spec fails.
