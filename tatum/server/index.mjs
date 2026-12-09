@@ -22,8 +22,8 @@ async function start() {
     appType: 'spa',
   })
   app.use(vite.middlewares)
-  app.listen(PORT, () => {
-    console.log(`Dev server running on http://localhost:${PORT}`)
+  app.listen(PORT, '127.0.0.1', () => {
+    console.log(`Dev server running on http://127.0.0.1:${PORT}`)
   })
 }
 

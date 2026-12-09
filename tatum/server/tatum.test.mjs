@@ -432,7 +432,7 @@ test('actual server migrates a legacy token and accepts it', async () => {
   child.stderr.on('data', (chunk) => { output += chunk })
   try {
     const deadline = Date.now() + 15000
-    while (!output.includes(`Dev server running on http://localhost:${port}`)) {
+    while (!output.includes(`Dev server running on http://127.0.0.1:${port}`)) {
       if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Server exited: ${output}`)
       if (Date.now() > deadline) throw new Error(`Server did not start: ${output}`)
       await Bun.sleep(50)
