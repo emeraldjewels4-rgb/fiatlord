@@ -1173,7 +1173,7 @@ test('/state answers before the balance refresh finishes', async () => {
   }
 })
 
-test('operator topup repeats the stored response for one idempotency key', async () => {
+test('operator routes repeat the stored response for one idempotency key', async () => {
   const file = path.join(TEST_DIR, 'idempotency.json')
   const previousFile = process.env.TATUM_WALLETS_FILE
   const previousAuth = process.env.TATUM_AUTH_PASSWORD
@@ -1234,9 +1234,26 @@ test('operator topup repeats the stored response for one idempotency key', async
     expect(other.status).toBe(200)
     expect(transactionCalls).toBe(2)
 
+    // fill-sequence repeats too.
+    const fillFirst = await call('/wallets/fill-sequence', { addresses: [address], amount: 1 }, { 'Idempotency-Key': 'fill-1' })
+    expect(fillFirst.status).toBe(200)
+    expect(transactionCalls).toBe(3)
+    const fillRetry = await call('/wallets/fill-sequence', { addresses: [address], amount: 1 }, { 'Idempotency-Key': 'fill-1' })
+    expect(fillRetry.data).toEqual(fillFirst.data)
+    expect(transactionCalls).toBe(3)
+
+    // refill repeats too.
+    const admin = { 'x-admin-password': 'test-admin-password' }
+    const refillFirst = await call('/operator/refill', { addresses: [address], amount: 1 }, { ...admin, 'Idempotency-Key': 'refill-1' })
+    expect(refillFirst.status).toBe(200)
+    expect(transactionCalls).toBe(4)
+    const refillRetry = await call('/operator/refill', { addresses: [address], amount: 1 }, { ...admin, 'Idempotency-Key': 'refill-1' })
+    expect(refillRetry.data).toEqual(refillFirst.data)
+    expect(transactionCalls).toBe(4)
+
     const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
     const keys = Object.values(stored).flatMap((u) => Object.keys(u.idempotency || {}))
-    expect(keys.sort()).toEqual(['retry-1', 'retry-2'])
+    expect(keys.sort()).toEqual(['fill-1', 'refill-1', 'retry-1', 'retry-2'])
   } finally {
     global.fetch = originalFetch
     listener.close()
@@ -1247,6 +1264,70 @@ test('operator topup repeats the stored response for one idempotency key', async
     else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
     if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
     else process.env.TATUM_API_KEY = previousApiKey
+  }
+})
+
+test('balance cache drops addresses that are no longer seen', async () => {
+  const file = path.join(TEST_DIR, 'state-evict.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousAuth = process.env.TATUM_AUTH_PASSWORD
+  const previousApiKey = process.env.TATUM_API_KEY
+  const previousCacheMs = process.env.TATUM_BALANCE_CACHE_MS
+  const previousTtlMs = process.env.TATUM_BALANCE_CACHE_TTL_MS
+  process.env.TATUM_WALLETS_FILE = file
+  delete process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_API_KEY = 'testkey123'
+  process.env.TATUM_BALANCE_CACHE_MS = '1000'
+  process.env.TATUM_BALANCE_CACHE_TTL_MS = '50'
+
+  const { default: evictRouter, balanceCacheSize } = await import('./routes/tatum.mjs?state-evict')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', evictRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  const originalFetch = global.fetch
+  global.fetch = async (url, init) => {
+    if (String(url).includes('/v4/data/blockchains/balance')) {
+      return new Response(JSON.stringify({ balance: '4' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return originalFetch(url, init)
+  }
+
+  try {
+    const gen = await fetch(base + '/wallets/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ count: 1 }),
+    })
+    expect(gen.status).toBe(200)
+    await fetch(base + '/state')
+    for (let i = 0; i < 100 && balanceCacheSize() === 0; i++) await sleep(10)
+    expect(balanceCacheSize()).toBe(1)
+
+    // The wallet is gone, so after the TTL the entry is dropped.
+    const reset = await fetch(base + '/wallets/reset', { method: 'POST' })
+    expect(reset.status).toBe(200)
+    await sleep(70)
+    await fetch(base + '/state')
+    expect(balanceCacheSize()).toBe(0)
+  } finally {
+    global.fetch = originalFetch
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousAuth
+    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
+    else process.env.TATUM_API_KEY = previousApiKey
+    if (previousCacheMs === undefined) delete process.env.TATUM_BALANCE_CACHE_MS
+    else process.env.TATUM_BALANCE_CACHE_MS = previousCacheMs
+    if (previousTtlMs === undefined) delete process.env.TATUM_BALANCE_CACHE_TTL_MS
+    else process.env.TATUM_BALANCE_CACHE_TTL_MS = previousTtlMs
   }
 })
 
@@ -1675,68 +1756,3 @@ test('/state completes while a write holds the per-user lock', async () => {
     else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
   }
 }, 15000)
-
-test('balance cache drops addresses that are no longer seen', async () => {
-  const file = path.join(TEST_DIR, 'state-evict.json')
-  const previousFile = process.env.TATUM_WALLETS_FILE
-  const previousAuth = process.env.TATUM_AUTH_PASSWORD
-  const previousApiKey = process.env.TATUM_API_KEY
-  const previousCacheMs = process.env.TATUM_BALANCE_CACHE_MS
-  const previousTtlMs = process.env.TATUM_BALANCE_CACHE_TTL_MS
-  process.env.TATUM_WALLETS_FILE = file
-  delete process.env.TATUM_AUTH_PASSWORD
-  process.env.TATUM_API_KEY = 'testkey123'
-  process.env.TATUM_BALANCE_CACHE_MS = '1000'
-  process.env.TATUM_BALANCE_CACHE_TTL_MS = '50'
-
-  const { default: evictRouter, balanceCacheSize } = await import('./routes/tatum.mjs?state-evict')
-  const app = express()
-  app.use(express.json())
-  app.use('/api/tatum', evictRouter)
-  const listener = app.listen(0, '127.0.0.1')
-  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-
-  const originalFetch = global.fetch
-  global.fetch = async (url, init) => {
-    if (String(url).includes('/v4/data/blockchains/balance')) {
-      return new Response(JSON.stringify({ balance: '4' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
-    return originalFetch(url, init)
-  }
-
-  try {
-    const gen = await fetch(base + '/wallets/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ count: 1 }),
-    })
-    expect(gen.status).toBe(200)
-    await fetch(base + '/state')
-    for (let i = 0; i < 100 && balanceCacheSize() === 0; i++) await sleep(10)
-    expect(balanceCacheSize()).toBe(1)
-
-    // The wallet is gone, so after the TTL the entry is dropped.
-    const reset = await fetch(base + '/wallets/reset', { method: 'POST' })
-    expect(reset.status).toBe(200)
-    await sleep(70)
-    await fetch(base + '/state')
-    expect(balanceCacheSize()).toBe(0)
-  } finally {
-    global.fetch = originalFetch
-    listener.close()
-    process.env.TATUM_WALLETS_FILE = previousFile
-    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
-    else process.env.TATUM_AUTH_PASSWORD = previousAuth
-    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
-    else process.env.TATUM_API_KEY = previousApiKey
-    if (previousCacheMs === undefined) delete process.env.TATUM_BALANCE_CACHE_MS
-    else process.env.TATUM_BALANCE_CACHE_MS = previousCacheMs
-    if (previousTtlMs === undefined) delete process.env.TATUM_BALANCE_CACHE_TTL_MS
-    else process.env.TATUM_BALANCE_CACHE_TTL_MS = previousTtlMs
-  }
-})
-
