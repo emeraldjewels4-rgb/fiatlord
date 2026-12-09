@@ -391,8 +391,15 @@ router.get('/wallets/export', (req, res) => {
     }))
     res.json({ exported: exported.length, wallets: exported, format: 'json' })
   } else if (format === 'csv') {
+    const csvEscape = (val) => {
+      const s = String(val)
+      if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
+        return '"' + s.replace(/"/g, '""') + '"'
+      }
+      return s
+    }
     const header = 'address,label,balance'
-    const rows = user.wallets.map((w) => `${w.address},${w.label},${w.balance}`)
+    const rows = user.wallets.map((w) => `${csvEscape(w.address)},${csvEscape(w.label)},${csvEscape(w.balance)}`)
     res.type('text/csv').send([header, ...rows].join('\n'))
   } else {
     res.status(400).json({ error: 'format must be json or csv' })
