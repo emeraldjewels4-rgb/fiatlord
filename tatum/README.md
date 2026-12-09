@@ -15,6 +15,7 @@ Set these before running:
 
 - `TATUM_API_KEY` — Tatum API key.
 - `PORT` — server port (default 3000).
+- `TATUM_AUTH_PASSWORD` — when set, all wallet routes require `Authorization: Bearer <token>` from `POST /auth/login`.
 
 ## Run
 

@@ -23,55 +23,60 @@ function validAddresses(v) {
   return out
 }
 
-function parseCookies(req) {
-  const out = {}
-  const header = req.headers.cookie || ''
-  for (const part of header.split(';')) {
-    const [k, ...v] = part.trim().split('=')
-    if (k) out[k] = decodeURIComponent(v.join('='))
+// In-memory user store: token -> { userId, wallets }
+const users = new Map()
+
+function getToken(req) {
+  const h = req.headers.authorization || ''
+  const m = h.match(/^Bearer\s+(.+)$/i)
+  return m ? m[1].trim() : null
+}
+
+function getUser(req, res) {
+  const token = getToken(req)
+  if (!token || !users.has(token)) {
+    res.status(401).json({ error: 'unauthorized' })
+    return null
   }
-  return out
+  return users.get(token)
 }
 
-// Per-session wallet storage so users cannot read each other's wallets.
-const sessions = new Map()
-
-function getSession(req, res) {
-  const cookies = parseCookies(req)
-  let sid = cookies.tatum_sid
-  if (!sid) {
-    sid = crypto.randomUUID()
-    res.cookie('tatum_sid', sid, { httpOnly: true, sameSite: 'lax', path: '/' })
+// Login: issue a non-guessable token bound to a user id.
+router.post('/auth/login', (req, res) => {
+  const { password } = req.body || {}
+  const expected = process.env.TATUM_AUTH_PASSWORD
+  if (!expected || password !== expected) {
+    return res.status(401).json({ error: 'invalid credentials' })
   }
-  if (!sessions.has(sid)) sessions.set(sid, [])
-  return sessions.get(sid)
-}
-
-function publicWallet(w) {
-  return { address: w.address, balance: w.balance }
-}
+  const token = crypto.randomUUID()
+  const userId = crypto.randomUUID()
+  users.set(token, { userId, wallets: [] })
+  res.json({ token, userId })
+})
 
 // Status
 router.get('/status', (_req, res) => {
-  res.json({ status: 'ok', hasKey: Boolean(process.env.TATUM_API_KEY) })
+  res.json({ status: 'ok', hasKey: Boolean(process.env.TATUM_API_KEY), authRequired: Boolean(process.env.TATUM_AUTH_PASSWORD) })
 })
 
 // State (private keys are never returned)
 router.get('/state', (req, res) => {
-  const wallets = getSession(req, res)
-  res.json({ wallets: wallets.map(publicWallet), count: wallets.length })
+  const user = getUser(req, res)
+  if (!user) return
+  res.json({ wallets: user.wallets.map((w) => ({ address: w.address, balance: w.balance })), count: user.wallets.length })
 })
 
 // Generate wallet addresses (private keys stay server-side)
 router.post('/wallets/generate', (req, res) => {
+  const user = getUser(req, res)
+  if (!user) return
   const { count = 1 } = req.body || {}
   const n = Math.max(1, Math.min(100, Number(count) || 1))
-  const wallets = getSession(req, res)
   const newWallets = []
   for (let i = 0; i < n; i++) {
     const priv = randomPrivateKey()
     const addr = deriveAddress(priv)
-    wallets.push({ address: addr, privateKey: priv, balance: 0 })
+    user.wallets.push({ address: addr, privateKey: priv, balance: 0 })
     newWallets.push({ address: addr, balance: 0 })
   }
   res.json({ generated: newWallets.length, wallets: newWallets })
@@ -79,15 +84,16 @@ router.post('/wallets/generate', (req, res) => {
 
 // Fill sequence: top up a list of addresses
 router.post('/wallets/fill-sequence', (req, res) => {
+  const user = getUser(req, res)
+  if (!user) return
   const { addresses = [], amount = 0.01 } = req.body || {}
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const list = validAddresses(addresses)
   if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
-  const wallets = getSession(req, res)
   const results = []
   for (const addr of list) {
-    const w = wallets.find((x) => x.address === addr)
+    const w = user.wallets.find((x) => x.address === addr)
     if (w) {
       w.balance += amt
       results.push({ address: addr, balance: w.balance })
@@ -100,37 +106,40 @@ router.post('/wallets/fill-sequence', (req, res) => {
 
 // Topup a single wallet
 router.post('/wallets/topup', (req, res) => {
+  const user = getUser(req, res)
+  if (!user) return
   const { address, amount = 0.01 } = req.body || {}
   if (typeof address !== 'string' || !ADDR_RE.test(address)) {
     return res.status(400).json({ error: 'address must be a valid hex address' })
   }
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
-  const wallets = getSession(req, res)
-  const w = wallets.find((x) => x.address === address)
+  const w = user.wallets.find((x) => x.address === address)
   if (!w) return res.status(404).json({ error: 'wallet not found' })
   w.balance += amt
   res.json({ address, balance: w.balance })
 })
 
-// Reset all wallets for this session
+// Reset all wallets for this user
 router.post('/wallets/reset', (req, res) => {
-  const wallets = getSession(req, res)
-  wallets.length = 0
+  const user = getUser(req, res)
+  if (!user) return
+  user.wallets.length = 0
   res.json({ reset: true, count: 0 })
 })
 
 // Operator refill (alias)
 router.post('/operator/refill', (req, res) => {
+  const user = getUser(req, res)
+  if (!user) return
   const { addresses = [], amount = 0.01 } = req.body || {}
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const list = validAddresses(addresses)
   if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
-  const wallets = getSession(req, res)
   const results = []
   for (const addr of list) {
-    const w = wallets.find((x) => x.address === addr)
+    const w = user.wallets.find((x) => x.address === addr)
     if (w) {
       w.balance += amt
       results.push({ address: addr, balance: w.balance })

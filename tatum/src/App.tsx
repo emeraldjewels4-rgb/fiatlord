@@ -1,10 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 type Wallet = { address: string; balance: number }
 
 const API = '/api/tatum'
 
 export default function App() {
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem('tatum_token'))
+  const [password, setPassword] = useState('')
+  const [authRequired, setAuthRequired] = useState(false)
   const [wallets, setWallets] = useState<Wallet[]>([])
   const [count, setCount] = useState(3)
   const [amount, setAmount] = useState(0.01)
@@ -17,16 +20,30 @@ export default function App() {
     setLog((prev) => [...prev, msg])
   }
 
+  useEffect(() => {
+    fetch(`${API}/status`)
+      .then((r) => r.json())
+      .then((d) => setAuthRequired(Boolean(d?.authRequired)))
+      .catch(() => {})
+  }, [])
+
   async function call(path: string, body?: any) {
     setLoading(true)
     setError(null)
     try {
+      const headers: Record<string, string> = body ? { 'Content-Type': 'application/json' } : {}
+      if (token) headers['Authorization'] = `Bearer ${token}`
       const res = await fetch(`${API}${path}`, {
         method: body ? 'POST' : 'GET',
-        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        headers,
         body: body ? JSON.stringify(body) : undefined,
       })
       const data = await res.json()
+      if (res.status === 401) {
+        setToken(null)
+        localStorage.removeItem('tatum_token')
+        throw new Error('unauthorized')
+      }
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
       return data
     } catch (e: any) {
@@ -35,6 +52,30 @@ export default function App() {
     } finally {
       setLoading(false)
     }
+  }
+
+  async function login() {
+    try {
+      const res = await fetch(`${API}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      localStorage.setItem('tatum_token', data.token)
+      setToken(data.token)
+      setPassword('')
+      append('Logged in')
+    } catch (e: any) {
+      setError(e?.message || String(e))
+    }
+  }
+
+  function logout() {
+    setToken(null)
+    localStorage.removeItem('tatum_token')
+    setWallets([])
   }
 
   async function generate() {
@@ -82,10 +123,34 @@ export default function App() {
     } catch {}
   }
 
+  if (authRequired && !token) {
+    return (
+      <div className="min-h-screen bg-gray-100 p-6 flex items-center justify-center">
+        <div className="bg-white p-6 rounded shadow space-y-3 w-80">
+          <h1 className="text-xl font-bold">Login</h1>
+          {error && <div className="bg-red-100 text-red-700 p-2 rounded text-sm">{error}</div>}
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="password"
+            className="border p-2 w-full"
+          />
+          <button onClick={login} disabled={loading} className="bg-blue-500 text-white px-3 py-2 rounded w-full disabled:opacity-50">
+            Login
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="min-h-screen bg-gray-100 p-6">
       <div className="max-w-4xl mx-auto space-y-6">
-        <h1 className="text-2xl font-bold">Tatum Wallet Dispenser</h1>
+        <div className="flex justify-between items-center">
+          <h1 className="text-2xl font-bold">Tatum Wallet Dispenser</h1>
+          {token && <button onClick={logout} className="text-sm text-gray-600 underline">Logout</button>}
+        </div>
 
         {error && (
           <div className="bg-red-100 text-red-700 p-3 rounded">{error}</div>
