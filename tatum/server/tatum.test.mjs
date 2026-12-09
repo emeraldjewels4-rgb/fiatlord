@@ -457,6 +457,91 @@ test('actual server migrates a legacy token and accepts it', async () => {
   }
 }, 20000)
 
+test('failed saves do not retain login or wallet changes in memory', async () => {
+  const file = path.join(TEST_DIR, 'rollback-wallets.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousPassword = process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_WALLETS_FILE = file
+  process.env.TATUM_AUTH_PASSWORD = 'rollback-password'
+  const { default: rollbackRouter } = await import('./routes/tatum.mjs?rollback-wallets')
+  const app = express()
+  app.use(express.json())
+  app.use(rollbackRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}`
+  const request = async (route, body, token) => {
+    const response = await fetch(base + route, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    return response
+  }
+  try {
+    fs.mkdirSync(file + '.tmp')
+    expect((await request('/auth/login', { password: 'rollback-password' })).status).toBe(500)
+    fs.rmdirSync(file + '.tmp')
+    const login = await request('/auth/login', { password: 'rollback-password' })
+    expect(login.status).toBe(200)
+    const { token } = await login.json()
+    expect(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')))).toHaveLength(1)
+    const generated = await request('/wallets/generate', { count: 1 }, token)
+    const address = (await generated.json()).wallets[0].address
+    const before = await (await request('/state', undefined, token)).json()
+    const diskBefore = fs.readFileSync(file, 'utf8')
+    for (const [route, body] of [
+      ['/wallets/generate', { count: 1 }],
+      ['/wallets/topup', { address, amount: 1 }],
+      ['/wallets/fill-sequence', { addresses: [address], amount: 1 }],
+      ['/operator/refill', { addresses: [address], amount: 1 }],
+      ['/wallets/reset', {}],
+    ]) {
+      fs.mkdirSync(file + '.tmp')
+      try {
+        expect((await request(route, body, token)).status).toBe(500)
+        expect(await (await request('/state', undefined, token)).json()).toEqual(before)
+        expect(fs.readFileSync(file, 'utf8')).toBe(diskBefore)
+      } finally {
+        fs.rmdirSync(file + '.tmp')
+      }
+    }
+    expect((await request('/wallets/topup', { address, amount: 1 }, token)).status).toBe(200)
+    expect((await (await request('/state', undefined, token)).json()).wallets[0].balance).toBe(1)
+  } finally {
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousPassword
+  }
+})
+
+test('failed default user creation is retried before serving state', async () => {
+  const file = path.join(TEST_DIR, 'rollback-default.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousPassword = process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_WALLETS_FILE = file
+  delete process.env.TATUM_AUTH_PASSWORD
+  const { default: rollbackRouter } = await import('./routes/tatum.mjs?rollback-default')
+  const app = express()
+  app.use(rollbackRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const url = `http://127.0.0.1:${listener.address().port}/state`
+  try {
+    fs.mkdirSync(file + '.tmp')
+    expect((await fetch(url)).status).toBe(500)
+    expect((await fetch(url)).status).toBe(500)
+    expect(fs.existsSync(file)).toBe(false)
+    fs.rmdirSync(file + '.tmp')
+    expect((await fetch(url)).status).toBe(200)
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).__default__).toBeDefined()
+  } finally {
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousPassword
+  }
+})
+
 test('rate limiting returns 429', async () => {
   delete process.env.TATUM_AUTH_PASSWORD
   let saw429 = false

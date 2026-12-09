@@ -129,21 +129,27 @@ const users = loadUsers()
   if (migrated) saveUsers(users)
 }
 
+// Route handlers and wallet writes are synchronous, so a failed write can
+// restore the exact state that existed when the request began.
+router.use((req, res, next) => {
+  res.locals.walletSnapshot = structuredClone(users)
+  next()
+})
+
 function getToken(req) {
   const h = req.headers.authorization || ''
   const m = h.match(/^Bearer\s+(.+)$/i)
   return m ? m[1].trim() : null
 }
 
-const DEFAULT_USER = { userId: 'default', wallets: [] }
-
 function getUser(req, res) {
   const expected = process.env.TATUM_AUTH_PASSWORD
   // Dev mode: no password configured -> shared default user, no auth required.
   if (!expected) {
     if (!users.has('__default__')) {
-      users.set('__default__', DEFAULT_USER)
+      users.set('__default__', { userId: 'default', wallets: [] })
       saveUsers(users)
+      res.locals.walletSnapshot = structuredClone(users)
     }
     res.locals.auditUserId = users.get('__default__').userId
     return users.get('__default__')
@@ -270,6 +276,15 @@ router.post('/operator/refill', (req, res) => {
   }
   saveUsers(users)
   res.json({ refilled: results.length, results })
+})
+
+router.use((err, req, res, next) => {
+  const snapshot = res.locals.walletSnapshot
+  if (snapshot) {
+    users.clear()
+    for (const [key, user] of snapshot) users.set(key, user)
+  }
+  next(err)
 })
 
 export default router
