@@ -164,9 +164,19 @@ test('read route responses match their documented schemas', async () => {
     return result
   }
 
-  // Readiness needs an existing wallet store, so create one first.
-  const generated = await j('POST', '/wallets/generate', { count: 1 })
-  expect(generated.status).toBe(200)
+  // A fresh deploy has no wallet store file yet. Readiness must still pass,
+  // because the app creates the store on first write.
+  const freshFile = path.join(TEST_DIR, 'fresh-deploy', 'wallets.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  process.env.TATUM_WALLETS_FILE = freshFile
+  try {
+    const ready = await j('GET', '/readyz')
+    expect(ready.status).toBe(200)
+    expect(ready.data.ready).toBe(true)
+    expect(ready.data.walletStoreAccessible).toBe(true)
+  } finally {
+    process.env.TATUM_WALLETS_FILE = previousFile
+  }
 
   for (const path of ['/status', '/healthz', '/readyz', '/metrics', '/wallets/export', '/state']) {
     const result = await checkRoute(path)

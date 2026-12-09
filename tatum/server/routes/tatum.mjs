@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import express from 'express'
 import crypto from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -709,16 +710,23 @@ router.get('/healthz', (_req, res) => {
 
 router.get('/readyz', (_req, res) => {
   const checks = { ready: true }
-  // Check wallet store is accessible
+  // Check wallet store is accessible. The store is created on first write, so a
+  // missing file is fine when its folder can be created and is writable.
   const walletsFile = process.env.TATUM_WALLETS_FILE
+  checks.walletStoreAccessible = false
   if (walletsFile) {
     try {
-      checks.walletStoreAccessible = fs.existsSync(walletsFile)
+      if (fs.existsSync(walletsFile)) {
+        checks.walletStoreAccessible = true
+      } else {
+        const dir = path.dirname(walletsFile)
+        fs.mkdirSync(dir, { recursive: true })
+        fs.accessSync(dir, fs.constants.W_OK)
+        checks.walletStoreAccessible = true
+      }
     } catch {
       checks.walletStoreAccessible = false
     }
-  } else {
-    checks.walletStoreAccessible = false
   }
   // Check wallet key is set
   checks.hasWalletKey = Boolean(process.env.TATUM_WALLET_KEY)
