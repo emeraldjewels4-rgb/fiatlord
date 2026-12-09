@@ -352,24 +352,51 @@ router.get('/state', async (req, res) => {
 })
 
 // Check real on-chain balance for an address using Tatum API
+const SUPPORTED_CHAINS = {
+  ethereum: 'ethereum',
+  eth: 'ethereum',
+  polygon: 'polygon',
+  matic: 'polygon',
+  bsc: 'bsc',
+  binance: 'bsc',
+  avalanche: 'avalanche',
+  avax: 'avalanche',
+  arbitrum: 'arbitrum',
+  optimism: 'optimism',
+  fantom: 'fantom',
+  ftm: 'fantom',
+  celo: 'celo',
+  klaytn: 'klaytn',
+  cronos: 'cronos',
+  harmony: 'harmony',
+  moonbeam: 'moonbeam',
+  moonriver: 'moonriver',
+  palm: 'palm',
+  chiliz: 'chiliz',
+}
+
 router.get('/wallets/onchain-balance', async (req, res) => {
   const user = getUser(req, res)
   if (!user) return
-  const { address } = req.query
+  const { address, chain = 'ethereum' } = req.query
   if (typeof address !== 'string' || !ADDR_RE.test(address)) {
     return res.status(400).json({ error: 'address must be a valid hex address' })
+  }
+  const normalizedChain = SUPPORTED_CHAINS[String(chain).toLowerCase()]
+  if (!normalizedChain) {
+    return res.status(400).json({ error: 'unsupported chain: ' + chain + '. Supported: ' + Object.keys(SUPPORTED_CHAINS).join(', ') })
   }
   // Verify the address belongs to this user
   const w = user.wallets.find((x) => x.address === address)
   if (!w) return res.status(404).json({ error: 'wallet not found' })
   try {
-    const resp = await tatumFetch(`/v3/ethereum/account/balance/${address}`)
+    const resp = await tatumFetch(`/v3/${normalizedChain}/account/balance/${address}`)
     if (!resp.ok) {
       const body = await resp.json().catch(() => ({}))
       return res.status(resp.status).json({ error: body.message || 'Tatum API error' })
     }
     const data = await resp.json()
-    res.json({ address, onchainBalance: data.balance || '0', label: w.label })
+    res.json({ address, chain: normalizedChain, onchainBalance: data.balance || '0', label: w.label })
   } catch (e) {
     if (e instanceof MissingApiKeyError) {
       return res.status(503).json({ error: 'Tatum API key not configured' })
