@@ -155,3 +155,26 @@ export async function deriveEthereumPrivateKey(mnemonic, index) {
   }
   return key
 }
+
+
+export async function sendEthereumTransaction(to, amount, fromPrivateKey) {
+  const response = await tatumFetch('/v3/ethereum/transaction', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      currency: 'ETH',
+      to,
+      amount: String(amount),
+      fromPrivateKey,
+    }),
+  })
+  if (!response.ok) {
+    throw new Error(`Tatum transaction send failed: ${response.status}`)
+  }
+  const body = await response.json()
+  const txId = body && (body.txId || body.txHash || body.id)
+  if (typeof txId !== 'string') {
+    throw new Error('Tatum transaction response missing txId')
+  }
+  return txId
+}

@@ -1,7 +1,7 @@
 import express from 'express'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 import { loadUsers, saveUsers } from '../wallet-store.mjs'
-import { generateEthereumWallet, deriveEthereumAddress, getBalance, getEthereumBalance, deriveEthereumPrivateKey } from '../tatum-client.mjs'
+import { generateEthereumWallet, deriveEthereumAddress, getBalance, getEthereumBalance, deriveEthereumPrivateKey, sendEthereumTransaction } from '../tatum-client.mjs'
 
 const router = express.Router()
 
@@ -160,7 +160,7 @@ router.post('/wallets/generate', async (req, res) => {
 })
 
 // Fill sequence: top up a list of addresses
-router.post('/wallets/fill-sequence', (req, res) => {
+router.post('/wallets/fill-sequence', async (req, res) => {
   const user = getUser(req, res)
   if (!user) return
   const { addresses = [], amount = 0.01 } = req.body || {}
@@ -168,12 +168,26 @@ router.post('/wallets/fill-sequence', (req, res) => {
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const list = validAddresses(addresses)
   if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
+  const fromKey = process.env.TATUM_FROM_PRIVATE_KEY
   const results = []
   for (const addr of list) {
     const w = user.wallets.find((x) => x.address === addr)
     if (w) {
+      let txId = null
+      let real = false
+      if (fromKey) {
+        try {
+          txId = await sendEthereumTransaction(addr, amt, fromKey)
+          real = true
+        } catch {
+          real = false
+        }
+      }
       w.balance += amt
-      results.push({ address: addr, balance: w.balance })
+      const entry = { address: addr, balance: w.balance }
+      if (txId) entry.txId = txId
+      if (!real) entry.simulated = true
+      results.push(entry)
     } else {
       results.push({ address: addr, error: 'not found' })
     }
@@ -183,7 +197,7 @@ router.post('/wallets/fill-sequence', (req, res) => {
 })
 
 // Topup a single wallet
-router.post('/wallets/topup', (req, res) => {
+router.post('/wallets/topup', async (req, res) => {
   const user = getUser(req, res)
   if (!user) return
   const { address, amount = 0.01 } = req.body || {}
@@ -194,9 +208,26 @@ router.post('/wallets/topup', (req, res) => {
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const w = user.wallets.find((x) => x.address === address)
   if (!w) return res.status(404).json({ error: 'wallet not found' })
+
+  // Try a real Tatum transaction when a source key is configured; fall back to
+  // a simulated balance update when the API is unavailable or no key is set.
+  const fromKey = process.env.TATUM_FROM_PRIVATE_KEY
+  let txId = null
+  let real = false
+  if (fromKey) {
+    try {
+      txId = await sendEthereumTransaction(address, amt, fromKey)
+      real = true
+    } catch {
+      real = false
+    }
+  }
   w.balance += amt
   saveUsers(users)
-  res.json({ address, balance: w.balance })
+  const payload = { address, balance: w.balance }
+  if (txId) payload.txId = txId
+  if (!real) payload.simulated = true
+  res.json(payload)
 })
 
 // Reset all wallets for this user
@@ -209,7 +240,7 @@ router.post('/wallets/reset', (req, res) => {
 })
 
 // Operator refill (alias)
-router.post('/operator/refill', (req, res) => {
+router.post('/operator/refill', async (req, res) => {
   const user = getUser(req, res)
   if (!user) return
   const { addresses = [], amount = 0.01 } = req.body || {}
@@ -217,12 +248,26 @@ router.post('/operator/refill', (req, res) => {
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const list = validAddresses(addresses)
   if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
+  const fromKey = process.env.TATUM_FROM_PRIVATE_KEY
   const results = []
   for (const addr of list) {
     const w = user.wallets.find((x) => x.address === addr)
     if (w) {
+      let txId = null
+      let real = false
+      if (fromKey) {
+        try {
+          txId = await sendEthereumTransaction(addr, amt, fromKey)
+          real = true
+        } catch {
+          real = false
+        }
+      }
       w.balance += amt
-      results.push({ address: addr, balance: w.balance })
+      const entry = { address: addr, balance: w.balance }
+      if (txId) entry.txId = txId
+      if (!real) entry.simulated = true
+      results.push(entry)
     }
   }
   saveUsers(users)
