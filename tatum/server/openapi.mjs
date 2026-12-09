@@ -499,7 +499,7 @@ export const openapi = {
     '/admin/backup': {
       post: {
         tags: ['Admin'],
-        summary: 'Write an encrypted wallet-store backup',
+        summary: 'Copy the encrypted wallet store to <store>.bak',
         parameters: [
           {
             name: 'x-admin-password',
@@ -508,23 +508,16 @@ export const openapi = {
             schema: { type: 'string', format: 'password' },
           },
         ],
-        requestBody: {
-          required: false,
-          content: {
-            'application/json': {
-              schema: {
-                type: 'object',
-                properties: { backupFile: { type: 'string' } },
-              },
-            },
-          },
-        },
         responses: {
           200: {
             description: 'Backup written.',
             content: { 'application/json': { schema: { $ref: '#/components/schemas/BackupResult' } } },
           },
           401: { $ref: '#/components/responses/Unauthorized' },
+          404: {
+            description: 'Wallet store does not exist yet.',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+          },
           429: { $ref: '#/components/responses/RateLimited' },
           500: { $ref: '#/components/responses/ServerError' },
         },

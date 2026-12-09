@@ -28,7 +28,6 @@ function encryptLogEntry(entry) {
 function rotateLogFile() {
   const now = Date.now()
   try {
-    const fs = require('fs')
     if (fs.existsSync(AUDIT_LOG_FILE)) {
       const stat = fs.statSync(AUDIT_LOG_FILE)
       if (stat.size >= MAX_LOG_SIZE) {
@@ -45,7 +44,6 @@ function writeAuditLog(entry) {
   rotateLogFile()
   const logLine = encryptLogEntry(entry) + '\n'
   try {
-    const fs = require('fs')
     fs.appendFileSync(AUDIT_LOG_FILE, logLine, 'utf8')
   } catch (_) {
     // ignore write errors in tests
@@ -660,7 +658,7 @@ router.post('/operator/refill', locked(async (req, res, user) => {
   res.json({ refilled: results.length, results })
 }))
 
-// Admin: trigger encrypted wallet backup to second file
+// Admin: copy the encrypted wallet store to a fixed backup file next to it.
 router.post('/admin/backup', (req, res) => {
   try {
     const adminPassword = process.env.TATUM_ADMIN_PASSWORD
@@ -669,36 +667,24 @@ router.post('/admin/backup', (req, res) => {
       return res.status(401).json({ error: 'unauthorized' })
     }
     const walletsFile = process.env.TATUM_WALLETS_FILE || path.resolve(process.cwd(), 'data', 'wallets.json')
-    const backupFile = req.body.backupFile || walletsFile + '.bak'
-    const walletKey = process.env.TATUM_WALLET_KEY
-    if (!walletKey) {
-      return res.status(500).json({ error: 'TATUM_WALLET_KEY not set; cannot encrypt backup' })
+    if (!fs.existsSync(walletsFile)) {
+      return res.status(404).json({ error: 'wallet store not found' })
     }
-    const key = Buffer.from(walletKey, 'hex')
-    // Read current store
-    let obj = {}
-    if (fs.existsSync(walletsFile)) {
-      const raw = fs.readFileSync(walletsFile, 'utf8')
-      obj = JSON.parse(raw)
-    }
-    // Encrypt each wallet's private key
-    for (const [token, u] of Object.entries(obj)) {
-      if (!u || typeof u !== 'object') continue
-      u.wallets = (u.wallets || []).map((w) => {
-        if (!w || typeof w !== 'object' || !w.privateKey) return w
-        return encryptPrivateKey(w.privateKey, key)
-      })
-    }
-    // Write to backup file atomically
-    const dir = path.dirname(backupFile)
-    fs.mkdirSync(dir, { recursive: true })
+    // The store is already encrypted with TATUM_WALLET_KEY, so copy it as-is.
+    // The backup path is fixed; a path from the request body is never used.
+    const backupFile = walletsFile + '.bak'
+    const raw = fs.readFileSync(walletsFile, 'utf8')
+    const entries = Object.keys(JSON.parse(raw)).length
     const tmp = backupFile + '.tmp'
     const fd = fs.openSync(tmp, 'w')
-    fs.writeSync(fd, JSON.stringify(obj, null, 2))
-    fs.fsyncSync(fd)
-    fs.closeSync(fd)
+    try {
+      fs.writeSync(fd, raw)
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
     fs.renameSync(tmp, backupFile)
-    res.json({ status: 'ok', backupFile, entries: Object.keys(obj).length })
+    res.json({ status: 'ok', backupFile, entries })
   } catch (e) {
     res.status(500).json({ error: 'backup failed', cause: e.message })
   }
