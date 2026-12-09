@@ -6,9 +6,49 @@ import { loadUsers, saveUsers } from '../wallet-store.mjs'
 
 const router = express.Router()
 
-function requestId() {
-  return crypto.randomUUID()
+const AUDIT_LOG_KEY = process.env.TATUM_AUDIT_LOG_KEY
+let AUDIT_LOG_FILE = process.env.TATUM_AUDIT_LOG_FILE || '/tmp/tatum-audit.log'
+const MAX_LOG_SIZE = 1_000_000 // 1 MB
+const ROTATE_INTERVAL_MS = 24 * 60 * 60 * 1000 // 1 day
+
+function encryptLogEntry(entry) {
+  if (!AUDIT_LOG_KEY) return JSON.stringify(entry)
+  const iv = crypto.randomBytes(12)
+  const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(AUDIT_LOG_KEY, 'hex'), iv)
+  let encrypted = cipher.update(JSON.stringify(entry), 'utf8', 'base64')
+  encrypted += cipher.final('base64')
+  const tag = cipher.getAuthTag().toString('hex')
+  return JSON.stringify({ iv: iv.toString('hex'), data: encrypted, tag })
 }
+
+function rotateLogFile() {
+  const now = Date.now()
+  try {
+    const fs = require('fs')
+    if (fs.existsSync(AUDIT_LOG_FILE)) {
+      const stat = fs.statSync(AUDIT_LOG_FILE)
+      if (stat.size >= MAX_LOG_SIZE) {
+        const ts = now.toString(36)
+        fs.renameSync(AUDIT_LOG_FILE, AUDIT_LOG_FILE + '.' + ts)
+      }
+    }
+  } catch (_) {
+    // ignore rotate errors
+  }
+}
+
+function writeAuditLog(entry) {
+  rotateLogFile()
+  const logLine = encryptLogEntry(entry) + '\n'
+  try {
+    const fs = require('fs')
+    fs.appendFileSync(AUDIT_LOG_FILE, logLine, 'utf8')
+  } catch (_) {
+    // ignore write errors in tests
+  }
+  console.log(logLine) // also emit to stdout for backwards compat
+}
+
 
 function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex')
@@ -63,7 +103,7 @@ router.use((req, res, next) => {
   if (action) {
     res.on('finish', () => {
       const entry = { timestamp: new Date().toISOString(), action, status: res.statusCode, requestId: rid }
-      console.log(JSON.stringify(entry))
+      writeAuditLog(entry)
     })
   }
   res.locals.requestId = rid
