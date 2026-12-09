@@ -23,6 +23,7 @@ from .ast_nodes import (
     FunctionExpr,
     Identifier,
     If,
+    Import,
     Index,
     Let,
     Literal,
@@ -174,6 +175,14 @@ class Interpreter:
             self.globals.define(name, function)
 
     def run(self, program: Program) -> None:
+        # Function declarations are hoisted: a call before the textual `def`
+        # works in both the interpreter and the bytecode compiler.
+        for statement in program.body:
+            if isinstance(statement, FunctionDecl):
+                self.globals.define(
+                    statement.name,
+                    UserFunction(statement.name, statement.params, statement.body, self.globals),
+                )
         try:
             self._execute_block(program.body, self.globals, scoped=False)
         except _ReturnSignal:
@@ -193,6 +202,13 @@ class Interpreter:
             self._execute(statement, scope)
 
     def _execute(self, statement: Stmt, env: Environment) -> None:
+        if isinstance(statement, Import):
+            from .modules import parse_file
+
+            program = parse_file(statement.path)
+            self._execute_block(program.body, env, scoped=False)
+            return
+
         if isinstance(statement, Let):
             value = None if statement.value is None else self._evaluate(statement.value, env)
             env.define(statement.name, value, statement.const)
@@ -730,6 +746,37 @@ class Interpreter:
                 raise FusionRuntimeError("abs() needs a number")
             return abs(args[0])
 
+        def do_sqrt(args: list[Any]) -> float:
+            need("sqrt", args, 1)
+            if not is_number(args[0]):
+                raise FusionRuntimeError("sqrt() needs a number")
+            if args[0] < 0:
+                raise FusionRuntimeError("sqrt() needs a non-negative number")
+            return math.sqrt(args[0])
+
+        def do_floor(args: list[Any]) -> int:
+            need("floor", args, 1)
+            if not is_number(args[0]):
+                raise FusionRuntimeError("floor() needs a number")
+            return math.floor(args[0])
+
+        def do_ceil(args: list[Any]) -> int:
+            need("ceil", args, 1)
+            if not is_number(args[0]):
+                raise FusionRuntimeError("ceil() needs a number")
+            return math.ceil(args[0])
+
+        def do_slice(args: list[Any]) -> Any:
+            need("slice", args, 2, 3)
+            value = args[0]
+            if not isinstance(value, (str, list)):
+                raise FusionRuntimeError("slice() needs a string or a list")
+            bounds = args[1:]
+            for bound in bounds:
+                if not isinstance(bound, int) or isinstance(bound, bool):
+                    raise FusionRuntimeError("slice() bounds must be integers")
+            return value[slice(*bounds)]
+
         def do_min(args: list[Any]) -> Any:
             need("min", args, 1, variadic=True)
             values = args[0] if len(args) == 1 and isinstance(args[0], list) else args
@@ -782,6 +829,10 @@ class Interpreter:
             "lower": builtin("lower", do_lower),
             "trim": builtin("trim", do_trim),
             "abs": builtin("abs", do_abs),
+            "sqrt": builtin("sqrt", do_sqrt),
+            "floor": builtin("floor", do_floor),
+            "ceil": builtin("ceil", do_ceil),
+            "slice": builtin("slice", do_slice),
             "min": builtin("min", do_min),
             "max": builtin("max", do_max),
             "sum": builtin("sum", do_sum),
@@ -806,10 +857,15 @@ def type_name(value: Any) -> str:
     return type(value).__name__
 
 
+def run_program(program: Program, output: TextIO | None = None) -> Interpreter:
+    """Execute an already parsed program."""
+    interpreter = Interpreter(output=output)
+    interpreter.run(program)
+    return interpreter
+
+
 def run_source(source: str, output: TextIO | None = None) -> Interpreter:
     """Tokenize, parse and execute a Fusion program."""
     tokens = Lexer(source).tokenize()
     program = Parser(tokens).parse()
-    interpreter = Interpreter(output=output)
-    interpreter.run(program)
-    return interpreter
+    return run_program(program, output=output)

@@ -7,6 +7,7 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/CHANGELOG.md
 !/COINS.md
 !/RECOVERY.md
 !/RUNBOOK.md
@@ -16,6 +17,11 @@
 !/package-lock.json
 !/web9999.spec.mjs
 
+# Fee-consolidation source only; wallet records, keys and generated plans stay ignored.
+!/.scripts/
+!/.scripts/apply-receiving-representations.cjs
+!/.scripts/readiness.test.cjs
+
 # CI.
 !/.github/
 !/.github/workflows/
@@ -24,6 +30,9 @@
 !/.github/workflows/live-check.yaml
 !/.github/workflows/hub-capture.yaml
 !/.github/workflows/chain-ci.yml
+!/.github/workflows/contracts-ci.yml
+!/.husky/
+!/.husky/**
 
 # Directories must be unignored before any file inside them can be.
 !/build/
@@ -72,6 +81,7 @@
 # local host, so it belongs with the check rather than with the pipeline tests.
 !/test_check_live_undeployed.py
 !/requirements.txt
+!/pyproject.toml
 
 # The Fusion language: a dependency-free interpreter with its own docs, examples
 # and tests. Python bytecode caches are generated, not source, so they stay out.
@@ -80,12 +90,21 @@
 /fusion/__pycache__/
 /fusion/tests/__pycache__/
 /fusion/**/*.pyc
+/fusion/native/managed/*/bin/
+/fusion/native/managed/*/obj/
 
 # The chain: a self-contained Node project with its own lockfile, tests and
 # deploy files. It has no runtime dependencies, but node_modules, chain data,
 # wallets and logs still stay out of the repo even though the directory is in.
 !/chain/
 !/chain/**
+!/tatum/
+!/tatum/**
+/tatum/node_modules/
+/tatum/data/
+/tatum/*.log
+/tatum/data/
+/tatum/*.log
 /chain/node_modules/
 /chain/data/
 /chain/keys/
@@ -98,3 +117,41 @@
 # build state out of the repository.
 !/database/
 !/database/**
+
+# The MetaKakoon settlement contract. Source only: compiler output, ABIs and
+# deployment files are build products and stay out. The directory has to be
+# unignored before the file inside it can be.
+!/contracts/
+!/contracts/README.md
+!/contracts/MetaKakoon.sol
+!/contracts/MetaKakoon.build.json
+!/contracts/Solidarity.sol
+!/contracts/Solidarity.build.json
+!/contracts/build.cjs
+!/contracts/build-solidarity.cjs
+!/contracts/package.json
+!/contracts/package-lock.json
+!/contracts/test/
+!/contracts/test/cycle.test.cjs
+!/contracts/test/solidarity.test.cjs
+#!/contracts/cycle.test.cjs
+!/contracts/immut2.js
+!/contracts/immut5.js
+!/contracts/immut8.js
+!/contracts/mutability.js
+# Dependencies are installed, never committed.
+/contracts/node_modules/
+
+# Audit trail: if a new contracts/ source file is added here, add it to the
+# whitelist above too. Any contracts/ source file not listed in the
+# `!/contracts/` lines is silently dropped by the top-level `*` rule and will
+# not reach a clone — the CI step is not the safety net, this file is.
+
+# Audit trail: if a new contracts/ source file is added here, add it to the
+# whitelist above too. Any contracts/ file not listed in the `!/contracts/`
+# whitelist stays silently ignored by the `*` rule and will not reach a clone;
+# this file (not a CI job) is the repo's only contracts/ source safety net.
+
+# Supabase integration sources; local credentials and generated bundles stay ignored.
+!/build/supabase.test.mjs
+!/.env.example

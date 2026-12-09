@@ -1,5 +1,5 @@
 /**
- * Bitcoin mainnet, read-only, over the Electrum protocol.
+ * Bitcoin mainnet over the Electrum protocol.
  *
  * The Tatum mainnet Electrs gateway is JSON-RPC over POST, not Esplora REST:
  * its root answers 405 to a GET, and `server.version` reports `electrs/0.12.1`.
@@ -108,6 +108,17 @@ export class ElectrumClient {
       throw new ChainError(`Bitcoin RPC returned no result for ${method}`, "bitcoin_bad_response");
     }
     return (body as { result: T }).result;
+  }
+
+  async broadcastTransaction(raw: string): Promise<string> {
+    if (raw.length < 20 || raw.length > 8_000_000 || raw.length % 2 || !/^[0-9a-f]+$/i.test(raw)) {
+      throw new ChainError("expected a serialized signed Bitcoin transaction in hex", "bad_request");
+    }
+    const result = await this.call<unknown>("blockchain.transaction.broadcast", [raw]);
+    if (typeof result !== "string" || !/^[0-9a-f]{64}$/i.test(result)) {
+      throw new ChainError("Bitcoin broadcast returned no valid transaction ID", "bitcoin_bad_response");
+    }
+    return result.toLowerCase();
   }
 
   /** The server's implementation and negotiated protocol version. */

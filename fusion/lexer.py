@@ -26,6 +26,7 @@ KEYWORDS = {
     "while",
     "for",
     "in",
+    "import",
     "break",
     "continue",
     "true",

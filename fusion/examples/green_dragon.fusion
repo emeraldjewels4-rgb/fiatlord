@@ -1,0 +1,73 @@
+# The Green Dragon: a deterministic text-adventure demo for Fusion.
+# No input, randomness, network, wallet or database access.
+
+def repeat(text, count) {
+  let result = ""
+  for i in range(count) {
+    result += text
+  }
+  return result
+}
+
+def banner(title) {
+  let rule = repeat("=", len(title) + 8)
+  print(rule)
+  print("   " + title)
+  print(rule)
+}
+
+def roll(seed) {
+  // A tiny deterministic die, so every run is reproducible.
+  return (seed * 7 + 3) % 6 + 1
+}
+
+def health_bar(current, maximum) {
+  let width = 12
+  let filled = int(current * width / maximum)
+  if filled < 0 { filled = 0 }
+  if filled > width { filled = width }
+  return "[" + repeat("#", filled) + repeat("-", width - filled) + "]"
+}
+
+def strike(attacker, defender, seed) {
+  let die = roll(seed)
+  let damage = attacker.power + die
+  if die == 6 {
+    damage += 3
+    print(attacker.name + " lands a critical hit for " + str(damage) + "!")
+  } else {
+    print(attacker.name + " hits for " + str(damage) + ".")
+  }
+  defender.hp -= damage
+  if defender.hp < 0 { defender.hp = 0 }
+  print("  " + defender.name + " " + health_bar(defender.hp, defender.maxHp) + " " + str(defender.hp) + "/" + str(defender.maxHp))
+  return damage
+}
+
+banner("THE GREEN DRAGON")
+print("A storm rolls over the village of Emberfield.")
+print("Aria the ranger draws her bow. The Green Dragon wakes.")
+print("")
+
+let hero = { name: "Aria", hp: 36, maxHp: 36, power: 9 }
+let dragon = { name: "Green Dragon", hp: 42, maxHp: 42, power: 7 }
+let round = 0
+
+while hero.hp > 0 && dragon.hp > 0 {
+  round += 1
+  print("Round " + str(round) + ":")
+  strike(hero, dragon, round * 3)
+  if dragon.hp <= 0 { break }
+  strike(dragon, hero, round * 5 + 1)
+  print("")
+}
+
+print("")
+if dragon.hp <= 0 {
+  print("The Green Dragon falls. Emberfield is safe.")
+} elif hero.hp <= 0 {
+  print("Aria falls. The Green Dragon coils around the tower.")
+} else {
+  print("The battle ends in a stalemate.")
+}
+print("Rounds fought:", round)

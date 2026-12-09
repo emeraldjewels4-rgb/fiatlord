@@ -286,22 +286,22 @@ export interface BitcoinDbClientOptions extends Partial<SqlServerOptions> {}
  * Build a client from environment settings. Credentials are never accepted in
  * a connection URL, and the client never logs them.
  *
- * Required: BITCOIN_DB_DATABASE. Server defaults to localhost.
+ * Required: BITCOIN_DB_DATABASE and BITCOIN_DB_SERVER (or --db-server).
  */
 export function createBitcoinDbClient(
   env: NodeJS.ProcessEnv = process.env,
   options: BitcoinDbClientOptions = {},
 ): BitcoinDbClient {
-  const rawServer = (options.server ?? env.BITCOIN_DB_SERVER ?? "localhost").trim();
-  if (rawServer === "") {
-    throw new ChainError("SQL Server host is required", "missing_config");
-  }
   const database = (options.database ?? env.BITCOIN_DB_DATABASE ?? "").trim();
   if (database === "") {
     throw new ChainError(
       "BITCOIN_DB_DATABASE is required (or pass --db-database)",
       "missing_config",
     );
+  }
+  const rawServer = (options.server ?? env.BITCOIN_DB_SERVER ?? "").trim();
+  if (rawServer === "") {
+    throw new ChainError("SQL Server host is required", "missing_config");
   }
 
   let server = rawServer;
@@ -370,7 +370,6 @@ export interface SqlServerDriverConfig {
     appName: string;
     instanceName?: string;
   };
-  pool: { min: number; max: number; idleTimeoutMillis: number };
 }
 
 /** The exact driver configuration; exported so tests can verify read-only intent. */
@@ -386,7 +385,6 @@ export function sqlServerConfig(options: SqlServerOptions): SqlServerDriverConfi
       trustServerCertificate: options.trustServerCertificate ?? false,
       appName: "loveriver-entangle",
     },
-    pool: { min: 0, max: 2, idleTimeoutMillis: 5_000 },
   };
   if (options.user !== undefined) {
     config.user = options.user;

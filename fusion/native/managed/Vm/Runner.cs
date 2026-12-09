@@ -1,0 +1,430 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Security;
+using System.Text;
+
+namespace Fusion.Bytecode;
+
+// FUS2 bytecode runner.  The wire format is documented in fusion/bytecode.py.
+// Legacy FUS1 files are still accepted: they have no line table and their
+// jump/call operands are absolute file offsets rather than code offsets.
+public static class Runner
+{
+    private const int MaxStack = 4096;
+    private const int MaxFrames = 256;
+    private const int MaxSlots = 65536;
+    private const int MaxSteps = 16_000_000;
+
+    private sealed class Frame
+    {
+        public int Pc;
+        public List<object> Slots = new();
+    }
+
+    public static int MainFor(string[] args)
+    {
+        if (args.Length != 1)
+        {
+            Console.Error.WriteLine("usage: fusion-bytecode <file>");
+            return 2;
+        }
+
+        try
+        {
+            Run(File.ReadAllBytes(args[0]));
+            return 0;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or
+            ArgumentException or NotSupportedException or UnauthorizedAccessException or
+            SecurityException or OverflowException)
+        {
+            var message = error switch
+            {
+                OverflowException => "signed int32 overflow",
+                EndOfStreamException => "truncated bytecode",
+                _ => error.Message,
+            };
+            Console.Error.WriteLine($"fusion-bytecode: {message}");
+            return 1;
+        }
+    }
+
+    private static void Run(byte[] data)
+    {
+        if (data.Length < 4)
+            throw new InvalidDataException("truncated bytecode");
+
+        bool legacy = data[0] == 'F' && data[1] == 'U' && data[2] == 'S' && data[3] == '1';
+        bool modern = data[0] == 'F' && data[1] == 'U' && data[2] == 'S' && data[3] == '2';
+        if (!legacy && !modern)
+            throw new InvalidDataException("invalid FUS2 header");
+
+        int codeStart = 4;
+        int jumpBase = 4;
+        var lineOffsets = new List<uint>();
+        var lineValues = new List<uint>();
+
+        if (modern)
+        {
+            if (data.Length < 9)
+                throw new InvalidDataException("truncated bytecode");
+            if (data[4] != 1)
+                throw new InvalidDataException("unsupported FUS2 version");
+            uint count = ReadU32(data, 5);
+            long start = 9L + (long)count * 8;
+            if (start > data.Length)
+                throw new InvalidDataException("truncated line table");
+            codeStart = (int)start;
+            for (uint index = 0; index < count; index++)
+            {
+                lineOffsets.Add(ReadU32(data, 9 + (int)index * 8));
+                lineValues.Add(ReadU32(data, 13 + (int)index * 8));
+            }
+            jumpBase = 0;
+        }
+
+        int codeLength = data.Length - codeStart;
+        int position = 0;
+        int current = 0;
+        int steps = 0;
+        var stack = new List<object>();
+        var frames = new List<Frame> { new() };
+
+        int LineFor(int offset)
+        {
+            int found = -1;
+            for (int index = 0; index < lineOffsets.Count; index++)
+            {
+                if (lineOffsets[index] > offset)
+                    break;
+                found = (int)lineValues[index];
+            }
+            return found;
+        }
+
+        void Fail(string message)
+        {
+            int line = LineFor(current);
+            throw new InvalidDataException(line < 0 ? message : $"line {line}: {message}");
+        }
+
+        object Pop()
+        {
+            if (stack.Count == 0)
+                Fail("stack underflow");
+            var value = stack[^1];
+            stack.RemoveAt(stack.Count - 1);
+            return value;
+        }
+
+        void Push(object value)
+        {
+            if (stack.Count >= MaxStack)
+                Fail("stack overflow");
+            stack.Add(value);
+        }
+
+        static bool IsInt(object value) => value is int;
+        static bool Truthy(object value) => value is int number ? number != 0 : ((string)value).Length > 0;
+        static string Text(object value) => value is int number
+            ? number.ToString(CultureInfo.InvariantCulture)
+            : (string)value;
+        static string TypeName(object value) => value is int ? "int" : "string";
+
+        int ReadU16()
+        {
+            if (position + 2 > codeLength)
+                Fail("truncated bytecode");
+            int value = data[codeStart + position] | (data[codeStart + position + 1] << 8);
+            position += 2;
+            return value;
+        }
+
+        int ReadI32()
+        {
+            if (position + 4 > codeLength)
+                Fail("truncated bytecode");
+            int value = data[codeStart + position]
+                | (data[codeStart + position + 1] << 8)
+                | (data[codeStart + position + 2] << 16)
+                | (data[codeStart + position + 3] << 24);
+            position += 4;
+            return value;
+        }
+
+        int Checked(long value)
+        {
+            if (value < int.MinValue || value > int.MaxValue)
+                Fail("signed int32 overflow");
+            return (int)value;
+        }
+
+        List<object> Slots() => frames[^1].Slots;
+
+        void Call(int target, int argc)
+        {
+            if (target < 0 || target >= codeLength)
+                Fail("call target is outside the bytecode");
+            if (frames.Count >= MaxFrames)
+                Fail("call stack overflow");
+            var args = new List<object>(argc);
+            for (int index = 0; index < argc; index++)
+                args.Add(Pop());
+            args.Reverse();
+            frames[^1].Pc = position;
+            frames.Add(new Frame { Pc = target, Slots = args });
+            position = target;
+        }
+
+        while (true)
+        {
+            if (++steps > MaxSteps)
+                Fail("instruction limit exceeded");
+            if (position >= codeLength)
+                Fail("missing HALT");
+            current = position;
+            int opcode = data[codeStart + position++];
+
+            switch (opcode)
+            {
+                case 0: // HALT
+                    if (frames.Count != 1)
+                        Fail("HALT inside a function");
+                    // FUS2 appends function chunks after the main chunk, so bytes
+                    // after HALT are expected there.  Legacy FUS1 has no functions.
+                    if (legacy && position != codeLength)
+                        Fail("trailing bytes after HALT");
+                    if (stack.Count != 0)
+                        Fail("nonempty stack at HALT");
+                    return;
+                case 1: // PUSH_I32
+                    Push(ReadI32());
+                    break;
+                case 2: // ADD
+                {
+                    object right = Pop();
+                    object left = Pop();
+                    if (IsInt(left) && IsInt(right))
+                        Push(Checked((long)(int)left + (int)right));
+                    else if (left is string leftText && right is string rightText)
+                        Push(leftText + rightText);
+                    else
+                        Fail($"cannot add {TypeName(left)} and {TypeName(right)}");
+                    break;
+                }
+                case 3: // SUB
+                {
+                    object right = Pop();
+                    object left = Pop();
+                    if (!IsInt(left) || !IsInt(right))
+                        Fail("'-' needs two integers");
+                    Push(Checked((long)(int)left - (int)right));
+                    break;
+                }
+                case 4: // MUL
+                {
+                    object right = Pop();
+                    object left = Pop();
+                    if (!IsInt(left) || !IsInt(right))
+                        Fail("'*' needs two integers");
+                    Push(Checked((long)(int)left * (int)right));
+                    break;
+                }
+                case 5: // PRINT
+                    Console.WriteLine(Text(Pop()));
+                    break;
+                case 6: // LOAD_U16
+                {
+                    int slot = ReadU16();
+                    var currentSlots = Slots();
+                    if (slot >= currentSlots.Count)
+                        Fail("slot does not exist");
+                    Push(currentSlots[slot]);
+                    break;
+                }
+                case 7: // STORE_U16
+                {
+                    // Append the next slot, or update a re-declared loop body slot.
+                    int slot = ReadU16();
+                    var currentSlots = Slots();
+                    if (slot > currentSlots.Count)
+                        Fail("slots must be contiguous");
+                    object value = Pop();
+                    if (slot == currentSlots.Count)
+                    {
+                        if (currentSlots.Count >= MaxSlots)
+                            Fail("too many slots");
+                        currentSlots.Add(value);
+                    }
+                    else
+                    {
+                        currentSlots[slot] = value;
+                    }
+                    break;
+                }
+                case 8: // JMP
+                case 9: // JZ
+                case 10: // JNZ
+                {
+                    int target = ReadI32() - jumpBase;
+                    if (target < 0 || target >= codeLength)
+                        Fail("jump target is outside the bytecode");
+                    bool take = opcode == 8 ||
+                        (opcode == 9 && !Truthy(Pop())) ||
+                        (opcode == 10 && Truthy(Pop()));
+                    if (take)
+                        position = target;
+                    break;
+                }
+                case 11: // EQ
+                case 12: // NE
+                case 13: // LT
+                case 14: // LE
+                case 15: // GT
+                case 16: // GE
+                {
+                    object right = Pop();
+                    object left = Pop();
+                    bool result;
+                    if (opcode == 11)
+                        result = Equals(left, right);
+                    else if (opcode == 12)
+                        result = !Equals(left, right);
+                    else
+                    {
+                        if (IsInt(left) != IsInt(right))
+                            Fail($"cannot compare {TypeName(left)} and {TypeName(right)}");
+                        if (IsInt(left))
+                        {
+                            int a = (int)left;
+                            int b = (int)right;
+                            result = opcode switch
+                            {
+                                13 => a < b,
+                                14 => a <= b,
+                                15 => a > b,
+                                _ => a >= b,
+                            };
+                        }
+                        else
+                        {
+                            string a = (string)left;
+                            string b = (string)right;
+                            result = opcode switch
+                            {
+                                13 => string.CompareOrdinal(a, b) < 0,
+                                14 => string.CompareOrdinal(a, b) <= 0,
+                                15 => string.CompareOrdinal(a, b) > 0,
+                                _ => string.CompareOrdinal(a, b) >= 0,
+                            };
+                        }
+                    }
+                    Push(result ? 1 : 0);
+                    break;
+                }
+                case 17: // NOT
+                    Push(Truthy(Pop()) ? 0 : 1);
+                    break;
+                case 18: // DUP
+                    if (stack.Count == 0)
+                        Fail("stack underflow");
+                    Push(stack[^1]);
+                    break;
+                case 19: // POP
+                    Pop();
+                    break;
+                case 20: // CALL
+                {
+                    int target = ReadI32();
+                    if (position >= codeLength)
+                        Fail("truncated bytecode");
+                    int argc = data[codeStart + position++];
+                    Call(target, argc);
+                    break;
+                }
+                case 21: // RET
+                {
+                    object value = Pop();
+                    if (frames.Count == 1)
+                        Fail("RET outside a function");
+                    frames.RemoveAt(frames.Count - 1);
+                    position = frames[^1].Pc;
+                    Push(value);
+                    break;
+                }
+                case 22: // CALL_INDIRECT
+                {
+                    if (position >= codeLength)
+                        Fail("truncated bytecode");
+                    int argc = data[codeStart + position++];
+                    object target = Pop();
+                    if (!IsInt(target) || (int)target >= 0)
+                        Fail("call target must be a function reference");
+                    Call((int)(-(long)(int)target - 1), argc);
+                    break;
+                }
+                case 23: // PUSH_STR
+                {
+                    int length = ReadU16();
+                    if (position + length > codeLength)
+                        Fail("truncated string literal");
+                    try
+                    {
+                        Push(new UTF8Encoding(false, true).GetString(data, codeStart + position, length));
+                    }
+                    catch (DecoderFallbackException)
+                    {
+                        Fail("string literal is not valid UTF-8");
+                    }
+                    position += length;
+                    break;
+                }
+                case 24: // CONCAT
+                {
+                    object right = Pop();
+                    object left = Pop();
+                    Push(Text(left) + Text(right));
+                    break;
+                }
+                case 25: // ABS
+                {
+                    object value = Pop();
+                    if (!IsInt(value))
+                        Fail("abs needs an integer");
+                    int number = (int)value;
+                    if (number == int.MinValue)
+                        Fail("signed int32 overflow");
+                    Push(number < 0 ? -number : number);
+                    break;
+                }
+                case 26: // MIN
+                case 27: // MAX
+                {
+                    object right = Pop();
+                    object left = Pop();
+                    if (!IsInt(left) || !IsInt(right))
+                        Fail(opcode == 26 ? "min needs two integers" : "max needs two integers");
+                    int a = (int)left;
+                    int b = (int)right;
+                    Push(opcode == 26 ? (a <= b ? a : b) : (a >= b ? a : b));
+                    break;
+                }
+                default:
+                    Fail("unknown opcode");
+                    break;
+            }
+        }
+    }
+
+    private static uint ReadU32(byte[] data, int position)
+    {
+        if (position + 4 > data.Length)
+            throw new InvalidDataException("truncated bytecode");
+        return (uint)(data[position]
+            | (data[position + 1] << 8)
+            | (data[position + 2] << 16)
+            | (data[position + 3] << 24));
+    }
+}

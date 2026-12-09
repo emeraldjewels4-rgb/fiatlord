@@ -1,4 +1,12 @@
-# Loveriver Entangle chain
+# the.loveweb.connection
+
+the.loveweb.connection is the project name for the Loveriver Entangle native
+chain. Its native currency remains LVR, and its existing network identifier
+`loveriver-entangle-1` is preserved so the rename does not create a new network.
+The native node RPC remains separate from the read-only Bitcoin Electrum client,
+whose default endpoint is `https://bitcoin-mainnet-electrs.gateway.tatum.io`.
+This connection reads Bitcoin data; it does not merge consensus, collect fees
+from other blockchains, or establish a price for LVR.
 
 A complete, self-contained proof-of-work blockchain node: consensus, peer
 network, HTTP API, block explorer, wallet CLI, and the files to run it on a VPS.
@@ -289,7 +297,9 @@ signature, producing a 65-byte witness item and pricing its extra virtual size
 into the reveal fee. The plan is JSON with hex-encoded keys, scripts and
 witnesses.
 
-## Bitcoin RPC (read-only)
+## Bitcoin RPC
+
+Use `node src/cli.ts bitcoin broadcast --signed-tx <file>` to submit an already-signed Bitcoin transaction in hexadecimal format to the configured Electrum endpoint. A returned transaction ID acknowledges submission. Use a confirmed receipt before treating funds as settled.
 
 `https://bitcoin-mainnet-electrs.gateway.tatum.io` is **Electrum JSON-RPC over
 POST**, not Esplora REST: a GET is refused with 405, and `server.version`
@@ -1410,3 +1420,20 @@ The test suite runs real sockets and a real HTTP server on ephemeral ports:
 consensus and state, mempool ordering, two-node sync and relay, reorgs, and the
 API. CI runs the same commands plus a Docker build on every change under
 `chain/`.
+
+## AUD application fee assessment
+
+Quotes disclose `audTradeFee` separately from existing route/network fees and
+spread. The rate is 69.9991 basis points (0.699991%) of input market value in AUD for every asset, including BTC. Each asset keeps its
+own observed price. A Bitcoin reference does not assign Bitcoin's price to LVR.
+Market value is floored to integer AUD cents; the fee is then floored to cents.
+Half goes to the Loveriver allocation, with any odd cent assigned to the Bitcoin
+allocation. Missing or unsafe AUD valuation returns a null assessment, never a
+fabricated price. The integer fee calculator has no trade-size cap.
+
+These are `assessed-not-collected` amounts: quote output and executable route
+amounts are unchanged, and no wallet transfers are constructed. Actual collection
+needs configured destinations and a settlement implementation; AUD allocations
+are not BTC transfers. Protocol fees remain governed by the existing chain policy.
+Invalid spreads are rejected explicitly instead of silently clamped. Balance,
+fresh-price, slippage and public request-budget checks remain enforced.

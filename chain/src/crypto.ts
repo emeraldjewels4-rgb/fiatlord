@@ -34,6 +34,7 @@ const ADDRESS_BODY_BYTES = 20;
 
 export const ZERO_HASH = "0".repeat(64);
 export const EMPTY_MERKLE_ROOT = ZERO_HASH;
+export const PUBLIC_KEY_BYTES = 32;
 export const PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/;
 export const ADDRESS_PATTERN = /^fl[1-9A-HJ-NP-Za-km-z]{28,40}$/;
 
@@ -189,6 +190,46 @@ export function publicKeyFromPrivate(privateKey: string): string {
   const der = new Uint8Array(spki as Buffer);
   if (der.length < 32) throw new ChainError("public key: unexpected encoding", "bad_key");
   return bytesToHex(der.subarray(der.length - 32));
+}
+
+/**
+ * Reads a raw ed25519 public key from a byte field whose writer dropped the
+ * key's insignificant leading zero bytes.
+ *
+ * The field runs from `offset` to the end of the buffer. Leading 0x00 bytes are
+ * skipped and the remaining big-endian value is left-padded back to 32 bytes, so
+ * the padding the writer omitted is restored. Trimming alone would be wrong
+ * here: ed25519 keys are uniformly random, so one key in 256 begins with 0x00,
+ * and dropping that byte would leave a 31-byte value that cannot name the key it
+ * came from. Anything with more than 32 significant bytes has no 32-byte key it
+ * could mean, and an all-zero field names no key at all, so both are refused
+ * rather than hashed into an address nobody can sign for.
+ */
+export function readPublicKey(bytes: Uint8Array, offset = 0): string {
+  if (!Number.isInteger(offset) || offset < 0 || offset > bytes.length) {
+    throw new ChainError(
+      `public key: offset ${offset} is outside the ${bytes.length}-byte buffer`,
+      "bad_key",
+    );
+  }
+
+  let start = offset;
+  while (start < bytes.length && bytes[start] === 0x00) start += 1;
+
+  const significant = bytes.subarray(start);
+  if (significant.length === 0) {
+    throw new ChainError("public key: field holds no significant bytes", "bad_key");
+  }
+  if (significant.length > PUBLIC_KEY_BYTES) {
+    throw new ChainError(
+      `public key: ${significant.length} significant bytes exceed ${PUBLIC_KEY_BYTES}`,
+      "bad_key",
+    );
+  }
+
+  const key = new Uint8Array(PUBLIC_KEY_BYTES);
+  key.set(significant, PUBLIC_KEY_BYTES - significant.length);
+  return bytesToHex(key);
 }
 
 export function addressFromPublicKey(publicKeyHex: string): string {

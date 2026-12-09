@@ -354,18 +354,20 @@ test("SQL Server environment configuration fails closed", () => {
     () =>
       createBitcoinDbClient({
         BITCOIN_DB_DATABASE: "bitcoin",
+        BITCOIN_DB_SERVER: "db",
         BITCOIN_DB_USER: "reader",
       }),
     /BITCOIN_DB_USER and BITCOIN_DB_PASSWORD/,
   );
   assert.throws(
-    () => createBitcoinDbClient({ BITCOIN_DB_DATABASE: "bitcoin", BITCOIN_DB_PORT: "0" }),
+    () => createBitcoinDbClient({ BITCOIN_DB_DATABASE: "bitcoin", BITCOIN_DB_SERVER: "db", BITCOIN_DB_PORT: "0" }),
     /BITCOIN_DB_PORT/,
   );
   assert.throws(
     () =>
       createBitcoinDbClient({
         BITCOIN_DB_DATABASE: "bitcoin",
+        BITCOIN_DB_SERVER: "db",
         BITCOIN_DB_ENCRYPT: "sometimes",
       }),
     /BITCOIN_DB_ENCRYPT/,
@@ -374,6 +376,7 @@ test("SQL Server environment configuration fails closed", () => {
     () =>
       createBitcoinDbClient({
         BITCOIN_DB_DATABASE: "bitcoin",
+        BITCOIN_DB_SERVER: "db",
         BITCOIN_DB_PORT: "1433",
         BITCOIN_DB_INSTANCE: "SQLEXPRESS",
       }),

@@ -214,3 +214,19 @@ test("reads the endpoint and key from the environment", async () => {
   assert.equal(calls[0]!.url, "https://env.example");
   assert.equal(calls[0]!.headers["x-api-key"], "env-key");
 });
+
+test("broadcast submits signed hex and returns the gateway transaction ID", async () => {
+  const raw = "01".repeat(75);
+  const id = "ab".repeat(32);
+  let requests = 0;
+  const client = new ElectrumClient({ fetchImpl: async (_url, init) => {
+    requests++;
+    const rpc = JSON.parse(String(init?.body));
+    assert.equal(rpc.method, "blockchain.transaction.broadcast");
+    assert.deepEqual(rpc.params, [raw]);
+    return Response.json({ jsonrpc: "2.0", id: rpc.id, result: id });
+  } });
+  await assert.rejects(client.broadcastTransaction("invalid"), /signed Bitcoin transaction/);
+  assert.equal(await client.broadcastTransaction(raw), id);
+  assert.equal(requests, 1);
+});

@@ -47,7 +47,7 @@ test("db commands fail before connecting when configuration or input is invalid"
     () =>
       execFileAsync(
         process.execPath,
-        ["src/cli.ts", "db", "blocks", "--db-database", "bitcoin", "--limit", "0"],
+        ["src/cli.ts", "db", "blocks", "--db-server", "localhost", "--db-database", "bitcoin", "--limit", "0"],
         { cwd: CHAIN_DIR, env: sqlEnv() },
       ),
     (error: unknown) => {
@@ -62,7 +62,7 @@ test("db commands fail before connecting when configuration or input is invalid"
     () =>
       execFileAsync(
         process.execPath,
-        ["src/cli.ts", "db", "transaction", "not-a-txid", "--db-database", "bitcoin"],
+        ["src/cli.ts", "db", "transaction", "not-a-txid", "--db-server", "localhost", "--db-database", "bitcoin"],
         { cwd: CHAIN_DIR, env: sqlEnv() },
       ),
     (error: unknown) => {

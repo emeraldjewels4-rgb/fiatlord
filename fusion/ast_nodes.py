@@ -150,6 +150,11 @@ class FunctionDecl(Stmt):
 
 
 @dataclass
+class Import(Stmt):
+    path: str
+
+
+@dataclass
 class Return(Stmt):
     value: Expr | None
 

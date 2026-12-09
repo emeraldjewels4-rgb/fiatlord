@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fusion-lang"
+version = "0.1.0"
+description = "A small language that mixes Python-like and JavaScript-like syntax"
+readme = "fusion/README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Fusion contributors" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+]
+
+[project.scripts]
+fusion = "fusion.cli:main"
+
+[tool.setuptools]
+packages = ["fusion"]
+
+[tool.setuptools.package-data]
+fusion = ["README.md", "examples/*.fusion"]

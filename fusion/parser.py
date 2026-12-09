@@ -17,6 +17,7 @@ from .ast_nodes import (
     FunctionExpr,
     Identifier,
     If,
+    Import,
     Index,
     Let,
     Literal,
@@ -84,10 +85,15 @@ class Parser:
         while not self._check("EOF"):
             if self._match(";"):
                 continue
-            body.append(self._statement())
+            start = self._peek()
+            statement = self._statement()
+            statement.line = start.line
+            body.append(statement)
         return Program(body)
 
     def _statement(self) -> Stmt:
+        if self._check("import"):
+            return self._import_statement()
         if self._check("let", "const", "var"):
             return self._let_statement()
         if self._check("def", "fn", "function"):
@@ -120,6 +126,14 @@ class Parser:
 
         self._match(";")
         return ExprStmt(expr)
+
+    def _import_statement(self) -> Import:
+        self._advance()
+        if not self._check("STRING"):
+            self._error("expected a quoted module path after 'import'")
+        path = self._advance().value
+        self._match(";")
+        return Import(path)
 
     def _let_statement(self) -> Let:
         keyword = self._advance().type
@@ -201,7 +215,10 @@ class Parser:
         while not self._check("}", "EOF"):
             if self._match(";"):
                 continue
-            body.append(self._statement())
+            start = self._peek()
+            statement = self._statement()
+            statement.line = start.line
+            body.append(statement)
         self._expect("}", "expected '}' to close the block")
         return Block(body)
 

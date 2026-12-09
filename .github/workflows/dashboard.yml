@@ -134,9 +134,14 @@ jobs:
           sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)
           PY
 
+  # The interpreter is dependency-free, so the whole suite runs with the stock
+  # runner Python and no install step. Discovery covers every module under
+  # fusion/tests, including the bytecode, VM, fuzz and Solidarity drift tests;
+  # naming one module would leave the rest unrun on every push.
   fusion:
     name: Fusion language tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -144,8 +149,24 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The cross-runner test compares the Python VM with fusion/js/fus1-vm.ts
+      # and skips when bun is absent. Install bun so the check runs here instead
+      # of turning into a green skip.
+      - uses: oven-sh/setup-bun@v2
+
       - name: Run Fusion test suite
-        run: python -m unittest fusion.tests.test_fusion -v
+        id: fusion
+        run: python -m unittest discover -s fusion/tests -v
+
+      - name: Report Fusion result
+        if: always()
+        run: |
+          {
+            echo "### Fusion language tests"
+            echo
+            echo "- Command: \`python -m unittest discover -s fusion/tests -v\`"
+            echo "- Result: \`${{ steps.fusion.outcome }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   web9999-browser:
     name: web9999 browser regression
@@ -218,3 +239,45 @@ jobs:
       - name: Run chain tests
         working-directory: chain
         run: npm test
+
+  fusion-native:
+    name: Fusion native build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build C# VM and CSharp runner
+        run: |
+          dotnet build fusion/native/managed/Vm/Fusion.Bytecode.csproj
+          dotnet build fusion/native/managed/CSharp/Fusion.Bytecode.CSharp.csproj
+
+      - name: Build VisualBasic runner
+        run: dotnet build fusion/native/managed/VisualBasic/Fusion.Bytecode.VisualBasic.vbproj
+
+      - name: Build C++ bytecode tool
+        run: |
+          cmake -S fusion/native/cpp -B fusion/native/cpp/build
+          cmake --build fusion/native/cpp/build
+
+  tatum:
+    name: Tatum wallet derivation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tatum
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install Tatum dependencies
+        run: bun install --no-save
+
+      - name: Run Tatum server tests
+        run: bun test server/*.test.mjs --timeout 20000
