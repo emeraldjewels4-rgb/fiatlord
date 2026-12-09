@@ -45,7 +45,8 @@ test('rotate-wallet-key re-encrypts store from old key to new key', async () => 
     const { loadUsers } = await import(${JSON.stringify(path.join(import.meta.dir, 'wallet-store.mjs'))});
     const u = loadUsers().get('t');
     console.log(JSON.stringify(u.wallets));
-  `], { env: { ...process.env, TATUM_WALLETS_FILE: file, TATUM_WALLET_KEY: KEYB }, stdio: 'pipe' }).toString()
+    process.exit(0);
+  `], { env: { ...process.env, TATUM_WALLETS_FILE: file, TATUM_WALLET_KEY: KEYB }, stdio: 'pipe', timeout: 10000 }).toString()
   const wallets = JSON.parse(out.trim())
   expect(wallets.length).toBe(1)
   expect(wallets[0].privateKey).toBe('secret123')

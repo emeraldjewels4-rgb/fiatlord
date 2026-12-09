@@ -1,0 +1,130 @@
+import { test, expect, beforeAll, afterAll } from 'bun:test'
+import express from 'express'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const TEST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tatum-routes-'))
+const TEST_FILE = path.join(TEST_DIR, 'wallets.json')
+
+process.env.TATUM_WALLETS_FILE = TEST_FILE
+process.env.TATUM_API_KEY = 'testkey123'
+process.env.TATUM_WALLET_KEY = 'c'.repeat(64)
+delete process.env.TATUM_AUTH_PASSWORD
+
+const { default: router } = await import('./routes/tatum.mjs')
+
+let server
+let baseUrl
+
+beforeAll(() => {
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', router)
+  server = app.listen(0)
+  const port = server.address().port
+  baseUrl = `http://127.0.0.1:${port}/api/tatum`
+})
+
+afterAll(() => {
+  server.close()
+  fs.rmSync(TEST_DIR, { recursive: true, force: true })
+})
+
+async function j(method, p, body, headers = {}) {
+  const res = await fetch(baseUrl + p, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  let data = null
+  try { data = await res.json() } catch {}
+  return { status: res.status, data }
+}
+
+test('status is public and reports authRequired false in dev mode', async () => {
+  const { status, data } = await j('GET', '/status')
+  expect(status).toBe(200)
+  expect(data.authRequired).toBe(false)
+})
+
+test('dev mode: generate and state work without token', async () => {
+  const g = await j('POST', '/wallets/generate', { count: 1 })
+  expect(g.status).toBe(200)
+  expect(g.data.generated).toBe(1)
+  const s = await j('GET', '/state')
+  expect(s.status).toBe(200)
+  expect(s.data.count).toBeGreaterThanOrEqual(1)
+})
+
+test('validation: invalid amount rejected', async () => {
+  const r = await j('POST', '/wallets/topup', { address: '0x' + '1'.repeat(40), amount: 0 })
+  expect(r.status).toBe(400)
+})
+
+test('validation: invalid address rejected', async () => {
+  const r = await j('POST', '/wallets/topup', { address: 'not-an-address', amount: 1 })
+  expect(r.status).toBe(400)
+})
+
+test('validation: topup unknown wallet returns 404', async () => {
+  const r = await j('POST', '/wallets/topup', { address: '0x' + '2'.repeat(40), amount: 1 })
+  expect(r.status).toBe(404)
+})
+
+test('validation: fill-sequence rejects bad amount and addresses', async () => {
+  let r = await j('POST', '/wallets/fill-sequence', { addresses: [], amount: -5 })
+  expect(r.status).toBe(400)
+  r = await j('POST', '/wallets/fill-sequence', { addresses: ['bad'], amount: 1 })
+  expect(r.status).toBe(400)
+  r = await j('POST', '/wallets/fill-sequence', { addresses: new Array(1001).fill('0x' + '1'.repeat(40)), amount: 1 })
+  expect(r.status).toBe(400)
+})
+
+test('validation: operator/refill rejects bad input', async () => {
+  let r = await j('POST', '/operator/refill', { addresses: ['bad'], amount: 1 })
+  expect(r.status).toBe(400)
+  r = await j('POST', '/operator/refill', { addresses: [], amount: 1000 })
+  expect(r.status).toBe(400)
+})
+
+test('reset clears wallets', async () => {
+  await j('POST', '/wallets/reset')
+  const s = await j('GET', '/state')
+  expect(s.data.count).toBe(0)
+})
+
+test('auth mode: routes require token', async () => {
+  process.env.TATUM_AUTH_PASSWORD = 'secret'
+  let r = await j('POST', '/wallets/generate', { count: 1 })
+  expect(r.status).toBe(401)
+  r = await j('GET', '/state')
+  expect(r.status).toBe(401)
+  const st = await j('GET', '/status')
+  expect(st.data.authRequired).toBe(true)
+
+  let l = await j('POST', '/auth/login', { password: 'wrong' })
+  expect(l.status).toBe(401)
+
+  l = await j('POST', '/auth/login', { password: 'secret' })
+  expect(l.status).toBe(200)
+  const token = l.data.token
+  expect(typeof token).toBe('string')
+
+  r = await j('POST', '/wallets/generate', { count: 1 }, { Authorization: `Bearer ${token}` })
+  expect(r.status).toBe(200)
+  r = await j('GET', '/state', null, { Authorization: `Bearer ${token}` })
+  expect(r.status).toBe(200)
+
+  delete process.env.TATUM_AUTH_PASSWORD
+})
+
+test('rate limiting returns 429', async () => {
+  delete process.env.TATUM_AUTH_PASSWORD
+  let saw429 = false
+  for (let i = 0; i < 70; i++) {
+    const r = await j('GET', '/status')
+    if (r.status === 429) saw429 = true
+  }
+  expect(saw429).toBe(true)
+})

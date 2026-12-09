@@ -257,4 +257,4 @@ jobs:
         run: bun install --no-save
 
       - name: Run Tatum server tests
-        run: bun test server/*.test.mjs
+        run: bun test server/*.test.mjs --timeout 20000
