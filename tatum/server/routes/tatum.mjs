@@ -1,5 +1,6 @@
 import express from 'express'
 import crypto from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 import { loadUsers, saveUsers } from '../wallet-store.mjs'
 
@@ -90,7 +91,21 @@ const users = loadUsers()
     const oldUser = users.get(oldDefaultKey)
     const currentUser = users.get('__default__')
     if (currentUser) {
-      currentUser.wallets.push(...oldUser.wallets)
+      const combined = []
+      const byAddress = new Map()
+      for (const wallet of [...currentUser.wallets, ...oldUser.wallets]) {
+        const address = typeof wallet?.address === 'string' ? wallet.address.toLowerCase() : null
+        if (address === null) throw new Error('Invalid default wallet address; resolve the wallet store before starting')
+        if (byAddress.has(address)) {
+          if (!isDeepStrictEqual(byAddress.get(address), wallet)) {
+            throw new Error('Conflicting default wallet records; resolve the wallet store before starting')
+          }
+        } else {
+          byAddress.set(address, wallet)
+          combined.push(wallet)
+        }
+      }
+      currentUser.wallets = combined
     } else {
       users.set('__default__', oldUser)
     }

@@ -314,6 +314,44 @@ test('migration keeps wallets from both default user entries across restarts', a
   }
 })
 
+test('migration rejects conflicting duplicate default wallets without changing the store', async () => {
+  const file = path.join(TEST_DIR, 'migration-duplicate-conflict.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  process.env.TATUM_WALLETS_FILE = file
+  try {
+    const { saveUsers } = await import('./wallet-store.mjs')
+    const hash = crypto.createHash('sha256').update('__default__').digest('hex')
+    saveUsers(new Map([
+      ['__default__', { userId: 'default', wallets: [{ address: '0xABC', privateKey: 'key-one', balance: 2 }] }],
+      [hash, { userId: 'default', wallets: [{ address: '0xabc', privateKey: 'key-two', balance: 4 }] }],
+    ]))
+    const before = fs.readFileSync(file, 'utf8')
+    await expect(import('./routes/tatum.mjs?default-duplicate-conflict')).rejects.toThrow('Conflicting default wallet')
+    expect(fs.readFileSync(file, 'utf8')).toBe(before)
+  } finally {
+    process.env.TATUM_WALLETS_FILE = previousFile
+  }
+})
+
+test('migration keeps one copy of identical default wallets', async () => {
+  const file = path.join(TEST_DIR, 'migration-duplicate-identical.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  process.env.TATUM_WALLETS_FILE = file
+  try {
+    const { saveUsers, loadUsers } = await import('./wallet-store.mjs')
+    const hash = crypto.createHash('sha256').update('__default__').digest('hex')
+    const wallet = { address: '0xabc', privateKey: 'same-key', balance: 2 }
+    saveUsers(new Map([
+      ['__default__', { userId: 'default', wallets: [wallet] }],
+      [hash, { userId: 'default', wallets: [{ ...wallet }] }],
+    ]))
+    await import('./routes/tatum.mjs?default-duplicate-identical')
+    expect(loadUsers().get('__default__').wallets).toEqual([wallet])
+  } finally {
+    process.env.TATUM_WALLETS_FILE = previousFile
+  }
+})
+
 test('migration removes legacy tokens from missing or token-valued user IDs', async () => {
   const file = path.join(TEST_DIR, 'migration-identities.json')
   const previousFile = process.env.TATUM_WALLETS_FILE
