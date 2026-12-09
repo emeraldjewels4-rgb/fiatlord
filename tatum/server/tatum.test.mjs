@@ -658,3 +658,28 @@ test('CSV export properly escapes labels with commas, quotes, and newlines', asy
   const expectedLabel = '"a,b""c\nd"'
   expect(csv).toContain(expectedLabel)
 })
+
+test('onchain-balance accepts supported chains and rejects unknown ones', async () => {
+  const headers = { Authorization: 'Bearer onchain-balance-test-token' }
+  // Generate a wallet to use
+  const g = await j('POST', '/wallets/generate', { count: 1 }, headers)
+  expect(g.status).toBe(200)
+  const address = g.data.wallets[0].address
+
+  // Supported chains should not return 400 for chain validation
+  for (const chain of ['ethereum', 'polygon', 'bsc', 'avalanche', 'arbitrum']) {
+    const res = await fetch(baseUrl + `/wallets/onchain-balance?address=${address}&chain=${chain}`, { headers })
+    // With a fake API key the call may fail, but it should not be a 400 chain error
+    expect(res.status).not.toBe(400)
+  }
+
+  // Unknown chain should return 400
+  const unknown = await fetch(baseUrl + `/wallets/onchain-balance?address=${address}&chain=unknownchain`, { headers })
+  expect(unknown.status).toBe(400)
+  const body = await unknown.json()
+  expect(body.error).toContain('unsupported chain')
+
+  // Default chain (no chain param) should work
+  const def = await fetch(baseUrl + `/wallets/onchain-balance?address=${address}`, { headers })
+  expect(def.status).not.toBe(400)
+})
