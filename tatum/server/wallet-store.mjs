@@ -70,6 +70,9 @@ export function loadUsers() {
           users.set(token, {
             userId: typeof u.userId === 'string' && u.userId ? u.userId : crypto.randomUUID(),
             wallets: Array.isArray(u.wallets) ? u.wallets.map((w) => decryptWallet(w, key)) : [],
+            ...(u.daily && typeof u.daily.date === 'string' && typeof u.daily.spent === 'number'
+              ? { daily: { date: u.daily.date, spent: u.daily.spent } }
+              : {}),
           })
         }
       }
@@ -88,7 +91,11 @@ export function saveUsers(users) {
     fs.mkdirSync(dir, { recursive: true })
     const obj = {}
     for (const [token, u] of users) {
-      obj[token] = { userId: u.userId, wallets: (u.wallets || []).map((w) => encryptWallet(w, key)) }
+      obj[token] = {
+        userId: u.userId,
+        wallets: (u.wallets || []).map((w) => encryptWallet(w, key)),
+        ...(u.daily ? { daily: { date: u.daily.date, spent: u.daily.spent } } : {}),
+      }
     }
     const tmp = file + '.tmp'
     const fd = fs.openSync(tmp, 'w')

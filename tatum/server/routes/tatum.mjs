@@ -122,6 +122,79 @@ router.use((req, res, next) => {
 
 let lastWalletKeyFingerprint = ''
 
+function operatorPrivateKey() {
+  return process.env.TATUM_OPERATOR_PRIVATE_KEY || null
+}
+
+// Send a real top-up from the operator key. Returns { balance, txId }, or null
+// when no key is set or the call fails, so callers use the simulated path.
+async function sendTopup(address, amount) {
+  const opKey = operatorPrivateKey()
+  if (!opKey || !process.env.TATUM_API_KEY) return null
+  try {
+    const resp = await tatumFetch('/v3/ethereum/transaction', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fromPrivateKey: opKey,
+        to: address,
+        amount: String(amount),
+        gasPrice: '20',
+        gasLimit: '21000',
+      }),
+    })
+    if (!resp.ok) return null
+    const data = await resp.json()
+    const balance = Number(data.balance)
+    return {
+      balance: Number.isNaN(balance) ? null : balance,
+      txId: data.txId || data.transactionId || data.hash || data.id || null,
+    }
+  } catch {
+    return null
+  }
+}
+
+// Use the on-chain balance when Tatum returned one, else add the amount locally.
+function applyTopup(wallet, sent, amount) {
+  wallet.balance = sent && sent.balance !== null ? sent.balance : wallet.balance + amount
+}
+
+// Daily cap on real operator spending, in the same units as the API amounts.
+const DAILY_TOPUP_CAP = Number(process.env.TATUM_DAILY_TOPUP_CAP || 1)
+
+function spendsRealFunds() {
+  return Boolean(operatorPrivateKey() && process.env.TATUM_API_KEY)
+}
+
+// Reserve `amount` from the user's daily budget. Returns an error text, or null
+// when the spend is allowed. Simulated topups do not use the budget.
+function reserveDailySpend(user, amount) {
+  if (!spendsRealFunds()) return null
+  if (!Number.isFinite(DAILY_TOPUP_CAP) || DAILY_TOPUP_CAP <= 0) return 'operator topups are disabled'
+  const today = new Date().toISOString().slice(0, 10)
+  if (!user.daily || user.daily.date !== today) user.daily = { date: today, spent: 0 }
+  if (user.daily.spent + amount > DAILY_TOPUP_CAP) {
+    return `daily operator topup limit of ${DAILY_TOPUP_CAP} reached`
+  }
+  user.daily.spent += amount
+  return null
+}
+
+// Admin routes fail closed: no configured password means no access.
+function requireAdmin(req, res) {
+  const adminPassword = process.env.TATUM_ADMIN_PASSWORD
+  if (!adminPassword) {
+    res.status(503).json({ error: 'admin password is not configured' })
+    return false
+  }
+  if (req.headers['x-admin-password'] !== adminPassword) {
+    res.status(401).json({ error: 'unauthorized' })
+    return false
+  }
+  return true
+}
+
 function walletKeyFingerprint() {
   const hex = process.env.TATUM_WALLET_KEY
   return hex ? hex.slice(0, 8) + '...' : 'none'
@@ -497,39 +570,26 @@ router.post('/wallets/generate', locked(async (req, res, user) => {
   const { count = 1 } = req.body || {}
   const n = Math.max(1, Math.min(100, Number(count) || 1))
   const { labels = [] } = req.body || {}
-  // Validate labels: max 64 chars, alphanumeric + spaces/hyphens/underscores only
+  // Validate labels: 1-64 chars, control characters rejected
   const validLabels = Array.isArray(labels) ? labels.map((l) => {
     if (typeof l !== 'string') return null
     const trimmed = l.trim()
     if (trimmed.length === 0 || trimmed.length > 64) return null
+    // Reject control characters, but keep newlines.
+    if (/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/.test(trimmed)) return null
     return trimmed
   }) : []
   if (validLabels.some((l) => l === null)) {
-    return res.status(400).json({ error: 'labels must be strings of 1-64 chars containing only letters, numbers, spaces, hyphens, and underscores' })
+    return res.status(400).json({ error: 'labels must be strings of 1-64 chars without control characters' })
   }
   const beforeWallets = structuredClone(user.wallets)
   const newWallets = []
   try {
     for (let i = 0; i < n; i++) {
       const label = i < validLabels.length ? validLabels[i] : `wallet-${i + 1}`
-      let addr, priv
-      // Try to use real Tatum API when available
-      if (process.env.TATUM_API_KEY) {
-        try {
-          const resp = await tatumFetch('/v3/ethereum/wallet', { method: 'POST' })
-          if (resp.ok) {
-            const data = await resp.json()
-            addr = data.address
-            priv = data.privateKey || randomPrivateKey()
-          }
-        } catch {
-          // Fall back to local generation
-        }
-      }
-      if (!addr) {
-        priv = randomPrivateKey()
-        addr = deriveAddress(priv)
-      }
+      // v4 has no wallet-creation endpoint that returns a private key; generate locally.
+      const priv = randomPrivateKey()
+      const addr = deriveAddress(priv)
       user.wallets.push({ address: addr, privateKey: priv, balance: 0, label })
       newWallets.push({ address: addr, balance: 0, label })
     }
@@ -552,35 +612,23 @@ router.post('/wallets/fill-sequence', locked(async (req, res, user) => {
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const list = validAddresses(addresses)
   if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
+  const owned = list.filter((addr) => user.wallets.some((w) => w.address === addr))
+  const capError = reserveDailySpend(user, owned.length * amt)
+  if (capError) return res.status(400).json({ error: capError })
   const beforeWallets = structuredClone(user.wallets)
   const results = []
   try {
     for (const addr of list) {
       const w = user.wallets.find((x) => x.address === addr)
-      if (w) {
-        // Try to use real Tatum API when available
-        if (process.env.TATUM_API_KEY) {
-          try {
-            await tatumFetch('/v3/ethereum/transaction', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                fromPrivateKey: w.privateKey,
-                to: addr,
-                amount: String(amt),
-                gasPrice: '20',
-                gasLimit: '21000',
-              }),
-            })
-          } catch {
-            // Fall back to simulated balance update
-          }
-        }
-        w.balance += amt
-        results.push({ address: addr, balance: w.balance, label: w.label })
-      } else {
+      if (!w) {
         results.push({ address: addr, error: 'not found' })
+        continue
       }
+      const sent = await sendTopup(addr, amt)
+      applyTopup(w, sent, amt)
+      const entry = { address: addr, balance: w.balance, label: w.label }
+      if (sent?.txId) entry.txId = sent.txId
+      results.push(entry)
     }
     persistUsers(res)
     res.json({ filled: results.length, results })
@@ -603,30 +651,17 @@ router.post('/wallets/topup', locked(async (req, res, user) => {
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const w = user.wallets.find((x) => x.address === address)
   if (!w) return res.status(404).json({ error: 'wallet not found' })
+  const capError = reserveDailySpend(user, amt)
+  if (capError) return res.status(400).json({ error: capError })
   const beforeBalance = w.balance
   const beforeWallets = structuredClone(user.wallets)
   try {
-    // Try to use real Tatum API when available
-    if (process.env.TATUM_API_KEY) {
-      try {
-        await tatumFetch('/v3/ethereum/transaction', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fromPrivateKey: w.privateKey,
-            to: address,
-            amount: String(amt),
-            gasPrice: '20',
-            gasLimit: '21000',
-          }),
-        })
-      } catch {
-        // Fall back to simulated balance update
-      }
-    }
-    w.balance += amt
+    const sent = await sendTopup(address, amt)
+    applyTopup(w, sent, amt)
+    const response = { address, balance: w.balance, label: w.label }
+    if (sent?.txId) response.txId = sent.txId
     persistUsers(res)
-    res.json({ address, balance: w.balance, label: w.label })
+    res.json(response)
   } catch (e) {
     w.balance = beforeBalance
     user.wallets = beforeWallets
@@ -644,23 +679,38 @@ router.post('/wallets/reset', locked(async (req, res, user) => {
   res.json({ reset: true, count: 0 })
 }))
 
-// Operator refill (alias)
+// Operator refill (alias). Admin only, because it moves real funds.
 router.post('/operator/refill', locked(async (req, res, user) => {
+  if (!requireAdmin(req, res)) return
   const { addresses = [], amount = 0.01 } = req.body || {}
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const list = validAddresses(addresses)
   if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
+  const owned = list.filter((addr) => user.wallets.some((w) => w.address === addr))
+  const capError = reserveDailySpend(user, owned.length * amt)
+  if (capError) return res.status(400).json({ error: capError })
+  const beforeWallets = structuredClone(user.wallets)
   const results = []
-  for (const addr of list) {
-    const w = user.wallets.find((x) => x.address === addr)
-    if (w) {
-      w.balance += amt
-      results.push({ address: addr, balance: w.balance })
+  try {
+    for (const addr of list) {
+      const w = user.wallets.find((x) => x.address === addr)
+      if (!w) continue
+      const sent = await sendTopup(addr, amt)
+      applyTopup(w, sent, amt)
+      const entry = { address: addr, balance: w.balance }
+      if (sent?.txId) entry.txId = sent.txId
+      results.push(entry)
     }
+    persistUsers(res)
+    res.json({ refilled: results.length, results })
+  } catch (e) {
+    user.wallets = beforeWallets
+    if (e instanceof MissingApiKeyError) {
+      return res.status(503).json({ error: 'Tatum API key not configured' })
+    }
+    res.status(500).json({ error: e.message })
   }
-  persistUsers(res)
-  res.json({ refilled: results.length, results })
 }))
 
 // Admin: copy the encrypted wallet store to a fixed backup file next to it.

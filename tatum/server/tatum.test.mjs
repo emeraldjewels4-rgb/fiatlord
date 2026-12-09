@@ -15,9 +15,15 @@ process.env.TATUM_WALLETS_FILE = TEST_FILE
 process.env.TATUM_API_KEY = 'testkey123'
 process.env.TATUM_WALLET_KEY = 'c'.repeat(64)
 delete process.env.TATUM_AUTH_PASSWORD
+// Keep the operator daily cap out of the way for the shared router. The cap
+// test sets its own value before importing a fresh copy.
+process.env.TATUM_DAILY_TOPUP_CAP = '1000'
+// Admin routes need this; the tests that call them send ADMIN_HEADERS.
+process.env.TATUM_ADMIN_PASSWORD = 'test-admin-password'
 
 const { default: router, resetRateLimit } = await import('./routes/tatum.mjs')
 const { openapi } = await import('./openapi.mjs')
+const ADMIN_HEADERS = { 'x-admin-password': 'test-admin-password' }
 
 let server
 let baseUrl
@@ -226,9 +232,9 @@ test('validation: fill-sequence rejects bad amount and addresses', async () => {
 })
 
 test('validation: operator/refill rejects bad input', async () => {
-  let r = await j('POST', '/operator/refill', { addresses: ['bad'], amount: 1 })
+  let r = await j('POST', '/operator/refill', { addresses: ['bad'], amount: 1 }, ADMIN_HEADERS)
   expect(r.status).toBe(400)
-  r = await j('POST', '/operator/refill', { addresses: [], amount: 1000 })
+  r = await j('POST', '/operator/refill', { addresses: [], amount: 1000 }, ADMIN_HEADERS)
   expect(r.status).toBe(400)
 })
 
@@ -348,7 +354,7 @@ test('audit logs actions and outcomes without secrets', async () => {
     const address = generated.data.wallets[0].address
     await j('POST', '/wallets/topup', { address, amount: 1 }, headers)
     await j('POST', '/wallets/fill-sequence', { addresses: [address], amount: 1 }, headers)
-    await j('POST', '/operator/refill', { addresses: [address], amount: 1 }, headers)
+    await j('POST', '/operator/refill', { addresses: [address], amount: 1 }, { ...headers, ...ADMIN_HEADERS })
     await j('POST', '/wallets/reset', null, headers)
     const entries = logs.map((line) => JSON.parse(line))
     expect(entries.map(({ action, status }) => [action, status])).toEqual([
@@ -662,7 +668,7 @@ test('failed saves do not retain login or wallet changes in memory', async () =>
   const request = async (route, body, token) => {
     const response = await fetch(base + route, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: { 'Content-Type': 'application/json', ...ADMIN_HEADERS, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
     return response
@@ -836,6 +842,313 @@ test('onchain-balance accepts supported chains and rejects unknown ones', async 
   expect(def.status).not.toBe(400)
 })
 
+test('operator key sends real topups and falls back when unset', async () => {
+  const headers = { Authorization: 'Bearer operator-test-token' }
+  const g = await j('POST', '/wallets/generate', { count: 1 }, headers)
+  expect(g.status).toBe(200)
+  const address = g.data.wallets[0].address
+  const operatorKey = '0x' + 'e'.repeat(64)
+  const previousOp = process.env.TATUM_OPERATOR_PRIVATE_KEY
+  const previousAdmin = process.env.TATUM_ADMIN_PASSWORD
+  const originalFetch = global.fetch
+  let seenFrom = null
+
+  // Mock only the Tatum transaction call, and record which key it used.
+  const callWithMock = async (path, body, extraHeaders = {}) => {
+    seenFrom = null
+    global.fetch = async (url, init) => {
+      if (String(url).includes('/v3/ethereum/transaction')) {
+        seenFrom = JSON.parse(init.body).fromPrivateKey
+        return new Response(JSON.stringify({ txId: '0xoptx', balance: 2 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return originalFetch(url, init)
+    }
+    try {
+      return await j('POST', path, body, { ...headers, ...extraHeaders })
+    } finally {
+      global.fetch = originalFetch
+    }
+  }
+
+  try {
+    process.env.TATUM_OPERATOR_PRIVATE_KEY = operatorKey
+    process.env.TATUM_ADMIN_PASSWORD = 'operator-test-password'
+
+    const topup = await callWithMock('/wallets/topup', { address, amount: 1 })
+    expect(topup.status).toBe(200)
+    expect(topup.data.txId).toBe('0xoptx')
+    expect(seenFrom).toBe(operatorKey)
+
+    const fill = await callWithMock('/wallets/fill-sequence', { addresses: [address], amount: 1 })
+    expect(fill.status).toBe(200)
+    expect(fill.data.results[0].txId).toBe('0xoptx')
+    expect(seenFrom).toBe(operatorKey)
+
+    const refill = await callWithMock('/operator/refill', { addresses: [address], amount: 1 }, { 'x-admin-password': 'operator-test-password' })
+    expect(refill.status).toBe(200)
+    expect(refill.data.refilled).toBe(1)
+    expect(refill.data.results[0].txId).toBe('0xoptx')
+    expect(seenFrom).toBe(operatorKey)
+
+    // Without the operator key, no transaction is sent and no txId is returned.
+    delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+    const plain = await j('POST', '/wallets/topup', { address, amount: 1 }, headers)
+    expect(plain.status).toBe(200)
+    expect(plain.data.txId).toBeUndefined()
+  } finally {
+    global.fetch = originalFetch
+    if (previousOp === undefined) delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+    else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
+    if (previousAdmin === undefined) delete process.env.TATUM_ADMIN_PASSWORD
+    else process.env.TATUM_ADMIN_PASSWORD = previousAdmin
+  }
+})
+
+test('a login writes one audit line', async () => {
+  const auditFile = path.join(TEST_DIR, 'audit-one-line.log')
+  const storeFile = path.join(TEST_DIR, 'audit-one-line.json')
+  const previousAudit = process.env.TATUM_AUDIT_LOG_FILE
+  const previousAuth = process.env.TATUM_AUTH_PASSWORD
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  process.env.TATUM_AUDIT_LOG_FILE = auditFile
+  process.env.TATUM_AUTH_PASSWORD = 'audit-one-line-password'
+  process.env.TATUM_WALLETS_FILE = storeFile
+
+  // A fresh import picks up the audit file path and has its own rate limit.
+  const { default: auditRouter } = await import('./routes/tatum.mjs?audit-one-line')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', auditRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+
+  try {
+    const res = await fetch(base + '/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'audit-one-line-password' }),
+    })
+    expect(res.status).toBe(200)
+
+    // The line is written when the response finishes. Wait a moment for it.
+    let lines = []
+    for (let i = 0; i < 50 && lines.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      if (fs.existsSync(auditFile)) {
+        lines = fs.readFileSync(auditFile, 'utf8').split('\n').filter(Boolean)
+      }
+    }
+    expect(lines.length).toBe(1)
+    const entry = JSON.parse(lines[0])
+    expect(entry.action).toBe('login')
+    expect(entry.status).toBe(200)
+    expect(lines[0]).not.toContain('audit-one-line-password')
+  } finally {
+    listener.close()
+    if (previousAudit === undefined) delete process.env.TATUM_AUDIT_LOG_FILE
+    else process.env.TATUM_AUDIT_LOG_FILE = previousAudit
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousAuth
+  }
+})
+
+test('operator refill requires the admin password', async () => {
+  const file = path.join(TEST_DIR, 'refill-admin.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousAdmin = process.env.TATUM_ADMIN_PASSWORD
+  const previousAuth = process.env.TATUM_AUTH_PASSWORD
+  const previousApiKey = process.env.TATUM_API_KEY
+  process.env.TATUM_WALLETS_FILE = file
+  delete process.env.TATUM_AUTH_PASSWORD
+  delete process.env.TATUM_ADMIN_PASSWORD
+  // No API key, so nothing is sent; this test is about the admin gate.
+  process.env.TATUM_API_KEY = ''
+
+  const { default: refillRouter } = await import('./routes/tatum.mjs?refill-admin')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', refillRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const call = async (route, body, headers = {}) => {
+    const res = await fetch(base + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    })
+    let data = null
+    try { data = await res.json() } catch {}
+    return { status: res.status, data }
+  }
+
+  try {
+    const gen = await call('/wallets/generate', { count: 1 })
+    expect(gen.status).toBe(200)
+    const address = gen.data.wallets[0].address
+
+    // No configured password means no access at all.
+    const open = await call('/operator/refill', { addresses: [address], amount: 1 })
+    expect(open.status).toBe(503)
+
+    process.env.TATUM_ADMIN_PASSWORD = 'refill-admin-password'
+    const denied = await call('/operator/refill', { addresses: [address], amount: 1 })
+    expect(denied.status).toBe(401)
+
+    const ok = await call('/operator/refill', { addresses: [address], amount: 1 }, { 'x-admin-password': 'refill-admin-password' })
+    expect(ok.status).toBe(200)
+    expect(ok.data.refilled).toBe(1)
+  } finally {
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    process.env.TATUM_API_KEY = previousApiKey ?? 'testkey123'
+    if (previousAdmin === undefined) delete process.env.TATUM_ADMIN_PASSWORD
+    else process.env.TATUM_ADMIN_PASSWORD = previousAdmin
+    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousAuth
+  }
+})
+
+test('daily operator topup cap is per user', async () => {
+  const file = path.join(TEST_DIR, 'daily-cap.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousAuth = process.env.TATUM_AUTH_PASSWORD
+  const previousOp = process.env.TATUM_OPERATOR_PRIVATE_KEY
+  const previousApiKey = process.env.TATUM_API_KEY
+  const previousCap = process.env.TATUM_DAILY_TOPUP_CAP
+  process.env.TATUM_WALLETS_FILE = file
+  process.env.TATUM_AUTH_PASSWORD = 'daily-cap-password'
+  process.env.TATUM_OPERATOR_PRIVATE_KEY = '0x' + 'a'.repeat(64)
+  process.env.TATUM_API_KEY = 'testkey123'
+  process.env.TATUM_DAILY_TOPUP_CAP = '2'
+
+  const { default: capRouter } = await import('./routes/tatum.mjs?daily-cap')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', capRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const call = async (route, body, token) => {
+    const res = await fetch(base + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    })
+    let data = null
+    try { data = await res.json() } catch {}
+    return { status: res.status, data }
+  }
+  const originalFetch = global.fetch
+  global.fetch = async (url, init) => {
+    if (String(url).includes('/v3/ethereum/transaction')) {
+      return new Response(JSON.stringify({ txId: '0xcap', balance: 0.5 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return originalFetch(url, init)
+  }
+
+  try {
+    const loginA = (await call('/auth/login', { password: 'daily-cap-password' })).data
+    const loginB = (await call('/auth/login', { password: 'daily-cap-password' })).data
+    const walletA = (await call('/wallets/generate', { count: 1 }, loginA.token)).data.wallets[0].address
+    const walletB = (await call('/wallets/generate', { count: 1 }, loginB.token)).data.wallets[0].address
+
+    const first = await call('/wallets/topup', { address: walletA, amount: 1.5 }, loginA.token)
+    expect(first.status).toBe(200)
+
+    const over = await call('/wallets/topup', { address: walletA, amount: 1 }, loginA.token)
+    expect(over.status).toBe(400)
+    expect(over.data.error).toContain('daily operator topup limit')
+
+    // Another user has a separate budget.
+    const other = await call('/wallets/topup', { address: walletB, amount: 1.5 }, loginB.token)
+    expect(other.status).toBe(200)
+
+    // A batch counts every owned address, and is rejected before any send.
+    const batch = await call('/wallets/fill-sequence', { addresses: [walletA], amount: 0.6 }, loginA.token)
+    expect(batch.status).toBe(400)
+
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const spends = Object.values(stored).map((u) => u.daily && u.daily.spent).filter((v) => typeof v === 'number')
+    expect(spends).toContain(1.5)
+  } finally {
+    global.fetch = originalFetch
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousAuth
+    if (previousOp === undefined) delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+    else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
+    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
+    else process.env.TATUM_API_KEY = previousApiKey
+    if (previousCap === undefined) delete process.env.TATUM_DAILY_TOPUP_CAP
+    else process.env.TATUM_DAILY_TOPUP_CAP = previousCap
+  }
+})
+
+
+
+test('admin backup copies the encrypted store and ignores a path from the body', async () => {
+  const file = path.join(TEST_DIR, 'backup-store.json')
+  const hostile = path.join(TEST_DIR, 'escape.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousAdmin = process.env.TATUM_ADMIN_PASSWORD
+  const previousAuth = process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_WALLETS_FILE = file
+  process.env.TATUM_ADMIN_PASSWORD = 'backup-password'
+  delete process.env.TATUM_AUTH_PASSWORD
+
+  // A fresh import gets its own rate limit and its own copy of the store.
+  const { default: backupRouter } = await import('./routes/tatum.mjs?admin-backup')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', backupRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const call = async (route, body, headers = {}) => {
+    const res = await fetch(base + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    })
+    let data = null
+    try { data = await res.json() } catch {}
+    return { status: res.status, data }
+  }
+
+  try {
+    const gen = await call('/wallets/generate', { count: 1 })
+    expect(gen.status).toBe(200)
+    const store = fs.readFileSync(file, 'utf8')
+    expect(store).toContain('enc:v1:')
+
+    // A path in the body must not change where the backup is written.
+    const backup = await call('/admin/backup', { backupFile: hostile }, { 'x-admin-password': 'backup-password' })
+    expect(backup.status).toBe(200)
+    expect(backup.data.backupFile).toBe(file + '.bak')
+    expect(fs.existsSync(hostile)).toBe(false)
+    expect(fs.readFileSync(file + '.bak', 'utf8')).toBe(store)
+
+    const denied = await call('/admin/backup', {}, { 'x-admin-password': 'wrong' })
+    expect(denied.status).toBe(401)
+
+    process.env.TATUM_WALLETS_FILE = path.join(TEST_DIR, 'no-store.json')
+    const missing = await call('/admin/backup', {}, { 'x-admin-password': 'backup-password' })
+    expect(missing.status).toBe(404)
+  } finally {
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousAdmin === undefined) delete process.env.TATUM_ADMIN_PASSWORD
+    else process.env.TATUM_ADMIN_PASSWORD = previousAdmin
+    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousAuth
+  }
+})
 
 test('concurrent topups for one user do not lose balance changes', async () => {
   const file = path.join(TEST_DIR, 'lock-concurrent.json')
@@ -1205,111 +1518,3 @@ test('/state completes while a write holds the per-user lock', async () => {
     else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
   }
 }, 15000)
-
-test('a login writes one audit line', async () => {
-  const auditFile = path.join(TEST_DIR, 'audit-one-line.log')
-  const storeFile = path.join(TEST_DIR, 'audit-one-line.json')
-  const previousAudit = process.env.TATUM_AUDIT_LOG_FILE
-  const previousAuth = process.env.TATUM_AUTH_PASSWORD
-  const previousFile = process.env.TATUM_WALLETS_FILE
-  process.env.TATUM_AUDIT_LOG_FILE = auditFile
-  process.env.TATUM_AUTH_PASSWORD = 'audit-one-line-password'
-  process.env.TATUM_WALLETS_FILE = storeFile
-
-  // A fresh import picks up the audit file path and has its own rate limit.
-  const { default: auditRouter } = await import('./routes/tatum.mjs?audit-one-line')
-  const app = express()
-  app.use(express.json())
-  app.use('/api/tatum', auditRouter)
-  const listener = app.listen(0, '127.0.0.1')
-  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
-
-  try {
-    const res = await fetch(base + '/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: 'audit-one-line-password' }),
-    })
-    expect(res.status).toBe(200)
-
-    // The line is written when the response finishes. Wait a moment for it.
-    let lines = []
-    for (let i = 0; i < 50 && lines.length === 0; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
-      if (fs.existsSync(auditFile)) {
-        lines = fs.readFileSync(auditFile, 'utf8').split('\n').filter(Boolean)
-      }
-    }
-    expect(lines.length).toBe(1)
-    const entry = JSON.parse(lines[0])
-    expect(entry.action).toBe('login')
-    expect(entry.status).toBe(200)
-    expect(lines[0]).not.toContain('audit-one-line-password')
-  } finally {
-    listener.close()
-    if (previousAudit === undefined) delete process.env.TATUM_AUDIT_LOG_FILE
-    else process.env.TATUM_AUDIT_LOG_FILE = previousAudit
-    process.env.TATUM_WALLETS_FILE = previousFile
-    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
-    else process.env.TATUM_AUTH_PASSWORD = previousAuth
-  }
-})
-
-
-test('admin backup copies the encrypted store and ignores a path from the body', async () => {
-  const file = path.join(TEST_DIR, 'backup-store.json')
-  const hostile = path.join(TEST_DIR, 'escape.json')
-  const previousFile = process.env.TATUM_WALLETS_FILE
-  const previousAdmin = process.env.TATUM_ADMIN_PASSWORD
-  const previousAuth = process.env.TATUM_AUTH_PASSWORD
-  process.env.TATUM_WALLETS_FILE = file
-  process.env.TATUM_ADMIN_PASSWORD = 'backup-password'
-  delete process.env.TATUM_AUTH_PASSWORD
-
-  // A fresh import gets its own rate limit and its own copy of the store.
-  const { default: backupRouter } = await import('./routes/tatum.mjs?admin-backup')
-  const app = express()
-  app.use(express.json())
-  app.use('/api/tatum', backupRouter)
-  const listener = app.listen(0, '127.0.0.1')
-  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
-  const call = async (route, body, headers = {}) => {
-    const res = await fetch(base + route, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...headers },
-      body: JSON.stringify(body),
-    })
-    let data = null
-    try { data = await res.json() } catch {}
-    return { status: res.status, data }
-  }
-
-  try {
-    const gen = await call('/wallets/generate', { count: 1 })
-    expect(gen.status).toBe(200)
-    const store = fs.readFileSync(file, 'utf8')
-    expect(store).toContain('enc:v1:')
-
-    // A path in the body must not change where the backup is written.
-    const backup = await call('/admin/backup', { backupFile: hostile }, { 'x-admin-password': 'backup-password' })
-    expect(backup.status).toBe(200)
-    expect(backup.data.backupFile).toBe(file + '.bak')
-    expect(fs.existsSync(hostile)).toBe(false)
-    expect(fs.readFileSync(file + '.bak', 'utf8')).toBe(store)
-
-    const denied = await call('/admin/backup', {}, { 'x-admin-password': 'wrong' })
-    expect(denied.status).toBe(401)
-
-    process.env.TATUM_WALLETS_FILE = path.join(TEST_DIR, 'no-store.json')
-    const missing = await call('/admin/backup', {}, { 'x-admin-password': 'backup-password' })
-    expect(missing.status).toBe(404)
-  } finally {
-    listener.close()
-    process.env.TATUM_WALLETS_FILE = previousFile
-    if (previousAdmin === undefined) delete process.env.TATUM_ADMIN_PASSWORD
-    else process.env.TATUM_ADMIN_PASSWORD = previousAdmin
-    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
-    else process.env.TATUM_AUTH_PASSWORD = previousAuth
-  }
-})
-

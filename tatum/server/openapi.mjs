@@ -452,7 +452,17 @@ export const openapi = {
     '/operator/refill': {
       post: {
         tags: ['Admin'],
-        summary: 'Refill a list of wallets with the operator key',
+        summary: 'Refill a list of wallets with the operator key (admin only)',
+        description:
+          'Needs the x-admin-password header. Real sends count against the per-user daily cap, set by TATUM_DAILY_TOPUP_CAP.',
+        parameters: [
+          {
+            name: 'x-admin-password',
+            in: 'header',
+            required: true,
+            schema: { type: 'string', format: 'password' },
+          },
+        ],
         requestBody: {
           required: true,
           content: { 'application/json': { schema: { $ref: '#/components/schemas/FillRequest' } } },
@@ -462,12 +472,18 @@ export const openapi = {
             description: 'Per-wallet results.',
             content: { 'application/json': { schema: { $ref: '#/components/schemas/RefillResponse' } } },
           },
-          400: { $ref: '#/components/responses/BadRequest' },
-          401: { $ref: '#/components/responses/Unauthorized' },
+          400: {
+            description: 'Invalid input, or the daily operator topup limit was reached.',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+          },
+          401: {
+            description: 'Missing or wrong admin password.',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+          },
           429: { $ref: '#/components/responses/RateLimited' },
           500: { $ref: '#/components/responses/ServerError' },
           503: {
-            description: 'Tatum API key is not configured.',
+            description: 'Admin password or Tatum API key is not configured.',
             content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
           },
         },
