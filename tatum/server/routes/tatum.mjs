@@ -1,6 +1,7 @@
 import express from 'express'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 import { loadUsers, saveUsers } from '../wallet-store.mjs'
+import { generateEthereumWallet, deriveEthereumAddress, getEthereumBalance } from '../tatum-client.mjs'
 
 const router = express.Router()
 
@@ -109,16 +110,43 @@ router.get('/state', (req, res) => {
 })
 
 // Generate wallet addresses (private keys stay server-side)
-router.post('/wallets/generate', (req, res) => {
+router.post('/wallets/generate', async (req, res) => {
   const user = getUser(req, res)
   if (!user) return
   const { count = 1 } = req.body || {}
   const n = Math.max(1, Math.min(100, Number(count) || 1))
   const newWallets = []
+
+  let tatumWallet = null
+  try {
+    tatumWallet = await generateEthereumWallet()
+  } catch {
+    tatumWallet = null
+  }
+
   for (let i = 0; i < n; i++) {
-    const priv = randomPrivateKey()
-    const addr = deriveAddress(priv)
-    user.wallets.push({ address: addr, privateKey: priv, balance: 0 })
+    let addr = null
+    let priv = null
+    let xpub = null
+    if (tatumWallet) {
+      try {
+        addr = await deriveEthereumAddress(tatumWallet.xpub, i)
+        xpub = tatumWallet.xpub
+      } catch {
+        addr = null
+      }
+    }
+    if (!addr) {
+      priv = randomPrivateKey()
+      addr = deriveAddress(priv)
+      xpub = null
+    }
+    const wallet = { address: addr, privateKey: priv, balance: 0 }
+    if (xpub) {
+      wallet.xpub = xpub
+      wallet.index = i
+    }
+    user.wallets.push(wallet)
     newWallets.push({ address: addr, balance: 0 })
   }
   saveUsers(users)
@@ -193,6 +221,33 @@ router.post('/operator/refill', (req, res) => {
   }
   saveUsers(users)
   res.json({ refilled: results.length, results })
+})
+
+// Real balance check via the Tatum API.
+router.get('/balance/:address', async (req, res) => {
+  const addr = req.params.address
+  if (typeof addr !== 'string' || !ADDR_RE.test(addr)) {
+    return res.status(400).json({ error: 'address must be a valid hex address' })
+  }
+  try {
+    const balance = await getEthereumBalance(addr)
+    res.json({ address: addr, balance })
+  } catch (e) {
+    res.status(502).json({ error: e && e.message ? e.message : 'balance check failed' })
+  }
+})
+
+router.get('/wallets/:address/balance', async (req, res) => {
+  const addr = req.params.address
+  if (typeof addr !== 'string' || !ADDR_RE.test(addr)) {
+    return res.status(400).json({ error: 'address must be a valid hex address' })
+  }
+  try {
+    const balance = await getEthereumBalance(addr)
+    res.json({ address: addr, balance })
+  } catch (e) {
+    res.status(502).json({ error: e && e.message ? e.message : 'balance check failed' })
+  }
 })
 
 export default router

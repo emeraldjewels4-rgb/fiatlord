@@ -71,3 +71,39 @@ export async function tatumRpc(chain, body, network = 'mainnet') {
   })
   return loudOnMisread(response)
 }
+
+export async function generateEthereumWallet() {
+  const response = await tatumFetch('/v3/ethereum/wallet')
+  if (!response.ok) {
+    throw new Error(`Tatum wallet generation failed: ${response.status}`)
+  }
+  const body = await response.json()
+  if (!body || !body.xpub) {
+    throw new Error('Tatum wallet response missing xpub')
+  }
+  return { mnemonic: body.mnemonic, xpub: body.xpub }
+}
+
+export async function deriveEthereumAddress(xpub, index) {
+  const response = await tatumFetch(`/v3/ethereum/address/${xpub}/${index}`)
+  if (!response.ok) {
+    throw new Error(`Tatum address derivation failed: ${response.status}`)
+  }
+  const body = await response.json()
+  const address = body && (body.address || body)
+  if (typeof address !== 'string') {
+    throw new Error('Tatum address response missing address')
+  }
+  return address
+}
+
+export async function getEthereumBalance(address) {
+  const response = await tatumFetch(`/v3/ethereum/account/balance/${address}`)
+  if (!response.ok) {
+    throw new Error(`Tatum balance check failed: ${response.status}`)
+  }
+  const body = await response.json()
+  if (body && typeof body.balance !== 'undefined') return body.balance
+  if (body && typeof body.data !== 'undefined') return body.data
+  return body
+}
