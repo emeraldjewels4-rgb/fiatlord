@@ -13,12 +13,16 @@
     "db:hub:local": "node build/hub_d1_local.mjs migrate",
     "test:hub:local": "node build/hub_d1_local.mjs test",
     "build:worker": "node build/worker-id.mjs --check && esbuild build/site-fiatlord.worker.js --bundle --format=esm --platform=browser --target=es2022 --outfile=build/site-fiatlord.worker.bundle.js",
-    "test:supabase": "node --test build/supabase.test.mjs"
+    "test:supabase": "node --test build/supabase.test.mjs",
+    "prepare": "husky",
+    "typecheck": "tsc -p chain/tsconfig.json --noEmit && tsc -p tatum/tsconfig.json --noEmit",
+    "test:tatum:derive": "cd tatum && bun test server/derive.test.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
+    "@types/bun": "latest",
     "esbuild": "0.28.2",
-    "@types/bun": "latest"
+    "husky": "^9.1.7"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.120.0",
