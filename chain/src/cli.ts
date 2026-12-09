@@ -13,25 +13,17 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { createBisqMarketsClient } from "./bisq-markets.ts";
-import { createBitcoinDbClient } from "./bitcoin-db.ts";
 import { createBlinkClient } from "./blink.ts";
-import { createBtcRpcExplorerClient } from "./btc-rpc-explorer.ts";
 import { createDataHub } from "./data-hub.ts";
 import { startHubServer } from "./hub-server.ts";
 import { scanLoveriverEntangle } from "./loveriver-scan.ts";
 import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
 import { MemoryStore } from "./hub-store.ts";
-import { listBlkBlocks, listBlkTransactions } from "./blk-dat.ts";
 import { createMoneroDaemonClient } from "./monero.ts";
-import { createOrdClient } from "./ord.ts";
 import { createP2PoolClient } from "./p2pool.ts";
 import { loadConfig } from "./config.ts";
-import { createElectrumClient } from "./electrs.ts";
-import type { JsonValue } from "./encoding.ts";
 import { loggerFor } from "./log.ts";
-import { createOrdiscanClient } from "./ordiscan.ts";
 import { startNode } from "./node.ts";
-import { bytesToHex, hexToBytes } from "./crypto.ts";
 import { ChainError, errorMessage } from "./errors.ts";
 import {
   DEFAULT_READ_ONLY_MAX_RESPONSE_BYTES,
@@ -39,7 +31,6 @@ import {
 } from "./read-only-json.ts";
 import { createQuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
-import type { RuneEtchSpec, RuneNetwork } from "./rune-etch.ts";
 import { startQuoteServer } from "./quote-server.ts";
 import { createWallet, publicKeyWords, readWallet, walletLabel } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
@@ -83,22 +74,6 @@ Commands:
   fee-wallet set-token Record or update an EVM wallet's ERC-20 contract.
   fee-wallet burn      Burn a fee wallet and delete its key.
   fee-wallet burn-all  Burn every fee wallet (used by the monthly systemd timer).
-  ordiscan inscription <id>   Read one inscription from Ordiscan.
-  ordiscan address <btc>      Inscriptions held by a Bitcoin address.
-  ordiscan runes <btc>        Rune balances of a Bitcoin address.
-  ordiscan rune <name>        One rune by name.
-  ordiscan tx <txid>          One Bitcoin transaction.
-  ord status                    ord server index status.
-  ord blockcount                Latest block height indexed by ord.
-  ord blocks                    Latest 100 blocks and featured inscriptions.
-  ord block <id>                Block by height or hash from ord.
-  ord tx <txid>                 Transaction and its ord data.
-  ord decode <txid>             Decoded transaction and Runestone data.
-  ord address <btc>             Assets held by an address (needs --index-addresses).
-  ord rune <name>               One rune by name or ID (needs --index-runes).
-  ord runes [page]              Latest runes, or one page of 100.
-  ord inscription <id>          One inscription by ID.
-  ord output <txid:vout>        One output and its inscriptions and runes.
   blink account                 Blink wallet balances and account info.
   blink transactions            Recent Blink transactions; --limit n, --cursor c or --all.
   blink auth                    Scopes allowed by the Blink API key.
@@ -110,27 +85,6 @@ Commands:
   monero fees                   Monero per-byte fee estimate.
   monero mempool                Monero mempool statistics.
   monero peers                  Monero known peers.
-  bitcoin tip                 Bitcoin tip height and block hash (read-only).
-  bitcoin broadcast --signed-tx <file>  Submit a signed Bitcoin transaction (hex).
-  bitcoin header <height>     One block header, hex.
-  bitcoin tx <txid>           One transaction; add --hex for the raw bytes.
-  bitcoin blocks              List blocks from a local blk*.dat datadir.
-  bitcoin transactions        List transactions from a local blk*.dat datadir.
-  bitcoin fees [--blocks n]   Fee estimate in sat/vB for a confirmation target.
-  bitcoin scripthash <hex>    Balance plus UTXO and history counts.
-  bitcoin balance <scripthash>  Balance of an Electrum scripthash.
-  bitcoin utxos <scripthash>    Unspent outputs of an Electrum scripthash.
-  bitcoin history <scripthash>  Confirmed history of an Electrum scripthash.
-  bitcoin explorer tip          btc-rpc-explorer tip JSON.
-  bitcoin explorer block <id>   Block by height or hash from btc-rpc-explorer.
-  bitcoin explorer header <id>  Block header by height or hash.
-  bitcoin explorer tx <txid>    Transaction with explorer input/fee details.
-  bitcoin explorer address <a>  Address details from btc-rpc-explorer.
-  bitcoin explorer fees         Mempool fee estimates from btc-rpc-explorer.
-  db blocks [--limit n]         Latest blocks in a BitcoinDatabaseGenerator DB.
-  db block <id|hash>            One block and its aggregate view row.
-  db transactions <block-id>    Transactions in one block.
-  db transaction <txid>         One transaction with inputs, outputs and aggregate row.
   bisq markets                  List public Bisq Markets pairs.
   bisq currencies               Currency metadata from Bisq Markets.
   bisq ticker <market>          24-hour Bisq market ticker.
@@ -149,9 +103,9 @@ Commands:
   p2pool fee                     The p2pool node's pool fee.
   p2pool current-payouts         Current per-miner p2pool payouts.
   p2pool uptime                  p2pool node uptime.
-  hub                          Combined read-only Bitcoin, market, mining and indexer snapshot.
+  hub                          Combined read-only market, mining and Monero snapshot.
   hub-server                   Run the standalone read-only hub HTTP service.
-  loveriver scan               Loveriver Entangle Scan: hub plus optional Ordiscan subjects.
+  loveriver scan               Loveriver Entangle Scan: one read-only snapshot.
   entangle scan                Alias for loveriver scan.
 
   upgrade plan                 Evaluate an upgrade manifest; plan/export only, never applies or activates.
@@ -159,8 +113,6 @@ Commands:
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
-  rune preflight       Check a Rune etch offline (no signing, funding or broadcast).
-  rune plan            Build and sign a Rune commit/reveal plan offline (no broadcast).
   help                 Show this help.
 
 Options:
@@ -168,9 +120,9 @@ Options:
   --label <name>       Local public-key label for wallet new or show.
   --key <path>         Wallet file, for mine/wallet/send.
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
-  --out <path>         Where to write output (wallet new, ordiscan).
+  --out <path>         Where to write output (wallet new, hub, upgrade plan).
   --to <address>       Recipient address for wallet send.
-  --amount <n>         LVR for wallet send; integer units for quote/rune.
+  --amount <n>         LVR for wallet send; integer units for quote.
   --fee <decimal>      Fee in LVR (default: 0.001, or the 0.66 LVR protocol fee at
                        and after the LVR fork; it must be at least 0.66 there).
   --asset <code>       Asset for fee-wallet new/show/set-token/burn.
@@ -180,27 +132,15 @@ Options:
   --memo <text>        Optional memo, at most 256 bytes.
   --print-key          Also print a new wallet's private key.
   --mine               Force mining on for the node command.
-  --address <btc>      Bitcoin address for loveriver scan.
-  --tx <txid>          Bitcoin transaction id for loveriver scan.
-  --inscription <id>   Inscription id or number for loveriver scan.
-  --page <n>           Page number for ordiscan address or loveriver scan.
-  --rpc-url <url>      Bitcoin Electrum JSON-RPC URL (default: Tatum mainnet).
-  --explorer-url <url> btc-rpc-explorer UI root (default: http://127.0.0.1:3002).
   --bisq-url <url>     Bisq Markets API root (default: https://markets.bisq.network/api).
   --currency <code>    Quote currency for bisq overview (default: all fiat).
   --p2pool-url <url>   p2pool web root (default: http://127.0.0.1:9332).
-  --ord-url <url>      ord server root (default: http://127.0.0.1:80).
   --blink-url <url>    Blink GraphQL endpoint (default: https://api.blink.sv/graphql).
   --monero-url <url>   Monero daemon root (default: http://127.0.0.1:18081).
-  --limit <n>          Row limit for bisq, blink, db queries or blk scans.
+  --limit <n>          Row limit for bisq, blink or p2pool queries.
   --cursor <cursor>    Continue blink transactions after pageInfo.endCursor.
   --all                 Follow blink transactions until pageInfo.hasNextPage is false.
   --pages <n>          Maximum pages for blink transactions --all (default: 20).
-  --datadir <path>     Bitcoin Core data directory for blk*.dat scans.
-  --db-server <name>   SQL Server host for db commands.
-  --db-database <name> SQL Server database for db commands.
-  --blocks <n>         Confirmation target for bitcoin fees (default: 2).
-  --hex                Print a bitcoin transaction as raw hex.
   --from <code>        Asset to sell, e.g. BTC, USDC or AUD.
   --to <code>          Asset to buy, e.g. AUD, ETH or USDC.
   --from-chain <id>    LI.FI chain id/key for --from (default: fiat book).
@@ -214,26 +154,9 @@ Options:
   --slippage <n>       Slippage tolerance, e.g. 0.005.
   --evm-key <path>     EVM key file for swap (raw hex or JSON privateKey).
   --evm-rpc <url>      EVM JSON-RPC endpoint for swap.
-  --rune <name>        Rune name for rune preflight or loveriver scan.
-  --network <name>     mainnet, testnet, signet or regtest (default: mainnet).
-  --height <n>         Height for rune preflight or upgrade plan.
+  --height <n>         Height for upgrade plan.
   --manifest <path>    Upgrade manifest for upgrade plan.
   --activated <ids>    Comma-separated release ids already applied.
-  --premine <n>        Premine units for rune preflight.
-  --cap <n>            Mint cap for rune preflight.
-  --divisibility <n>   Divisibility for rune preflight (0-38).
-  --symbol <char>      Symbol for rune preflight.
-  --turbo              Turbo etching for rune preflight.
-  --internal-key <path> File with the 32-byte hex taproot key for rune plan.
-  --funding-key <path>  File with the 32-byte hex P2WPKH key for rune plan.
-  --funding-txid <txid> Funding outpoint txid for rune plan.
-  --funding-vout <n>    Funding outpoint index for rune plan.
-  --funding-amount <n>  Funding amount in sats for rune plan.
-  --change-script <hex> Change scriptPubKey for rune plan.
-  --sighash <type>      Rune reveal sighash: default, all, none, single, or one
-                        of those with |anyonecanpay (default: default).
-  --fee-rate <n>        Fee rate in sat/vB for rune plan (default: 1).
-  --postage <n>         Premine output postage in sats (default: 10000).
   --broadcast          Send the swap; without it the transactions are only signed.
   --no-approve         Refuse an ERC-20 approval instead of preparing it.
   --wait <seconds>     Receipt wait for swap (default: 120).
@@ -255,13 +178,6 @@ Quote usage:
 Hub usage:
   hub-server --host 127.0.0.1 --port 8700
 
-Rune usage:
-  rune preflight --rune BUFFRUNE --network mainnet --height 1050000 \
-    --premine 1000 --cap 100 --amount 1
-  rune plan --rune BUFFRUNE --internal-key internal.key \
-    --funding-txid <txid> --funding-vout 0 --funding-amount 100000 \
-    --funding-key funding.key --change-script 0014... --sighash single
-
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
   CHAIN_P2P_DENY, CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_LOG_LEVEL,
@@ -269,10 +185,8 @@ Environment:
   CHAIN_FIAT_AGGREGATOR_URL, CHAIN_FIAT_VENUES (JSON list),
   CHAIN_FEES_ENABLED, CHAIN_FEES_DIR, CHAIN_FEES_WALLETS (JSON object),
   CHAIN_FEES_BURN_ADDRESSES (JSON object),
-  ORDISCAN_API_KEY, ORD_SERVER_URL, BLINK_API_KEY, BLINK_API_URL,
+  BLINK_API_KEY, BLINK_API_URL,
   MONERO_RPC_URL,
-  BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY,
-  BITCOIN_EXPLORER_URL, BITCOIN_EXPLORER_USERNAME, BITCOIN_EXPLORER_PASSWORD,
   BISQ_MARKETS_URL, P2POOL_URL
 `;
 
@@ -370,15 +284,6 @@ function requirePositional(value: string | undefined, label: string): string {
     throw new ChainError(`an ${label} is required`, "missing_argument");
   }
   return value.trim();
-}
-
-function parsePage(raw: string | undefined): number | undefined {
-  if (raw === undefined) return undefined;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 1) {
-    throw new ChainError(`--page must be a positive integer, got ${JSON.stringify(raw)}`, "bad_flag");
-  }
-  return value;
 }
 
 async function runNode(flags: Map<string, string>, mine: boolean | undefined): Promise<void> {
@@ -688,58 +593,6 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   process.stdout.write(lines.join("\n"));
 }
 
-async function ordiscan(flags: Map<string, string>, positional: string[]): Promise<void> {
-  const action = positional[0];
-  const subject = positional[1];
-  const client = createOrdiscanClient();
-  const page = parsePage(flags.get("page"));
-
-  let result: JsonValue;
-  switch (action) {
-    case "inscription":
-      result = await client.inscription(requirePositional(subject, "inscription id"));
-      break;
-    case "address":
-      result = await client.addressInscriptions(requirePositional(subject, "Bitcoin address"), page);
-      break;
-    case "runes":
-      result = await client.addressRunes(requirePositional(subject, "Bitcoin address"));
-      break;
-    case "rune":
-      result = await client.rune(requirePositional(subject, "rune name"));
-      break;
-    case "tx":
-      result = await client.transaction(requirePositional(subject, "transaction id"));
-      break;
-    default:
-      throw new ChainError(
-        "usage: ordiscan inscription|address|runes|rune|tx <subject>",
-        "bad_command",
-      );
-  }
-
-  await writeJsonOutput(result, flags);
-}
-
-function countResult(value: JsonValue, label: string): number {
-  if (!Array.isArray(value)) {
-    throw new ChainError(`Bitcoin RPC returned invalid ${label}`, "bitcoin_bad_response");
-  }
-  return value.length;
-}
-
-function jsonSafe(value: unknown): unknown {
-  if (typeof value === "bigint") return value.toString();
-  if (value instanceof Uint8Array) return bytesToHex(value);
-  if (Array.isArray(value)) return value.map(jsonSafe);
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, nested]) => [key, jsonSafe(nested)]),
-    );
-  }
-  return value;
-}
-
 async function writeJsonOutput(value: unknown, flags: Map<string, string>): Promise<void> {
   const text = `${JSON.stringify(value, null, 2)}\n`;
   const out = flags.get("out");
@@ -751,97 +604,6 @@ async function writeJsonOutput(value: unknown, flags: Map<string, string>): Prom
     return;
   }
   process.stdout.write(text);
-}
-
-async function bitcoinExplorer(flags: Map<string, string>, positional: string[]): Promise<void> {
-  const action = positional[0];
-  const subject = positional[1];
-  const explorerUrl = flags.get("explorer-url");
-  const client = createBtcRpcExplorerClient(process.env, {
-    baseUrl: explorerUrl && explorerUrl !== "true" ? explorerUrl : undefined,
-  });
-
-  let result: unknown;
-  switch (action) {
-    case "tip":
-      result = await client.tip();
-      break;
-    case "block":
-      result = await client.block(requirePositional(subject, "block height or hash"));
-      break;
-    case "header":
-      result = await client.blockHeader(requirePositional(subject, "block height or hash"));
-      break;
-    case "tx":
-      result = await client.transaction(requirePositional(subject, "transaction id"));
-      break;
-    case "address":
-      result = await client.address(requirePositional(subject, "Bitcoin address"));
-      break;
-    case "fees":
-      result = await client.fees();
-      break;
-    default:
-      throw new ChainError(
-        "usage: bitcoin explorer tip|block|header|tx|address|fees [subject]",
-        "bad_command",
-      );
-  }
-
-  await writeJsonOutput(result, flags);
-}
-
-async function bitcoinBlk(flags: Map<string, string>, action: string): Promise<void> {
-  const datadir = requireFlag(flags, "datadir");
-  const rawLimit = flags.get("limit");
-  const limit = rawLimit === undefined ? undefined : Number(rawLimit);
-  const result =
-    action === "blocks"
-      ? await listBlkBlocks(datadir, limit)
-      : await listBlkTransactions(datadir, limit);
-  await writeJsonOutput(result, flags);
-}
-
-async function bitcoinDb(flags: Map<string, string>, positional: string[]): Promise<void> {
-  const action = positional[0];
-  const subject = positional[1];
-  const server = optionalFlagValue(flags, "db-server");
-  const database = optionalFlagValue(flags, "db-database");
-  const client = createBitcoinDbClient(process.env, {
-    server,
-    database,
-  });
-
-  try {
-    let result: unknown;
-    switch (action) {
-      case "blocks":
-        result = await client.blocks(optionalLimit(flags));
-        break;
-      case "block":
-        result = await client.block(requirePositional(subject, "block id or hash"));
-        break;
-      case "transactions":
-        result = await client.transactions(
-          requirePositional(subject, "block id"),
-          optionalLimit(flags),
-        );
-        break;
-      case "transaction":
-        result = await client.transaction(
-          requirePositional(subject, "Bitcoin transaction id"),
-        );
-        break;
-      default:
-        throw new ChainError(
-          "usage: db blocks [--limit n]|block <id|hash>|transactions <block-id> [--limit n]|transaction <txid>",
-          "bad_command",
-        );
-    }
-    await writeJsonOutput(result, flags);
-  } finally {
-    await client.close();
-  }
 }
 
 function optionalFlagValue(flags: Map<string, string>, name: string): string | undefined {
@@ -859,96 +621,6 @@ function optionalLimit(flags: Map<string, string>): number | undefined {
     throw new ChainError("--limit requires a value", "bad_flag");
   }
   return Number(raw);
-}
-
-async function bitcoin(flags: Map<string, string>, positional: string[]): Promise<void> {
-  const action = positional[0];
-  const subject = positional[1];
-  if (action === "explorer") {
-    await bitcoinExplorer(flags, positional.slice(1));
-    return;
-  }
-  if (action === "blocks" || action === "transactions") {
-    await bitcoinBlk(flags, action);
-    return;
-  }
-  const rpcUrl = flags.get("rpc-url");
-  const client = createElectrumClient(process.env, {
-    baseUrl: rpcUrl && rpcUrl !== "true" ? rpcUrl : undefined,
-  });
-
-  let result: JsonValue;
-  switch (action) {
-    case "broadcast": {
-      const raw = (await readFile(resolve(requireFlag(flags, "signed-tx")), "utf8")).trim();
-      result = { txid: await client.broadcastTransaction(raw) };
-      break;
-    }
-    case "tip": {
-      const tip = await client.tip();
-      result = { height: tip.height, header: tip.header, hash: tip.hash };
-      break;
-    }
-    case "header": {
-      const height = Number(requirePositional(subject, "block height"));
-      result = { height, header: await client.blockHeader(height) };
-      break;
-    }
-    case "tx": {
-      const txid = requirePositional(subject, "transaction id");
-      result =
-        flags.get("hex") === "true"
-          ? { txid, hex: await client.transactionHex(txid) }
-          : await client.transaction(txid);
-      break;
-    }
-    case "fees": {
-      const blocks = flags.get("blocks") ? Number(flags.get("blocks")) : 2;
-      const btcPerKB = await client.feeEstimate(blocks);
-      if (btcPerKB <= 0) {
-        throw new ChainError(
-          `Bitcoin RPC has no fee estimate for ${blocks} block(s)`,
-          "bitcoin_no_estimate",
-        );
-      }
-      result = {
-        blocks,
-        btcPerKB,
-        satPerVByte: Math.round((btcPerKB * 100_000_000) / 1000 * 100) / 100,
-      };
-      break;
-    }
-    case "scripthash": {
-      const scripthash = requirePositional(subject, "Electrum scripthash");
-      const [balance, utxos, history] = await Promise.all([
-        client.scripthashBalance(scripthash),
-        client.scripthashUtxos(scripthash),
-        client.scripthashHistory(scripthash),
-      ]);
-      result = {
-        balance,
-        utxos: countResult(utxos, "utxos"),
-        history: countResult(history, "history"),
-      };
-      break;
-    }
-    case "balance":
-      result = await client.scripthashBalance(requirePositional(subject, "Electrum scripthash"));
-      break;
-    case "utxos":
-      result = await client.scripthashUtxos(requirePositional(subject, "Electrum scripthash"));
-      break;
-    case "history":
-      result = await client.scripthashHistory(requirePositional(subject, "Electrum scripthash"));
-      break;
-    default:
-      throw new ChainError(
-        "usage: bitcoin tip|header|tx|fees|scripthash|balance|utxos|history|blocks|transactions|explorer [subject]",
-        "bad_command",
-      );
-  }
-
-  await writeJsonOutput(result, flags);
 }
 
 function quoteParams(flags: Map<string, string>): URLSearchParams {
@@ -984,53 +656,6 @@ function unsignedFlag(flags: Map<string, string>, name: string): bigint | undefi
   return BigInt(value);
 }
 
-function runeSpec(flags: Map<string, string>): RuneEtchSpec {
-  const premine = unsignedFlag(flags, "premine");
-  const cap = unsignedFlag(flags, "cap");
-  const amount = unsignedFlag(flags, "amount");
-  const divisibilityRaw = flags.get("divisibility");
-  const divisibility = divisibilityRaw === undefined ? undefined : Number(divisibilityRaw);
-  const symbol = flags.get("symbol");
-  return {
-    rune: requireFlag(flags, "rune"),
-    ...(divisibility !== undefined ? { divisibility } : {}),
-    ...(symbol ? { symbol } : {}),
-    ...(premine !== undefined ? { premine } : {}),
-    ...(cap !== undefined || amount !== undefined
-      ? {
-          terms: {
-            ...(amount !== undefined ? { amount } : {}),
-            ...(cap !== undefined ? { cap } : {}),
-          },
-        }
-      : {}),
-    ...(flags.get("turbo") === "true" ? { turbo: true } : {}),
-  };
-}
-
-function runeNetwork<T extends RuneNetwork>(
-  flags: Map<string, string>,
-  allowed: readonly T[],
-): T {
-  const network = (flags.get("network") ?? "mainnet") as T;
-  if (!allowed.includes(network)) {
-    throw new ChainError(`--network must be one of ${allowed.join(", ")}`, "bad_flag");
-  }
-  return network;
-}
-
-async function readRuneKeyFile(flags: Map<string, string>, flag: string): Promise<string> {
-  const path = requireFlag(flags, flag);
-  const raw = (await readFile(resolve(path), "utf8")).trim().replace(/^0x/i, "");
-  if (!/^[0-9a-fA-F]{64}$/.test(raw)) {
-    throw new ChainError(
-      `--${flag} must point to a file containing a 32-byte hex private key`,
-      "bad_flag",
-    );
-  }
-  return raw;
-}
-
 const RUNE_SIGHASH_NAMES: Record<string, number> = {
   default: 0x00,
   all: 0x01,
@@ -1040,90 +665,6 @@ const RUNE_SIGHASH_NAMES: Record<string, number> = {
   "none|anyonecanpay": 0x82,
   "single|anyonecanpay": 0x83,
 };
-
-function runeSighashType(flags: Map<string, string>): number | undefined {
-  const raw = flags.get("sighash");
-  if (raw === undefined) return undefined;
-  const value = RUNE_SIGHASH_NAMES[raw.trim().toLowerCase()];
-  if (value === undefined) {
-    throw new ChainError(
-      "--sighash must be default, all, none, single, or one of those with |anyonecanpay",
-      "bad_flag",
-    );
-  }
-  return value;
-}
-
-async function loadRuneEtch(): Promise<typeof import("./rune-etch.ts")> {
-  try {
-    return await import("./rune-etch.ts");
-  } catch (error) {
-    throw new ChainError(
-      `rune commands need @noble/curves: run npm install (${errorMessage(error)})`,
-      "rune_unavailable",
-    );
-  }
-}
-
-async function runePreflight(flags: Map<string, string>): Promise<void> {
-  const network = runeNetwork(flags, ["mainnet", "testnet", "signet", "regtest"]);
-  const height = Number(requireFlag(flags, "height"));
-  if (!Number.isInteger(height) || height < 0 || height > 0xffffffff) {
-    throw new ChainError("--height must be a uint32", "bad_flag");
-  }
-
-  // The Rune module loads the curve library for the reference commit/reveal
-  // planner; keep that dependency out of every other CLI command.
-  const { preflightRuneEtch } = await loadRuneEtch();
-  const result = preflightRuneEtch({ spec: runeSpec(flags), network, height });
-  await writeJsonOutput(result, flags);
-}
-
-async function runePlan(flags: Map<string, string>): Promise<void> {
-  const network = runeNetwork(flags, ["mainnet", "testnet"]);
-  const fundingVout = Number(requireFlag(flags, "funding-vout"));
-  const fundingAmount = unsignedFlag(flags, "funding-amount");
-  if (fundingAmount === undefined) {
-    throw new ChainError("--funding-amount is required", "missing_flag");
-  }
-  const changeScript = requireFlag(flags, "change-script");
-  if (!/^(?:[0-9a-fA-F]{2})+$/.test(changeScript)) {
-    throw new ChainError("--change-script must be hex", "bad_flag");
-  }
-  const feeRate = flags.get("fee-rate");
-  const postage = unsignedFlag(flags, "postage");
-  const sighashType = runeSighashType(flags);
-
-  const { planRuneEtch } = await loadRuneEtch();
-  const result = planRuneEtch({
-    spec: runeSpec(flags),
-    internalPrivateKey: await readRuneKeyFile(flags, "internal-key"),
-    funding: {
-      txid: requireFlag(flags, "funding-txid"),
-      vout: fundingVout,
-      amount: fundingAmount,
-      privateKey: await readRuneKeyFile(flags, "funding-key"),
-    },
-    changeScript: hexToBytes(changeScript),
-    network,
-    ...(feeRate !== undefined ? { feeRate: Number(feeRate) } : {}),
-    ...(postage !== undefined ? { postage } : {}),
-    ...(sighashType !== undefined ? { sighashType } : {}),
-  });
-  await writeJsonOutput(jsonSafe(result), flags);
-}
-
-async function rune(flags: Map<string, string>, positional: string[]): Promise<void> {
-  if (positional[0] === "preflight") {
-    await runePreflight(flags);
-    return;
-  }
-  if (positional[0] === "plan") {
-    await runePlan(flags);
-    return;
-  }
-  throw new ChainError("usage: rune preflight|plan [options]", "bad_command");
-}
 
 async function bisq(flags: Map<string, string>, positional: string[]): Promise<void> {
   const action = positional[0];
@@ -1224,61 +765,6 @@ async function p2pool(flags: Map<string, string>, positional: string[]): Promise
   await writeJsonOutput(result, flags);
 }
 
-async function ord(flags: Map<string, string>, positional: string[]): Promise<void> {
-  const action = positional[0];
-  const subject = positional[1];
-  const ordUrl = flags.get("ord-url");
-  const client = createOrdClient(process.env, {
-    baseUrl: ordUrl && ordUrl !== "true" ? ordUrl : undefined,
-  });
-
-  let result: unknown;
-  switch (action) {
-    case "status":
-      result = await client.status();
-      break;
-    case "blockcount":
-      result = await client.blockCount();
-      break;
-    case "blocks":
-      result = await client.blocks();
-      break;
-    case "block":
-      result = await client.block(requirePositional(subject, "block height or hash"));
-      break;
-    case "tx":
-      result = await client.transaction(requirePositional(subject, "Bitcoin transaction id"));
-      break;
-    case "decode":
-      result = await client.decode(requirePositional(subject, "Bitcoin transaction id"));
-      break;
-    case "address":
-      result = await client.address(requirePositional(subject, "Bitcoin address"));
-      break;
-    case "rune":
-      result = await client.rune(requirePositional(subject, "rune"));
-      break;
-    case "runes": {
-      const page = subject === undefined ? undefined : Number(subject);
-      result = await client.runes(page);
-      break;
-    }
-    case "inscription":
-      result = await client.inscription(requirePositional(subject, "inscription id"));
-      break;
-    case "output":
-      result = await client.output(requirePositional(subject, "outpoint"));
-      break;
-    default:
-      throw new ChainError(
-        "usage: ord status|blockcount|blocks|block <id>|tx <txid>|decode <txid>|address <btc>|rune <name>|runes [page]|inscription <id>|output <txid:vout>",
-        "bad_command",
-      );
-  }
-
-  await writeJsonOutput(result, flags);
-}
-
 async function blink(flags: Map<string, string>, positional: string[]): Promise<void> {
   const action = positional[0];
   const subject = positional[1];
@@ -1372,10 +858,7 @@ async function monero(flags: Map<string, string>, positional: string[]): Promise
 }
 
 async function hub(flags: Map<string, string>): Promise<void> {
-  const rawBlocks = flags.get("blocks");
-  const blocks = rawBlocks === undefined ? 2 : Number(rawBlocks);
   const result = await createDataHub(process.env, {
-    feeBlocks: blocks,
     bisqLimit: optionalLimit(flags),
   }).snapshot();
   await writeJsonOutput(result, flags);
@@ -1507,48 +990,19 @@ async function writeTextOutput(text: string, flags: Map<string, string>): Promis
   process.stdout.write(text);
 }
 
-/**
- * Loveriver Entangle Scan: the hub snapshot plus optional Ordiscan subjects.
- * It only composes read-only clients and needs no key when no Ordiscan subject
- * was asked for.
- */
+/** Loveriver Entangle Scan: one read-only snapshot of the hub sources. */
 async function loveriver(flags: Map<string, string>, positional: string[]): Promise<void> {
   const action = positional[0];
   if (action !== "scan") {
-    throw new ChainError(
-      "usage: loveriver scan [--address <btc>] [--tx <txid>] [--inscription <id>] [--rune <name>] [--page n]",
-      "bad_command",
-    );
+    throw new ChainError("usage: loveriver scan", "bad_command");
   }
 
-  const address = optionalScanSubject(flags, "address");
-  const txid = optionalScanSubject(flags, "tx");
-  const inscription = optionalScanSubject(flags, "inscription");
-  const rune = optionalScanSubject(flags, "rune");
-  const needsOrdiscan = address !== undefined || txid !== undefined || inscription !== undefined || rune !== undefined;
-  const rawBlocks = flags.get("blocks");
-  const blocks = rawBlocks === undefined ? 2 : Number(rawBlocks);
-
-  const result = await scanLoveriverEntangle(
-    {
-      hub: createDataHub(process.env, {
-        feeBlocks: blocks,
-        bisqLimit: optionalLimit(flags),
-      }),
-      ordiscan: needsOrdiscan ? createOrdiscanClient() : undefined,
-    },
-    { address, txid, inscription, rune, page: parsePage(flags.get("page")) },
-  );
+  const result = await scanLoveriverEntangle({
+    hub: createDataHub(process.env, {
+      bisqLimit: optionalLimit(flags),
+    }),
+  });
   await writeJsonOutput(result, flags);
-}
-
-function optionalScanSubject(flags: Map<string, string>, name: string): string | undefined {
-  const value = flags.get(name);
-  if (value === undefined) return undefined;
-  if (value === "true" || value.trim() === "") {
-    throw new ChainError(`--${name} needs a value`, "missing_flag");
-  }
-  return value;
 }
 
 async function upgrade(flags: Map<string, string>, positional: string[]): Promise<void> {
@@ -1605,12 +1059,9 @@ async function runHubServer(flags: Map<string, string>): Promise<void> {
     throw new ChainError("--port must be 0-65535", "bad_flag");
   }
   const host = flags.get("host") && flags.get("host") !== "true" ? flags.get("host")! : "127.0.0.1";
-  const rawBlocks = flags.get("blocks");
-  const blocks = rawBlocks === undefined ? 2 : Number(rawBlocks);
   const server = await startHubServer({
     host,
     port,
-    feeBlocks: blocks,
     bisqLimit: optionalLimit(flags),
     store: new MemoryStore(),
   });
@@ -1676,23 +1127,11 @@ async function main(argv: readonly string[]): Promise<void> {
     case "peers":
       await peers(args.flags);
       return;
-    case "bitcoin":
-      await bitcoin(args.flags, args.positional);
-      return;
-    case "db":
-      await bitcoinDb(args.flags, args.positional);
-      return;
-    case "ordiscan":
-      await ordiscan(args.flags, args.positional);
-      return;
     case "bisq":
       await bisq(args.flags, args.positional);
       return;
     case "p2pool":
       await p2pool(args.flags, args.positional);
-      return;
-    case "ord":
-      await ord(args.flags, args.positional);
       return;
     case "blink":
       await blink(args.flags, args.positional);
@@ -1715,9 +1154,6 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "quote":
       await quote(args.flags);
-      return;
-    case "rune":
-      await rune(args.flags, args.positional);
       return;
     case "swap":
       await swap(args.flags);

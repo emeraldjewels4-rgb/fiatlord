@@ -17,21 +17,12 @@ import type { HubSnapshot } from "../src/data-hub.ts";
 const SNAPSHOT: HubSnapshot = {
   asOf: "2026-12-02T12:00:00.000Z",
   sources: {
-    bitcoin: {
-      ok: true,
-      data: {
-        tip: { height: 840_000, hash: "a".repeat(64) },
-        fees: { blocks: 2, btcPerKB: 0.0001, satPerVByte: 10 },
-      },
-      latencyMs: 12,
-    },
     bisq: { ok: true, data: [], latencyMs: 5 },
     p2pool: {
       ok: false,
       error: { code: "p2pool_unreachable", message: "p2pool is offline" },
       latencyMs: 7,
     },
-    ord: { ok: true, data: { chain: "mainnet" }, latencyMs: 4 },
     monero: { ok: true, data: { height: 3_000_000 }, latencyMs: 3 },
     blink: { ok: true, data: { price: 1 }, latencyMs: 2 },
   },

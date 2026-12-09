@@ -77,7 +77,6 @@ export interface HubServerOptions {
   host?: string;
   port?: number;
   env?: NodeJS.ProcessEnv;
-  feeBlocks?: number;
   bisqLimit?: number;
   log?: Logger;
 }
@@ -170,7 +169,6 @@ export async function startHubServer(
   const hub =
     options.hub ??
     createDataHub(options.env ?? process.env, {
-      feeBlocks: options.feeBlocks,
       bisqLimit: options.bisqLimit,
     });
   let cachedSnapshot: { capturedAt: number; expiresAt: number; value: HubSnapshot } | undefined;

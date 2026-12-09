@@ -14,8 +14,6 @@ import type {
 import type { HubSnapshot } from "../src/data-hub.ts";
 import type { BisqMarketSummary } from "../src/bisq-markets.ts";
 
-const HASH = "b".repeat(64);
-
 function market(
   pair: string,
   quote: string,
@@ -42,14 +40,6 @@ function market(
 const SNAPSHOT: HubSnapshot = {
   asOf: "2026-12-02T12:00:00.000Z",
   sources: {
-    bitcoin: {
-      ok: true,
-      data: {
-        tip: { height: 840_000, hash: HASH },
-        fees: { blocks: 2, btcPerKB: 0.0001, satPerVByte: 10 },
-      },
-      latencyMs: 12,
-    },
     bisq: {
       ok: true,
       data: [market("btc_usd", "USD", 60_000, 60_100), market("btc_aud", "AUD", 90_000, 90_200)],
@@ -60,7 +50,6 @@ const SNAPSHOT: HubSnapshot = {
       error: { code: "p2pool_unreachable", message: "p2pool is offline" },
       latencyMs: 7,
     },
-    ord: { ok: true, data: { chain: "mainnet" }, latencyMs: 4 },
     monero: { ok: true, data: { height: 3_000_000 }, latencyMs: 3 },
     blink: { ok: true, data: { price: 1 }, latencyMs: 2 },
   },
@@ -89,7 +78,7 @@ class FakeStatement implements D1PreparedStatementLike {
 
   async all<T>(): Promise<{ results: T[] }> {
     if (this.sql.includes("hub_source_status")) {
-      return { results: [{ snapshot_id: SNAPSHOT.asOf, source: "bitcoin", ok: 1, latency_ms: 12, error_code: null, error_message: null }] as unknown as T[] };
+      return { results: [{ snapshot_id: SNAPSHOT.asOf, source: "bisq", ok: 1, latency_ms: 5, error_code: null, error_message: null }] as unknown as T[] };
     }
     return {
       results: [
@@ -137,7 +126,7 @@ class FakeMySql implements MySqlClientLike {
       return [{ payload_json: JSON.stringify(SNAPSHOT) }] as unknown as T[];
     }
     if (sql.includes("hub_source_status")) {
-      return [{ snapshot_id: SNAPSHOT.asOf, source: "bitcoin", ok: 1, latency_ms: 12, error_code: null, error_message: null }] as unknown as T[];
+      return [{ snapshot_id: SNAPSHOT.asOf, source: "bisq", ok: 1, latency_ms: 5, error_code: null, error_message: null }] as unknown as T[];
     }
     return [
       {
@@ -161,7 +150,7 @@ test("MemoryStore keeps the latest snapshot, health and bounded markets", async 
 
   assert.deepEqual(await store.latestSnapshot(), SNAPSHOT);
   const health = await store.sourceHealth();
-  assert.equal(health.length, 6);
+  assert.equal(health.length, 4);
   assert.equal(health.find((row) => row.source === "p2pool")?.ok, false);
 
   const usd = await store.markets({ currency: "usd" });
@@ -182,9 +171,9 @@ test("D1Store writes statuses and markets in one batch", async () => {
   await store.saveSnapshot(SNAPSHOT);
 
   assert.equal(db.batches.length, 1);
-  assert.equal(db.batches[0]?.length, 1 + 6 + 2);
+  assert.equal(db.batches[0]?.length, 1 + 4 + 2);
   assert.deepEqual(await store.latestSnapshot(), SNAPSHOT);
-  assert.equal((await store.sourceHealth())[0]?.source, "bitcoin");
+  assert.equal((await store.sourceHealth())[0]?.source, "bisq");
   assert.equal((await store.markets({ currency: "usd" }))[0]?.quote, "USD");
 });
 
@@ -194,7 +183,7 @@ test("MySqlStore writes snapshot rows and reads projections", async () => {
   await store.saveSnapshot(SNAPSHOT);
 
   assert.equal(client.executed[0]?.sql.startsWith("INSERT INTO hub_snapshots"), true);
-  assert.equal(client.executed.filter((row) => row.sql.includes("hub_source_status")).length, 7);
+  assert.equal(client.executed.filter((row) => row.sql.includes("hub_source_status")).length, 5);
   assert.equal((await store.latestSnapshot())?.asOf, SNAPSHOT.asOf);
   assert.equal((await store.markets({ currency: "usd" }))[0]?.market, "btc_usd");
 });

@@ -6,26 +6,15 @@ import { ChainError } from "../src/errors.ts";
 import type { HubSnapshot, HubSourceName } from "../src/data-hub.ts";
 import type { BisqMarketSummary } from "../src/bisq-markets.ts";
 
-const HASH = "a".repeat(64);
-
 const SNAPSHOT: HubSnapshot = {
   asOf: "2026-12-02T12:00:00.000Z",
   sources: {
-    bitcoin: {
-      ok: true,
-      data: {
-        tip: { height: 840_000, hash: HASH },
-        fees: { blocks: 2, btcPerKB: 0.0001, satPerVByte: 10 },
-      },
-      latencyMs: 12,
-    },
     bisq: { ok: true, data: [], latencyMs: 5 },
     p2pool: {
       ok: false,
       error: { code: "p2pool_unreachable", message: "p2pool is offline" },
       latencyMs: 7,
     },
-    ord: { ok: true, data: { chain: "mainnet" }, latencyMs: 4 },
     monero: { ok: true, data: { height: 3_000_000 }, latencyMs: 3 },
     blink: { ok: true, data: { price: 1 }, latencyMs: 2 },
   },
@@ -78,27 +67,25 @@ test("hub HTTP adapter exposes snapshot, source and health routes", async () => 
     assert.deepEqual(healthBody, {
       asOf: SNAPSHOT.asOf,
       sources: {
-        bitcoin: { ok: true, latencyMs: 12 },
         bisq: { ok: true, latencyMs: 5 },
         p2pool: {
           ok: false,
           latencyMs: 7,
           error: { code: "p2pool_unreachable", message: "p2pool is offline" },
         },
-        ord: { ok: true, latencyMs: 4 },
         monero: { ok: true, latencyMs: 3 },
         blink: { ok: true, latencyMs: 2 },
       },
     });
-    assert.equal("data" in healthBody.sources.bitcoin, false);
+    assert.equal("data" in healthBody.sources.monero, false);
 
-    const bitcoinHealth = await fetch(`${base}/api/hub/health/bitcoin`);
-    assert.equal(bitcoinHealth.status, 200);
-    assert.deepEqual(await bitcoinHealth.json(), {
+    const moneroHealth = await fetch(`${base}/api/hub/health/monero`);
+    assert.equal(moneroHealth.status, 200);
+    assert.deepEqual(await moneroHealth.json(), {
       asOf: SNAPSHOT.asOf,
-      source: "bitcoin",
+      source: "monero",
       ok: true,
-      latencyMs: 12,
+      latencyMs: 3,
     });
 
     const p2poolHealth = await fetch(`${base}/api/hub/health/p2pool`);
@@ -115,9 +102,9 @@ test("hub HTTP adapter exposes snapshot, source and health routes", async () => 
       error: { code: "p2pool_unreachable", message: "p2pool is offline" },
     });
 
-    const bitcoinSource = await fetch(`${base}/api/hub/sources/bitcoin`);
-    assert.equal(bitcoinSource.status, 200);
-    assert.deepEqual(await bitcoinSource.json(), SNAPSHOT.sources.bitcoin);
+    const moneroSource = await fetch(`${base}/api/hub/sources/monero`);
+    assert.equal(moneroSource.status, 200);
+    assert.deepEqual(await moneroSource.json(), SNAPSHOT.sources.monero);
 
     const p2poolSource = await fetch(`${base}/api/hub/sources/p2pool`);
     assert.equal(p2poolSource.status, 200);
@@ -170,9 +157,9 @@ test("per-source routes use the cached snapshot unless fresh=1", async () => {
   const base = `http://127.0.0.1:${server.port}`;
 
   try {
-    const source = await fetch(`${base}/api/hub/sources/bitcoin`);
+    const source = await fetch(`${base}/api/hub/sources/monero`);
     assert.equal(source.status, 200);
-    assert.deepEqual(await source.json(), SNAPSHOT.sources.bitcoin);
+    assert.deepEqual(await source.json(), SNAPSHOT.sources.monero);
 
     const health = await fetch(`${base}/api/hub/health/p2pool`);
     assert.equal(health.status, 200);
@@ -187,21 +174,21 @@ test("per-source routes use the cached snapshot unless fresh=1", async () => {
     assert.equal(snapshots, 1);
     assert.deepEqual(captures, []);
 
-    const freshSource = await fetch(`${base}/api/hub/sources/bitcoin?fresh=1`);
+    const freshSource = await fetch(`${base}/api/hub/sources/monero?fresh=1`);
     assert.equal(freshSource.status, 200);
-    assert.deepEqual(await freshSource.json(), SNAPSHOT.sources.bitcoin);
+    assert.deepEqual(await freshSource.json(), SNAPSHOT.sources.monero);
 
-    const freshHealth = await fetch(`${base}/api/hub/health/bitcoin?fresh=1`);
+    const freshHealth = await fetch(`${base}/api/hub/health/monero?fresh=1`);
     assert.equal(freshHealth.status, 200);
     assert.deepEqual(await freshHealth.json(), {
       asOf: freshAsOf,
-      source: "bitcoin",
+      source: "monero",
       ok: true,
-      latencyMs: 12,
+      latencyMs: 3,
     });
 
     assert.equal(snapshots, 1);
-    assert.deepEqual(captures, ["bitcoin", "bitcoin"]);
+    assert.deepEqual(captures, ["monero", "monero"]);
   } finally {
     await server.stop();
   }
@@ -318,7 +305,7 @@ test("hub HTTP adapter reuses stale data during the refresh cooldown", async () 
     assert.equal(firstStale.headers.get("x-hub-snapshot-stale"), "true");
     assert.equal(snapshots, 2);
 
-    for (const path of ["/api/hub", "/api/hub/health", "/api/hub/sources/bitcoin"]) {
+    for (const path of ["/api/hub", "/api/hub/health", "/api/hub/sources/monero"]) {
       const response = await fetch(`${base}${path}`);
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("x-hub-snapshot-stale"), "true");
