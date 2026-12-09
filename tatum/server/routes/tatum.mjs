@@ -61,7 +61,15 @@ function getToken(req) {
   return m ? m[1].trim() : null
 }
 
+const DEFAULT_USER = { userId: 'default', wallets: [] }
+
 function getUser(req, res) {
+  const expected = process.env.TATUM_AUTH_PASSWORD
+  // Dev mode: no password configured -> shared default user, no auth required.
+  if (!expected) {
+    if (!users.has('__default__')) users.set('__default__', DEFAULT_USER)
+    return users.get('__default__')
+  }
   const token = getToken(req)
   if (!token || !users.has(token)) {
     res.status(401).json({ error: 'unauthorized' })
