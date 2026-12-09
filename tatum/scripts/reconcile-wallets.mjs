@@ -14,24 +14,11 @@ import crypto from 'node:crypto'
 const ALG = 'aes-256-gcm'
 const PREFIX = 'enc:v1:'
 
-function filePath() {
-  return process.env.TATUM_WALLETS_FILE || path.resolve(process.cwd(), 'data', 'wallets.json')
-}
-
 function deriveKey(hex) {
   const resolved = hex || process.env.TATUM_WALLET_KEY
   if (!resolved) throw new Error('TATUM_WALLET_KEY is required: set a 64-character hex string (32 bytes)')
   if (!/^[0-9a-fA-F]{64}$/.test(resolved)) throw new Error('TATUM_WALLET_KEY must be exactly 64 hex characters (32 bytes)')
   return Buffer.from(resolved, 'hex')
-}
-
-function encryptPrivateKey(plain, key) {
-  if (typeof plain !== 'string' || plain.startsWith(PREFIX)) return plain
-  const iv = crypto.randomBytes(12)
-  const cipher = crypto.createCipheriv(ALG, key, iv)
-  const ct = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()])
-  const tag = cipher.getAuthTag()
-  return PREFIX + iv.toString('base64') + ':' + tag.toString('base64') + ':' + ct.toString('base64')
 }
 
 function decryptPrivateKey(value, key) {
@@ -58,10 +45,11 @@ function decryptWallet(w, key) {
 
 // Parse CLI arguments
 const args = process.argv.slice(2)
-let walletsFile = args[0] || process.env.TATUM_WALLETS_FILE || path.resolve(process.cwd(), 'data', 'wallets.json')
-let walletKeyHex = args[1] || process.env.TATUM_WALLET_KEY
 let printKeys = args.includes('--print-keys')
 let onlineMode = args.includes('--online')
+const positional = args.filter(a => !a.startsWith('--'))
+let walletsFile = positional[0] || process.env.TATUM_WALLETS_FILE || path.resolve(process.cwd(), 'data', 'wallets.json')
+let walletKeyHex = positional[1] || process.env.TATUM_WALLET_KEY
 
 if (!walletKeyHex) throw new Error('Wallet key must be provided as second argument or via TATUM_WALLET_KEY env var')
 
@@ -77,9 +65,9 @@ try {
 }
 
 // Parse and decrypt each wallet's private key
-let obj = null
+let store = null
 try {
-  obj = JSON.parse(raw)
+  store = JSON.parse(raw)
 } catch {
   console.error('Error: wallets file is not valid JSON')
   process.exit(1)
@@ -97,24 +85,12 @@ function printUsageWarning() {
   console.log()
 }
 
-// Resolve the wallet store path
-const resolvedFile = walletsFile
-
-// Read the store
-let objContent = null
-try {
-  objContent = JSON.parse(raw)
-} catch {
-  console.error('Error: wallets file is not valid JSON')
-  process.exit(1)
-}
-
 // Determine mode
 const isOnline = onlineMode || false
 
 console.log('Default-wallet conflict reconciliation tool')
 console.log('=' .repeat(50))
-console.log('Wallets file: ' + resolvedFile)
+console.log('Wallets file: ' + walletsFile)
 console.log('Wallet key fingerprint: ' + walletKeyHex.slice(0, 8) + '...')
 console.log('Mode: ' + (isOnline ? 'online' : 'offline'))
 console.log()
@@ -125,7 +101,7 @@ if (printKeys) {
 
 // Find record 1: key = "__default__"
 console.log('Record 1: key = "__default__"')
-const rec1 = objContent && objContent.__default__
+const rec1 = store && store.__default__
 if (rec1 && rec1.wallets && rec1.wallets.length > 0) {
   console.log('  Wallets: ' + rec1.wallets.length)
   rec1.wallets.forEach((w, i) => {
@@ -143,7 +119,7 @@ if (rec1 && rec1.wallets && rec1.wallets.length > 0) {
 // Find record 2: key = SHA-256 hash of "__default__"
 console.log()
 console.log('Record 2: key = SHA-256("__default__") = ' + defaultKeyHash)
-const rec2 = objContent && objContent[defaultKeyHash]
+const rec2 = store && store[defaultKeyHash]
 if (rec2 && rec2.wallets && rec2.wallets.length > 0) {
   console.log('  Wallets: ' + rec2.wallets.length)
   rec2.wallets.forEach((w, i) => {
@@ -163,14 +139,14 @@ console.log()
 console.log('Comparison:')
 console.log('-'.repeat(50))
 
-if (objContent && objContent.__default__ && objContent[defaultKeyHash]) {
+if (store && store.__default__ && store[defaultKeyHash]) {
   const rec1Addrs = new Set()
   const rec2Addrs = new Set()
-  if (objContent.__default__.wallets) {
-    objContent.__default__.wallets.forEach(w => rec1Addrs.add(decryptWallet(w, key).address))
+  if (store.__default__.wallets) {
+    store.__default__.wallets.forEach(w => rec1Addrs.add(decryptWallet(w, key).address))
   }
-  if (objContent[defaultKeyHash].wallets) {
-    objContent[defaultKeyHash].wallets.forEach(w => rec2Addrs.add(decryptWallet(w, key).address))
+  if (store[defaultKeyHash].wallets) {
+    store[defaultKeyHash].wallets.forEach(w => rec2Addrs.add(decryptWallet(w, key).address))
   }
 
   const onlyInRec1 = [...rec1Addrs].filter(a => !rec2Addrs.has(a))
@@ -198,7 +174,6 @@ async function checkOnline() {
   console.log()
   console.log('Online mode: checking Tatum API connectivity...')
   try {
-    const fetch = (await import('node:fetch')).fetch
     const apiResp = await fetch('https://api.tatum.io/v3/wallet/balance', {
       method: 'POST',
       headers: {
