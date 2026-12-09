@@ -271,3 +271,30 @@ jobs:
 
       - name: Run Tatum server tests
         run: bun test server/*.test.mjs --timeout 20000
+
+      # The dev script runs the server with Node. A named import that only Bun
+      # accepts would pass the tests above and then fail to start in production.
+      - name: Start the server with Node and read /api/tatum/status
+        env:
+          TATUM_API_KEY: testkey123
+          TATUM_WALLET_KEY: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+          TATUM_WALLETS_FILE: ${{ runner.temp }}/node-start-wallets.json
+          PORT: '3999'
+        run: |
+          node --version
+          node server/index.mjs > "$RUNNER_TEMP/node-start.log" 2>&1 &
+          server_pid=$!
+          trap 'kill $server_pid 2>/dev/null' EXIT
+          for _ in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:3999/api/tatum/status > "$RUNNER_TEMP/status.json"; then
+              break
+            fi
+            if ! kill -0 $server_pid 2>/dev/null; then
+              echo 'server exited before it answered'
+              cat "$RUNNER_TEMP/node-start.log"
+              exit 1
+            fi
+            sleep 0.5
+          done
+          cat "$RUNNER_TEMP/status.json"
+          grep -q '"status":"ok"' "$RUNNER_TEMP/status.json"
