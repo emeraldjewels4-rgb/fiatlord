@@ -18,6 +18,24 @@ Set these before running:
 - `TATUM_AUTH_PASSWORD` — when set, all wallet routes require `Authorization: Bearer <token>` from `POST /auth/login`.
 - `TATUM_WALLET_KEY` — required: 64-character hex string (32 bytes) used to encrypt private keys at rest in the wallet store. The server fails to start without it.
 
+## Key rotation and recovery
+
+Private keys are encrypted at rest with `TATUM_WALLET_KEY`. If that key is lost, the stored wallets cannot be recovered: back up the key (and the store file) in a safe place.
+
+To rotate the key without losing wallets, run:
+
+```bash
+cd tatum
+TATUM_WALLETS_FILE=/path/to/wallets.json \
+TATUM_OLD_WALLET_KEY=<old 64-hex> \
+TATUM_NEW_WALLET_KEY=<new 64-hex> \
+bun scripts/rotate-wallet-key.mjs
+```
+
+The script decrypts with the old key and re-encrypts with the new key. Update `TATUM_WALLET_KEY` to the new value before restarting the server.
+
+To recover after a key change, keep a copy of the old key until rotation completes.
+
 ## Run
 
 ```bash
