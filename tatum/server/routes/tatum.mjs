@@ -1,5 +1,6 @@
 import express from 'express'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
+import { loadUsers, saveUsers } from '../wallet-store.mjs'
 
 const router = express.Router()
 
@@ -52,8 +53,8 @@ function validAddresses(v) {
   return out
 }
 
-// In-memory user store: token -> { userId, wallets }
-const users = new Map()
+// User store: token -> { userId, wallets }. Loaded from disk on start; saved after every mutation.
+const users = loadUsers()
 
 function getToken(req) {
   const h = req.headers.authorization || ''
@@ -67,7 +68,10 @@ function getUser(req, res) {
   const expected = process.env.TATUM_AUTH_PASSWORD
   // Dev mode: no password configured -> shared default user, no auth required.
   if (!expected) {
-    if (!users.has('__default__')) users.set('__default__', DEFAULT_USER)
+    if (!users.has('__default__')) {
+      users.set('__default__', DEFAULT_USER)
+      saveUsers(users)
+    }
     return users.get('__default__')
   }
   const token = getToken(req)
@@ -88,6 +92,7 @@ router.post('/auth/login', (req, res) => {
   const token = crypto.randomUUID()
   const userId = crypto.randomUUID()
   users.set(token, { userId, wallets: [] })
+  saveUsers(users)
   res.json({ token, userId })
 })
 
@@ -116,6 +121,7 @@ router.post('/wallets/generate', (req, res) => {
     user.wallets.push({ address: addr, privateKey: priv, balance: 0 })
     newWallets.push({ address: addr, balance: 0 })
   }
+  saveUsers(users)
   res.json({ generated: newWallets.length, wallets: newWallets })
 })
 
@@ -138,6 +144,7 @@ router.post('/wallets/fill-sequence', (req, res) => {
       results.push({ address: addr, error: 'not found' })
     }
   }
+  saveUsers(users)
   res.json({ filled: results.length, results })
 })
 
@@ -154,6 +161,7 @@ router.post('/wallets/topup', (req, res) => {
   const w = user.wallets.find((x) => x.address === address)
   if (!w) return res.status(404).json({ error: 'wallet not found' })
   w.balance += amt
+  saveUsers(users)
   res.json({ address, balance: w.balance })
 })
 
@@ -162,6 +170,7 @@ router.post('/wallets/reset', (req, res) => {
   const user = getUser(req, res)
   if (!user) return
   user.wallets.length = 0
+  saveUsers(users)
   res.json({ reset: true, count: 0 })
 })
 
@@ -182,6 +191,7 @@ router.post('/operator/refill', (req, res) => {
       results.push({ address: addr, balance: w.balance })
     }
   }
+  saveUsers(users)
   res.json({ refilled: results.length, results })
 })
 

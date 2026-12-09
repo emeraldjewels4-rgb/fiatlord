@@ -101,6 +101,10 @@
 !/tatum/
 !/tatum/**
 /tatum/node_modules/
+/tatum/data/
+/tatum/*.log
+/tatum/data/
+/tatum/*.log
 /chain/node_modules/
 /chain/data/
 /chain/keys/
