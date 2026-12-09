@@ -111,7 +111,6 @@ router.use((req, res, next) => {
   next()
 })
 
-router.use(rateLimitMiddleware)
 
 let lastWalletKeyFingerprint = ''
 
