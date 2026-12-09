@@ -68,7 +68,7 @@ export function loadUsers() {
         for (const [token, u] of Object.entries(obj)) {
           if (!u || typeof u !== 'object') continue
           users.set(token, {
-            userId: typeof u.userId === 'string' ? u.userId : String(token),
+            userId: typeof u.userId === 'string' && u.userId ? u.userId : crypto.randomUUID(),
             wallets: Array.isArray(u.wallets) ? u.wallets.map((w) => decryptWallet(w, key)) : [],
           })
         }
@@ -97,6 +97,6 @@ export function saveUsers(users) {
     fs.closeSync(fd)
     fs.renameSync(tmp, file)
   } catch (e) {
-    console.error('wallet store save failed:', e && e.message ? e.message : e)
+    throw new Error('wallet store save failed', { cause: e })
   }
 }

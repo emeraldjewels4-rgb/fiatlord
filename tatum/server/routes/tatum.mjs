@@ -64,11 +64,29 @@ const users = loadUsers()
 // Migrate legacy plaintext token keys to hashed keys at rest.
 {
   let migrated = false
+  const oldDefaultKey = hashToken('__default__')
+  if (users.has(oldDefaultKey)) {
+    const oldUser = users.get(oldDefaultKey)
+    const currentUser = users.get('__default__')
+    if (currentUser) {
+      currentUser.wallets.push(...oldUser.wallets)
+    } else {
+      users.set('__default__', oldUser)
+    }
+    users.delete(oldDefaultKey)
+    migrated = true
+  }
   const entries = [...users.entries()]
   for (const [key, value] of entries) {
-    if (!/^[0-9a-f]{64}$/.test(key)) {
+    if (key !== '__default__' && /^[0-9a-f]{64}$/.test(key) && hashToken(value.userId) === key) {
+      value.userId = crypto.randomUUID()
+      migrated = true
+    } else if (key !== '__default__' && !/^[0-9a-f]{64}$/.test(key)) {
+      const hashed = hashToken(key)
+      if (users.has(hashed)) throw new Error('Conflicting session records in wallet store')
+      if (value.userId === key) value.userId = crypto.randomUUID()
       users.delete(key)
-      users.set(hashToken(key), value)
+      users.set(hashed, value)
       migrated = true
     }
   }

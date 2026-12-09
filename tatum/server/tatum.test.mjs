@@ -3,6 +3,10 @@ import express from 'express'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import crypto from 'node:crypto'
+import net from 'node:net'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 
 const TEST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tatum-routes-'))
 const TEST_FILE = path.join(TEST_DIR, 'wallets.json')
@@ -190,6 +194,198 @@ test('auth tokens are stored hashed', async () => {
   expect(raw).not.toContain(token)
   delete process.env.TATUM_AUTH_PASSWORD
 })
+
+test('migration preserves legacy sessions and the default user across restarts', async () => {
+  const migrationFile = path.join(TEST_DIR, 'migration.json')
+  const originalFile = process.env.TATUM_WALLETS_FILE
+  const originalPassword = process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_WALLETS_FILE = migrationFile
+  try {
+    const { saveUsers } = await import('./wallet-store.mjs')
+    const wallet = { address: '0x' + '1'.repeat(40), privateKey: 'legacy-private-key', balance: 4 }
+    saveUsers(new Map([
+      ['legacy-token', { userId: 'legacy-user', wallets: [wallet] }],
+      ['__default__', { userId: 'default', wallets: [wallet] }],
+    ]))
+    process.env.TATUM_AUTH_PASSWORD = 'migration-password'
+    const { default: migratedRouter } = await import('./routes/tatum.mjs?migration-first')
+    const app = express()
+    app.use(express.json())
+    app.use(migratedRouter)
+    const migrationServer = app.listen(0, '127.0.0.1')
+    try {
+      const url = `http://127.0.0.1:${migrationServer.address().port}/state`
+      const response = await fetch(url, { headers: { Authorization: 'Bearer legacy-token' } })
+      expect(response.status).toBe(200)
+      expect((await response.json()).wallets[0].balance).toBe(4)
+      const raw = fs.readFileSync(migrationFile, 'utf8')
+      expect(raw).not.toContain('legacy-token')
+      const stored = JSON.parse(raw)
+      const tokenHash = crypto.createHash('sha256').update('legacy-token').digest('hex')
+      expect(Object.keys(stored).sort()).toEqual(['__default__', tokenHash].sort())
+      expect(stored[tokenHash].userId).toBe('legacy-user')
+      expect(raw).not.toContain('legacy-private-key')
+      delete process.env.TATUM_AUTH_PASSWORD
+      const defaultResponse = await fetch(url)
+      expect((await defaultResponse.json()).wallets[0].balance).toBe(4)
+    } finally {
+      migrationServer.close()
+    }
+    const { default: restartedRouter } = await import('./routes/tatum.mjs?migration-restart')
+    const restartedApp = express()
+    restartedApp.use(restartedRouter)
+    const restartedServer = restartedApp.listen(0, '127.0.0.1')
+    try {
+      const response = await fetch(`http://127.0.0.1:${restartedServer.address().port}/state`)
+      expect((await response.json()).wallets[0].balance).toBe(4)
+    } finally {
+      restartedServer.close()
+    }
+  } finally {
+    process.env.TATUM_WALLETS_FILE = originalFile
+    if (originalPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = originalPassword
+  }
+})
+
+test('migration keeps wallets from both default user entries across restarts', async () => {
+  const file = path.join(TEST_DIR, 'migration-conflict.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  process.env.TATUM_WALLETS_FILE = file
+  try {
+    const { saveUsers } = await import('./wallet-store.mjs')
+    const hash = crypto.createHash('sha256').update('__default__').digest('hex')
+    saveUsers(new Map([
+      ['__default__', { userId: 'default', wallets: [{ address: 'new', privateKey: 'new-key', balance: 2 }] }],
+      [hash, { userId: 'default', wallets: [{ address: 'old', privateKey: 'old-key', balance: 4 }] }],
+    ]))
+    delete process.env.TATUM_AUTH_PASSWORD
+    for (const suffix of ['first', 'restart']) {
+      const { default: loadedRouter } = await import(`./routes/tatum.mjs?default-both-${suffix}`)
+      const app = express()
+      app.use(loadedRouter)
+      const listener = app.listen(0, '127.0.0.1')
+      try {
+        const response = await fetch(`http://127.0.0.1:${listener.address().port}/state`)
+        expect(response.status).toBe(200)
+        const { wallets } = await response.json()
+        expect(wallets.map((w) => w.address).sort()).toEqual(['new', 'old'])
+      } finally {
+        listener.close()
+      }
+    }
+    const { loadUsers } = await import('./wallet-store.mjs')
+    const wallets = loadUsers().get('__default__').wallets
+    expect(wallets.map((w) => w.privateKey).sort()).toEqual(['new-key', 'old-key'])
+  } finally {
+    process.env.TATUM_WALLETS_FILE = previousFile
+  }
+})
+
+test('migration removes legacy tokens from missing or token-valued user IDs', async () => {
+  const file = path.join(TEST_DIR, 'migration-identities.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousPassword = process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_WALLETS_FILE = file
+  process.env.TATUM_AUTH_PASSWORD = 'migration-password'
+  const missing = 'legacy-missing-id-token'
+  const matching = 'legacy-matching-id-token'
+  const previouslyMigrated = 'previously-migrated-token'
+  try {
+    fs.writeFileSync(file, JSON.stringify({
+      [missing]: { wallets: [] },
+      [matching]: { userId: matching, wallets: [] },
+      [crypto.createHash('sha256').update(previouslyMigrated).digest('hex')]: { userId: previouslyMigrated, wallets: [] },
+    }))
+    const { default: migratedRouter } = await import('./routes/tatum.mjs?migration-identities')
+    const app = express()
+    app.use(migratedRouter)
+    const listener = app.listen(0, '127.0.0.1')
+    try {
+      for (const token of [missing, matching, previouslyMigrated]) {
+        const response = await fetch(`http://127.0.0.1:${listener.address().port}/state`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        expect(response.status).toBe(200)
+      }
+      const raw = fs.readFileSync(file, 'utf8')
+      const stored = JSON.parse(raw)
+      for (const token of [missing, matching, previouslyMigrated]) {
+        const hash = crypto.createHash('sha256').update(token).digest('hex')
+        expect(raw).not.toContain(token)
+        expect(typeof stored[hash].userId).toBe('string')
+        expect(stored[hash].userId.length).toBeGreaterThan(0)
+      }
+    } finally {
+      listener.close()
+    }
+  } finally {
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousPassword
+  }
+})
+
+test('migration write failure prevents startup and preserves the original store', async () => {
+  const file = path.join(TEST_DIR, 'migration-unwritable.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  process.env.TATUM_WALLETS_FILE = file
+  try {
+    const before = JSON.stringify({ 'legacy-write-token': { userId: 'user', wallets: [] } })
+    fs.writeFileSync(file, before)
+    // Block the store's temporary output path without relying on file permissions.
+    fs.mkdirSync(file + '.tmp')
+    await expect(import('./routes/tatum.mjs?migration-write-failure')).rejects.toThrow()
+    expect(fs.readFileSync(file, 'utf8')).toBe(before)
+  } finally {
+    process.env.TATUM_WALLETS_FILE = previousFile
+  }
+})
+
+test('actual server migrates a legacy token and accepts it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tatum-server-migration-'))
+  const file = path.join(dir, 'wallets.json')
+  const token = 'legacy-server-token'
+  const hash = crypto.createHash('sha256').update(token).digest('hex')
+  fs.writeFileSync(file, JSON.stringify({ [token]: { userId: token, wallets: [{ address: 'legacy-address', balance: 4 }] } }))
+  const reservation = net.createServer()
+  await new Promise((resolve, reject) => reservation.once('error', reject).listen(0, '127.0.0.1', resolve))
+  const port = reservation.address().port
+  await new Promise((resolve, reject) => reservation.close((err) => err ? reject(err) : resolve()))
+  const child = spawn(process.execPath, [path.join(import.meta.dir, 'index.mjs')], {
+    cwd: path.join(import.meta.dir, '..'),
+    env: { ...process.env, PORT: String(port), TATUM_WALLETS_FILE: file, TATUM_WALLET_KEY: 'd'.repeat(64), TATUM_AUTH_PASSWORD: 'server-test-password', TATUM_API_KEY: '' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  child.stdout.on('data', (chunk) => { output += chunk })
+  child.stderr.on('data', (chunk) => { output += chunk })
+  try {
+    const deadline = Date.now() + 15000
+    while (!output.includes(`Dev server running on http://localhost:${port}`)) {
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Server exited: ${output}`)
+      if (Date.now() > deadline) throw new Error(`Server did not start: ${output}`)
+      await Bun.sleep(50)
+    }
+    const response = await fetch(`http://127.0.0.1:${port}/api/tatum/state`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(response.status).toBe(200)
+    expect((await response.json()).wallets).toEqual([{ address: 'legacy-address', balance: 4 }])
+    const raw = fs.readFileSync(file, 'utf8')
+    expect(raw).not.toContain(token)
+    const stored = JSON.parse(raw)
+    expect(Object.keys(stored)).toEqual([hash])
+    expect(stored[hash].userId).not.toBe(token)
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit')
+      child.kill()
+      await exited
+    }
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}, 20000)
 
 test('rate limiting returns 429', async () => {
   delete process.env.TATUM_AUTH_PASSWORD
