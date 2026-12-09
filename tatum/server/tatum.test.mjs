@@ -153,15 +153,25 @@ test('read route responses match their documented schemas', async () => {
   }
 
   const checkRoute = async (path) => {
-    const { status, data } = await j('GET', path)
+    const result = await j('GET', path)
     const responses = openapi.paths[path].get.responses
-    const response = responses[status] || responses['200']
-    if (!responses[status]) problems.push(`${path}: status ${status} is not documented`)
-    check(path, data, response?.content?.['application/json']?.schema)
+    const response = responses[result.status] || responses['200']
+    if (!responses[result.status]) problems.push(`${path}: status ${result.status} is not documented`)
+    check(path, result.data, response?.content?.['application/json']?.schema)
+    return result
   }
 
+  // Readiness needs an existing wallet store, so create one first.
+  const generated = await j('POST', '/wallets/generate', { count: 1 })
+  expect(generated.status).toBe(200)
+
   for (const path of ['/status', '/healthz', '/readyz', '/metrics', '/wallets/export', '/state']) {
-    await checkRoute(path)
+    const result = await checkRoute(path)
+    // A ready process must answer 200, not just any documented status.
+    if (path === '/readyz') {
+      expect(result.status).toBe(200)
+      expect(result.data.ready).toBe(true)
+    }
   }
   expect(problems).toEqual([])
 })
