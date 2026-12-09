@@ -3,4 +3,4 @@
 from .interpreter import Interpreter, run_source
 
 __all__ = ["Interpreter", "run_source"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"

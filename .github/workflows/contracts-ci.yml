@@ -40,7 +40,7 @@ jobs:
           set -o pipefail
           REPO_ROOT=$(git rev-parse --show-toplevel)
           missing=0
-          for p in MetaKakoon.sol MetaKakoon.build.json build.cjs package.json package-lock.json test/cycle.test.cjs; do
+          for p in MetaKakoon.sol MetaKakoon.build.json Solidarity.sol Solidarity.build.json build.cjs build-solidarity.cjs package.json package-lock.json test/cycle.test.cjs test/solidarity.test.cjs; do
             rel="contracts/$p"
             if [ ! -e "$REPO_ROOT/$rel" ]; then
               echo "MISSING: $rel"; missing=1; continue
@@ -73,6 +73,10 @@ jobs:
         id: hashes
         run: npm run check
 
+      - name: Recorded Solidarity bytecode hashes still match
+        id: solidarity_hashes
+        run: npm run check:solidarity
+
       # npm test exits non-zero on the first failed assertion, which fails the
       # step and therefore the check.
       - name: Run MetaKakoon cycle tests
@@ -87,6 +91,8 @@ jobs:
             echo
             echo "- Command: \`npm run check\` in \`contracts/\`"
             echo "- Result: \`${{ steps.hashes.outcome }}\`"
+            echo "- Command: \`npm run check:solidarity\` in \`contracts/\`"
+            echo "- Result: \`${{ steps.solidarity_hashes.outcome }}\`"
             echo "- Command: \`npm test\` in \`contracts/\`"
             echo "- Result: \`${{ steps.cycle.outcome }}\`"
           } >> "$GITHUB_STEP_SUMMARY"

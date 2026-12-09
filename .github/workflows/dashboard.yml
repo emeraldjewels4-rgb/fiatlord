@@ -111,9 +111,14 @@ jobs:
       - name: Run live.php SSE harness
         run: python3 -m unittest database.deploy.test_live_sse -v
 
+  # The interpreter is dependency-free, so the whole suite runs with the stock
+  # runner Python and no install step. Discovery covers every module under
+  # fusion/tests, including the bytecode, VM, fuzz and Solidarity drift tests;
+  # naming one module would leave the rest unrun on every push.
   fusion:
     name: Fusion language tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -121,8 +126,24 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The cross-runner test compares the Python VM with fusion/js/fus1-vm.ts
+      # and skips when bun is absent. Install bun so the check runs here instead
+      # of turning into a green skip.
+      - uses: oven-sh/setup-bun@v2
+
       - name: Run Fusion test suite
-        run: python -m unittest fusion.tests.test_fusion -v
+        id: fusion
+        run: python -m unittest discover -s fusion/tests -v
+
+      - name: Report Fusion result
+        if: always()
+        run: |
+          {
+            echo "### Fusion language tests"
+            echo
+            echo "- Command: \`python -m unittest discover -s fusion/tests -v\`"
+            echo "- Result: \`${{ steps.fusion.outcome }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   web9999-browser:
     name: web9999 browser regression

@@ -22,7 +22,7 @@ source is supplied.
 Run the tests with:
 
 ```bash
-python -m unittest fusion.tests.test_fusion -v
+python -m unittest discover -s fusion/tests -v
 ```
 
 ## A fused syntax
@@ -117,6 +117,22 @@ defined.
 | `join(list[, separator])`, `split(string[, separator])` | string/list conversion |
 | `upper`, `lower`, `trim` | string helpers |
 | `abs`, `min`, `max`, `sum` | numeric helpers |
+
+## Solidarity glossary
+
+`fusion/data/solidarity.json` is the only source for the Solidarity glossary.
+`contracts/Solidarity.sol` and `fusion/examples/solidarity.fusion` are generated
+from it. After a change to the data file, run both steps:
+
+```bash
+python fusion/tools/generate_solidarity.py
+cd contracts && npm run build:solidarity
+```
+
+The first rewrites the generated Solidity and Fusion files. The second records
+the new creation and runtime hashes in `contracts/Solidarity.build.json`. The
+test suite fails while the generated files or the recorded hashes do not match
+the data file.
 
 ## Limits
 

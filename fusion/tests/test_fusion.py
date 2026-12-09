@@ -115,6 +115,16 @@ class FusionTest(unittest.TestCase):
             "fusion-is-small 3 FUSION\n10 1 9 object\ntrue [\"a\", \"b\"]\n",
         )
 
+    def test_math_and_slice_builtins(self) -> None:
+        source = (
+            'print(sqrt(81), floor(3.9), ceil(3.1))\n'
+            'print(slice([1, 2, 3, 4], 1, 3), slice("fusion", 0, 3))\n'
+        )
+        self.assertEqual(self.run_code(source), "9.0 3 4\n[2, 3] fus\n")
+
+    def test_function_declarations_are_hoisted(self) -> None:
+        self.assertEqual(self.run_code("print(later())\ndef later() { return 7 }"), "7\n")
+
     def test_named_function_expression_can_recurse(self) -> None:
         source = """
         let fact = fn compute(n) {

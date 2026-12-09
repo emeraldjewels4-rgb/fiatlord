@@ -104,13 +104,18 @@
 # deployment files are build products and stay out. The directory has to be
 # unignored before the file inside it can be.
 !/contracts/
+!/contracts/README.md
 !/contracts/MetaKakoon.sol
 !/contracts/MetaKakoon.build.json
+!/contracts/Solidarity.sol
+!/contracts/Solidarity.build.json
 !/contracts/build.cjs
+!/contracts/build-solidarity.cjs
 !/contracts/package.json
 !/contracts/package-lock.json
 !/contracts/test/
 !/contracts/test/cycle.test.cjs
+!/contracts/test/solidarity.test.cjs
 #!/contracts/cycle.test.cjs
 !/contracts/immut2.js
 !/contracts/immut5.js

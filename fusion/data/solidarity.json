@@ -1,0 +1,62 @@
+{
+  "name": "solidarity",
+  "version": 1,
+  "note": "Single source for the lovewebconnection glossary. It is data only. contracts/Solidarity.sol and fusion/examples/solidarity.fusion are generated from this file; run python fusion/tools/generate_solidarity.py after a change.",
+  "numbers": [
+    "000000",
+    "0000000",
+    "00000000",
+    "000000000",
+    "0000000000",
+    "00000000000",
+    "000000000000",
+    "000000000000",
+    "0000000000000"
+  ],
+  "units": [
+    { "name": "byte", "value": "01" },
+    { "name": "bit", "value": "0 or 1" },
+    { "name": "bytsical", "value": "1" }
+  ],
+  "shapes": [
+    "triangle",
+    "square",
+    "circle",
+    "octagon",
+    "nonagon",
+    "pentagon",
+    "hexagon",
+    "sphere",
+    "octosphere",
+    "nonasphere",
+    "pentasphere",
+    "cylinder",
+    "pipe",
+    "tube",
+    "squarecylinder",
+    "squarepipe",
+    "squaretube",
+    "octocylinder",
+    "octopipe",
+    "octotube",
+    "nonacylinder",
+    "nonapipe",
+    "nonatube",
+    "pentcylinder",
+    "pentpipe",
+    "pentube"
+  ],
+  "lexicon": [
+    ["particle", "molecule", "lovebyte", "lovebit", "lovebytsical", "loverox"],
+    ["life", "forever", "infinity", "unlimited", "limitless", "limitlessly", "eternal"],
+    ["harmony"],
+    ["financial institute of augmented trade", "evaluation", "appraisal", "currency"],
+    ["harvest", "mining", "collecting", "farming", "appraised", "evaluated", "food", "harvesting"],
+    ["chemistry", "cooking", "molecules", "combustion", "conversion", "particles", "medicine"],
+    ["family", "man", "women", "mutation", "evolution", "beautiful", "human", "living forever"],
+    ["harvest"],
+    ["plant the seed", "watch to grow", "learn to grow", "learning"],
+    ["currency by trade of the mind"]
+  ],
+  "core": "life = love = trade = fiat"
+}

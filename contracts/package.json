@@ -6,7 +6,9 @@
   "scripts": {
     "build": "node build.cjs",
     "check": "node build.cjs --check",
-    "test": "node test/cycle.test.cjs"
+    "build:solidarity": "node build-solidarity.cjs",
+    "check:solidarity": "node build-solidarity.cjs --check",
+    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs"
   },
   "devDependencies": {
     "ethers": "6.17.0",
