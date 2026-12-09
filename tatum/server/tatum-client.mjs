@@ -107,3 +107,21 @@ export async function getEthereumBalance(address) {
   if (body && typeof body.data !== 'undefined') return body.data
   return body
 }
+
+
+export async function deriveEthereumPrivateKey(mnemonic, index) {
+  const response = await tatumFetch('/v3/ethereum/wallet/priv', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mnemonic, index }),
+  })
+  if (!response.ok) {
+    throw new Error(`Tatum private key derivation failed: ${response.status}`)
+  }
+  const body = await response.json()
+  const key = body && (body.key || body.privateKey || body.private_key)
+  if (typeof key !== 'string') {
+    throw new Error('Tatum private key response missing key')
+  }
+  return key
+}

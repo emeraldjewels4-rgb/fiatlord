@@ -1,7 +1,7 @@
 import express from 'express'
 import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 import { loadUsers, saveUsers } from '../wallet-store.mjs'
-import { generateEthereumWallet, deriveEthereumAddress, getEthereumBalance } from '../tatum-client.mjs'
+import { generateEthereumWallet, deriveEthereumAddress, getEthereumBalance, deriveEthereumPrivateKey } from '../tatum-client.mjs'
 
 const router = express.Router()
 
@@ -132,11 +132,17 @@ router.post('/wallets/generate', async (req, res) => {
       try {
         addr = await deriveEthereumAddress(tatumWallet.xpub, i)
         xpub = tatumWallet.xpub
+        // Derive the private key too, so the wallet stays recoverable/spendable.
+        try {
+          priv = await deriveEthereumPrivateKey(tatumWallet.mnemonic, i)
+        } catch {
+          priv = null
+        }
       } catch {
         addr = null
       }
     }
-    if (!addr) {
+    if (!addr || !priv) {
       priv = randomPrivateKey()
       addr = deriveAddress(priv)
       xpub = null
