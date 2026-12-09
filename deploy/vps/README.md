@@ -201,14 +201,30 @@ sudo node --input-type=module -e '
 
 ## Update and rollback
 
-Update: build a new bundle, extract it, run `install.sh` again. The page tree is
-copied to `/opt/fiatlord/public.new` and swapped in only after the copy
-finishes, so a failed copy leaves the live tree serving. The code is replaced;
-`/var/lib/fiatlord` and `/etc/fiatlord.env` survive. The tree from before the
-upgrade is kept at `/opt/fiatlord/public.old`.
+Design (chosen, not yet implemented): keep the last two releases under
+`/opt/fiatlord/releases/<build-id>/` and switch between them through the
+`/opt/fiatlord/current` symlink. The page tree lives inside the release, so
+one switch covers code, worker and pages together.
 
-Rollback: run the previous bundle's `install.sh`, or put the kept tree back
-without reinstalling:
+Update: build a new bundle, extract it, run `install.sh` again. The new
+release is staged beside the others; `current` is switched with a single
+rename; the service is restarted after the switch (restart-only, no stop
+before swap). `/var/lib/fiatlord` and `/etc/fiatlord.env` are shared across
+releases and are not touched. Only the last two releases are kept; older ones
+are pruned after a successful restart and health check.
+
+Rollback (manual trigger only): run `install.sh --rollback` (or a separate
+`rollback.sh`). It repoints `current` to the previous release directory,
+restarts the service, and checks `/api/version`. Nothing is deleted, so it can
+be run again to move forward. Rollback is refused when the release's
+`BUILD.json` says the schema changed, because the shared SQLite row may not be
+readable by the older code. The SQLite row is otherwise compatible across
+builds.
+
+Existing flat installs (the pre-release layout) are not migrated automatically:
+release keeping starts with the first upgrade performed after this layout ships.
+
+The previous manual procedure still works for the flat layout:
 
 ```bash
 sudo mv /opt/fiatlord/public /opt/fiatlord/public.broken
