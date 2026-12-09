@@ -195,6 +195,55 @@ const users = loadUsers()
   if (migrated) saveUsers(users)
 }
 
+// Migrate legacy plaintext token keys to hashed keys at rest.
+function migrateUsers(dryRun = false) {
+  let changes = { wallets: [], userIds: [] }
+  const oldDefaultKey = hashToken('__default__')
+  if (users.has(oldDefaultKey)) {
+    const oldUser = users.get(oldDefaultKey)
+    const currentUser = users.get('__default__')
+    if (currentUser) {
+      const combined = []
+      const byAddress = new Map()
+      for (const wallet of [...currentUser.wallets, ...oldUser.wallets]) {
+        const address = typeof wallet?.address === 'string' ? wallet.address.toLowerCase() : null
+        if (address === null) throw new Error('Invalid default wallet address; resolve the wallet store before starting')
+        if (byAddress.has(address)) {
+          if (!isDeepStrictEqual(byAddress.get(address), wallet)) {
+            throw new Error('Conflicting default wallet records; resolve the wallet store before starting')
+          }
+        } else {
+          byAddress.set(address, wallet)
+          combined.push(wallet)
+        }
+      }
+      if (!dryRun) currentUser.wallets = combined
+      changes.wallets.push({ from: 'legacy', to: combined.length, addresses: [...byAddress.keys()] })
+    } else {
+      if (!dryRun) users.set('__default__', oldUser)
+      changes.wallets.push({ from: 'legacy', to: 1 })
+    }
+    users.delete(oldDefaultKey)
+  }
+  const entries = [...users.entries()]
+  for (const [key, value] of entries) {
+    if (key !== '__default__' && /^[0-9a-f]{64}$/.test(key) && hashToken(value.userId) === key) {
+      if (!dryRun) value.userId = crypto.randomUUID()
+      changes.userIds.push({ from: value.userId, to: 'hashed' })
+    } else if (key !== '__default__' && !/^[0-9a-f]{64}$/.test(key)) {
+      const hashed = hashToken(key)
+      if (users.has(hashed)) throw new Error('Conflicting session records in wallet store')
+      if (value.userId === key) value.userId = crypto.randomUUID()
+      if (!dryRun) {
+        users.delete(key)
+        users.set(hashed, value)
+      }
+      changes.userIds.push({ from: key, to: hashed })
+    }
+  }
+  return changes
+}
+
 // Route handlers and wallet writes are synchronous, so a failed write can
 // restore the exact state that existed when the request began.
 router.use((req, res, next) => {
@@ -206,6 +255,21 @@ function persistUsers(res) {
   saveUsers(users)
   res.locals.walletSnapshot = structuredClone(users)
 }
+
+// Dry-run mode for migration preview
+router.post('/migration/dry-run', (req, res) => {
+  try {
+    const adminPassword = process.env.TATUM_ADMIN_PASSWORD
+    const providedPassword = req.headers['x-admin-password'] || ''
+    if (adminPassword && providedPassword !== adminPassword) {
+      return res.status(401).json({ error: 'unauthorized' })
+    }
+    const changes = migrateUsers(true)
+    res.json({ status: 'dry-run', changes })
+  } catch (e) {
+    res.status(500).json({ error: 'dry-run failed', cause: e.message })
+  }
+})
 
 function getToken(req) {
   const h = req.headers.authorization || ''
