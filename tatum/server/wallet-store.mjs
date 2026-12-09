@@ -73,6 +73,13 @@ export function loadUsers() {
             ...(u.daily && typeof u.daily.date === 'string' && typeof u.daily.spent === 'number'
               ? { daily: { date: u.daily.date, spent: u.daily.spent } }
               : {}),
+            ...(u.idempotency && typeof u.idempotency === 'object' && !Array.isArray(u.idempotency)
+              ? {
+                  idempotency: Object.fromEntries(Object.entries(u.idempotency).filter(
+                    ([key, entry]) => typeof key === 'string' && entry && typeof entry.at === 'number' && typeof entry.status === 'number' && entry.body,
+                  )),
+                }
+              : {}),
           })
         }
       }
@@ -95,6 +102,7 @@ export function saveUsers(users) {
         userId: u.userId,
         wallets: (u.wallets || []).map((w) => encryptWallet(w, key)),
         ...(u.daily ? { daily: { date: u.daily.date, spent: u.daily.spent } } : {}),
+        ...(u.idempotency ? { idempotency: u.idempotency } : {}),
       }
     }
     const tmp = file + '.tmp'

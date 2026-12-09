@@ -1173,6 +1173,82 @@ test('/state answers before the balance refresh finishes', async () => {
   }
 })
 
+test('operator topup repeats the stored response for one idempotency key', async () => {
+  const file = path.join(TEST_DIR, 'idempotency.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousAuth = process.env.TATUM_AUTH_PASSWORD
+  const previousOp = process.env.TATUM_OPERATOR_PRIVATE_KEY
+  const previousApiKey = process.env.TATUM_API_KEY
+  process.env.TATUM_WALLETS_FILE = file
+  delete process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_OPERATOR_PRIVATE_KEY = '0x' + 'b'.repeat(64)
+  process.env.TATUM_API_KEY = 'testkey123'
+
+  const { default: idemRouter } = await import('./routes/tatum.mjs?idempotency')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', idemRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const call = async (route, body, headers = {}) => {
+    const res = await fetch(base + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    })
+    let data = null
+    try { data = await res.json() } catch {}
+    return { status: res.status, data }
+  }
+
+  const originalFetch = global.fetch
+  let transactionCalls = 0
+  global.fetch = async (url, init) => {
+    if (String(url).includes('/v3/ethereum/transaction')) {
+      transactionCalls += 1
+      return new Response(JSON.stringify({ txId: '0xidem', balance: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return originalFetch(url, init)
+  }
+
+  try {
+    const gen = await call('/wallets/generate', { count: 1 })
+    const address = gen.data.wallets[0].address
+
+    const first = await call('/wallets/topup', { address, amount: 1 }, { 'Idempotency-Key': 'retry-1' })
+    expect(first.status).toBe(200)
+    expect(first.data.txId).toBe('0xidem')
+    expect(transactionCalls).toBe(1)
+
+    // The same key returns the first body and sends nothing again.
+    const retry = await call('/wallets/topup', { address, amount: 1 }, { 'Idempotency-Key': 'retry-1' })
+    expect(retry.status).toBe(200)
+    expect(retry.data).toEqual(first.data)
+    expect(transactionCalls).toBe(1)
+
+    // A new key is a new send.
+    const other = await call('/wallets/topup', { address, amount: 1 }, { 'Idempotency-Key': 'retry-2' })
+    expect(other.status).toBe(200)
+    expect(transactionCalls).toBe(2)
+
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const keys = Object.values(stored).flatMap((u) => Object.keys(u.idempotency || {}))
+    expect(keys.sort()).toEqual(['retry-1', 'retry-2'])
+  } finally {
+    global.fetch = originalFetch
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousAuth
+    if (previousOp === undefined) delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+    else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
+    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
+    else process.env.TATUM_API_KEY = previousApiKey
+  }
+})
 
 test('admin backup copies the encrypted store and ignores a path from the body', async () => {
   const file = path.join(TEST_DIR, 'backup-store.json')

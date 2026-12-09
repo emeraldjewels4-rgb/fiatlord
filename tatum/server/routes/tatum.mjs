@@ -181,6 +181,35 @@ function reserveDailySpend(user, amount) {
   return null
 }
 
+// Optional Idempotency-Key: a retried request returns the stored response
+// instead of sending the same on-chain transaction again.
+const MAX_IDEMPOTENCY_KEYS = 10
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000
+
+function readIdempotencyKey(req) {
+  const raw = req.headers['idempotency-key']
+  if (raw === undefined) return { key: null }
+  const key = typeof raw === 'string' ? raw.trim() : ''
+  if (!key || key.length > 128) return { error: 'Idempotency-Key must be 1-128 characters' }
+  return { key }
+}
+
+function storedResponse(user, key) {
+  if (!key || !user.idempotency) return null
+  return user.idempotency[key] || null
+}
+
+function rememberResponse(user, key, status, body) {
+  if (!key) return
+  const now = Date.now()
+  const map = { ...(user.idempotency || {}), [key]: { at: now, status, body } }
+  const kept = Object.entries(map)
+    .filter(([, entry]) => entry && now - entry.at < IDEMPOTENCY_TTL_MS)
+    .sort((a, b) => a[1].at - b[1].at)
+    .slice(-MAX_IDEMPOTENCY_KEYS)
+  user.idempotency = Object.fromEntries(kept)
+}
+
 // Admin routes fail closed: no configured password means no access.
 function requireAdmin(req, res) {
   const adminPassword = process.env.TATUM_ADMIN_PASSWORD
@@ -641,6 +670,10 @@ router.post('/wallets/fill-sequence', locked(async (req, res, user) => {
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const list = validAddresses(addresses)
   if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
+  const idem = readIdempotencyKey(req)
+  if (idem.error) return res.status(400).json({ error: idem.error })
+  const replay = storedResponse(user, idem.key)
+  if (replay) return res.status(replay.status).json(replay.body)
   const owned = list.filter((addr) => user.wallets.some((w) => w.address === addr))
   const capError = reserveDailySpend(user, owned.length * amt)
   if (capError) return res.status(400).json({ error: capError })
@@ -659,8 +692,10 @@ router.post('/wallets/fill-sequence', locked(async (req, res, user) => {
       if (sent?.txId) entry.txId = sent.txId
       results.push(entry)
     }
+    const body = { filled: results.length, results }
+    rememberResponse(user, idem.key, 200, body)
     persistUsers(res)
-    res.json({ filled: results.length, results })
+    res.json(body)
   } catch (e) {
     user.wallets = beforeWallets
     if (e instanceof MissingApiKeyError) {
@@ -678,6 +713,10 @@ router.post('/wallets/topup', locked(async (req, res, user) => {
   }
   const amt = validAmount(amount)
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
+  const idem = readIdempotencyKey(req)
+  if (idem.error) return res.status(400).json({ error: idem.error })
+  const replay = storedResponse(user, idem.key)
+  if (replay) return res.status(replay.status).json(replay.body)
   const w = user.wallets.find((x) => x.address === address)
   if (!w) return res.status(404).json({ error: 'wallet not found' })
   const capError = reserveDailySpend(user, amt)
@@ -689,6 +728,7 @@ router.post('/wallets/topup', locked(async (req, res, user) => {
     applyTopup(w, sent, amt)
     const response = { address, balance: w.balance, label: w.label }
     if (sent?.txId) response.txId = sent.txId
+    rememberResponse(user, idem.key, 200, response)
     persistUsers(res)
     res.json(response)
   } catch (e) {
@@ -716,6 +756,10 @@ router.post('/operator/refill', locked(async (req, res, user) => {
   if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const list = validAddresses(addresses)
   if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
+  const idem = readIdempotencyKey(req)
+  if (idem.error) return res.status(400).json({ error: idem.error })
+  const replay = storedResponse(user, idem.key)
+  if (replay) return res.status(replay.status).json(replay.body)
   const owned = list.filter((addr) => user.wallets.some((w) => w.address === addr))
   const capError = reserveDailySpend(user, owned.length * amt)
   if (capError) return res.status(400).json({ error: capError })
@@ -731,8 +775,10 @@ router.post('/operator/refill', locked(async (req, res, user) => {
       if (sent?.txId) entry.txId = sent.txId
       results.push(entry)
     }
+    const body = { refilled: results.length, results }
+    rememberResponse(user, idem.key, 200, body)
     persistUsers(res)
-    res.json({ refilled: results.length, results })
+    res.json(body)
   } catch (e) {
     user.wallets = beforeWallets
     if (e instanceof MissingApiKeyError) {

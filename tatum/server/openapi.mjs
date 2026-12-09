@@ -386,6 +386,15 @@ export const openapi = {
       post: {
         tags: ['Wallets'],
         summary: 'Top up a list of wallets in sequence',
+        parameters: [
+          {
+            name: 'Idempotency-Key',
+            in: 'header',
+            required: false,
+            description: 'Retry-safe key. A repeated key returns the first response without sending again.',
+            schema: { type: 'string', minLength: 1, maxLength: 128 },
+          },
+        ],
         requestBody: {
           required: true,
           content: { 'application/json': { schema: { $ref: '#/components/schemas/FillRequest' } } },
@@ -410,6 +419,15 @@ export const openapi = {
       post: {
         tags: ['Wallets'],
         summary: 'Top up one wallet',
+        parameters: [
+          {
+            name: 'Idempotency-Key',
+            in: 'header',
+            required: false,
+            description: 'Retry-safe key. A repeated key returns the first response without sending again.',
+            schema: { type: 'string', minLength: 1, maxLength: 128 },
+          },
+        ],
         requestBody: {
           required: true,
           content: { 'application/json': { schema: { $ref: '#/components/schemas/TopupRequest' } } },
@@ -461,6 +479,13 @@ export const openapi = {
             in: 'header',
             required: true,
             schema: { type: 'string', format: 'password' },
+          },
+          {
+            name: 'Idempotency-Key',
+            in: 'header',
+            required: false,
+            description: 'Retry-safe key. A repeated key returns the first response without sending again.',
+            schema: { type: 'string', minLength: 1, maxLength: 128 },
           },
         ],
         requestBody: {
