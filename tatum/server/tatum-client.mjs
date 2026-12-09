@@ -104,6 +104,20 @@ export async function getBalance(chain, address) {
     throw new Error(`Tatum balance check failed: ${response.status}`)
   }
   const body = await response.json()
+  // Convert the raw (smallest-unit) balance into main units using decimals.
+  if (body && typeof body.balance !== 'undefined' && typeof body.decimals !== 'undefined') {
+    try {
+      const raw = String(body.balance)
+      const dec = Number(body.decimals)
+      if (Number.isFinite(dec) && dec >= 0) {
+        const main = Number(BigInt(raw)) / Math.pow(10, dec)
+        body.rawBalance = raw
+        body.balance = String(main)
+      }
+    } catch {
+      // Leave the balance unchanged if conversion is not possible.
+    }
+  }
   return body
 }
 
