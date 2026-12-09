@@ -730,3 +730,325 @@ test('concurrent topups for one user do not lose balance changes', async () => {
     else process.env.TATUM_API_KEY = previousApiKey
   }
 })
+
+test('per-user lock lets another user proceed while one request is slow', async () => {
+  const file = path.join(TEST_DIR, 'lock-isolation.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousPassword = process.env.TATUM_AUTH_PASSWORD
+  const previousOp = process.env.TATUM_OPERATOR_PRIVATE_KEY
+  const previousApiKey = process.env.TATUM_API_KEY
+  process.env.TATUM_WALLETS_FILE = file
+  process.env.TATUM_AUTH_PASSWORD = 'lock-isolation-password'
+  process.env.TATUM_API_KEY = 'testkey123'
+  process.env.TATUM_OPERATOR_PRIVATE_KEY = '0x' + 'a'.repeat(64)
+
+  const { default: lockRouter } = await import('./routes/tatum.mjs?lock-isolation')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', lockRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const request = (p, body, token) => fetch(base + p, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  })
+
+  const originalFetch = global.fetch
+  let releaseSlow
+  const slowGate = new Promise((resolve) => { releaseSlow = resolve })
+  let signalSlowStarted
+  const slowStarted = new Promise((resolve) => { signalSlowStarted = resolve })
+  let transactionCalls = 0
+  global.fetch = async (url, init) => {
+    if (String(url).includes('/v3/ethereum/transaction')) {
+      transactionCalls += 1
+      if (transactionCalls === 1) {
+        signalSlowStarted()
+        await slowGate
+      }
+      return new Response(JSON.stringify({ txId: '0xtxlock', balance: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return originalFetch(url, init)
+  }
+
+  try {
+    const loginA = await (await request('/auth/login', { password: 'lock-isolation-password' })).json()
+    const loginB = await (await request('/auth/login', { password: 'lock-isolation-password' })).json()
+    const tokenA = loginA.token
+    const tokenB = loginB.token
+    const walletA = (await (await request('/wallets/generate', { count: 1 }, tokenA)).json()).wallets[0].address
+    const walletB = (await (await request('/wallets/generate', { count: 1 }, tokenB)).json()).wallets[0].address
+
+    let aSettled = false
+    const aRequest = request('/wallets/topup', { address: walletA, amount: 1 }, tokenA)
+      .then((response) => { aSettled = true; return response })
+    // Wait until user A is inside the slow network fetch and holds A's lock.
+    await slowStarted
+
+    const startedAt = Date.now()
+    const bResponse = await request('/wallets/topup', { address: walletB, amount: 1 }, tokenB)
+    const elapsed = Date.now() - startedAt
+    expect(bResponse.status).toBe(200)
+    expect(aSettled).toBe(false)
+    expect(elapsed).toBeLessThan(1000)
+
+    releaseSlow()
+    expect((await aRequest).status).toBe(200)
+  } finally {
+    releaseSlow()
+    global.fetch = originalFetch
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousPassword
+    if (previousOp === undefined) delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+    else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
+    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
+    else process.env.TATUM_API_KEY = previousApiKey
+  }
+}, 15000)
+
+test('per-user lock releases after a failed write', async () => {
+  const file = path.join(TEST_DIR, 'lock-release-after-error.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousPassword = process.env.TATUM_AUTH_PASSWORD
+  const previousOp = process.env.TATUM_OPERATOR_PRIVATE_KEY
+  const previousApiKey = process.env.TATUM_API_KEY
+  process.env.TATUM_WALLETS_FILE = file
+  process.env.TATUM_AUTH_PASSWORD = 'lock-release-password'
+  process.env.TATUM_API_KEY = ''
+  delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+
+  const { default: lockRouter } = await import('./routes/tatum.mjs?lock-release-after-error')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', lockRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const request = (p, body, token) => fetch(base + p, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  })
+  const tmpDir = file + '.tmp'
+
+  try {
+    const login = await (await request('/auth/login', { password: 'lock-release-password' })).json()
+    const token = login.token
+    const wallet = (await (await request('/wallets/generate', { count: 1 }, token)).json()).wallets[0].address
+
+    // Force the store save to fail: the temporary output path is a directory.
+    fs.mkdirSync(tmpDir)
+    const failed = await request('/wallets/topup', { address: wallet, amount: 1 }, token)
+    expect(failed.status).toBe(500)
+    fs.rmdirSync(tmpDir)
+
+    // The lock must be free now, so this request must not wait forever.
+    let timer
+    const later = await Promise.race([
+      request('/wallets/topup', { address: wallet, amount: 1 }, token),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('lock stayed held after an error')), 2000)
+      }),
+    ])
+    clearTimeout(timer)
+    expect(later.status).toBe(200)
+  } finally {
+    try { fs.rmdirSync(tmpDir) } catch {}
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousPassword
+    if (previousOp === undefined) delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+    else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
+    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
+    else process.env.TATUM_API_KEY = previousApiKey
+  }
+}, 15000)
+
+test('a failed write for one user does not block another user', async () => {
+  const file = path.join(TEST_DIR, 'lock-failing-isolation.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousPassword = process.env.TATUM_AUTH_PASSWORD
+  const previousOp = process.env.TATUM_OPERATOR_PRIVATE_KEY
+  const previousApiKey = process.env.TATUM_API_KEY
+  const previousAudit = process.env.TATUM_AUDIT_LOG_FILE
+  process.env.TATUM_WALLETS_FILE = file
+  process.env.TATUM_AUTH_PASSWORD = 'lock-failing-password'
+  process.env.TATUM_API_KEY = ''
+  process.env.TATUM_AUDIT_LOG_FILE = path.join(TEST_DIR, 'lock-failing-audit.log')
+  delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+
+  const { default: lockRouter } = await import('./routes/tatum.mjs?lock-failing-isolation')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', lockRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const request = (p, body, token) => fetch(base + p, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  })
+  const originalRename = fs.renameSync
+
+  try {
+    const loginA = await (await request('/auth/login', { password: 'lock-failing-password' })).json()
+    const loginB = await (await request('/auth/login', { password: 'lock-failing-password' })).json()
+    const tokenA = loginA.token
+    const tokenB = loginB.token
+    const walletA = (await (await request('/wallets/generate', { count: 1 }, tokenA)).json()).wallets[0].address
+    const walletB = (await (await request('/wallets/generate', { count: 1 }, tokenB)).json()).wallets[0].address
+
+    // Fail exactly one store save. The next save, for user B, must succeed.
+    let remainingFailures = 1
+    fs.renameSync = (...args) => {
+      if (remainingFailures > 0) {
+        remainingFailures -= 1
+        throw new Error('forced save failure')
+      }
+      return originalRename(...args)
+    }
+
+    const failed = await request('/wallets/topup', { address: walletA, amount: 1 }, tokenA)
+    expect(failed.status).toBe(500)
+
+    const startedAt = Date.now()
+    const bResponse = await request('/wallets/topup', { address: walletB, amount: 1 }, tokenB)
+    const elapsed = Date.now() - startedAt
+    expect(bResponse.status).toBe(200)
+    expect(elapsed).toBeLessThan(1000)
+  } finally {
+    fs.renameSync = originalRename
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousPassword === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousPassword
+    if (previousOp === undefined) delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+    else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
+    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
+    else process.env.TATUM_API_KEY = previousApiKey
+    if (previousAudit === undefined) delete process.env.TATUM_AUDIT_LOG_FILE
+    else process.env.TATUM_AUDIT_LOG_FILE = previousAudit
+  }
+}, 15000)
+
+
+test('/state completes while a write holds the per-user lock', async () => {
+  const file = path.join(TEST_DIR, 'state-during-held-lock.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousApiKey = process.env.TATUM_API_KEY
+  const previousOp = process.env.TATUM_OPERATOR_PRIVATE_KEY
+  process.env.TATUM_WALLETS_FILE = file
+  delete process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_API_KEY = 'testkey123'
+  process.env.TATUM_OPERATOR_PRIVATE_KEY = '0x' + 'c'.repeat(64)
+
+  const { default: lockRouter } = await import('./routes/tatum.mjs?state-during-held-lock')
+  const app = express()
+  app.use(express.json())
+
+  // Observe the second write reaching the server, before it waits on the lock.
+  let topupRequests = 0
+  let signalSecondWrite
+  const secondWriteArrived = new Promise((resolve) => { signalSecondWrite = resolve })
+  app.use('/api/tatum', (req, _res, next) => {
+    if (req.method === 'POST' && req.path === '/wallets/topup') {
+      topupRequests += 1
+      if (topupRequests === 2) signalSecondWrite()
+    }
+    next()
+  })
+  app.use('/api/tatum', lockRouter)
+
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const post = (p, body) => fetch(base + p, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
+  const originalFetch = global.fetch
+  let releaseSlow
+  const slowGate = new Promise((resolve) => { releaseSlow = resolve })
+  let signalSlowStarted
+  const slowStarted = new Promise((resolve) => { signalSlowStarted = resolve })
+  let transactionCalls = 0
+  global.fetch = async (url, init) => {
+    const target = String(url)
+    if (target.includes('/v3/ethereum/transaction')) {
+      transactionCalls += 1
+      if (transactionCalls === 1) {
+        signalSlowStarted()
+        await slowGate
+      }
+      return new Response(JSON.stringify({ txId: '0xheld', balance: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (target.includes('/v4/data/blockchains/balance')) {
+      return new Response(JSON.stringify({ balance: '1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return originalFetch(url, init)
+  }
+
+  try {
+    const generated = await (await post('/wallets/generate', { count: 1 })).json()
+    const address = generated.wallets[0].address
+
+    let firstSettled = false
+    const first = post('/wallets/topup', { address, amount: 1 })
+      .then((response) => { firstSettled = true; return response })
+    await slowStarted
+    // The first write now holds the per-user lock and waits on the network.
+
+    let secondSettled = false
+    const second = post('/wallets/topup', { address, amount: 1 })
+      .then((response) => { secondSettled = true; return response })
+    await secondWriteArrived
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    // The second write is queued, so only the first fetch has started.
+    expect(transactionCalls).toBe(1)
+    expect(secondSettled).toBe(false)
+
+    let timer
+    const startedAt = Date.now()
+    const state = await Promise.race([
+      fetch(`${base}/state`),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('state was blocked by the held lock')), 2000)
+      }),
+    ])
+    clearTimeout(timer)
+    const elapsed = Date.now() - startedAt
+
+    expect(state.status).toBe(200)
+    expect(firstSettled).toBe(false)
+    expect(elapsed).toBeLessThan(1000)
+    expect((await state.json()).wallets).toHaveLength(1)
+
+    releaseSlow()
+    expect((await first).status).toBe(200)
+    expect((await second).status).toBe(200)
+    expect(transactionCalls).toBe(2)
+  } finally {
+    releaseSlow()
+    global.fetch = originalFetch
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
+    else process.env.TATUM_API_KEY = previousApiKey
+    if (previousOp === undefined) delete process.env.TATUM_OPERATOR_PRIVATE_KEY
+    else process.env.TATUM_OPERATOR_PRIVATE_KEY = previousOp
+  }
+}, 15000)
