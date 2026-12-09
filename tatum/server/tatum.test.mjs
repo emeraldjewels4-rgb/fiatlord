@@ -625,3 +625,13 @@ test('failed default user creation is retried before serving state', async () =>
     else process.env.TATUM_AUTH_PASSWORD = previousPassword
   }
 })
+
+test('rate limiting returns 429', async () => {
+  delete process.env.TATUM_AUTH_PASSWORD
+  let saw429 = false
+  for (let i = 0; i < 1002; i++) {
+    const r = await j('GET', '/status')
+    if (r.status === 429) saw429 = true
+  }
+  expect(saw429).toBe(true)
+})

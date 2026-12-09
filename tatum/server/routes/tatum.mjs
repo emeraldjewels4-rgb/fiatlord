@@ -59,8 +59,8 @@ const MAX_AMOUNT = 200
 const MAX_ADDRESSES = 1000
 const ADDR_RE = /^0x[0-9a-fA-F]{40}$/
 
-// Simple in-memory rate limiter: per key, sliding window of 60s, max 60 requests.
-const RATE_LIMIT = 60
+// Simple in-memory rate limiter: per key, sliding window of 60s, max 1000 requests.
+const RATE_LIMIT = 1000
 const RATE_WINDOW_MS = 60_000
 const rateBuckets = new Map()
 
@@ -97,6 +97,8 @@ const auditActions = {
   '/operator/refill': 'refill',
   '/wallets/reset': 'reset',
 }
+
+router.use(rateLimitMiddleware)
 
 router.use((req, res, next) => {
   const rid = crypto.randomUUID()
