@@ -29,7 +29,7 @@ function decryptPrivateKey(value, key) {
     const iv = Buffer.from(parts[0], 'base64')
     const tag = Buffer.from(parts[1], 'base64')
     const ct = Buffer.from(parts[2], 'base64')
-    const decipher = crypto.createCipheriv(ALG, key, iv)
+    const decipher = crypto.createDecipheriv(ALG, key, iv)
     decipher.setAuthTag(tag)
     const pt = Buffer.concat([decipher.update(ct), decipher.final()])
     return pt.toString('utf8')
