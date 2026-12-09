@@ -11,6 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
@@ -24,3 +27,5 @@ jobs:
         run: cd tatum && bun test server/tatum.test.mjs --timeout 30000
       - name: Run reconcile tests
         run: cd tatum && bun test server/reconcile.test.mjs --timeout 30000
+      - name: Run chain tests
+        run: cd chain && node --test --test-concurrency=1 test/*.test.ts
