@@ -337,7 +337,7 @@ router.get('/state', async (req, res) => {
     let balance = w.balance
     if (process.env.TATUM_API_KEY) {
       try {
-        const resp = await tatumFetch(`/v3/ethereum/account/balance/${w.address}`)
+        const resp = await tatumFetch(`/v4/data/blockchains/balance?chain=ethereum-mainnet&address=${w.address}`)
         if (resp.ok) {
           const data = await resp.json()
           balance = parseFloat(data.balance || '0')
@@ -353,26 +353,31 @@ router.get('/state', async (req, res) => {
 
 // Check real on-chain balance for an address using Tatum API
 const SUPPORTED_CHAINS = {
-  ethereum: 'ethereum',
-  eth: 'ethereum',
-  polygon: 'polygon',
-  matic: 'polygon',
-  bsc: 'bsc',
-  binance: 'bsc',
-  avalanche: 'avalanche',
-  avax: 'avalanche',
-  arbitrum: 'arbitrum',
-  optimism: 'optimism',
-  fantom: 'fantom',
-  ftm: 'fantom',
-  celo: 'celo',
-  klaytn: 'klaytn',
-  cronos: 'cronos',
-  harmony: 'harmony',
-  moonbeam: 'moonbeam',
-  moonriver: 'moonriver',
-  palm: 'palm',
-  chiliz: 'chiliz',
+  ethereum: 'ethereum-mainnet',
+  eth: 'ethereum-mainnet',
+  polygon: 'polygon-mainnet',
+  matic: 'polygon-mainnet',
+  bsc: 'bsc-mainnet',
+  binance: 'bsc-mainnet',
+  avalanche: 'avax-mainnet',
+  avax: 'avax-mainnet',
+  arbitrum: 'arb-one-mainnet',
+  arb: 'arb-one-mainnet',
+  optimism: 'optimism-mainnet',
+  op: 'optimism-mainnet',
+  fantom: 'fantom-mainnet',
+  ftm: 'fantom-mainnet',
+  celo: 'celo-mainnet',
+  klaytn: 'klaytn-mainnet',
+  cronos: 'cronos-mainnet',
+  harmony: 'harmony-mainnet',
+  moonbeam: 'moonbeam-mainnet',
+  moonriver: 'moonriver-mainnet',
+  palm: 'palm-mainnet',
+  chiliz: 'chiliz-mainnet',
+  base: 'base-mainnet',
+  linea: 'linea-mainnet',
+  zksync: 'zksync-mainnet',
 }
 
 router.get('/wallets/onchain-balance', async (req, res) => {
@@ -390,7 +395,7 @@ router.get('/wallets/onchain-balance', async (req, res) => {
   const w = user.wallets.find((x) => x.address === address)
   if (!w) return res.status(404).json({ error: 'wallet not found' })
   try {
-    const resp = await tatumFetch(`/v3/${normalizedChain}/account/balance/${address}`)
+    const resp = await tatumFetch(`/v4/data/blockchains/balance?chain=${normalizedChain}&address=${address}`)
     if (!resp.ok) {
       const body = await resp.json().catch(() => ({}))
       return res.status(resp.status).json({ error: body.message || 'Tatum API error' })
