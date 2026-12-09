@@ -195,6 +195,38 @@ test('auth tokens are stored hashed', async () => {
   delete process.env.TATUM_AUTH_PASSWORD
 })
 
+test('audit logs actions and outcomes without secrets', async () => {
+  const logs = []
+  const originalLog = console.log
+  console.log = (line) => logs.push(line)
+  process.env.TATUM_AUTH_PASSWORD = 'audit-password'
+  try {
+    expect((await j('POST', '/auth/login', { password: 'wrong-password' })).status).toBe(401)
+    const login = await j('POST', '/auth/login', { password: 'audit-password' })
+    const headers = { Authorization: `Bearer ${login.data.token}` }
+    const generated = await j('POST', '/wallets/generate', { count: 1 }, headers)
+    const address = generated.data.wallets[0].address
+    await j('POST', '/wallets/topup', { address, amount: 1 }, headers)
+    await j('POST', '/wallets/fill-sequence', { addresses: [address], amount: 1 }, headers)
+    await j('POST', '/operator/refill', { addresses: [address], amount: 1 }, headers)
+    await j('POST', '/wallets/reset', null, headers)
+    const entries = logs.map((line) => JSON.parse(line))
+    expect(entries.map(({ action, status }) => [action, status])).toEqual([
+      ['login', 401], ['login', 200], ['generate', 200], ['topup', 200],
+      ['fill-sequence', 200], ['refill', 200], ['reset', 200],
+    ])
+    expect(entries[2].userId).toBe(login.data.userId)
+    expect(entries.every((entry) => !Number.isNaN(Date.parse(entry.timestamp)))).toBe(true)
+    const text = logs.join('\n')
+    for (const secret of ['audit-password', 'wrong-password', login.data.token, 'privateKey', process.env.TATUM_WALLET_KEY, process.env.TATUM_API_KEY]) {
+      expect(text).not.toContain(secret)
+    }
+  } finally {
+    console.log = originalLog
+    delete process.env.TATUM_AUTH_PASSWORD
+  }
+})
+
 test('migration preserves legacy sessions and the default user across restarts', async () => {
   const migrationFile = path.join(TEST_DIR, 'migration.json')
   const originalFile = process.env.TATUM_WALLETS_FILE
