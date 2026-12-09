@@ -3,6 +3,26 @@ import { deriveAddress, randomPrivateKey } from '../derive.mjs'
 
 const router = express.Router()
 
+const MAX_AMOUNT = 1e6
+const MAX_ADDRESSES = 1000
+const ADDR_RE = /^0x[0-9a-fA-F]{40}$/
+
+function validAmount(v) {
+  const n = Number(v)
+  return Number.isFinite(n) && n > 0 && n <= MAX_AMOUNT ? n : null
+}
+
+function validAddresses(v) {
+  if (!Array.isArray(v)) return null
+  if (v.length > MAX_ADDRESSES) return null
+  const out = []
+  for (const a of v) {
+    if (typeof a !== 'string' || !ADDR_RE.test(a)) return null
+    out.push(a)
+  }
+  return out
+}
+
 function parseCookies(req) {
   const out = {}
   const header = req.headers.cookie || ''
@@ -60,15 +80,16 @@ router.post('/wallets/generate', (req, res) => {
 // Fill sequence: top up a list of addresses
 router.post('/wallets/fill-sequence', (req, res) => {
   const { addresses = [], amount = 0.01 } = req.body || {}
+  const amt = validAmount(amount)
+  if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
+  const list = validAddresses(addresses)
+  if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
   const wallets = getSession(req, res)
-  const amt = Number(amount)
-  const safeAmt = Number.isFinite(amt) ? amt : 0.01
-  const list = Array.isArray(addresses) ? addresses.slice(0, 1000) : []
   const results = []
   for (const addr of list) {
     const w = wallets.find((x) => x.address === addr)
     if (w) {
-      w.balance += safeAmt
+      w.balance += amt
       results.push({ address: addr, balance: w.balance })
     } else {
       results.push({ address: addr, error: 'not found' })
@@ -80,11 +101,15 @@ router.post('/wallets/fill-sequence', (req, res) => {
 // Topup a single wallet
 router.post('/wallets/topup', (req, res) => {
   const { address, amount = 0.01 } = req.body || {}
+  if (typeof address !== 'string' || !ADDR_RE.test(address)) {
+    return res.status(400).json({ error: 'address must be a valid hex address' })
+  }
+  const amt = validAmount(amount)
+  if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
   const wallets = getSession(req, res)
   const w = wallets.find((x) => x.address === address)
   if (!w) return res.status(404).json({ error: 'wallet not found' })
-  const amt = Number(amount)
-  w.balance += Number.isFinite(amt) ? amt : 0.01
+  w.balance += amt
   res.json({ address, balance: w.balance })
 })
 
@@ -98,15 +123,16 @@ router.post('/wallets/reset', (req, res) => {
 // Operator refill (alias)
 router.post('/operator/refill', (req, res) => {
   const { addresses = [], amount = 0.01 } = req.body || {}
+  const amt = validAmount(amount)
+  if (amt === null) return res.status(400).json({ error: 'amount must be a positive number <= ' + MAX_AMOUNT })
+  const list = validAddresses(addresses)
+  if (list === null) return res.status(400).json({ error: 'addresses must be an array of up to ' + MAX_ADDRESSES + ' valid hex addresses' })
   const wallets = getSession(req, res)
-  const amt = Number(amount)
-  const safeAmt = Number.isFinite(amt) ? amt : 0.01
-  const list = Array.isArray(addresses) ? addresses.slice(0, 1000) : []
   const results = []
   for (const addr of list) {
     const w = wallets.find((x) => x.address === addr)
     if (w) {
-      w.balance += safeAmt
+      w.balance += amt
       results.push({ address: addr, balance: w.balance })
     }
   }
