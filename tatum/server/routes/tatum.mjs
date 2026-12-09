@@ -481,7 +481,7 @@ router.get('/openapi.json', (_req, res) => {
 const BALANCE_CACHE_MS = Number(process.env.TATUM_BALANCE_CACHE_MS || 30_000)
 // Addresses that have not been seen for this long are dropped from the cache.
 const BALANCE_CACHE_TTL_MS = Number(process.env.TATUM_BALANCE_CACHE_TTL_MS || 10 * 60 * 1000)
-const MAX_BALANCE_CACHE_ENTRIES = 5000
+const MAX_BALANCE_CACHE_ENTRIES = Number(process.env.TATUM_BALANCE_CACHE_MAX || 5000)
 const balanceCache = new Map()
 
 function cachedBalance(address, fallback) {

@@ -1331,6 +1331,67 @@ test('balance cache drops addresses that are no longer seen', async () => {
   }
 })
 
+test('balance cache drops the oldest entries above its size limit', async () => {
+  const file = path.join(TEST_DIR, 'state-cap.json')
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousAuth = process.env.TATUM_AUTH_PASSWORD
+  const previousApiKey = process.env.TATUM_API_KEY
+  const previousMax = process.env.TATUM_BALANCE_CACHE_MAX
+  process.env.TATUM_WALLETS_FILE = file
+  delete process.env.TATUM_AUTH_PASSWORD
+  process.env.TATUM_API_KEY = 'testkey123'
+  process.env.TATUM_BALANCE_CACHE_MAX = '2'
+
+  const { default: capRouter, balanceCacheSize } = await import('./routes/tatum.mjs?state-cap')
+  const app = express()
+  app.use(express.json())
+  app.use('/api/tatum', capRouter)
+  const listener = app.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${listener.address().port}/api/tatum`
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  const originalFetch = global.fetch
+  global.fetch = async (url, init) => {
+    if (String(url).includes('/v4/data/blockchains/balance')) {
+      return new Response(JSON.stringify({ balance: '1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return originalFetch(url, init)
+  }
+
+  try {
+    await fetch(base + '/wallets/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ count: 1 }),
+    })
+    await fetch(base + '/state')
+    for (let i = 0; i < 100 && balanceCacheSize() === 0; i++) await sleep(10)
+    expect(balanceCacheSize()).toBe(1)
+
+    // Three served addresses with a limit of two: the oldest entry goes.
+    await fetch(base + '/wallets/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ count: 2 }),
+    })
+    await fetch(base + '/state')
+    expect(balanceCacheSize()).toBe(2)
+  } finally {
+    global.fetch = originalFetch
+    listener.close()
+    process.env.TATUM_WALLETS_FILE = previousFile
+    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousAuth
+    if (previousApiKey === undefined) delete process.env.TATUM_API_KEY
+    else process.env.TATUM_API_KEY = previousApiKey
+    if (previousMax === undefined) delete process.env.TATUM_BALANCE_CACHE_MAX
+    else process.env.TATUM_BALANCE_CACHE_MAX = previousMax
+  }
+})
+
 test('admin backup copies the encrypted store and ignores a path from the body', async () => {
   const file = path.join(TEST_DIR, 'backup-store.json')
   const hostile = path.join(TEST_DIR, 'escape.json')
