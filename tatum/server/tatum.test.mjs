@@ -198,6 +198,47 @@ test('read route responses match their documented schemas', async () => {
   expect(problems).toEqual([])
 })
 
+test('/readyz answers 200 with its checks, and 503 when a check fails', async () => {
+  const previousFile = process.env.TATUM_WALLETS_FILE
+  const previousKey = process.env.TATUM_WALLET_KEY
+  const previousAuth = process.env.TATUM_AUTH_PASSWORD
+  const okFile = path.join(TEST_DIR, 'readyz-ok', 'wallets.json')
+  process.env.TATUM_WALLETS_FILE = okFile
+  delete process.env.TATUM_AUTH_PASSWORD
+  try {
+    const ok = await j('GET', '/readyz')
+    expect(ok.status).toBe(200)
+    expect(ok.data.ready).toBe(true)
+    expect(ok.data.walletStoreAccessible).toBe(true)
+    expect(ok.data.hasWalletKey).toBe(true)
+    expect(ok.data.hasAuthPassword).toBe(false)
+
+    // A store path that cannot be created makes readiness fail.
+    const blocker = path.join(TEST_DIR, 'readyz-blocker')
+    fs.writeFileSync(blocker, 'not a directory')
+    process.env.TATUM_WALLETS_FILE = path.join(blocker, 'wallets.json')
+    const blocked = await j('GET', '/readyz')
+    expect(blocked.status).toBe(503)
+    expect(blocked.data.ready).toBe(true)
+    expect(blocked.data.walletStoreAccessible).toBe(false)
+    expect(blocked.data.hasWalletKey).toBe(true)
+
+    // No wallet key means the server cannot encrypt, so it is not ready.
+    process.env.TATUM_WALLETS_FILE = okFile
+    process.env.TATUM_WALLET_KEY = ''
+    const noKey = await j('GET', '/readyz')
+    expect(noKey.status).toBe(503)
+    expect(noKey.data.ready).toBe(true)
+    expect(noKey.data.walletStoreAccessible).toBe(true)
+    expect(noKey.data.hasWalletKey).toBe(false)
+  } finally {
+    process.env.TATUM_WALLETS_FILE = previousFile
+    process.env.TATUM_WALLET_KEY = previousKey
+    if (previousAuth === undefined) delete process.env.TATUM_AUTH_PASSWORD
+    else process.env.TATUM_AUTH_PASSWORD = previousAuth
+  }
+})
+
 test('dev mode: generate and state work without token', async () => {
   const g = await j('POST', '/wallets/generate', { count: 1 })
   expect(g.status).toBe(200)
