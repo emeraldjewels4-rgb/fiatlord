@@ -40,6 +40,11 @@ def validate(data: dict) -> None:
     if len(groups) != len(set(groups)):
         raise ValueError("repeated lexicon group in solidarity.json")
 
+    terms = [term for group in data["lexicon"] for term in group]
+    if len(terms) != len(set(terms)):
+        duplicates = sorted({term for term in terms if terms.count(term) > 1})
+        raise ValueError(f"repeated lexicon term across groups: {duplicates}")
+
 
 def numbers_line(data: dict) -> str:
     return " ".join(

@@ -14,9 +14,18 @@
     "0000000000000"
   ],
   "units": [
-    { "name": "byte", "value": "01" },
-    { "name": "bit", "value": "0 or 1" },
-    { "name": "bytsical", "value": "1" }
+    {
+      "name": "byte",
+      "value": "01"
+    },
+    {
+      "name": "bit",
+      "value": "0 or 1"
+    },
+    {
+      "name": "bytsical",
+      "value": "1"
+    }
   ],
   "shapes": [
     "triangle",
@@ -47,16 +56,70 @@
     "pentube"
   ],
   "lexicon": [
-    ["particle", "molecule", "lovebyte", "lovebit", "lovebytsical", "loverox"],
-    ["life", "forever", "infinity", "unlimited", "limitless", "limitlessly", "eternal"],
-    ["harmony"],
-    ["financial institute of augmented trade", "evaluation", "appraisal", "currency"],
-    ["harvest", "mining", "collecting", "farming", "appraised", "evaluated", "food", "harvesting"],
-    ["chemistry", "cooking", "molecules", "combustion", "conversion", "particles", "medicine"],
-    ["family", "man", "women", "mutation", "evolution", "beautiful", "human", "living forever"],
-    ["harvest"],
-    ["plant the seed", "watch to grow", "learn to grow", "learning"],
-    ["currency by trade of the mind"]
+    [
+      "particle",
+      "molecule",
+      "lovebyte",
+      "lovebit",
+      "lovebytsical",
+      "loverox"
+    ],
+    [
+      "life",
+      "forever",
+      "infinity",
+      "unlimited",
+      "limitless",
+      "limitlessly",
+      "eternal"
+    ],
+    [
+      "harmony"
+    ],
+    [
+      "financial institute of augmented trade",
+      "evaluation",
+      "appraisal",
+      "currency"
+    ],
+    [
+      "harvest",
+      "mining",
+      "collecting",
+      "farming",
+      "appraised",
+      "evaluated",
+      "food",
+      "harvesting"
+    ],
+    [
+      "chemistry",
+      "cooking",
+      "molecules",
+      "combustion",
+      "conversion",
+      "particles",
+      "medicine"
+    ],
+    [
+      "family",
+      "man",
+      "women",
+      "mutation",
+      "evolution",
+      "beautiful",
+      "human",
+      "living forever"
+    ],
+    [
+      "plant the seed",
+      "watch to grow",
+      "learn to grow",
+      "learning"
+    ],
+    [
+      "currency by trade of the mind"
+    ]
   ],
   "core": "life = love = trade = fiat"
 }

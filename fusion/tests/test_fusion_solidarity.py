@@ -108,6 +108,13 @@ class SolidarityTest(unittest.TestCase):
             "repeated lexicon group in fusion/data/solidarity.json",
         )
 
+        terms = [term for group in data["lexicon"] for term in group]
+        self.assertEqual(
+            len(terms),
+            len(set(terms)),
+            "repeated lexicon term across groups in fusion/data/solidarity.json",
+        )
+
     def test_contract_text_matches_the_bytecode_output(self) -> None:
         data = generator.load()
         constants = solidity_constants(generator.SOLIDITY.read_text(encoding="utf-8"))
