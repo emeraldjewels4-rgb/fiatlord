@@ -96,7 +96,11 @@ CI runs exactly that against the shipped artefact:
 extracts it, installs the extracted `install.sh` with a prefixed `ROOT`, seeds a
 snapshot row and an env-file marker, then installs a second (mutated) bundle over
 the first. It passes only when the row and `/etc/fiatlord.env` survive and
-`worker.js`, `public/` and `BUILD.json` are replaced.
+`worker.js`, `public/` and `BUILD.json` are replaced. The same check then runs
+the installer with `FORCE_HEALTH=1` (a test-only override that runs the
+post-restart check for a prefixed install) against a host booted on the port
+from the env file, and requires a refusal when `/api/version` reports another
+worker.
 
 ### Why `install.sh` takes no expected build flag
 
@@ -224,6 +228,12 @@ rename; the service is restarted after the switch (restart-only, no stop
 before swap). `/var/lib/fiatlord` and `/etc/fiatlord.env` are shared across
 releases and are not touched. Only the last two releases are kept; older ones
 are pruned after a successful restart and health check.
+
+After the restart, `install.sh` reads `PORT` from `/etc/fiatlord.env` and asks
+that port for `/api/version`. It passes only when the answer's `worker` stamp
+is the one in the new release's `BUILD.json`, so a restart that did not happen
+cannot read as success. The rollback uses the same check on the release it
+returns to.
 
 Rollback (manual trigger only): run `install.sh --rollback` (or a separate
 `rollback.sh`). It repoints `current` to the previous release directory,

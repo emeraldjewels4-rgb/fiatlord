@@ -22,6 +22,12 @@ directory, and then runs the extracted `install.sh` twice with a prefixed `ROOT`
 It passes only when the second run replaces `worker.js`, `public/` and
 `BUILD.json` and leaves the SQLite row and `etc/fiatlord.env` byte-for-byte
 untouched. Exit 0 means the installer is safe to run over an existing host.
+
+A prefixed install has no service to restart, so it skips the post-restart
+health check. The last phase runs it anyway with `FORCE_HEALTH=1`, against a
+host booted from the bundle on a port written into `etc/fiatlord.env`. It
+passes only when `install.sh` uses that port and refuses a release whose
+`worker` stamp the answering process does not report.
 """
 
 from __future__ import annotations
@@ -114,10 +120,18 @@ def extract(tarball: pathlib.Path, destination: pathlib.Path) -> bool:
     return True
 
 
-def install(bundle: pathlib.Path, root: pathlib.Path, node_bin: str) -> subprocess.CompletedProcess[str]:
+def install(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    force_health: bool = False,
+) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env["ROOT"] = str(root)
     env["NODE_BIN"] = node_bin
+    env.pop("FORCE_HEALTH", None)
+    if force_health:
+        env["FORCE_HEALTH"] = "1"
     return subprocess.run(
         ["bash", str(bundle / "install.sh")],
         cwd=str(bundle),
@@ -496,6 +510,134 @@ def smoke_installed(
             pass
 
 
+def set_env_port(env_file: pathlib.Path, port: int) -> bool:
+    """Point the shared env file at another port, as an operator may."""
+    text = env_file.read_text()
+    updated, count = re.subn(r"(?m)^PORT=.*$", f"PORT={port}", text)
+    if count != 1:
+        fail(f"health: {env_file.name} holds {count} PORT lines, expected 1")
+        return False
+    env_file.write_text(updated)
+    ok(f"health: set PORT={port} in {env_file.name}")
+    return True
+
+
+def start_host(
+    bundle: pathlib.Path, data_dir: pathlib.Path, port: int, node_bin: str
+) -> subprocess.Popen[bytes] | None:
+    """Boot the extracted bundle on one port and wait for /api/version."""
+    env = dict(os.environ)
+    env.update(
+        {
+            "HOST": "127.0.0.1",
+            "PORT": str(port),
+            "DATA_DIR": str(data_dir),
+            "PUBLIC_DIR": str(bundle / "public"),
+        }
+    )
+    proc = subprocess.Popen(
+        [node_bin, str(bundle / "server.mjs")],
+        cwd=str(bundle),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            fail(f"health: the bundle host exited with {proc.returncode} before answering")
+            return None
+        status, _ = http_get(f"http://127.0.0.1:{port}/api/version")
+        if status == 200:
+            ok(f"health: the bundle host answers on port {port}")
+            return proc
+        time.sleep(0.2)
+    fail("health: the bundle host did not answer within 20s")
+    proc.terminate()
+    proc.wait(timeout=10)
+    return None
+
+
+def health_phase(
+    bundle: pathlib.Path,
+    workdir: pathlib.Path,
+    node_bin: str,
+    expected_worker: str,
+) -> None:
+    """The post-restart check must read PORT from the env file and match the worker.
+
+    The upgrade phases cannot test this: a prefixed ROOT install has no service
+    to restart, so `install.sh` skips the check. With FORCE_HEALTH=1 it runs
+    anyway, against a host booted here, serving the bundle on a port that the
+    env file names instead of the 8787 default.
+
+      1. `BUILD.json` names a worker no process reports, while `/api/version`
+         answers 200 with the bundle's worker: `install.sh` must refuse it.
+      2. With the real worker back, the same install passes.
+    """
+    if shutil.which("curl") is None:
+        print("note health cases: skipped because curl is not installed")
+        return
+    root = workdir / "health-root"
+    env_file = root / "etc" / "fiatlord.env"
+
+    if not check_install(install(bundle, root, node_bin), "health: fresh install"):
+        return
+    if not env_file.is_file():
+        fail("health: fresh install wrote no env file")
+        return
+    port = free_port()
+    if not set_env_port(env_file, port):
+        return
+
+    proc = start_host(bundle, root / "var" / "lib" / "fiatlord", port, node_bin)
+    if proc is None:
+        return
+
+    stamp_path = bundle / "BUILD.json"
+    original_stamp = stamp_path.read_bytes()
+    stamp = json.loads(original_stamp)
+    try:
+        # 1. A release whose worker stamp no process reports must not pass.
+        stamp["worker"] = "deliberately-stale-health"
+        stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
+        stale = install(bundle, root, node_bin, force_health=True)
+        combined = stale.stdout + stale.stderr
+        if stale.returncode == 0:
+            fail("health: install.sh accepted a release the live process does not report")
+            print(tail(combined))
+        elif "deliberately-stale-health" not in combined or expected_worker not in combined:
+            fail("health: the refusal does not name both the release's worker and the one that answered")
+            print(tail(combined))
+        else:
+            ok("health: install.sh refused a release the live process does not report")
+
+        # 2. With the real worker back, the same install passes, which is only
+        # possible if it used the port from the env file.
+        stamp["worker"] = expected_worker
+        stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
+        good = install(bundle, root, node_bin, force_health=True)
+        if not check_install(good, "health: install over a live host"):
+            print(tail(good.stdout + good.stderr))
+        else:
+            wanted = f":{port}/api/version"
+            if wanted not in good.stdout:
+                fail(f"health: the check did not use the port from the env file ({wanted})")
+                print(tail(good.stdout))
+            else:
+                ok("health: install.sh checked the port from /etc/fiatlord.env")
+    finally:
+        stamp_path.write_bytes(original_stamp)
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def main() -> int:
     print(f"python {sys.version.split()[0]}", flush=True)
     if sys.version_info[:2] != (3, 12):
@@ -744,6 +886,9 @@ def main() -> int:
                 assert_serves(current, root / "var" / "lib" / "fiatlord", upgraded_index)
         finally:
             index_source.chmod(0o644)
+
+        # --- forced health check -------------------------------------------
+        health_phase(bundle, workdir, node_bin, expected_worker)
 
         if failures:
             return 1

@@ -14,6 +14,9 @@
 #
 #     ROOT=/tmp/fiatlord-test NODE_BIN=/usr/local/bin/node ./install.sh
 #
+# A prefixed install also skips the post-restart health check. FORCE_HEALTH=1
+# runs it anyway, which is how build/check_vps_install.py tests the check.
+#
 # Roll back to the previous release:
 #
 #     sudo ./install.sh --rollback
@@ -99,6 +102,69 @@ schema_changed() {
   return 1
 }
 
+env_file_value() {
+  # Print a key from the shared env file (the last assignment wins), or the
+  # fallback when the key is missing. A quoted value loses its quotes.
+  local key="$1" fallback="$2" raw=""
+  if [ -f "$env_file" ]; then
+    raw=$(sed -n "s/^[[:space:]]*${key}=//p" "$env_file" | tail -n 1 | tr -d '\r')
+  fi
+  case "$raw" in
+    \"*\") raw=${raw#\"}; raw=${raw%\"} ;;
+    \'*\') raw=${raw#\'}; raw=${raw%\'} ;;
+  esac
+  if [ -z "$raw" ]; then
+    printf '%s' "$fallback"
+  else
+    printf '%s' "$raw"
+  fi
+}
+
+health_enabled() {
+  # A prefixed install has no service to restart, so it skips the check unless
+  # FORCE_HEALTH=1 asks for it (the install check does that).
+  if [ -n "$ROOT" ] && [ "${FORCE_HEALTH:-0}" != "1" ]; then
+    return 1
+  fi
+  command -v curl >/dev/null 2>&1 || return 1
+  return 0
+}
+
+check_health() {
+  # The process that answers /api/version must be the release named here. A
+  # restart that did not happen leaves the old process answering, so the worker
+  # stamp must match -- a 200 alone is not proof. The port comes from
+  # /etc/fiatlord.env, because install.sh writes that file once and the operator
+  # may change PORT afterwards.
+  local release="$1" expected seen="" url body
+  expected=$(schema_value "$release/BUILD.json" worker)
+  url="http://127.0.0.1:$(env_file_value PORT 8787)/api/version"
+  if [ -z "$expected" ]; then
+    echo "health check: $release/BUILD.json has no worker stamp; checking $url only." >&2
+  fi
+  for _ in $(seq 1 20); do
+    body=$(curl -fsS --max-time 2 "$url" 2>/dev/null || true)
+    if [ -n "$body" ]; then
+      seen=$(printf '%s' "$body" | "$node_bin" -e '
+        let body = "";
+        process.stdin.on("data", (chunk) => { body += chunk; });
+        process.stdin.on("end", () => {
+          try { process.stdout.write(String(JSON.parse(body).worker ?? "")); }
+          catch { process.stdout.write(""); }
+        });
+      ' 2>/dev/null || true)
+      if [ -z "$expected" ] || [ "$seen" = "$expected" ]; then
+        echo "health check passed: $url reports worker ${seen:-<none>}."
+        return 0
+      fi
+    fi
+    sleep 0.5
+  done
+  echo "health check did not pass: $url reports worker ${seen:-<none>}, the release is ${expected:-<any>}." >&2
+  echo "An old process may still be serving; check journalctl -u fiatlord." >&2
+  return 1
+}
+
 schema_versions_differ() {
   local cur="$1" prev="$2"
   local cur_ver prev_ver
@@ -159,35 +225,24 @@ do_rollback() {
 
   echo "rolled back: current -> $previous_target"
 
-  # Restart and health-check (real installs only).
-  local health_ok=0
-  if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl restart fiatlord
-    health_ok=1
+  # Restart, then prove the release that is current now answers on the port
+  # from /etc/fiatlord.env with its own worker stamp.
+  if [ -z "$ROOT" ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl restart fiatlord
+    else
+      echo "rollback: systemctl not found; restart the service yourself." >&2
+    fi
+  fi
+
+  if health_enabled; then
+    if ! check_health "$previous_target"; then
+      echo "rollback: health check did not pass" >&2
+      exit 1
+    fi
   else
-    health_ok=1
+    echo "rollback: health check skipped (prefixed install or no curl)."
   fi
-
-  if [ -n "$ROOT" ] || ! command -v curl >/dev/null 2>&1; then
-    health_ok=1
-  fi
-
-  if [ "$health_ok" -eq 1 ] && command -v curl >/dev/null 2>&1 && [ -z "$ROOT" ]; then
-    health_ok=0
-    for _ in $(seq 1 20); do
-      if curl -fsS --max-time 2 http://127.0.0.1:8787/api/version >/dev/null 2>&1; then
-        health_ok=1
-        break
-      fi
-      sleep 0.5
-    done
-  fi
-
-  if [ "$health_ok" -ne 1 ]; then
-    echo "rollback: health check did not pass" >&2
-    exit 1
-  fi
-  echo "rollback health check passed."
 }
 
 # Verify the bundle's build identity before touching the host: BUILD.json's
@@ -281,55 +336,42 @@ fi
 # Shared unit: points at current so a switch needs no unit edit.
 install -m 0644 "${code_owner[@]}" "$release_dir/fiatlord.service" "$systemd_dir/fiatlord.service"
 
-health_ok=0
 # A prefixed test install must never touch the host's systemd.
 if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
   systemctl enable fiatlord >/dev/null
-  if systemctl restart fiatlord; then
-    health_ok=1
-  else
+  if ! systemctl restart fiatlord; then
     echo "service restart failed" >&2
     exit 1
   fi
 else
   echo "skipping service registration (test install, or systemctl not found)."
-  health_ok=1
 fi
 
-# Report the one answer that proves both the code and the store are up.
-if command -v curl >/dev/null 2>&1 && [ -z "$ROOT" ]; then
-  health_ok=0
-  for _ in $(seq 1 20); do
-    if curl -fsS --max-time 2 http://127.0.0.1:8787/api/version >/dev/null 2>&1; then
-      health_ok=1
-      break
-    fi
-    sleep 0.5
-  done
-  if [ "$health_ok" -ne 1 ]; then
+# Prove the process that answers is this release: the port comes from the
+# shared env file, and the worker stamp must be the one in BUILD.json.
+if health_enabled; then
+  if ! check_health "$release_dir"; then
     echo "health check did not pass after restart" >&2
     exit 1
   fi
 else
-  health_ok=1
+  echo "skipping the health check (prefixed install or no curl)."
 fi
 
 # Prune to the last two releases after a successful restart and health check.
-if [ "$health_ok" -eq 1 ]; then
-  current_target=$(readlink -f "$current_link")
-  previous_target=""
-  if [ -L "$previous_link" ]; then
-    previous_target=$(readlink -f "$previous_link" || true)
-  fi
-  for d in "$releases_dir"/*/; do
-    [ -d "$d" ] || continue
-    resolved=$(cd "$d" && pwd -P)
-    if [ "$resolved" = "$current_target" ]; then continue; fi
-    if [ -n "$previous_target" ] && [ "$resolved" = "$previous_target" ]; then continue; fi
-    rm -rf "$d"
-  done
+current_target=$(readlink -f "$current_link")
+previous_target=""
+if [ -L "$previous_link" ]; then
+  previous_target=$(readlink -f "$previous_link" || true)
 fi
+for d in "$releases_dir"/*/; do
+  [ -d "$d" ] || continue
+  resolved=$(cd "$d" && pwd -P)
+  if [ "$resolved" = "$current_target" ]; then continue; fi
+  if [ -n "$previous_target" ] && [ "$resolved" = "$previous_target" ]; then continue; fi
+  rm -rf "$d"
+done
 
 echo
 echo "installed release $build_id to ${ROOT:-/}."
