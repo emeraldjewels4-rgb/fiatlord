@@ -20,6 +20,7 @@ import { scanLoveriverEntangle } from "./loveriver-scan.ts";
 import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
 import { MemoryStore } from "./hub-store.ts";
 import { createMoneroDaemonClient } from "./monero.ts";
+import { createDogecoinClient } from "./dogecoin.ts";
 import { createP2PoolClient } from "./p2pool.ts";
 import { loadConfig } from "./config.ts";
 import { loggerFor } from "./log.ts";
@@ -85,6 +86,10 @@ Commands:
   monero fees                   Monero per-byte fee estimate.
   monero mempool                Monero mempool statistics.
   monero peers                  Monero known peers.
+  dogecoin info                 Dogecoin chain, height and sync state.
+  dogecoin height               Dogecoin block count.
+  dogecoin block <id>           Dogecoin block by height or hash.
+  dogecoin mempool              Dogecoin mempool size and fee floor.
   bisq markets                  List public Bisq Markets pairs.
   bisq currencies               Currency metadata from Bisq Markets.
   bisq ticker <market>          24-hour Bisq market ticker.
@@ -137,6 +142,7 @@ Options:
   --p2pool-url <url>   p2pool web root (default: http://127.0.0.1:9332).
   --blink-url <url>    Blink GraphQL endpoint (default: https://api.blink.sv/graphql).
   --monero-url <url>   Monero daemon root (default: http://127.0.0.1:18081).
+  --dogecoin-url <url> Dogecoin RPC root (default: https://dogecoin-mainnet.gateway.tatum.io).
   --limit <n>          Row limit for bisq, blink or p2pool queries.
   --cursor <cursor>    Continue blink transactions after pageInfo.endCursor.
   --all                 Follow blink transactions until pageInfo.hasNextPage is false.
@@ -189,6 +195,7 @@ Environment:
   CHAIN_FEES_BURN_ADDRESSES (JSON object),
   BLINK_API_KEY, BLINK_API_URL,
   MONERO_RPC_URL,
+  DOGECOIN_RPC_URL,
   BISQ_MARKETS_URL, P2POOL_URL
 `;
 
@@ -859,6 +866,38 @@ async function monero(flags: Map<string, string>, positional: string[]): Promise
   await writeJsonOutput(result, flags);
 }
 
+async function dogecoin(flags: Map<string, string>, positional: string[]): Promise<void> {
+  const action = positional[0];
+  const subject = positional[1];
+  const dogecoinUrl = flags.get("dogecoin-url");
+  const client = createDogecoinClient(process.env, {
+    baseUrl: dogecoinUrl && dogecoinUrl !== "true" ? dogecoinUrl : undefined,
+  });
+
+  let result: unknown;
+  switch (action) {
+    case "info":
+      result = await client.info();
+      break;
+    case "height":
+      result = await client.height();
+      break;
+    case "block":
+      result = await client.block(requirePositional(subject, "Dogecoin block height or hash"));
+      break;
+    case "mempool":
+      result = await client.mempool();
+      break;
+    default:
+      throw new ChainError(
+        "usage: dogecoin info|height|block <height|hash>|mempool",
+        "bad_command",
+      );
+  }
+
+  await writeJsonOutput(result, flags);
+}
+
 async function hub(flags: Map<string, string>): Promise<void> {
   const result = await createDataHub(process.env, {
     bisqLimit: optionalLimit(flags),
@@ -1140,6 +1179,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "monero":
       await monero(args.flags, args.positional);
+      return;
+    case "dogecoin":
+      await dogecoin(args.flags, args.positional);
       return;
     case "hub":
       await hub(args.flags);

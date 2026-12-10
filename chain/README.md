@@ -58,6 +58,7 @@ repositories. Treat every external response as untrusted data.
 - `p2pool.ts` — `P2PoolClient`, `createP2PoolClient` (read-only p2pool local web API, CLI only)
 - `blink.ts` — `BlinkClient`, `createBlinkClient` (read-only Blink GraphQL API, CLI only)
 - `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
+- `dogecoin.ts` — `DogecoinClient`, `createDogecoinClient` (read-only Dogecoin JSON-RPC, CLI only)
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bisq, p2pool, Monero and Blink; CLI only)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
 - `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
@@ -401,6 +402,37 @@ node src/cli.ts monero peers
 `get_block_header_by_height`, `get_block`, `get_fee_estimate`,
 `/get_transaction_pool_stats` and `/get_peer_list`. It never calls the Monero
 wallet RPC and cannot spend, transfer, mine or change daemon settings.
+
+## Dogecoin (read-only)
+
+[Dogecoin](https://dogecoin.com/) is a separate network. This client does not
+run dogecoind, hold a key, sign or submit transactions, mine, or join the
+Dogecoin peer network. It reads public chain and mempool data only, and it is
+not connected to the NIGHTOWL or EVM fee burn.
+
+The default endpoint is Tatum's public Dogecoin mainnet gateway. It needs no
+key today and allows about five requests per minute; each command makes one or
+two calls. Set `DOGECOIN_RPC_URL` or pass `--dogecoin-url` for your own node.
+
+```bash
+export DOGECOIN_RPC_URL=https://dogecoin-mainnet.gateway.tatum.io  # default
+node src/cli.ts dogecoin info
+node src/cli.ts dogecoin height
+node src/cli.ts dogecoin block 6491918
+node src/cli.ts dogecoin block <64-character block hash>
+node src/cli.ts dogecoin mempool
+```
+
+| Command | RPC method |
+| --- | --- |
+| `info` | `getblockchaininfo` |
+| `height` | `getblockcount` |
+| `block <height>` | `getblockhash`, then `getblock` (verbosity 1) |
+| `block <hash>` | `getblock` (verbosity 1) |
+| `mempool` | `getmempoolinfo` |
+
+`--dogecoin-url` overrides the root for one command. The client sends only the
+methods in the table and never a wallet, send or mining call.
 
 ## Unified data hub (read-only)
 
