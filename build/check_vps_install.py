@@ -27,7 +27,8 @@ A prefixed install has no service to restart, so it skips the post-restart
 health check. The last phase runs it anyway with `FORCE_HEALTH=1`, against a
 host booted from the bundle on a port written into `etc/fiatlord.env`. It
 passes only when `install.sh` uses that port and refuses a release whose
-`worker` stamp the answering process does not report.
+`worker` stamp the answering process does not report. The refusal must also
+put `current` back on the release that ran before the upgrade.
 """
 
 from __future__ import annotations
@@ -581,12 +582,19 @@ def health_phase(
     """
     root = workdir / "health-root"
     env_file = root / "etc" / "fiatlord.env"
+    installed = root / "opt" / "fiatlord"
+    current = installed / "current"
+    previous = installed / "previous"
 
     if not check_install(install(bundle, root, node_bin), "health: fresh install"):
         return
     if not env_file.is_file():
         fail("health: fresh install wrote no env file")
         return
+    if not current.is_symlink():
+        fail("health: fresh install left no current symlink")
+        return
+    good_release = current.resolve()
     port = free_port()
     if not set_env_port(env_file, port):
         return
@@ -612,6 +620,20 @@ def health_phase(
             print(tail(combined))
         else:
             ok("health: install.sh refused a release the live process does not report")
+
+        if stale.returncode != 0:
+            # The failed release must not stay live: current goes back to the
+            # release that ran before this install.
+            if "reverting to" not in combined:
+                fail("health: the refusal does not say it reverted current")
+            elif current.is_symlink() and current.resolve() == good_release:
+                ok("health: the failed upgrade put current back on the earlier release")
+            else:
+                fail("health: the failed upgrade left current on the failed release")
+            if previous.is_symlink() and previous.resolve() != good_release:
+                ok("health: the failed release is recorded as previous")
+            else:
+                fail("health: the failed release is not recorded as previous")
 
         # 2. With the real worker back, the same install passes, which is only
         # possible if it used the port from the env file.

@@ -236,6 +236,11 @@ cannot read as success. The rollback uses the same check on the release it
 returns to. The check polls with Node's own `fetch`, so the host needs no curl,
 and a real install never skips it.
 
+When that check does not pass, the upgrade does not stay live. `install.sh`
+puts `current` back on the release that ran before it, restarts, and checks
+that release; only then does it exit non-zero. A first install has nothing to
+return to, and says so.
+
 Rollback (manual trigger only): run `install.sh --rollback` (or a separate
 `rollback.sh`). It repoints `current` to the previous release directory,
 restarts the service, and checks `/api/version`. Nothing is deleted, so it can

@@ -171,6 +171,46 @@ check_health() {
   return 1
 }
 
+restart_service() {
+  # Restart the unit. A prefixed test install has no service to touch.
+  if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl restart fiatlord
+    return
+  fi
+  return 0
+}
+
+revert_failed_install() {
+  # An upgrade that did not restart or answer must not stay live. Put current
+  # back on the release that ran before this install, restart, and check that
+  # release, before the caller exits non-zero.
+  local reason="$1" target="$old_target"
+  if [ -z "$target" ] || [ "$target" = "$release_dir" ] || [ ! -d "$target" ]; then
+    echo "install.sh: $reason, and there is no earlier release to return to." >&2
+    echo "install.sh: $release_dir is still current; fix it, or run install.sh --rollback." >&2
+    return 1
+  fi
+  echo "install.sh: $reason; reverting to $target." >&2
+  local tmp_cur tmp_prev
+  tmp_cur="$opt_dir/.current.new.$$"
+  tmp_prev="$opt_dir/.previous.new.$$"
+  ln -sfn "$target" "$tmp_cur"
+  mv -Tf "$tmp_cur" "$current_link"
+  ln -sfn "$release_dir" "$tmp_prev"
+  mv -Tf "$tmp_prev" "$previous_link"
+  if ! restart_service; then
+    echo "install.sh: the service did not restart on $target either." >&2
+    return 1
+  fi
+  if health_enabled && ! check_health "$target"; then
+    echo "install.sh: $target did not answer its health check either." >&2
+    return 1
+  fi
+  echo "install.sh: current is back on $target; the failed release is $release_dir." >&2
+  echo "install.sh: fix the bundle and run install.sh again." >&2
+  return 0
+}
+
 schema_versions_differ() {
   local cur="$1" prev="$2"
   local cur_ver prev_ver
@@ -321,7 +361,9 @@ if ! cp -a "$here"/. "$release_dir"/; then
 fi
 chmod 0755 "$release_dir/install.sh"
 
-# Remember the release we are replacing, so rollback can return to it.
+# Remember the release we are replacing, so rollback and a failed upgrade can
+# return to it.
+old_target=""
 if [ -L "$current_link" ]; then
   old_target=$(readlink -f "$current_link" || true)
   if [ -n "$old_target" ] && [ "$old_target" != "$release_dir" ]; then
@@ -347,7 +389,7 @@ if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
   systemctl enable fiatlord >/dev/null
   if ! systemctl restart fiatlord; then
-    echo "service restart failed" >&2
+    revert_failed_install "the service did not restart after the switch" || true
     exit 1
   fi
 else
@@ -355,10 +397,11 @@ else
 fi
 
 # Prove the process that answers is this release: the port comes from the
-# shared env file, and the worker stamp must be the one in BUILD.json.
+# shared env file, and the worker stamp must be the one in BUILD.json. A failed
+# upgrade must not stay live, so put the earlier release back first.
 if health_enabled; then
   if ! check_health "$release_dir"; then
-    echo "health check did not pass after restart" >&2
+    revert_failed_install "the new release did not answer its health check" || true
     exit 1
   fi
 else
