@@ -35,6 +35,8 @@ export interface GenesisConfig {
   minDifficulty: number;
   /** blocks per reward halving */
   halvingInterval: number;
+  /** maximum total supply in units; unset means no cap */
+  maxSupply?: string;
   allocations: GenesisAllocation[];
 }
 
@@ -56,6 +58,21 @@ export interface RpcConfig {
   port: number;
   /** allow POST /api/mine; keep off on public nodes */
   mineEnabled: boolean;
+}
+
+/**
+ * Read-only EVM JSON-RPC for wallets. The numeric chain id is a wallet label
+ * and an EIP-155 value only: it is never written into a block, so it cannot
+ * change the chain id `loveriver-entangle-1` or the genesis hash.
+ */
+export interface EvmRpcConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  /** EIP-155 chain id; pick one unused by other networks and never change it. */
+  chainId: number;
+  /** Gas price in wei reported to wallets; it must cover the 0.66 NIGHTOWL minimum at 21000 gas. */
+  gasPrice: string;
 }
 
 export interface MiningConfig {
@@ -185,6 +202,7 @@ export interface ChainConfig {
   genesis: GenesisConfig;
   p2p: P2PConfig;
   rpc: RpcConfig;
+  evm: EvmRpcConfig;
   mining: MiningConfig;
   mempool: MempoolConfig;
   fiat: FiatConfig;
@@ -212,6 +230,13 @@ export function defaultConfig(): ChainConfig {
     },
     p2p: { host: "0.0.0.0", port: 20100, peers: [], maxPeers: 32, deny: [] },
     rpc: { host: "0.0.0.0", port: 8545, mineEnabled: false },
+    evm: {
+      enabled: false,
+      host: "127.0.0.1",
+      port: 8546,
+      chainId: 7712,
+      gasPrice: "32000000000000",
+    },
     mining: { enabled: false, minerKey: null },
     mempool: { maxTransactions: 5000, maxBlockTransactions: 500 },
     fees: {
@@ -361,6 +386,14 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
   if (env.CHAIN_RPC_HOST) config.rpc.host = env.CHAIN_RPC_HOST;
   if (env.CHAIN_RPC_PORT) config.rpc.port = readEnvInt("CHAIN_RPC_PORT", env.CHAIN_RPC_PORT);
   if (env.CHAIN_RPC_MINE !== undefined) config.rpc.mineEnabled = env.CHAIN_RPC_MINE === "1" || env.CHAIN_RPC_MINE === "true";
+
+  if (env.CHAIN_EVM_RPC_ENABLED !== undefined) {
+    config.evm.enabled = env.CHAIN_EVM_RPC_ENABLED === "1" || env.CHAIN_EVM_RPC_ENABLED === "true";
+  }
+  if (env.CHAIN_EVM_RPC_HOST) config.evm.host = env.CHAIN_EVM_RPC_HOST;
+  if (env.CHAIN_EVM_RPC_PORT) config.evm.port = readEnvInt("CHAIN_EVM_RPC_PORT", env.CHAIN_EVM_RPC_PORT);
+  if (env.CHAIN_EVM_CHAIN_ID) config.evm.chainId = readEnvInt("CHAIN_EVM_CHAIN_ID", env.CHAIN_EVM_CHAIN_ID);
+  if (env.CHAIN_EVM_GAS_PRICE) config.evm.gasPrice = env.CHAIN_EVM_GAS_PRICE;
 
   if (env.CHAIN_MINE !== undefined) config.mining.enabled = env.CHAIN_MINE === "1" || env.CHAIN_MINE === "true";
   if (env.CHAIN_MINER_KEY !== undefined && env.CHAIN_MINER_KEY !== "") config.mining.minerKey = env.CHAIN_MINER_KEY;
@@ -592,6 +625,29 @@ export function validateConfig(config: ChainConfig): void {
   if (!Number.isInteger(config.p2p.port) || config.p2p.port < 0 || config.p2p.port > 65535) fail("p2p.port must be 0-65535");
   if (!Number.isInteger(config.rpc.port) || config.rpc.port < 0 || config.rpc.port > 65535) fail("rpc.port must be 0-65535");
   if (config.p2p.port !== 0 && config.p2p.port === config.rpc.port) fail("p2p.port and rpc.port must differ");
+
+  if (!isPlainObject(config.evm)) fail("evm must be an object");
+  if (typeof config.evm.enabled !== "boolean") fail("evm.enabled must be a boolean");
+  if (typeof config.evm.host !== "string" || config.evm.host.trim().length === 0) {
+    fail("evm.host must be a non-empty string");
+  }
+  if (!Number.isInteger(config.evm.port) || config.evm.port < 0 || config.evm.port > 65535) {
+    fail("evm.port must be 0-65535");
+  }
+  if (config.evm.port !== 0) {
+    if (config.evm.port === config.rpc.port) fail("evm.port and rpc.port must differ");
+    if (config.evm.port === config.p2p.port) fail("evm.port and p2p.port must differ");
+  }
+  if (
+    !Number.isInteger(config.evm.chainId) ||
+    config.evm.chainId < 1 ||
+    config.evm.chainId > Number.MAX_SAFE_INTEGER
+  ) {
+    fail("evm.chainId must be a positive integer that fits in a JavaScript number");
+  }
+  if (!isUnitString(config.evm.gasPrice) || parseUnits(config.evm.gasPrice) <= 0n) {
+    fail("evm.gasPrice must be a positive integer wei string");
+  }
   if (!Number.isInteger(config.p2p.maxPeers) || config.p2p.maxPeers < 1) fail("p2p.maxPeers must be at least 1");
   if (!Array.isArray(config.p2p.peers)) fail("p2p.peers must be an array");
   for (const peer of config.p2p.peers) {

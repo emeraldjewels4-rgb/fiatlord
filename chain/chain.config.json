@@ -23,6 +23,13 @@
     "port": 8545,
     "mineEnabled": false
   },
+  "evm": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 8546,
+    "chainId": 7712,
+    "gasPrice": "32000000000000"
+  },
   "mining": {
     "enabled": false,
     "minerKey": null

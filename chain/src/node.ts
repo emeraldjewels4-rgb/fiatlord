@@ -8,6 +8,7 @@ import { loadConfig } from "./config.ts";
 import type { ChainConfig } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
+import { EvmRpcServer } from "./evm-rpc.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { Mempool } from "./mempool.ts";
@@ -41,8 +42,9 @@ export interface RunningNode {
   mempool: Mempool;
   p2p: P2P;
   rpc: RpcServer;
+  evmRpc: EvmRpcServer | null;
   miner: Miner | null;
-  ports: { p2p: number; rpc: number };
+  ports: { p2p: number; rpc: number; evmRpc: number | null };
   stop(): Promise<void>;
 }
 
@@ -93,8 +95,17 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
       miner ? { running: miner.mining, address: miner.minerAddress } : null,
   });
 
+  const evmRpc = config.evm.enabled
+    ? new EvmRpcServer(chain, mempool, config, {
+        log: log.child("evm-rpc"),
+        version: options.version,
+        peerCount: () => p2p.peerCount,
+      })
+    : null;
+
   await p2p.start();
   await rpc.start();
+  await evmRpc?.start();
   if (miningEnabled) miner?.start();
 
   let stopping = false;
@@ -102,6 +113,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     if (stopping) return;
     stopping = true;
     await miner?.stop();
+    await evmRpc?.stop();
     await rpc.stop();
     await p2p.stop();
     await chain.close();
@@ -113,6 +125,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     height: chain.height,
     p2pPort: p2p.port,
     rpcPort: rpc.port,
+    evmRpcPort: evmRpc?.port ?? null,
     mining: miningEnabled,
     explorer: `http://127.0.0.1:${rpc.port}/`,
   });
@@ -123,8 +136,9 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     mempool,
     p2p,
     rpc,
+    evmRpc,
     miner,
-    ports: { p2p: p2p.port, rpc: rpc.port },
+    ports: { p2p: p2p.port, rpc: rpc.port, evmRpc: evmRpc?.port ?? null },
     stop,
   };
 }

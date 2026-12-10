@@ -232,16 +232,38 @@ export function readPublicKey(bytes: Uint8Array, offset = 0): string {
   return bytesToHex(key);
 }
 
+/** Encodes a 20-byte address body as `fl` + base58check with the address version. */
+export function encodeAddressBody(bytes: Uint8Array): string {
+  if (bytes.length !== ADDRESS_BODY_BYTES) {
+    throw new ChainError(
+      `address: body must be ${ADDRESS_BODY_BYTES} bytes, got ${bytes.length}`,
+      "bad_address",
+    );
+  }
+  const body = new Uint8Array(1 + ADDRESS_BODY_BYTES);
+  body[0] = ADDRESS_VERSION;
+  body.set(bytes, 1);
+  return ADDRESS_PREFIX + base58Encode(concatBytes(body, checksum(body)));
+}
+
+/** Reads the 20-byte body back, rejecting a bad prefix, checksum or version. */
+export function decodeAddressBody(address: string): Uint8Array {
+  if (!isValidAddress(address)) {
+    throw new ChainError(`invalid address ${JSON.stringify(address)}`, "bad_address");
+  }
+  return base58CheckDecode(
+    address.slice(ADDRESS_PREFIX.length),
+    ADDRESS_VERSION,
+    "address",
+  );
+}
+
 export function addressFromPublicKey(publicKeyHex: string): string {
   const publicKey = hexToBytes(publicKeyHex);
   if (publicKey.length !== 32) {
     throw new ChainError("address: public key must be 32 bytes", "bad_key");
   }
-  const digest = sha256(publicKey).subarray(0, ADDRESS_BODY_BYTES);
-  const body = new Uint8Array(1 + ADDRESS_BODY_BYTES);
-  body[0] = ADDRESS_VERSION;
-  body.set(digest, 1);
-  return ADDRESS_PREFIX + base58Encode(concatBytes(body, checksum(body)));
+  return encodeAddressBody(sha256(publicKey).subarray(0, ADDRESS_BODY_BYTES));
 }
 
 export function isValidAddress(address: unknown): address is string {

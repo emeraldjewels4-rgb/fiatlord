@@ -170,6 +170,50 @@ when the operator allows it, one mining round.
 The list endpoints clamp nothing: `limit` accepts any positive integer and
 returns as many rows as exist.
 
+### Read-only EVM JSON-RPC (wallets)
+
+A separate port speaks the subset of EVM JSON-RPC that a wallet needs to add
+the network and show balances, nonces, blocks, transactions and receipts. It
+cannot send, sign, mine or change state. Keep it off or on loopback until a
+sending path exists.
+
+```bash
+CHAIN_EVM_RPC_ENABLED=1 CHAIN_EVM_RPC_PORT=8546 node src/cli.ts node
+```
+
+| Wallet field | Value |
+| --- | --- |
+| Network name | Lover River Entangle |
+| RPC URL | `http://127.0.0.1:8546` |
+| Chain ID | `7712` (`evm.chainId`; pick an unused id before you publish it) |
+| Symbol | NIGHTOWL |
+| Decimals | 18 (wallet display; the chain stores 8) |
+| Explorer | `http://127.0.0.1:8545/` |
+
+Balances are the chain's 8-decimal units multiplied by 10^10, so a wallet
+shows 1 NIGHTOWL as 10^18 wei. Read-only, so nothing rounds. A `0x…` address
+and a chain `fl…` address carry the same 20-byte body and convert both ways;
+a MetaMask account shows its own balance once its address holds NIGHTOWL.
+
+Available: `eth_chainId`, `net_version`, `web3_clientVersion`, `eth_blockNumber`,
+`eth_getBalance`, `eth_getTransactionCount`, `eth_getBlockByNumber`,
+`eth_getBlockByHash`, `eth_getTransactionByHash`, `eth_getTransactionReceipt`,
+`eth_getBlockTransactionCountByNumber`, `eth_getCode`, `eth_getStorageAt`,
+`eth_getLogs` (empty), `eth_gasPrice`, `eth_feeHistory`, `eth_estimateGas`
+(21000 for a plain transfer), `eth_accounts` (empty), `net_peerCount`.
+
+Refused with a clear error: every send, sign and filter method (`eth_*` writes,
+`personal_*`, `eth_subscribe`), `eth_call` and `eth_getProof` (no contracts or
+EVM trie), and historical `eth_getBalance`/`eth_getTransactionCount` at a
+numeric block height. Batch requests and CORS are supported.
+
+The numeric chain id is a wallet label and an EIP-155 value only. It never
+enters a block header, so `loveriver-entangle-1` and the genesis hash do not
+change. Do not change the numeric id after wallets have added the network.
+
+The endpoint is unauthenticated. Publish it only through a TLS reverse proxy
+that adds authentication or a rate limit.
+
 ### Mining status
 
 `GET /api/mining` is a read-only snapshot of this node's local miner and chain.

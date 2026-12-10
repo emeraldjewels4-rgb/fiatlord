@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Chain } from "../src/chain.ts";
-import type { ChainConfig } from "../src/config.ts";
+import type { ChainConfig, EvmRpcConfig } from "../src/config.ts";
 import { defaultConfig } from "../src/config.ts";
 import { generateKeyPair } from "../src/crypto.ts";
 import type { KeyPair } from "../src/crypto.ts";
@@ -18,7 +18,9 @@ export async function tempDir(): Promise<string> {
  * A fast chain: difficulty 2 (about two hashes per block), four-block retarget,
  * one-second target spacing, ephemeral ports.
  */
-export async function testConfig(overrides: Partial<ChainConfig> = {}): Promise<ChainConfig> {
+export async function testConfig(
+  overrides: Partial<Omit<ChainConfig, "evm">> & { evm?: Partial<EvmRpcConfig> } = {},
+): Promise<ChainConfig> {
   const base = defaultConfig();
   const dataDir = overrides.dataDir ?? (await tempDir());
 
@@ -38,6 +40,7 @@ export async function testConfig(overrides: Partial<ChainConfig> = {}): Promise<
     },
     p2p: { ...base.p2p, host: "127.0.0.1", port: 0, peers: [], maxPeers: 8, ...(overrides.p2p ?? {}) },
     rpc: { ...base.rpc, host: "127.0.0.1", port: 0, mineEnabled: true, ...(overrides.rpc ?? {}) },
+    evm: { ...base.evm, ...(overrides.evm ?? {}) },
     mining: { ...base.mining, enabled: false, minerKey: null, ...(overrides.mining ?? {}) },
     mempool: {
       ...base.mempool,
