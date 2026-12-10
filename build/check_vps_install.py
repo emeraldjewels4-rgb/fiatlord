@@ -575,10 +575,10 @@ def health_phase(
       1. `BUILD.json` names a worker no process reports, while `/api/version`
          answers 200 with the bundle's worker: `install.sh` must refuse it.
       2. With the real worker back, the same install passes.
+
+    The check polls with Node's own fetch, so it runs wherever the bundle can
+    boot; there is no curl to be missing.
     """
-    if shutil.which("curl") is None:
-        print("note health cases: skipped because curl is not installed")
-        return
     root = workdir / "health-root"
     env_file = root / "etc" / "fiatlord.env"
 

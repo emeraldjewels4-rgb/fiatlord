@@ -233,7 +233,8 @@ After the restart, `install.sh` reads `PORT` from `/etc/fiatlord.env` and asks
 that port for `/api/version`. It passes only when the answer's `worker` stamp
 is the one in the new release's `BUILD.json`, so a restart that did not happen
 cannot read as success. The rollback uses the same check on the release it
-returns to.
+returns to. The check polls with Node's own `fetch`, so the host needs no curl,
+and a real install never skips it.
 
 Rollback (manual trigger only): run `install.sh --rollback` (or a separate
 `rollback.sh`). It repoints `current` to the previous release directory,

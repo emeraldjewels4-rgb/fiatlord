@@ -122,12 +122,28 @@ env_file_value() {
 
 health_enabled() {
   # A prefixed install has no service to restart, so it skips the check unless
-  # FORCE_HEALTH=1 asks for it (the install check does that).
+  # FORCE_HEALTH=1 asks for it (the install check does that). Node is already
+  # required, so a real install always runs the check: no curl, no quiet skip.
   if [ -n "$ROOT" ] && [ "${FORCE_HEALTH:-0}" != "1" ]; then
     return 1
   fi
-  command -v curl >/dev/null 2>&1 || return 1
   return 0
+}
+
+health_worker() {
+  # Print the worker stamp /api/version reports, or nothing when nothing
+  # answers on that URL within 2 s. Node's own fetch keeps the check free of
+  # extra tools on the host.
+  "$node_bin" --input-type=module -e '
+    try {
+      const response = await fetch(process.argv[1], {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!response.ok) process.exit(0);
+      const body = await response.json();
+      process.stdout.write(String(body.worker ?? ""));
+    } catch {}
+  ' "$1" 2>/dev/null || true
 }
 
 check_health() {
@@ -136,27 +152,17 @@ check_health() {
   # stamp must match -- a 200 alone is not proof. The port comes from
   # /etc/fiatlord.env, because install.sh writes that file once and the operator
   # may change PORT afterwards.
-  local release="$1" expected seen="" url body
+  local release="$1" expected seen="" url
   expected=$(schema_value "$release/BUILD.json" worker)
   url="http://127.0.0.1:$(env_file_value PORT 8787)/api/version"
   if [ -z "$expected" ]; then
     echo "health check: $release/BUILD.json has no worker stamp; checking $url only." >&2
   fi
   for _ in $(seq 1 20); do
-    body=$(curl -fsS --max-time 2 "$url" 2>/dev/null || true)
-    if [ -n "$body" ]; then
-      seen=$(printf '%s' "$body" | "$node_bin" -e '
-        let body = "";
-        process.stdin.on("data", (chunk) => { body += chunk; });
-        process.stdin.on("end", () => {
-          try { process.stdout.write(String(JSON.parse(body).worker ?? "")); }
-          catch { process.stdout.write(""); }
-        });
-      ' 2>/dev/null || true)
-      if [ -z "$expected" ] || [ "$seen" = "$expected" ]; then
-        echo "health check passed: $url reports worker ${seen:-<none>}."
-        return 0
-      fi
+    seen=$(health_worker "$url")
+    if [ -n "$seen" ] && { [ -z "$expected" ] || [ "$seen" = "$expected" ]; }; then
+      echo "health check passed: $url reports worker $seen."
+      return 0
     fi
     sleep 0.5
   done
@@ -241,7 +247,7 @@ do_rollback() {
       exit 1
     fi
   else
-    echo "rollback: health check skipped (prefixed install or no curl)."
+    echo "rollback: health check skipped (prefixed install)."
   fi
 }
 
@@ -356,7 +362,7 @@ if health_enabled; then
     exit 1
   fi
 else
-  echo "skipping the health check (prefixed install or no curl)."
+  echo "skipping the health check (prefixed install)."
 fi
 
 # Prune to the last two releases after a successful restart and health check.
