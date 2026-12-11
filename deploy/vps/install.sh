@@ -7,7 +7,8 @@
 #
 # The SQLite snapshot lives in /var/lib/fiatlord and is never touched here, so
 # re-running this after a new bundle is the upgrade path. /etc/fiatlord.env is
-# created once and then left alone.
+# created once and then left alone. Re-running it with the bundle that is
+# already current copies nothing and exits 0.
 #
 # Testing without touching the host: set ROOT to a writable directory. Nothing
 # is then installed system-wide, no user is created and systemctl is skipped:
@@ -350,6 +351,17 @@ else
 fi
 build_id=$(printf '%s' "$build_id" | tr -c 'A-Za-z0-9._-' '-')
 release_dir="$releases_dir/$build_id"
+
+# Reinstalling the bundle that is already current must not delete the live
+# release and copy it back: exit before staging anything.
+if [ -L "$current_link" ] \
+  && [ "$(readlink -f "$current_link")" = "$release_dir" ] \
+  && cmp -s "$here/BUILD.json" "$release_dir/BUILD.json"; then
+  echo "already installed: $release_dir is current."
+  echo "nothing was copied and the service was not restarted."
+  echo "  systemctl restart fiatlord   (or $opt_dir/current/install.sh --rollback)"
+  exit 0
+fi
 
 # Stage this bundle as a new release beside the others.
 rm -rf "$release_dir"

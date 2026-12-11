@@ -575,7 +575,8 @@ def health_phase(
 
       1. `BUILD.json` names a worker no process reports, while `/api/version`
          answers 200 with the bundle's worker: `install.sh` must refuse it.
-      2. With the real worker back, the same install passes.
+      2. A new bundle with the real worker passes, which is only possible if the
+         check used the port from the env file.
 
     The check polls with Node's own fetch, so it runs wherever the bundle can
     boot; there is no curl to be missing.
@@ -635,9 +636,11 @@ def health_phase(
             else:
                 fail("health: the failed release is not recorded as previous")
 
-        # 2. With the real worker back, the same install passes, which is only
-        # possible if it used the port from the env file.
+        # 2. A bundle with the real worker passes, which is only possible if the
+        # check used the port from the env file. The stamp also gains a key, so
+        # this is a new release and not the "already installed" early exit.
         stamp["worker"] = expected_worker
+        stamp["healthDrill"] = True
         stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
         good = install(bundle, root, node_bin, force_health=True)
         if not check_install(good, "health: install over a live host"):
@@ -658,6 +661,49 @@ def health_phase(
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def reinstall_phase(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    current: pathlib.Path,
+    releases: pathlib.Path,
+) -> None:
+    """Reinstalling the bundle that is current must not touch the live tree."""
+    if not current.is_symlink():
+        fail("reinstall: no current release to reinstall over")
+        return
+    live = current.resolve()
+    sentinel = live / "reinstall-drill.txt"
+    sentinel.write_text("written before the reinstall\n")
+    releases_before = sorted(p.name for p in releases.iterdir() if p.is_dir())
+
+    again = install(bundle, root, node_bin)
+    combined = again.stdout + again.stderr
+    if again.returncode != 0:
+        fail(f"reinstall: install.sh exited {again.returncode} for the current bundle")
+        print(tail(combined))
+        return
+    if "already installed" not in combined:
+        fail("reinstall: install.sh did not say the bundle is already installed")
+        print(tail(combined))
+    else:
+        ok("reinstall: install.sh said the bundle is already installed")
+
+    if sentinel.is_file():
+        ok("reinstall: the live release tree was not deleted")
+    else:
+        fail("reinstall: the live release tree was replaced")
+    if current.is_symlink() and current.resolve() == live:
+        ok("reinstall: current still points at the same release")
+    else:
+        fail("reinstall: current moved")
+    releases_after = sorted(p.name for p in releases.iterdir() if p.is_dir())
+    if releases_after == releases_before:
+        ok("reinstall: the release list did not change")
+    else:
+        fail(f"reinstall: the release list changed: {releases_before} -> {releases_after}")
 
 
 def main() -> int:
@@ -911,6 +957,12 @@ def main() -> int:
 
         # --- forced health check -------------------------------------------
         health_phase(bundle, workdir, node_bin, expected_worker)
+
+        # --- reinstall the same bundle --------------------------------------
+        # The build id comes from BUILD.json, so the same tarball names the
+        # release that is already current. A second run must stop before it
+        # deletes and re-copies the tree the service is running from.
+        reinstall_phase(bundle, root, node_bin, current, releases)
 
         if failures:
             return 1

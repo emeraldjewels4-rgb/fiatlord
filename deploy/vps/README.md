@@ -82,7 +82,9 @@ cannot make this check itself, because it only sees the already-extracted tree.
 
 `install.sh` creates the `fiatlord` system user, installs the code, keeps
 `/var/lib/fiatlord`, writes `/etc/fiatlord.env` only if it is missing, installs
-the unit, and starts the service. Re-running it is the upgrade path.
+the unit, and starts the service. Re-running it is the upgrade path. Re-running
+it with the bundle that is already current prints `already installed`, copies
+nothing, and exits 0, so the live release tree is never deleted and re-copied.
 
 To test the installer without touching a host, set `ROOT` to a writable directory;
 no user is created and `systemctl` is skipped:
