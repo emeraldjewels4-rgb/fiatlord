@@ -33,9 +33,12 @@ export interface GenesisConfig {
   /** blocks between difficulty adjustments */
   retargetInterval: number;
   minDifficulty: number;
-  /** blocks per reward halving */
+  /** blocks per reward halving; 0 means the reward never halves */
   halvingInterval: number;
-  /** maximum total supply in units; unset means no cap */
+  /**
+   * Total NIGHTOWL that can ever exist, in units. Block rewards stop at this cap.
+   * Defaults to 998,999,999,999,001 NIGHTOWL: 999 wallets at 999,999,999,999 each.
+   */
   maxSupply?: string;
   allocations: GenesisAllocation[];
 }
@@ -221,11 +224,12 @@ export function defaultConfig(): ChainConfig {
     genesis: {
       timestamp: 1796083200000,
       difficulty: 500000,
-      blockReward: "5000000000",
+      blockReward: "100000000",
       blockTimeMs: 15000,
       retargetInterval: 20,
       minDifficulty: 1000,
-      halvingInterval: 2000000,
+      halvingInterval: 0,
+      maxSupply: "99899999999900100000000",
       allocations: [],
     },
     p2p: { host: "0.0.0.0", port: 20100, peers: [], maxPeers: 32, deny: [] },
@@ -607,7 +611,7 @@ export function validateConfig(config: ChainConfig): void {
   if (!Number.isInteger(genesis.blockTimeMs) || genesis.blockTimeMs < 1000) fail("genesis.blockTimeMs must be at least 1000");
   if (!Number.isInteger(genesis.retargetInterval) || genesis.retargetInterval < 2) fail("genesis.retargetInterval must be at least 2");
   if (!Number.isInteger(genesis.minDifficulty) || genesis.minDifficulty < 1) fail("genesis.minDifficulty must be at least 1");
-  if (!Number.isInteger(genesis.halvingInterval) || genesis.halvingInterval < 1) fail("genesis.halvingInterval must be at least 1");
+  if (!Number.isInteger(genesis.halvingInterval) || genesis.halvingInterval < 0) fail("genesis.halvingInterval must be 0 or more");
   if (!isUnitString(genesis.blockReward)) fail("genesis.blockReward must be an integer unit string");
 
   if (!Array.isArray(genesis.allocations)) fail("genesis.allocations must be an array");
@@ -619,6 +623,14 @@ export function validateConfig(config: ChainConfig): void {
     if (amount <= 0n) fail("genesis allocation amount must be positive");
     if (seen.has(allocation.address)) fail(`duplicate genesis allocation for ${allocation.address}`);
     seen.add(allocation.address);
+  }
+
+  if (genesis.maxSupply !== undefined) {
+    if (!isUnitString(genesis.maxSupply)) fail("genesis.maxSupply must be an integer unit string");
+    const maxSupply = parseUnits(genesis.maxSupply);
+    if (maxSupply <= 0n) fail("genesis.maxSupply must be positive");
+    const allocated = genesis.allocations.reduce((sum, allocation) => sum + parseUnits(allocation.amount), 0n);
+    if (allocated > maxSupply) fail("genesis allocations exceed genesis.maxSupply");
   }
 
   // Port 0 asks the OS for a free port; useful in tests and for sidecar nodes.

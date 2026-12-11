@@ -133,11 +133,22 @@ export function nextDifficulty(history: readonly Block[], config: ChainConfig): 
   return Number(next);
 }
 
-export function blockRewardAt(config: ChainConfig, height: number): bigint {
+/**
+ * Reward for the block at `height`, capped so total supply never passes
+ * `genesis.maxSupply`. Pass the supply before this block when the reward will
+ * be credited; without it the call reports the uncapped era reward.
+ */
+export function blockRewardAt(config: ChainConfig, height: number, supply = 0n): bigint {
   const base = BigInt(config.genesis.blockReward);
-  const era = Math.floor(height / config.genesis.halvingInterval);
-  if (era >= 64) return 0n;
-  return base >> BigInt(era);
+  const interval = config.genesis.halvingInterval;
+  const era = interval === 0 ? 0 : Math.floor(height / interval);
+  const reward = era >= 64 ? 0n : base >> BigInt(era);
+  const maxSupply = config.genesis.maxSupply;
+  if (maxSupply === undefined || reward === 0n) return reward;
+  const cap = BigInt(maxSupply);
+  if (supply >= cap) return 0n;
+  const room = cap - supply;
+  return reward > room ? room : reward;
 }
 
 /** Structural validation of untrusted JSON, used for P2P blocks and stored blocks. */

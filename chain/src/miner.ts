@@ -69,7 +69,7 @@ export class Miner {
     const height = this.chain.height + 1;
     const parent = this.chain.tip;
     const difficulty = this.chain.expectedDifficulty();
-    const reward = blockRewardAt(this.chain.config, height);
+    const reward = blockRewardAt(this.chain.config, height, this.chain.stateView.totalSupply());
 
     const feePolicy = this.chain.feePolicyAt(height);
     const transactions = this.mempool.selectForBlock(

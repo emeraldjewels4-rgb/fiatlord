@@ -180,12 +180,13 @@ export class Chain {
         validateBlock(block, history, this.config);
         const applied = state.applyBlock(
           block,
-          blockRewardAt(this.config, height),
+          blockRewardAt(this.config, height, state.totalSupply()),
           this.feePolicyAt(height),
         );
         if (applied.state.root() !== block.header.stateRoot) {
           throw new ChainError(`block store: state root mismatch at height ${height}`, "corrupt_store");
         }
+        this.assertSupplyCap(block, applied.state);
         state = applied.state;
       }
 
@@ -373,7 +374,7 @@ export class Chain {
     for (let index = 1; index <= height; index += 1) {
       state = state.applyBlock(
         this.blocks[index]!,
-        blockRewardAt(this.config, index),
+        blockRewardAt(this.config, index, state.totalSupply()),
         this.feePolicyAt(index),
       ).state;
     }
@@ -393,7 +394,7 @@ export class Chain {
       timestamp: tip.header.timestamp,
       supply: this.state.totalSupply().toString(),
       accounts: this.state.entries().length,
-      pendingReward: blockRewardAt(this.config, this.height + 1).toString(),
+      pendingReward: blockRewardAt(this.config, this.height + 1, this.state.totalSupply()).toString(),
     };
   }
 
@@ -465,12 +466,13 @@ export class Chain {
       validateBlock(block, history, this.config);
       const applied = state.applyBlock(
         block,
-        blockRewardAt(this.config, block.header.height),
+        blockRewardAt(this.config, block.header.height, state.totalSupply()),
         this.feePolicyAt(block.header.height),
       );
       if (applied.state.root() !== block.header.stateRoot) {
         throw new ChainError(`block ${block.header.height} has a state root that does not match its transactions`, "bad_state_root");
       }
+      this.assertSupplyCap(block, applied.state);
       state = applied.state;
       history.push(block);
       if (history.length > this.historySize) history.shift();
@@ -510,18 +512,31 @@ export class Chain {
       validateBlock(block, this.historyWindow(), this.config);
       const applied = this.state.applyBlock(
         block,
-        blockRewardAt(this.config, block.header.height),
+        blockRewardAt(this.config, block.header.height, this.state.totalSupply()),
         this.feePolicyAt(block.header.height),
       );
       if (applied.state.root() !== block.header.stateRoot) {
         throw new ChainError("block state root does not match the state it produces", "bad_state_root");
       }
+      this.assertSupplyCap(block, applied.state);
 
       await this.store.append(block);
       this.commit(block, applied.state);
       return { accepted: true, height: block.header.height };
     } catch (error) {
       return { accepted: false, reason: errorMessage(error) };
+    }
+  }
+
+  /** Reject a block whose reward would take total supply past the cap. */
+  private assertSupplyCap(block: Block, state: State): void {
+    const maxSupply = this.config.genesis.maxSupply;
+    if (maxSupply === undefined) return;
+    if (state.totalSupply() > BigInt(maxSupply)) {
+      throw new ChainError(
+        `block ${block.header.height} would take supply past genesis.maxSupply`,
+        "supply_cap",
+      );
     }
   }
 
