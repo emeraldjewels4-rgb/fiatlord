@@ -78,8 +78,8 @@ test("serves chain id, balances, nonces and read-only constants", async () => {
     assert.match(call.error?.message ?? "", /no EVM contracts/);
 
     const send = await rpc(base, "eth_sendRawTransaction", ["0x00"]);
-    assert.equal(send.error?.code, -32601);
-    assert.match(send.error?.message ?? "", /read-only/);
+    assert.equal(send.error?.code, -32000);
+    assert.match(send.error?.message ?? "", /transfers start at block/);
 
     const unknown = await rpc(base, "eth_getBalance", ["nope", "latest"]);
     assert.equal(unknown.error?.code, -32602);

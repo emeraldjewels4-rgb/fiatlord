@@ -49,12 +49,15 @@
 import { isValidAddress, sha256Hex } from "./crypto.ts";
 import { canonicalJson } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import { evmForkHeight } from "./evm-tx.ts";
 import { feeUnits, parseAssetAmount } from "./fees.ts";
 import type { SplitFeePolicy } from "./state.ts";
 import { DECIMALS, formatAmount } from "./units.ts";
 
 export const NIGHTOWL_LEGACY_BLOCK_VERSION = 1;
 export const NIGHTOWL_BLOCK_VERSION = 2;
+/** The EVM block version: version 2 with an EVM transfer list allowed. */
+export const NIGHTOWL_EVM_BLOCK_VERSION = 3;
 
 /** The first version-2 block. */
 export const NIGHTOWL_FORK_HEIGHT = 172_800;
@@ -117,9 +120,16 @@ export function sendFeeAt(height: number): bigint {
 const BPS_SCALE = 10_000n;
 const POLICY_TAG = "nightowl-fee-split-v2";
 
-/** The block version a header at `height` must carry. */
+/**
+ * The block version a header at `height` must carry.
+ *
+ * Genesis stays version 1 even when a test lowers the EVM height to 0. At and
+ * after the EVM height the block is version 3, which allows `evmTransactions`.
+ */
 export function blockVersionAt(height: number): number {
-  return Number.isInteger(height) && height >= nightowlForkHeight()
+  if (!Number.isInteger(height) || height < 1) return NIGHTOWL_LEGACY_BLOCK_VERSION;
+  if (height >= evmForkHeight()) return NIGHTOWL_EVM_BLOCK_VERSION;
+  return height >= nightowlForkHeight()
     ? NIGHTOWL_BLOCK_VERSION
     : NIGHTOWL_LEGACY_BLOCK_VERSION;
 }

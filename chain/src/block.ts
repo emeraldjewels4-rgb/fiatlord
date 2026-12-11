@@ -16,9 +16,11 @@ import { ChainError } from "./errors.ts";
 import {
   blockVersionAt,
   NIGHTOWL_BLOCK_VERSION,
+  NIGHTOWL_EVM_BLOCK_VERSION,
   NIGHTOWL_LEGACY_BLOCK_VERSION,
   nightowlFeePolicyHash,
 } from "./nightowl-fork.ts";
+import { validateEvmTransfer } from "./evm-tx.ts";
 import type { State } from "./state.ts";
 import { parseSignedTx, txHash } from "./tx.ts";
 import type { Block, BlockHeader, SignedTx } from "./types.ts";
@@ -91,8 +93,15 @@ export function headerHasher(header: BlockHeader): (nonce: number) => string {
   return (nonce: number) => sha256Hex(`${prefix}${nonce}${suffix}`);
 }
 
-export function computeMerkleRoot(transactions: readonly SignedTx[]): string {
-  return merkleRoot(transactions.map((tx) => txHash(tx)));
+/**
+ * The merkle root of a block body: native transaction hashes first, then the
+ * keccak hashes of the EVM transfers, in the order they execute.
+ */
+export function computeMerkleRoot(
+  transactions: readonly SignedTx[],
+  evmHashes: readonly string[] = [],
+): string {
+  return merkleRoot([...transactions.map((tx) => txHash(tx)), ...evmHashes]);
 }
 
 export function medianTimestamp(history: readonly Block[]): number {
@@ -177,6 +186,19 @@ export function parseBlock(input: unknown): Block {
   if (typeof header.miner !== "string") {
     throw new ChainError("block.miner must be a string", "bad_block");
   }
+  let evmTransactions: string[] | undefined;
+  if (input.evmTransactions !== undefined) {
+    if (!Array.isArray(input.evmTransactions)) {
+      throw new ChainError("block.evmTransactions must be an array", "bad_block");
+    }
+    evmTransactions = input.evmTransactions.map((raw) => {
+      if (typeof raw !== "string" || !/^0x[0-9a-fA-F]+$/.test(raw) || raw.length % 2 !== 0) {
+        throw new ChainError("block.evmTransactions must hold 0x-prefixed hex bytes", "bad_block");
+      }
+      return raw.toLowerCase();
+    });
+  }
+
   let feePolicyHash: string | undefined;
   if (header.feePolicyHash !== undefined) {
     if (typeof header.feePolicyHash !== "string" || !/^[0-9a-f]{64}$/.test(header.feePolicyHash)) {
@@ -200,6 +222,7 @@ export function parseBlock(input: unknown): Block {
       ...(feePolicyHash === undefined ? {} : { feePolicyHash }),
     },
     transactions: transactions.map((transaction) => parseSignedTx(transaction)),
+    ...(evmTransactions === undefined ? {} : { evmTransactions }),
   };
   return parsed;
 }
@@ -263,6 +286,7 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
       "bad_block_version",
     );
   }
+  const evmRaws = block.evmTransactions ?? [];
   if (header.version === NIGHTOWL_LEGACY_BLOCK_VERSION) {
     if (header.feePolicyHash !== undefined) {
       throw new ChainError(
@@ -270,7 +294,16 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
         "bad_fee_policy_hash",
       );
     }
-  } else if (header.version === NIGHTOWL_BLOCK_VERSION) {
+    if (evmRaws.length > 0) {
+      throw new ChainError(
+        "a version-1 block cannot carry an EVM transfer",
+        "bad_evm_transaction",
+      );
+    }
+  } else if (
+    header.version === NIGHTOWL_BLOCK_VERSION ||
+    header.version === NIGHTOWL_EVM_BLOCK_VERSION
+  ) {
     const treasury = config.fees.wallets.nightowl;
     if (!treasury) {
       throw new ChainError(
@@ -283,6 +316,12 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
       throw new ChainError(
         `block fee policy hash ${header.feePolicyHash ?? "missing"} does not match ${expectedHash}`,
         "bad_fee_policy_hash",
+      );
+    }
+    if (header.version === NIGHTOWL_BLOCK_VERSION && evmRaws.length > 0) {
+      throw new ChainError(
+        "only a version-3 block can carry an EVM transfer",
+        "bad_evm_transaction",
       );
     }
   }
@@ -321,18 +360,31 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
   if (!isValidAddress(header.miner)) {
     throw new ChainError("block miner is not a valid address", "bad_miner");
   }
-  if (block.transactions.length > config.mempool.maxBlockTransactions) {
+  if (block.transactions.length + evmRaws.length > config.mempool.maxBlockTransactions) {
     throw new ChainError(
-      `block has ${block.transactions.length} transactions, limit is ${config.mempool.maxBlockTransactions}`,
+      `block has ${block.transactions.length + evmRaws.length} transactions, limit is ${config.mempool.maxBlockTransactions}`,
       "too_many_transactions",
     );
   }
 
-  const hashes = block.transactions.map((tx) => txHash(tx));
-  if (new Set(hashes).size !== hashes.length) {
+  const nativeHashes = block.transactions.map((tx) => txHash(tx));
+  if (new Set(nativeHashes).size !== nativeHashes.length) {
     throw new ChainError("block contains duplicate transactions", "duplicate_transaction");
   }
-  if (header.merkleRoot !== merkleRoot(hashes)) {
+
+  const evmHashes: string[] = [];
+  for (const raw of evmRaws) {
+    const transfer = validateEvmTransfer(raw, {
+      chainId: BigInt(config.evm.chainId),
+      nextHeight: header.height,
+    });
+    evmHashes.push(transfer.hash);
+  }
+  if (new Set(evmHashes).size !== evmHashes.length) {
+    throw new ChainError("block contains duplicate EVM transfers", "duplicate_transaction");
+  }
+
+  if (header.merkleRoot !== computeMerkleRoot(block.transactions, evmHashes.map((hash) => hash.slice(2)))) {
     throw new ChainError("block merkle root does not match its transactions", "bad_merkle_root");
   }
 }

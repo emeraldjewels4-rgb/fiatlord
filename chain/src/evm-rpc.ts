@@ -2,9 +2,9 @@
  * Read-only EVM JSON-RPC API.
  *
  * This is the surface a wallet such as MetaMask speaks: numeric chain id,
- * 0x addresses, 18-decimal balances, blocks and receipts. It cannot send,
- * sign, mine or change state. Sending needs a secp256k1 key type in consensus,
- * which is a separate, later change.
+ * 0x addresses, 18-decimal balances, blocks and receipts. From the version-3
+ * fork height it also accepts a raw transfer into the mempool, and a mined
+ * version-3 block can confirm it. It cannot sign or create an EVM key.
  *
  * Amounts: the chain holds 8-decimal units; every value here is multiplied by
  * 10^10 to the 18-decimal wei a wallet expects. Reads only, so nothing rounds.
@@ -21,21 +21,26 @@ import {
   isEthAddress,
   unitsToWei,
 } from "./evm-address.ts";
+import {
+  TRANSFER_GAS,
+  decodeEvmTransaction,
+  evmRawHash,
+  validateEvmTransfer,
+} from "./evm-tx.ts";
+import type { DecodedEvmTransaction, EvmTransfer } from "./evm-tx.ts";
 import { errorMessage } from "./errors.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
-import type { Mempool } from "./mempool.ts";
+import type { EvmPendingEntry, Mempool } from "./mempool.ts";
 import { txHash } from "./tx.ts";
 import type { Block, SignedTx } from "./types.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
-const TRANSFER_GAS = 21_000n;
 const ZERO_HASH = `0x${"0".repeat(64)}`;
 const EMPTY_BLOOM = `0x${"0".repeat(512)}`;
 
-/** Methods that would need a sending path or a filter store. */
+/** Methods that would need a signing path, a fee wallet or a filter store. */
 const UNSUPPORTED_WRITE_METHODS = new Set([
-  "eth_sendRawTransaction",
   "eth_sendTransaction",
   "eth_sign",
   "eth_signTransaction",
@@ -128,7 +133,7 @@ export class EvmRpcServer {
     const address = server.address();
     this.listeningPort =
       typeof address === "object" && address ? address.port : this.config.evm.port;
-    this.log.info("EVM JSON-RPC listening (read-only)", {
+    this.log.info("EVM JSON-RPC listening", {
       host: this.config.evm.host,
       port: this.listeningPort,
       chainId: this.config.evm.chainId,
@@ -275,6 +280,8 @@ export class EvmRpcServer {
         return this.feeHistory(params);
       case "eth_estimateGas":
         return this.estimateGas(params);
+      case "eth_sendRawTransaction":
+        return this.sendRawTransaction(params);
       case "eth_getBalance":
         return this.getBalance(params);
       case "eth_getTransactionCount":
@@ -338,7 +345,43 @@ export class EvmRpcServer {
     for (const entry of this.mempool.all()) {
       if (entry.tx.from === address && entry.tx.nonce + 1 > next) next = entry.tx.nonce + 1;
     }
+    for (const entry of this.mempool.evmAll()) {
+      if (entry.from === address && entry.nonce + 1 > next) next = entry.nonce + 1;
+    }
     return hexQuantity(BigInt(next));
+  }
+
+  /**
+   * Accepts one raw EVM transfer for the mempool and hands it to the peer
+   * network. The version-3 height, the chain id and the fee floor are checked
+   * by `validateEvmTransfer`. The miner includes it in the next version-3
+   * block, so the returned hash can confirm.
+   */
+  private sendRawTransaction(params: unknown[]): string {
+    const raw = param(params, 0);
+    if (typeof raw !== "string") {
+      throw new JsonRpcError(-32602, "raw transaction must be a hex string");
+    }
+
+    let transfer: EvmTransfer;
+    try {
+      transfer = validateEvmTransfer(raw, {
+        chainId: BigInt(this.config.evm.chainId),
+        nextHeight: this.chain.height + 1,
+      });
+    } catch (error) {
+      throw new JsonRpcError(-32000, errorMessage(error));
+    }
+
+    let hash: string;
+    try {
+      hash = this.mempool.addEvm(transfer, this.chain.stateView).hash;
+    } catch (error) {
+      throw new JsonRpcError(-32000, errorMessage(error));
+    }
+
+    this.log.info("EVM transfer accepted", { hash });
+    return hash;
   }
 
   private feeHistory(params: unknown[]): Record<string, unknown> {
@@ -407,7 +450,9 @@ export class EvmRpcServer {
           return hash === null ? undefined : this.chain.blockByHash(hash);
         })()
       : resolveBlock(this.chain, param(params, 0));
-    return block ? hexQuantity(BigInt(block.transactions.length)) : null;
+    return block
+      ? hexQuantity(BigInt(block.transactions.length + (block.evmTransactions?.length ?? 0)))
+      : null;
   }
 
   private getTransactionByHash(params: unknown[]): Record<string, unknown> | null {
@@ -416,16 +461,35 @@ export class EvmRpcServer {
     const found = this.chain.transaction(hash);
     if (found) return this.txJson(found.tx, found.block, found.location.index);
 
+    const confirmedEvm = this.chain.evmTransaction(hash);
+    if (confirmedEvm) {
+      return this.evmTxJson(
+        this.decodeForDisplay(confirmedEvm.raw),
+        confirmedEvm.block,
+        confirmedEvm.location.index,
+      );
+    }
+
     const pending = this.mempool.get(hash);
-    return pending ? this.txJson(pending.tx, undefined, 0) : null;
+    if (pending) return this.txJson(pending.tx, undefined, 0);
+
+    const pendingEvm = this.mempool.getEvm(`0x${hash}`);
+    return pendingEvm ? this.evmPendingJson(pendingEvm) : null;
   }
 
   private getTransactionReceipt(params: unknown[]): Record<string, unknown> | null {
     const hash = normaliseHash(param(params, 0));
     if (hash === null) return null;
     const found = this.chain.transaction(hash);
-    if (!found) return null;
-    return this.receiptJson(found.tx, found.block, found.location.index);
+    if (found) return this.receiptJson(found.tx, found.block, found.location.index);
+
+    const confirmedEvm = this.chain.evmTransaction(hash);
+    if (!confirmedEvm) return null;
+    return this.evmReceiptJson(
+      this.decodeForDisplay(confirmedEvm.raw),
+      confirmedEvm.block,
+      confirmedEvm.location.index,
+    );
   }
 
   private getTransactionByBlockAndIndex(
@@ -442,7 +506,13 @@ export class EvmRpcServer {
     const index = parseQuantity(param(params, 1));
     if (index === null) return null;
     const tx = block.transactions[index];
-    return tx ? this.txJson(tx, block, index) : null;
+    if (tx) return this.txJson(tx, block, index);
+
+    const nativeCount = block.transactions.length;
+    const raw = block.evmTransactions?.[index - nativeCount];
+    return raw === undefined
+      ? null
+      : this.evmTxJson(this.decodeForDisplay(raw), block, index - nativeCount);
   }
 
   // -------------------------------------------------------------------------
@@ -455,6 +525,8 @@ export class EvmRpcServer {
   private blockJson(block: Block, full: boolean): Record<string, unknown> {
     const hash = blockHash(block.header);
     const gasLimit = BigInt(this.config.mempool.maxBlockTransactions) * TRANSFER_GAS;
+    const evmRaws = block.evmTransactions ?? [];
+    const nativeCount = block.transactions.length;
     return {
       number: hexQuantity(BigInt(block.header.height)),
       hash: `0x${hash}`,
@@ -472,11 +544,19 @@ export class EvmRpcServer {
       extraData: "0x",
       size: hexQuantity(BigInt(Buffer.byteLength(JSON.stringify(block)))),
       gasLimit: hexQuantity(gasLimit),
-      gasUsed: hexQuantity(BigInt(block.transactions.length) * TRANSFER_GAS),
+      gasUsed: hexQuantity(BigInt(nativeCount + evmRaws.length) * TRANSFER_GAS),
       timestamp: hexQuantity(BigInt(Math.floor(block.header.timestamp / 1000))),
       transactions: full
-        ? block.transactions.map((tx, index) => this.txJson(tx, block, index))
-        : block.transactions.map((tx) => `0x${txHash(tx)}`),
+        ? [
+            ...block.transactions.map((tx, index) => this.txJson(tx, block, index)),
+            ...evmRaws.map((raw, index) =>
+              this.evmTxJson(this.decodeForDisplay(raw), block, index),
+            ),
+          ]
+        : [
+            ...block.transactions.map((tx) => `0x${txHash(tx)}`),
+            ...evmRaws.map((raw) => evmRawHash(raw)),
+          ],
       uncles: [],
       baseFeePerGas: this.gasPriceHex(),
     };
@@ -527,6 +607,88 @@ export class EvmRpcServer {
       logsBloom: EMPTY_BLOOM,
       status: "0x1",
       type: "0x0",
+    };
+  }
+
+  /** Decodes stored EVM bytes for a reply; the block already validated them. */
+  private decodeForDisplay(raw: string): DecodedEvmTransaction {
+    return decodeEvmTransaction(raw, BigInt(this.config.evm.chainId));
+  }
+
+  private evmTxJson(
+    tx: DecodedEvmTransaction,
+    block: Block | undefined,
+    index: number,
+  ): Record<string, unknown> {
+    const txIndex = block ? block.transactions.length + index : null;
+    return {
+      hash: tx.hash,
+      blockHash: block ? `0x${blockHash(block.header)}` : null,
+      blockNumber: block ? hexQuantity(BigInt(block.header.height)) : null,
+      transactionIndex: txIndex === null ? null : hexQuantity(BigInt(txIndex)),
+      from: tx.from,
+      to: tx.to,
+      value: hexQuantity(tx.value),
+      gas: hexQuantity(TRANSFER_GAS),
+      gasPrice: hexQuantity(tx.gasPrice),
+      nonce: hexQuantity(tx.nonce),
+      input: "0x",
+      type: tx.type === "eip1559" ? "0x2" : "0x0",
+      chainId: hexQuantity(BigInt(this.config.evm.chainId)),
+      ...(tx.type === "eip1559"
+        ? {
+            maxFeePerGas: hexQuantity(tx.gasPrice),
+            maxPriorityFeePerGas: hexQuantity(tx.maxPriorityFeePerGas),
+          }
+        : {}),
+      v: hexQuantity(BigInt(tx.signature.yParity)),
+      r: `0x${tx.signature.r.toString(16).padStart(64, "0")}`,
+      s: `0x${tx.signature.s.toString(16).padStart(64, "0")}`,
+    };
+  }
+
+  private evmPendingJson(entry: EvmPendingEntry): Record<string, unknown> {
+    return {
+      hash: entry.hash,
+      blockHash: null,
+      blockNumber: null,
+      transactionIndex: null,
+      from: ethAddressOfChainAddress(entry.from),
+      to: ethAddressOfChainAddress(entry.to),
+      value: hexQuantity(unitsToWei(entry.amount)),
+      gas: hexQuantity(TRANSFER_GAS),
+      gasPrice: hexQuantity(unitsToWei(entry.fee) / TRANSFER_GAS),
+      nonce: hexQuantity(BigInt(entry.nonce)),
+      input: "0x",
+      type: "0x0",
+      chainId: hexQuantity(BigInt(this.config.evm.chainId)),
+      v: "0x0",
+      r: ZERO_HASH,
+      s: ZERO_HASH,
+    };
+  }
+
+  private evmReceiptJson(
+    tx: DecodedEvmTransaction,
+    block: Block,
+    index: number,
+  ): Record<string, unknown> {
+    const txIndex = block.transactions.length + index;
+    return {
+      transactionHash: tx.hash,
+      transactionIndex: hexQuantity(BigInt(txIndex)),
+      blockHash: `0x${blockHash(block.header)}`,
+      blockNumber: hexQuantity(BigInt(block.header.height)),
+      from: tx.from,
+      to: tx.to,
+      cumulativeGasUsed: hexQuantity(TRANSFER_GAS * BigInt(txIndex + 1)),
+      gasUsed: hexQuantity(TRANSFER_GAS),
+      effectiveGasPrice: hexQuantity(tx.gasPrice),
+      contractAddress: null,
+      logs: [],
+      logsBloom: EMPTY_BLOOM,
+      status: "0x1",
+      type: tx.type === "eip1559" ? "0x2" : "0x0",
     };
   }
 

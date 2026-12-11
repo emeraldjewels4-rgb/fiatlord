@@ -41,6 +41,11 @@ export interface BlockHeader {
 export interface Block {
   header: BlockHeader;
   transactions: SignedTx[];
+  /**
+   * Raw signed EVM transfers, hex. Version-3 blocks only. They execute after
+   * `transactions`, in the order written here.
+   */
+  evmTransactions?: string[];
 }
 
 export interface Account {

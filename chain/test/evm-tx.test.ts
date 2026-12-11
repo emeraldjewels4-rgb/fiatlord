@@ -5,16 +5,23 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { generateKeyPair } from "../src/crypto.ts";
 import {
   EVM_CHAIN_ID,
+  EVM_FORK_HEIGHT,
   decodeEvmTransaction,
   rlpEncode,
   signEvmTransaction,
   weiToUnits,
 } from "../src/evm-tx.ts";
+import { blockVersionAt, NIGHTOWL_BLOCK_VERSION, NIGHTOWL_EVM_BLOCK_VERSION } from "../src/nightowl-fork.ts";
 import { chainAddressOfEthAddress, ethAddressOfChainAddress } from "../src/evm-address.ts";
 import { errorCode } from "../src/errors.ts";
 
 const GAS_PRICE = 32_000_000_000_000n;
 const TO = "0x1111111111111111111111111111111111111111";
+
+test("the EVM height starts version 3 and the block before stays version 2", () => {
+  assert.equal(blockVersionAt(EVM_FORK_HEIGHT), NIGHTOWL_EVM_BLOCK_VERSION);
+  assert.equal(blockVersionAt(EVM_FORK_HEIGHT - 1), NIGHTOWL_BLOCK_VERSION);
+});
 
 /** A secp256k1 key from 32 bytes of an ed25519 key's private half; any 32 bytes work. */
 function secpKey(): Wallet {

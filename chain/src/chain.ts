@@ -24,6 +24,8 @@ import {
 import type { ChainConfig } from "./config.ts";
 import { EMPTY_MERKLE_ROOT, ZERO_HASH } from "./crypto.ts";
 import { ChainError, errorMessage } from "./errors.ts";
+import { evmRawHash, validateEvmTransfer } from "./evm-tx.ts";
+import type { EvmTransfer } from "./evm-tx.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { State } from "./state.ts";
@@ -74,6 +76,7 @@ export class Chain {
   private cumulativeWork: bigint[] = [];
   private blockIndex = new Map<string, number>();
   private txLocations = new Map<string, TxLocation>();
+  private evmTxLocations = new Map<string, TxLocation>();
   private state: State = new State();
   private genesisHashValue = ZERO_HASH;
   private closed = false;
@@ -182,6 +185,7 @@ export class Chain {
           block,
           blockRewardAt(this.config, height, state.totalSupply()),
           this.feePolicyAt(height),
+          this.evmTransfersOf(block),
         );
         if (applied.state.root() !== block.header.stateRoot) {
           throw new ChainError(`block store: state root mismatch at height ${height}`, "corrupt_store");
@@ -285,6 +289,16 @@ export class Chain {
     return this.blockIndex.get(hash);
   }
 
+  /** A confirmed EVM transfer by its keccak hash, as raw bytes in its block. */
+  evmTransaction(hash: string): { raw: string; block: Block; location: TxLocation } | undefined {
+    const location = this.evmTxLocations.get(hash);
+    if (!location) return undefined;
+    const block = this.blocks[location.height];
+    const raw = block?.evmTransactions?.[location.index];
+    if (!block || raw === undefined) return undefined;
+    return { raw, block, location };
+  }
+
   transaction(hash: string): { tx: SignedTx; block: Block; location: TxLocation } | undefined {
     const location = this.txLocations.get(hash);
     if (!location) return undefined;
@@ -372,10 +386,12 @@ export class Chain {
     }
     let state = State.fromAllocations(this.config.genesis.allocations);
     for (let index = 1; index <= height; index += 1) {
+      const block = this.blocks[index]!;
       state = state.applyBlock(
-        this.blocks[index]!,
+        block,
         blockRewardAt(this.config, index, state.totalSupply()),
         this.feePolicyAt(index),
+        this.evmTransfersOf(block),
       ).state;
     }
     return state;
@@ -468,6 +484,7 @@ export class Chain {
         block,
         blockRewardAt(this.config, block.header.height, state.totalSupply()),
         this.feePolicyAt(block.header.height),
+        this.evmTransfersOf(block),
       );
       if (applied.state.root() !== block.header.stateRoot) {
         throw new ChainError(`block ${block.header.height} has a state root that does not match its transactions`, "bad_state_root");
@@ -514,6 +531,7 @@ export class Chain {
         block,
         blockRewardAt(this.config, block.header.height, this.state.totalSupply()),
         this.feePolicyAt(block.header.height),
+        this.evmTransfersOf(block),
       );
       if (applied.state.root() !== block.header.stateRoot) {
         throw new ChainError("block state root does not match the state it produces", "bad_state_root");
@@ -573,5 +591,20 @@ export class Chain {
       const hash = txHash(tx);
       this.txLocations.set(hash, { hash, blockHash: blockHash(block.header), height, index });
     });
+    block.evmTransactions?.forEach((raw, index) => {
+      // Stored without 0x, like the native transaction index.
+      const hash = evmRawHash(raw).slice(2);
+      this.evmTxLocations.set(hash, { hash, blockHash: blockHash(block.header), height, index });
+    });
+  }
+
+  /** Decodes the EVM transfers of a block; their order is their execution order. */
+  private evmTransfersOf(block: Block): EvmTransfer[] {
+    return (block.evmTransactions ?? []).map((raw) =>
+      validateEvmTransfer(raw, {
+        chainId: BigInt(this.config.evm.chainId),
+        nextHeight: block.header.height,
+      }),
+    );
   }
 }

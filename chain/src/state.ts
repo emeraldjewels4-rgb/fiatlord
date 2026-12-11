@@ -11,6 +11,7 @@ import { sha256Hex } from "./crypto.ts";
 import { canonicalJson } from "./encoding.ts";
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import type { EvmTransfer } from "./evm-tx.ts";
 import { validateTransaction } from "./tx.ts";
 import type { Account, Block, SignedTx } from "./types.ts";
 
@@ -104,6 +105,44 @@ export class State {
   }
 
   /**
+   * Applies one EVM transfer under the split policy: debit amount plus fee,
+   * advance the sender's nonce, credit the recipient and divide the fee.
+   */
+  private executeEvmSplit(
+    transfer: EvmTransfer,
+    policy: SplitFeePolicy,
+  ): { fee: bigint; miner: bigint; treasury: bigint } {
+    const sender = this.accounts.get(transfer.from) ?? EMPTY_ACCOUNT;
+    if (transfer.nonce !== sender.nonce) {
+      throw new ChainError(
+        `EVM transfer nonce ${transfer.nonce} does not match account nonce ${sender.nonce}`,
+        "bad_nonce",
+      );
+    }
+    if (transfer.fee < policy.minimumFee) {
+      throw new ChainError(
+        `EVM transfer fee ${transfer.fee} is below the ${policy.minimumFee} NIGHTOWL minimum`,
+        "fee_below_minimum",
+      );
+    }
+    const cost = transfer.amount + transfer.fee;
+    if (sender.balance < cost) {
+      throw new ChainError(
+        `insufficient funds: ${transfer.from} cannot pay ${cost}`,
+        "insufficient_funds",
+      );
+    }
+
+    this.accounts.set(transfer.from, {
+      balance: sender.balance - cost,
+      nonce: sender.nonce + 1,
+    });
+    this.credit(transfer.to, transfer.amount);
+    const treasury = (transfer.fee * BigInt(policy.treasuryBps)) / 10_000n;
+    return { fee: transfer.fee, miner: transfer.fee - treasury, treasury };
+  }
+
+  /**
    * Applies a transaction that has already been validated. The protocol fee is
    * on top of the transaction's own fee and is returned separately so the
    * block can credit it to the fee wallet.
@@ -163,13 +202,15 @@ export class State {
 
   /**
    * Applies every transaction in a block to a copy of this state, then credits
-   * the miner with the subsidy plus all fees. Throws if any transaction is
-   * invalid against the state produced by the transactions before it.
+   * the miner with the subsidy plus all fees. EVM transfers run after the
+   * native transactions. Throws if any transaction is invalid against the
+   * state produced by the ones before it.
    */
   applyBlock(
     block: Block,
     reward: bigint,
     feePolicy?: FeePolicy | null,
+    evmTransfers: readonly EvmTransfer[] = [],
   ): { state: State; fees: bigint; surcharge: bigint; treasury: bigint } {
     const next = this.clone();
     let fees = 0n;
@@ -185,9 +226,22 @@ export class State {
         minerFees += paid.miner;
         treasury += paid.treasury;
       }
+      for (const transfer of evmTransfers) {
+        const paid = next.executeEvmSplit(transfer, feePolicy);
+        fees += paid.fee;
+        minerFees += paid.miner;
+        treasury += paid.treasury;
+      }
       next.credit(block.header.miner, reward + minerFees);
       if (treasury > 0n) next.credit(feePolicy.treasury, treasury);
       return { state: next, fees, surcharge: 0n, treasury };
+    }
+
+    if (evmTransfers.length > 0) {
+      throw new ChainError(
+        "an EVM transfer needs the split fee policy of a version-3 block",
+        "bad_fee_policy",
+      );
     }
 
     const active =
