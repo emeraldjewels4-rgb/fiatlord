@@ -17,10 +17,10 @@ test('AUD assessments use the confirmed rates and conserve the split', () => {
   }
 });
 test('tiny, large and invalid assessments have explicit rounding and no size clamp', () => {
-  assert.equal(assessAudTradeFee('lvr', 1n).totalCents, '0');
+  assert.equal(assessAudTradeFee('nightowl', 1n).totalCents, '0');
   const large = 10n ** 40n;
-  assert.equal(assessAudTradeFee('lvr', large).totalCents, (large * 699991n / 100000000n).toString());
-  assert.throws(() => assessAudTradeFee('lvr', -1n), RangeError);
+  assert.equal(assessAudTradeFee('nightowl', large).totalCents, (large * 699991n / 100000000n).toString());
+  assert.throws(() => assessAudTradeFee('nightowl', -1n), RangeError);
   assert.equal(applySpreadUnits(10000n, 50), 9950n);
   assert.throws(() => applySpreadUnits(10000n, 20000), RangeError);
 });

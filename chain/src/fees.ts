@@ -1,7 +1,7 @@
 /**
  * Fee rules.
  *
- * The LVR protocol fee is a fixed amount of the asset's own unit. The EVM desk
+ * The NIGHTOWL protocol fee is a fixed amount of the asset's own unit. The EVM desk
  * fee is a basis-point share of the source amount, rounded down to the source
  * asset's smallest unit. Each asset is collected in its own fee wallet;
  * nothing is converted before the monthly burn.
@@ -12,8 +12,8 @@ import { ChainError } from "./errors.ts";
 
 // Fee policy is deliberately compiled, not read from config or the environment.
 // Changing a rate is a code change that goes through review and a release.
-export const LVR_FEE_PER_ASSET = "0.66";
-export const LVR_FEE_ACTIVATION_HEIGHT = 0;
+export const NIGHTOWL_FEE_PER_ASSET = "0.66";
+export const NIGHTOWL_FEE_ACTIVATION_HEIGHT = 0;
 export const EVM_FEE_BPS = 10;
 export const MAX_FEE_BPS = 9_999;
 const BPS_SCALE = 10_000n;
@@ -31,9 +31,9 @@ export function parseAssetAmount(text: string, decimals: number): bigint {
   return BigInt(match[1]!) * 10n ** BigInt(decimals) + BigInt(fraction || "0");
 }
 
-/** The compiled LVR protocol fee in the asset's smallest unit. */
+/** The compiled NIGHTOWL protocol fee in the asset's smallest unit. */
 export function feeUnits(decimals: number): bigint {
-  return parseAssetAmount(LVR_FEE_PER_ASSET, decimals);
+  return parseAssetAmount(NIGHTOWL_FEE_PER_ASSET, decimals);
 }
 
 /** Case-insensitive fee-wallet lookup. */

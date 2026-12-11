@@ -45,13 +45,13 @@ import {
   readFeeWallet,
   setFeeWalletToken,
 } from "./fee-wallet.ts";
-import { feeUnits, feeWalletFor, LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
+import { feeUnits, feeWalletFor, NIGHTOWL_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
 import {
-  LVR_MINIMUM_FEE,
-  lvrFeeSplit,
-  lvrForkHeight,
+  NIGHTOWL_MINIMUM_FEE,
+  nightowlFeeSplit,
+  nightowlForkHeight,
   sendFeeAt,
-} from "./lvr-fork.ts";
+} from "./nightowl-fork.ts";
 
 const VERSION = "0.1.0";
 
@@ -127,9 +127,9 @@ Options:
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
   --out <path>         Where to write output (wallet new, hub, upgrade plan).
   --to <address>       Recipient address for wallet send.
-  --amount <n>         LVR for wallet send; integer units for quote.
-  --fee <decimal>      Fee in LVR (default: 0.001, or the 0.66 LVR protocol fee at
-                       and after the LVR fork; it must be at least 0.66 there).
+  --amount <n>         NIGHTOWL for wallet send; integer units for quote.
+  --fee <decimal>      Fee in NIGHTOWL (default: 0.001, or the 0.66 NIGHTOWL protocol fee at
+                       and after the NIGHTOWL fork; it must be at least 0.66 there).
   --asset <code>       Asset for fee-wallet new/show/set-token/burn.
   --burn-address <a>   Override fees.burnAddresses for a fee-wallet burn.
   --keep-key           Keep the fee wallet key after a successful burn.
@@ -175,7 +175,7 @@ Options:
 For quote, --from and --to are asset codes, not wallet addresses, and --amount
 is an integer in the source asset's smallest unit (100000000 sats for 1 BTC,
 1000000 for 1 USDC). Wallet send uses --to for an address and --amount for
-decimal LVR.
+decimal NIGHTOWL.
 
 Quote usage:
   quote --from BTC --to AUD --amount 100000000 --from-decimals 8
@@ -381,7 +381,7 @@ async function walletBalance(flags: Map<string, string>): Promise<void> {
     `/api/account/${encodeURIComponent(wallet.address)}`,
   );
   process.stdout.write(
-    `address      ${account.address}\nbalance      ${formatAmount(BigInt(account.balance))} LVR\nnonce        ${account.nonce}\n`,
+    `address      ${account.address}\nbalance      ${formatAmount(BigInt(account.balance))} NIGHTOWL\nnonce        ${account.nonce}\n`,
   );
 }
 
@@ -531,25 +531,25 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   // legacy surcharge is gone; before it, the surcharge is added on top. So the
   // default follows the protocol fee at the fork instead of staying 0.001 and
   // being refused by the minimum it has to satisfy.
-  const forkActive = nextHeight >= lvrForkHeight();
+  const forkActive = nextHeight >= nightowlForkHeight();
   const fee = requestedFee === undefined ? sendFeeAt(nextHeight) : parseAmount(requestedFee);
-  if (forkActive && fee < LVR_MINIMUM_FEE) {
+  if (forkActive && fee < NIGHTOWL_MINIMUM_FEE) {
     throw new ChainError(
-      `a version-2 fee of ${formatAmount(fee)} LVR is below the ` +
-        `${formatAmount(LVR_MINIMUM_FEE)} LVR minimum; ` +
-        `pass --fee ${formatAmount(LVR_MINIMUM_FEE)} or more`,
+      `a version-2 fee of ${formatAmount(fee)} NIGHTOWL is below the ` +
+        `${formatAmount(NIGHTOWL_MINIMUM_FEE)} NIGHTOWL minimum; ` +
+        `pass --fee ${formatAmount(NIGHTOWL_MINIMUM_FEE)} or more`,
       "fee_below_minimum",
     );
   }
-  const split = forkActive ? lvrFeeSplit(fee) : null;
+  const split = forkActive ? nightowlFeeSplit(fee) : null;
   const surcharge =
-    split === null && config.fees.enabled && nextHeight >= LVR_FEE_ACTIVATION_HEIGHT
+    split === null && config.fees.enabled && nextHeight >= NIGHTOWL_FEE_ACTIVATION_HEIGHT
       ? feeUnits(DECIMALS)
       : 0n;
-  const surchargeWallet = surcharge > 0n ? feeWalletFor(config.fees, "lvr") : null;
+  const surchargeWallet = surcharge > 0n ? feeWalletFor(config.fees, "nightowl") : null;
   if (surcharge > 0n && !surchargeWallet) {
     throw new ChainError(
-      "fees are enabled but fees.wallets.lvr is not configured",
+      "fees are enabled but fees.wallets.nightowl is not configured",
       "missing_fee_wallet",
     );
   }
@@ -558,7 +558,7 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   const total = amount + fee + surcharge;
   if (balance < total) {
     throw new ChainError(
-      `insufficient funds: balance ${formatAmount(balance)} LVR, need ${formatAmount(total)} LVR`,
+      `insufficient funds: balance ${formatAmount(balance)} NIGHTOWL, need ${formatAmount(total)} NIGHTOWL`,
       "insufficient_funds",
     );
   }
@@ -572,28 +572,28 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   const lines = [
     `from         ${wallet.address}`,
     `to           ${to}`,
-    `amount       ${formatAmount(amount)} LVR`,
-    `network fee  ${formatAmount(fee)} LVR`,
+    `amount       ${formatAmount(amount)} NIGHTOWL`,
+    `network fee  ${formatAmount(fee)} NIGHTOWL`,
   ];
   if (forkActive && requestedFee === undefined) {
     lines.push(
-      `fee default  the ${formatAmount(LVR_MINIMUM_FEE)} LVR protocol fee (pass --fee to change)`,
+      `fee default  the ${formatAmount(NIGHTOWL_MINIMUM_FEE)} NIGHTOWL protocol fee (pass --fee to change)`,
     );
   }
   if (split) {
     lines.push(
-      `miner fee    ${formatAmount(split.miner)} LVR`,
-      `treasury fee ${formatAmount(split.treasury)} LVR`,
-      `treasury     ${config.fees.wallets.lvr}`,
+      `miner fee    ${formatAmount(split.miner)} NIGHTOWL`,
+      `treasury fee ${formatAmount(split.treasury)} NIGHTOWL`,
+      `treasury     ${config.fees.wallets.nightowl}`,
     );
   } else if (surcharge > 0n && surchargeWallet) {
     lines.push(
-      `protocol fee ${formatAmount(surcharge)} LVR`,
+      `protocol fee ${formatAmount(surcharge)} NIGHTOWL`,
       `fee wallet   ${surchargeWallet}`,
     );
   }
   lines.push(
-    `total debit  ${formatAmount(total)} LVR`,
+    `total debit  ${formatAmount(total)} NIGHTOWL`,
     `nonce        ${account.nonce}`,
     `tx           ${accepted.hash}`,
     "status       accepted into the mempool; it confirms when a miner includes it",

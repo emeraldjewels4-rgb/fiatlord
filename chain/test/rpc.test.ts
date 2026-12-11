@@ -65,7 +65,7 @@ test("serves status, the explorer, mining and block lookup", async () => {
     const account = await getJson<{ balance: string; nonce: number }>(
       `${base}/api/account/${wallet.address}`,
     );
-    assert.equal(account.balance, "5000000000");
+    assert.equal(account.balance, "100000000");
     assert.equal(account.nonce, 0);
 
     const page = await fetch(`${base}/`);

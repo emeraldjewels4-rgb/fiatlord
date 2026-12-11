@@ -49,31 +49,31 @@ test("the shipped config loads and pins the documented genesis instant", () => {
   );
 });
 
-test("accepts valid LVR fee and burn addresses", async () => {
+test("accepts valid NIGHTOWL fee and burn addresses", async () => {
   const address = generateKeyPair().address;
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
     fees: {
       enabled: true,
-      wallets: { lvr: address },
-      burnAddresses: { lvr: address },
+      wallets: { nightowl: address },
+      burnAddresses: { nightowl: address },
     },
   });
 
   const config = loadConfig(path, {});
-  assert.equal(config.fees.wallets.lvr, address);
-  assert.equal(config.fees.burnAddresses.lvr, address);
+  assert.equal(config.fees.wallets.nightowl, address);
+  assert.equal(config.fees.burnAddresses.nightowl, address);
 });
 
-test("rejects an invalid LVR fee wallet even when fees are disabled", async () => {
+test("rejects an invalid NIGHTOWL fee wallet even when fees are disabled", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
-    fees: { wallets: { lvr: `fl${"1".repeat(28)}` } },
+    fees: { wallets: { nightowl: `fl${"1".repeat(28)}` } },
   });
 
   assert.throws(
     () => loadConfig(path, {}),
-    /fees\.wallets\.lvr must be a valid LVR address/,
+    /fees\.wallets\.nightowl must be a valid NIGHTOWL address/,
   );
 });
 
@@ -109,18 +109,18 @@ test("rejects fee policy environment overrides", async () => {
   }
 });
 
-test("rejects an invalid LVR burn address", async () => {
+test("rejects an invalid NIGHTOWL burn address", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
     fees: {
-      wallets: { lvr: generateKeyPair().address },
-      burnAddresses: { lvr: `fl${"1".repeat(28)}` },
+      wallets: { nightowl: generateKeyPair().address },
+      burnAddresses: { nightowl: `fl${"1".repeat(28)}` },
     },
   });
 
   assert.throws(
     () => loadConfig(path, {}),
-    /fees\.burnAddresses\.lvr must be a valid LVR address/,
+    /fees\.burnAddresses\.nightowl must be a valid NIGHTOWL address/,
   );
 });
 
@@ -173,7 +173,7 @@ test("rejects an EVM fee address with a bad checksum", async () => {
 test("rejects mixed-case fee asset keys", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
-    fees: { wallets: { LvR: generateKeyPair().address } },
+    fees: { wallets: { NiGhToWl: generateKeyPair().address } },
   });
 
   assert.throws(

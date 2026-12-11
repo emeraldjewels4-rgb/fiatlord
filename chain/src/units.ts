@@ -1,4 +1,4 @@
-/** Amounts are integer units of 10^-8 LVR, kept as bigint everywhere inside the node. */
+/** Amounts are integer units of 10^-8 NIGHTOWL, kept as bigint everywhere inside the node. */
 
 import { ChainError } from "./errors.ts";
 

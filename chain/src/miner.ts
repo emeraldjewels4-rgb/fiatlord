@@ -14,7 +14,7 @@ import {
   difficultyTargetHex,
   headerHasher,
 } from "./block.ts";
-import { blockVersionAt } from "./lvr-fork.ts";
+import { blockVersionAt } from "./nightowl-fork.ts";
 import type { Chain } from "./chain.ts";
 import type { Mempool } from "./mempool.ts";
 import { errorMessage } from "./errors.ts";

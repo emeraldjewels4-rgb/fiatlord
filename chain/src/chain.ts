@@ -29,7 +29,7 @@ import type { Logger } from "./log.ts";
 import { State } from "./state.ts";
 import type { FeePolicy } from "./state.ts";
 import { feeUnits } from "./fees.ts";
-import { lvrFeePolicy, lvrForkHeight } from "./lvr-fork.ts";
+import { nightowlFeePolicy, nightowlForkHeight } from "./nightowl-fork.ts";
 import { DECIMALS } from "./units.ts";
 import { BlockStore } from "./store.ts";
 import { txHash } from "./tx.ts";
@@ -239,24 +239,24 @@ export class Chain {
    */
   feePolicyAt(height: number): FeePolicy | null {
     const fees = this.config.fees;
-    if (height >= lvrForkHeight()) {
-      const treasury = fees.wallets.lvr;
+    if (height >= nightowlForkHeight()) {
+      const treasury = fees.wallets.nightowl;
       if (!treasury) {
         throw new ChainError(
-          `block ${height} is at or after the LVR fork, but fees.wallets.lvr is not configured`,
+          `block ${height} is at or after the NIGHTOWL fork, but fees.wallets.nightowl is not configured`,
           "missing_fee_treasury",
         );
       }
-      return lvrFeePolicy(treasury);
+      return nightowlFeePolicy(treasury);
     }
     if (!fees.enabled || height < fees.activationHeight) return null;
-    const wallet = fees.wallets.lvr;
+    const wallet = fees.wallets.nightowl;
     if (!wallet) return null;
     return {
       wallet,
       surcharge: feeUnits(DECIMALS),
       activationHeight: fees.activationHeight,
-      burnAddress: fees.burnAddresses.lvr,
+      burnAddress: fees.burnAddresses.nightowl,
     };
   }
 

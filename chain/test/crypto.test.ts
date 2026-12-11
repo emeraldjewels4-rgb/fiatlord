@@ -39,7 +39,7 @@ test("addresses reject a flipped checksum character", () => {
 
 test("signatures verify only for the signed message", () => {
   const pair = generateKeyPair();
-  const message = "transfer 10 LVR to someone";
+  const message = "transfer 10 NIGHTOWL to someone";
   const signature = sign(message, pair.privateKey);
 
   assert.equal(verify(pair.publicKey, message, signature), true);

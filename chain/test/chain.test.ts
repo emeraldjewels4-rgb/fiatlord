@@ -30,7 +30,7 @@ test("bootstraps genesis, mines blocks, and reloads the same chain", async () =>
 
   await mineBlocks(chain, wallet.address, 3);
   assert.equal(chain.height, 3);
-  assert.equal(chain.stateView.balance(wallet.address), 15_000_000_000n);
+  assert.equal(chain.stateView.balance(wallet.address), 300_000_000n);
   const tipHash = chain.bestHash;
 
   await chain.close();
@@ -38,7 +38,7 @@ test("bootstraps genesis, mines blocks, and reloads the same chain", async () =>
   const reopened = await openChain(config);
   assert.equal(reopened.height, 3);
   assert.equal(reopened.bestHash, tipHash);
-  assert.equal(reopened.stateView.balance(wallet.address), 15_000_000_000n);
+  assert.equal(reopened.stateView.balance(wallet.address), 300_000_000n);
   await reopened.close();
 });
 
@@ -76,7 +76,7 @@ test("includes a signed transfer in a block and indexes it", async () => {
   assert.equal(mined!.transactions.length, 1);
   assert.equal(chain.stateView.balance(recipient.address), 250_000_000n);
   assert.equal(chain.stateView.balance(funder.address), 1_000_000_000n - 251_000_000n);
-  assert.equal(chain.stateView.balance(miner.address), 5_000_000_000n + 1_000_000n);
+  assert.equal(chain.stateView.balance(miner.address), 100_000_000n + 1_000_000n);
 
   const found = chain.transaction(txHash(tx));
   assert.ok(found);
@@ -121,7 +121,7 @@ test("adopts a heavier branch and replays state from the fork point", async () =
   assert.equal(result.added, 3);
   assert.equal(chainA.height, 3);
   assert.equal(chainA.bestHash, chainB.bestHash);
-  assert.equal(chainA.stateView.balance(wallet.address), 15_000_000_000n);
+  assert.equal(chainA.stateView.balance(wallet.address), 300_000_000n);
 
   await chainA.close();
   await chainB.close();

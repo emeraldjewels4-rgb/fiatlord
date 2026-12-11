@@ -2,7 +2,7 @@
  * `wallet send` against a stub node.
  *
  * The command decides its fee from the height of the block it is aimed at: the
- * old 0.001 LVR network fee before the fork, the protocol fee at and after it.
+ * old 0.001 NIGHTOWL network fee before the fork, the protocol fee at and after it.
  * These tests run the real CLI against a local HTTP server that answers the
  * three routes the command reads and records the transaction it broadcasts, so
  * the default is checked where it is used rather than only where it is defined.
@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { generateKeyPair } from "../src/crypto.ts";
-import { LVR_FORK_HEIGHT } from "../src/lvr-fork.ts";
+import { NIGHTOWL_FORK_HEIGHT } from "../src/nightowl-fork.ts";
 import { createWallet } from "../src/wallet.ts";
 import { stubNode, type Broadcast } from "./stub-node.ts";
 
@@ -31,11 +31,11 @@ async function walletFile(directory: string): Promise<string> {
   return path;
 }
 
-test("wallet send uses the 0.66 LVR protocol fee for a block at the fork", async () => {
+test("wallet send uses the 0.66 NIGHTOWL protocol fee for a block at the fork", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
   const broadcast: Broadcast[] = [];
   // The node is one block short of the fork, so the send targets the fork block.
-  const node = await stubNode(LVR_FORK_HEIGHT - 1, broadcast);
+  const node = await stubNode(NIGHTOWL_FORK_HEIGHT - 1, broadcast);
   try {
     const keyPath = await walletFile(directory);
     const recipient = generateKeyPair().address;
@@ -58,11 +58,11 @@ test("wallet send uses the 0.66 LVR protocol fee for a block at the fork", async
     );
 
     assert.equal(broadcast.length, 1);
-    assert.equal(broadcast[0]!.fee, "66000000", "the fee is the 0.66 LVR protocol fee");
+    assert.equal(broadcast[0]!.fee, "66000000", "the fee is the 0.66 NIGHTOWL protocol fee");
     assert.equal(broadcast[0]!.amount, "100000000");
-    assert.match(stdout, /network fee {2}0\.66 LVR/);
-    assert.match(stdout, /fee default {2}the 0\.66 LVR protocol fee \(pass --fee to change\)/);
-    assert.match(stdout, /treasury fee 0\.528 LVR/);
+    assert.match(stdout, /network fee {2}0\.66 NIGHTOWL/);
+    assert.match(stdout, /fee default {2}the 0\.66 NIGHTOWL protocol fee \(pass --fee to change\)/);
+    assert.match(stdout, /treasury fee 0\.528 NIGHTOWL/);
   } finally {
     await node.close();
     await rm(directory, { recursive: true, force: true });
@@ -72,7 +72,7 @@ test("wallet send uses the 0.66 LVR protocol fee for a block at the fork", async
 test("an explicit fee below the post-fork minimum names the value to pass", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
   const broadcast: Broadcast[] = [];
-  const node = await stubNode(LVR_FORK_HEIGHT - 1, broadcast);
+  const node = await stubNode(NIGHTOWL_FORK_HEIGHT - 1, broadcast);
   try {
     const keyPath = await walletFile(directory);
     const recipient = generateKeyPair().address;
@@ -98,7 +98,7 @@ test("an explicit fee below the post-fork minimum names the value to pass", asyn
         { cwd: CHAIN_DIR },
       ),
       (error: Error & { stderr?: string }) => {
-        assert.match(error.stderr ?? "", /below the 0\.66 LVR minimum/);
+        assert.match(error.stderr ?? "", /below the 0\.66 NIGHTOWL minimum/);
         assert.match(error.stderr ?? "", /pass --fee 0\.66 or more/);
         return true;
       },
@@ -110,10 +110,10 @@ test("an explicit fee below the post-fork minimum names the value to pass", asyn
   }
 });
 
-test("before the fork wallet send keeps the 0.001 LVR network fee", async () => {
+test("before the fork wallet send keeps the 0.001 NIGHTOWL network fee", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-fee-"));
   const broadcast: Broadcast[] = [];
-  const node = await stubNode(LVR_FORK_HEIGHT - 100, broadcast);
+  const node = await stubNode(NIGHTOWL_FORK_HEIGHT - 100, broadcast);
   try {
     const keyPath = await walletFile(directory);
     const recipient = generateKeyPair().address;

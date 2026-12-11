@@ -16,7 +16,7 @@ import type { Account, Block, SignedTx } from "./types.ts";
 
 const EMPTY_ACCOUNT: Account = { balance: 0n, nonce: 0 };
 
-/** The pre-fork LVR surcharge: an extra amount on top of the transaction fee. */
+/** The pre-fork NIGHTOWL surcharge: an extra amount on top of the transaction fee. */
 export interface LegacyFeePolicy {
   mode?: "legacy";
   wallet: string;
@@ -143,7 +143,7 @@ export class State {
     const fee = BigInt(tx.fee);
     if (fee < policy.minimumFee) {
       throw new ChainError(
-        `transaction fee ${fee} is below the ${policy.minimumFee} LVR minimum`,
+        `transaction fee ${fee} is below the ${policy.minimumFee} NIGHTOWL minimum`,
         "fee_below_minimum",
       );
     }

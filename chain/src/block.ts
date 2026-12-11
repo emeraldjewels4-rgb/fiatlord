@@ -15,10 +15,10 @@ import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
 import {
   blockVersionAt,
-  LVR_BLOCK_VERSION,
-  LVR_LEGACY_BLOCK_VERSION,
-  lvrFeePolicyHash,
-} from "./lvr-fork.ts";
+  NIGHTOWL_BLOCK_VERSION,
+  NIGHTOWL_LEGACY_BLOCK_VERSION,
+  nightowlFeePolicyHash,
+} from "./nightowl-fork.ts";
 import type { State } from "./state.ts";
 import { parseSignedTx, txHash } from "./tx.ts";
 import type { Block, BlockHeader, SignedTx } from "./types.ts";
@@ -203,7 +203,7 @@ function requireInteger(value: unknown, name: string, min: number, max: number):
 export function createGenesisBlock(config: ChainConfig, state: State): Block {
   if (blockVersionAt(0) !== BLOCK_VERSION) {
     throw new ChainError(
-      "the LVR fork cannot start at genesis; it must preserve pre-fork history",
+      "the NIGHTOWL fork cannot start at genesis; it must preserve pre-fork history",
       "bad_fork_height",
     );
   }
@@ -252,22 +252,22 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
       "bad_block_version",
     );
   }
-  if (header.version === LVR_LEGACY_BLOCK_VERSION) {
+  if (header.version === NIGHTOWL_LEGACY_BLOCK_VERSION) {
     if (header.feePolicyHash !== undefined) {
       throw new ChainError(
         "a version-1 block cannot carry a fee policy hash",
         "bad_fee_policy_hash",
       );
     }
-  } else if (header.version === LVR_BLOCK_VERSION) {
-    const treasury = config.fees.wallets.lvr;
+  } else if (header.version === NIGHTOWL_BLOCK_VERSION) {
+    const treasury = config.fees.wallets.nightowl;
     if (!treasury) {
       throw new ChainError(
-        "the LVR fee treasury is not configured",
+        "the NIGHTOWL fee treasury is not configured",
         "missing_fee_treasury",
       );
     }
-    const expectedHash = lvrFeePolicyHash(treasury);
+    const expectedHash = nightowlFeePolicyHash(treasury);
     if (header.feePolicyHash !== expectedHash) {
       throw new ChainError(
         `block fee policy hash ${header.feePolicyHash ?? "missing"} does not match ${expectedHash}`,

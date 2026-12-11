@@ -39,7 +39,7 @@ function headerFor(miner: string, height = 1): Block["header"] {
   };
 }
 
-test("the LVR protocol fee is a compiled 0.66 LVR", () => {
+test("the NIGHTOWL protocol fee is a compiled 0.66 NIGHTOWL", () => {
   assert.equal(feeUnits(8), 66_000_000n);
   assert.equal(feeUnits(6), 660_000n);
   assert.equal(feeUnits(0), 0n, "a fee below one whole unit is zero at zero decimals");
@@ -129,7 +129,7 @@ test("the protocol fee is not charged before its activation height", () => {
   assert.equal(applied.state.balance(feeWallet.address), 0n);
 });
 
-test("a transfer to the configured LVR burn address destroys supply and pays no surcharge", () => {
+test("a transfer to the configured NIGHTOWL burn address destroys supply and pays no surcharge", () => {
   const sender = generateKeyPair();
   const miner = generateKeyPair();
   const feeWallet = generateKeyPair();
@@ -267,21 +267,21 @@ test("fee wallets are stored per asset and readable without exposing keys in sum
   assert.equal(evm.token, "0x00000000000000000000000000000000000000a1");
   assert.equal((await readFeeWallet(config, "usdc")).token, evm.token);
 
-  const lvr = await createFeeWallet(config, "LVR");
-  assert.equal(lvr.kind, "lvr");
-  assert.equal(lvr.token, undefined);
+  const nightowl = await createFeeWallet(config, "NIGHTOWL");
+  assert.equal(nightowl.kind, "nightowl");
+  assert.equal(nightowl.token, undefined);
   await assert.rejects(
-    () => createFeeWallet(config, "lvr", { token: evm.token }),
-    /LVR fee wallets cannot use an ERC-20 token/,
+    () => createFeeWallet(config, "nightowl", { token: evm.token }),
+    /NIGHTOWL fee wallets cannot use an ERC-20 token/,
   );
 
-  const lvrWallet = await readFeeWallet(config, "lvr");
-  assert.equal(lvrWallet.address, lvr.address);
-  assert.ok(lvrWallet.privateKey.length > 0);
+  const nightowlWallet = await readFeeWallet(config, "nightowl");
+  assert.equal(nightowlWallet.address, nightowl.address);
+  assert.ok(nightowlWallet.privateKey.length > 0);
 
   const listed = await listFeeWallets(config);
   assert.equal(listed.length, 2);
-  assert.equal(listed.some((wallet) => wallet.asset === "lvr"), true);
+  assert.equal(listed.some((wallet) => wallet.asset === "nightowl"), true);
   assert.equal(listed.every((wallet) => !("privateKey" in wallet)), true);
 
   await assert.rejects(() => createFeeWallet(config, "btc"), /no BTC signer/);
@@ -318,7 +318,7 @@ test("setting a token refuses invalid contracts and non-EVM wallets", async () =
   const config = await testConfig();
   config.fees.dir = join(await tempDir(), "fee-wallets");
   await createFeeWallet(config, "usdc");
-  await createFeeWallet(config, "lvr");
+  await createFeeWallet(config, "nightowl");
 
   await assert.rejects(
     () => setFeeWalletToken(config, "usdc", "0x1234"),
@@ -329,7 +329,7 @@ test("setting a token refuses invalid contracts and non-EVM wallets", async () =
   await assert.rejects(
     () => setFeeWalletToken(
       config,
-      "lvr",
+      "nightowl",
       "0x00000000000000000000000000000000000000a1",
     ),
     /not an EVM wallet/,
