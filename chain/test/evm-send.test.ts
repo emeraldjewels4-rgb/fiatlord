@@ -7,7 +7,7 @@ import { chainAddressOfEthAddress, ethAddressOfChainAddress, unitsToWei } from "
 import { EVM_FORK_HEIGHT, setEvmForkHeightForTests } from "../src/evm-tx.ts";
 import { setNightowlForkHeightForTests } from "../src/nightowl-fork.ts";
 import { startNode } from "../src/node.ts";
-import { silentLogger, testConfig, waitFor } from "./helpers.ts";
+import { silentLogger, tempDir, testConfig, waitFor } from "./helpers.ts";
 
 const CHAIN_ID = 7712;
 const GAS_PRICE = 32_000_000_000_000n;
@@ -133,6 +133,59 @@ test("mines an EVM transfer, splits its fee and confirms it", async () => {
     setEvmForkHeightForTests(null);
     setNightowlForkHeightForTests(null);
     await node.stop();
+  }
+});
+
+test("an accepted EVM transfer reaches a peer", async () => {
+  setEvmForkHeightForTests(0);
+  const signer = secpKey();
+  const address = chainAddressOfEthAddress(signer.address);
+  const configA = await testConfig({
+    evm: {
+      enabled: true,
+      host: "127.0.0.1",
+      port: 0,
+      chainId: CHAIN_ID,
+      gasPrice: GAS_PRICE.toString(),
+    },
+    mining: { enabled: false, minerKey: null },
+  });
+  const nodeA = await startNode({ config: configA, mine: false, nodeId: "a1a1a1a1a1a1a1a1", log: silentLogger });
+  let nodeB: Awaited<ReturnType<typeof startNode>> | null = null;
+
+  try {
+    nodeA.chain.stateView.credit(address, 1_000_000_000n);
+    const configB = {
+      ...configA,
+      dataDir: await tempDir(),
+      evm: { ...configA.evm, port: 0 },
+      p2p: { ...configA.p2p, peers: [`127.0.0.1:${nodeA.ports.p2p}`] },
+    };
+    nodeB = await startNode({ config: configB, mine: false, nodeId: "b2b2b2b2b2b2b2b2", log: silentLogger });
+    nodeB.chain.stateView.credit(address, 1_000_000_000n);
+    await waitFor(
+      () => nodeA.p2p.peerCount === 1 && nodeB!.p2p.peerCount === 1,
+      "the two nodes to connect",
+    );
+
+    const raw = await signer.signTransaction({
+      type: 0,
+      chainId: CHAIN_ID,
+      nonce: 0,
+      gasPrice: GAS_PRICE,
+      gasLimit: GAS_LIMIT,
+      to: TO,
+      value: 10n ** 18n,
+    });
+    const hash = await result(`http://127.0.0.1:${nodeA.ports.evmRpc}`, "eth_sendRawTransaction", [raw]);
+
+    await waitFor(() => nodeB!.mempool.evmAll().length === 1, "B to receive the EVM transfer");
+    assert.equal(nodeB.mempool.evmAll()[0]!.hash, hash);
+    assert.equal(nodeB.mempool.evmAll()[0]!.from, address);
+  } finally {
+    setEvmForkHeightForTests(null);
+    await nodeB?.stop();
+    await nodeA.stop();
   }
 });
 

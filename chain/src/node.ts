@@ -100,6 +100,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
         log: log.child("evm-rpc"),
         version: options.version,
         peerCount: () => p2p.peerCount,
+        onEvmTransaction: (raw) => p2p.broadcastEvmTransaction(raw),
       })
     : null;
 

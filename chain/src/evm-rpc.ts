@@ -62,6 +62,8 @@ export interface EvmRpcDeps {
   log?: Logger;
   version?: string;
   peerCount?: () => number;
+  /** Called with the raw bytes after a transfer enters the mempool, so peers can see it. */
+  onEvmTransaction?: (raw: string) => void;
 }
 
 class JsonRpcError extends Error {
@@ -380,6 +382,14 @@ export class EvmRpcServer {
       throw new JsonRpcError(-32000, errorMessage(error));
     }
 
+    try {
+      this.deps.onEvmTransaction?.(raw);
+    } catch (error) {
+      this.log.warn("could not broadcast the EVM transfer to peers", {
+        hash,
+        reason: errorMessage(error),
+      });
+    }
     this.log.info("EVM transfer accepted", { hash });
     return hash;
   }
