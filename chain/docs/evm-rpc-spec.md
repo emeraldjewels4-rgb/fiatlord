@@ -1,18 +1,26 @@
 # EVM layer, step 0: approved values
 
-Short spec. No code in this step. These four values are pinned; change one later
-and it is a new fork, not an edit.
+Status: the four values below are approved (2026-12-10). Decoding, signing,
+the version-3 block rule and execution are built. Change one value later and
+it is a new fork, not an edit.
+
+Execution is built. From the version-3 height the miner writes the raw signed
+bytes into the block body as `evmTransactions`. A block applies native
+transactions first, then EVM transfers, moves the NIGHTOWL, advances the
+sender's nonce and splits the fee 20/80. `eth_sendRawTransaction` accepts a
+transfer, returns its hash and relays it to peers, and `eth_getTransactionReceipt`
+confirms it after the block is mined.
 
 | # | Item | Pinned value |
 | --- | --- | --- |
-| 1 | Numeric chain ID | `7712` (`0x1e61`) |
+| 1 | Numeric chain ID | `7712` (`0x1e20`) |
 | 2 | Fork height and header version | block `345,600`, header version `3` |
 | 3 | Gas price | `32,000,000,000,000` wei per gas |
 | 4 | Decimal rule | exact `10^10` |
 
 ## 1. Chain ID `7712`
 
-- EIP-155 value and the number wallets show. Decimal `7712`, hex `0x1e61`.
+- EIP-155 value and the number wallets show. Decimal `7712`, hex `0x1e20`.
 - It lives in node config only. No block header carries it, so the chain id
   `loveriver-entangle-1` and the genesis hash do not change.
 - `7712` did not answer on `chainid.network` on 2026-12-09. Check again before
@@ -25,11 +33,14 @@ and it is a new fork, not an edit.
   unchanged.
 - Height `345,600` and above: version 3 required. A version-3 block below it is
   invalid, and a version-2 block at it is invalid. The boundary is one block wide.
+- The rule is built. A version-3 block may carry a body field
+  `evmTransactions`: raw signed bytes in execution order. The field is covered
+  by the merkle root. Versions 1 and 2 cannot carry it.
 - At a 15 s target from the `2026-12-01T00:00:00Z` genesis, that is 60 days,
   about `2027-01-30T00:00:00Z`. Slow blocks move the date, not the height.
 - Version 3 adds one rule: a transaction may carry a secp256k1 key (MetaMask) as
-  well as an ed25519 key. No new header field, no new address format, no state
-  or block layout change.
+  well as an ed25519 key. There is no new header field, no new address format
+  and no state layout change. The block body adds one optional list.
 - All miners must run the version-3 code before the height. An old node rejects
   the first version-3 block, so a mixed network splits.
 
@@ -55,7 +66,7 @@ and it is a new fork, not an edit.
 ## Unchanged
 
 `loveriver-entangle-1`, the genesis hash, the 8-decimal chain unit, the 0.66
-NIGHTOWL fee, the 20/80 split, and the block and state layout.
+NIGHTOWL fee, the 20/80 split, and the account state layout.
 
 ## Before the send code starts
 

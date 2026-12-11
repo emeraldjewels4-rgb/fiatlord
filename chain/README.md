@@ -1,11 +1,11 @@
 # the.loveweb.connection
 
 the.loveweb.connection is the project name for the Loveriver Entangle native
-chain. Its native currency remains LVR, and its existing network identifier
+chain. Its native currency remains NIGHTOWL, and its existing network identifier
 `loveriver-entangle-1` is preserved so the rename does not create a new network.
 The native node RPC remains separate from the read-only Monero daemon client.
 This connection reads Monero chain and peer data; it does not merge consensus,
-collect fees from other blockchains, or establish a price for LVR.
+collect fees from other blockchains, or establish a price for NIGHTOWL.
 
 A complete, self-contained proof-of-work blockchain node: consensus, peer
 network, HTTP API, block explorer, wallet CLI, and the files to run it on a VPS.
@@ -30,7 +30,7 @@ repositories. Treat every external response as untrusted data.
 
 | Layer | What it does | Source |
 | --- | --- | --- |
-| Consensus | SHA-256 proof of work, 15s target, difficulty retarget every 20 blocks (no proportional clamp), halving every 2,000,000 blocks | `src/block.ts` |
+| Consensus | SHA-256 proof of work, 15s target, difficulty retarget every 20 blocks (no proportional clamp), fixed 1 NIGHTOWL reward per block (no halving) | `src/block.ts` |
 | Transactions | ed25519 signatures, account model with per-sender nonces, fees, 8 decimals | `src/tx.ts` |
 | State | Balances and nonces, deterministic state root over the sorted account list | `src/state.ts` |
 | Chain | Genesis bootstrap, append-only store, heaviest-work reorg with full validation, restart replay | `src/chain.ts`, `src/store.ts` |
@@ -141,7 +141,7 @@ node src/cli.ts status
   work; every block in it is revalidated, state is replayed from the fork point,
   and the block file is rewritten atomically.
 
-Rewards start at 50 LVR and halve every 2,000,000 blocks. One LVR is
+Every block pays 1 NIGHTOWL and the reward never halves. One NIGHTOWL is
 100,000,000 units; the API and wallet always speak integer units.
 
 ## API
@@ -171,12 +171,14 @@ when the operator allows it, one mining round.
 The list endpoints clamp nothing: `limit` accepts any positive integer and
 returns as many rows as exist.
 
-### Read-only EVM JSON-RPC (wallets)
+### EVM JSON-RPC (wallets)
 
 A separate port speaks the subset of EVM JSON-RPC that a wallet needs to add
-the network and show balances, nonces, blocks, transactions and receipts. It
-cannot send, sign, mine or change state. Keep it off or on loopback until a
-sending path exists.
+the network, show balances, nonces, blocks, transactions and receipts, and send
+a plain NIGHTOWL transfer. A send is accepted from the version-3 height
+(`345,600`); the miner writes it into the next version-3 block, applies it to
+state and splits its fee 20/80. The endpoint cannot sign, create an EVM key,
+call a contract or run a filter. Keep it off or on loopback.
 
 ```bash
 CHAIN_EVM_RPC_ENABLED=1 CHAIN_EVM_RPC_PORT=8546 node src/cli.ts node
@@ -192,18 +194,20 @@ CHAIN_EVM_RPC_ENABLED=1 CHAIN_EVM_RPC_PORT=8546 node src/cli.ts node
 | Explorer | `http://127.0.0.1:8545/` |
 
 Balances are the chain's 8-decimal units multiplied by 10^10, so a wallet
-shows 1 NIGHTOWL as 10^18 wei. Read-only, so nothing rounds. A `0x…` address
-and a chain `fl…` address carry the same 20-byte body and convert both ways;
-a MetaMask account shows its own balance once its address holds NIGHTOWL.
+shows 1 NIGHTOWL as 10^18 wei. Values and fees convert exactly, so nothing
+rounds. A `0x…` address and a chain `fl…` address carry the same 20-byte body
+and convert both ways; a MetaMask account shows its own balance once its
+address holds NIGHTOWL.
 
 Available: `eth_chainId`, `net_version`, `web3_clientVersion`, `eth_blockNumber`,
 `eth_getBalance`, `eth_getTransactionCount`, `eth_getBlockByNumber`,
 `eth_getBlockByHash`, `eth_getTransactionByHash`, `eth_getTransactionReceipt`,
-`eth_getBlockTransactionCountByNumber`, `eth_getCode`, `eth_getStorageAt`,
-`eth_getLogs` (empty), `eth_gasPrice`, `eth_feeHistory`, `eth_estimateGas`
-(21000 for a plain transfer), `eth_accounts` (empty), `net_peerCount`.
+`eth_getBlockTransactionCountByNumber`, `eth_sendRawTransaction` (a plain
+NIGHTOWL transfer), `eth_getCode`, `eth_getStorageAt`, `eth_getLogs` (empty),
+`eth_gasPrice`, `eth_feeHistory`, `eth_estimateGas` (21000 for a plain
+transfer), `eth_accounts` (empty), `net_peerCount`.
 
-Refused with a clear error: every send, sign and filter method (`eth_*` writes,
+Refused with a clear error: sign and filter methods (`eth_sign`, `eth_signTransaction`,
 `personal_*`, `eth_subscribe`), `eth_call` and `eth_getProof` (no contracts or
 EVM trie), and historical `eth_getBalance`/`eth_getTransactionCount` at a
 numeric block height. Batch requests and CORS are supported.
@@ -671,7 +675,7 @@ curl 'http://127.0.0.1:8600/metrics'
 
 ### Fee wallets
 
-The LVR protocol surcharge is a fixed amount of LVR. EVM desk fees are a
+The NIGHTOWL protocol surcharge is a fixed amount of NIGHTOWL. EVM desk fees are a
 **basis-point share of the source amount**, rounded down to the source asset's
 smallest unit. The compiled EVM rate is `10` bps (0.10%) for every asset; there
 are no per-asset overrides. Every asset has its own fee wallet and is burned in
@@ -681,13 +685,13 @@ place; nothing is converted between assets first.
 "fees": {
   "enabled": false,
   "dir": "./fee-wallets",
-  "wallets": { "lvr": "<LVR address>", "usdc": "0x..." },
-  "burnAddresses": { "lvr": "<burn address>" }
+  "wallets": { "nightowl": "<NIGHTOWL address>", "usdc": "0x..." },
+  "burnAddresses": { "nightowl": "<burn address>" }
 }
 ```
 
-The policy values are compiled, not configurable. The LVR protocol fee is
-`0.66` LVR at compiled activation height `0`; the EVM desk rate is `10` bps for
+The policy values are compiled, not configurable. The NIGHTOWL protocol fee is
+`0.66` NIGHTOWL at compiled activation height `0`; the EVM desk rate is `10` bps for
 every asset with no per-asset overrides. `fees.activationHeight`, `fees.perAsset`
 and `fees.evm` are rejected in the config file, and
 `CHAIN_FEES_ACTIVATION_HEIGHT`, `CHAIN_FEES_PER_ASSET`,
@@ -695,22 +699,22 @@ and `fees.evm` are rejected in the config file, and
 environment. Changing a rate requires a reviewed code change and a release.
 
 When `fees.enabled` is true and a block reaches the compiled activation height,
-the LVR state transition deducts `0.66` LVR from the sender **on top of the
-transaction's own network fee** and credits it to `fees.wallets.lvr`. The miner
+the NIGHTOWL state transition deducts `0.66` NIGHTOWL from the sender **on top of the
+transaction's own network fee** and credits it to `fees.wallets.nightowl`. The miner
 still receives the transaction fee and block reward; only the surcharge goes to
 the fee wallet. This changes the state root, so every node on the chain must run
 the same compiled fee policy.
 
-### The LVR fee fork
+### The NIGHTOWL fee fork
 
-> **The three fork numbers are final.** `LVR_FORK_HEIGHT` (`172_800`),
-> `LVR_MINIMUM_FEE` (`0.66` LVR) and `LVR_MINER_BPS` / `LVR_TREASURY_BPS`
+> **The three fork numbers are final.** `NIGHTOWL_FORK_HEIGHT` (`172_800`),
+> `NIGHTOWL_MINIMUM_FEE` (`0.66` NIGHTOWL) and `NIGHTOWL_MINER_BPS` / `NIGHTOWL_TREASURY_BPS`
 > (`2_000` / `8_000`) are the approved policy, pinned by the tripwire test in
-> `test/lvr-fork.test.ts`. Each is a consensus value, so once a block at the fork
+> `test/nightowl-fork.test.ts`. Each is a consensus value, so once a block at the fork
 > is mined, changing one is another fork, not a release note.
 
-`src/lvr-fork.ts` schedules one consensus change. From block
-`LVR_FORK_HEIGHT` a header must carry version `2` and the hash of the
+`src/nightowl-fork.ts` schedules one consensus change. From block
+`NIGHTOWL_FORK_HEIGHT` a header must carry version `2` and the hash of the
 split fee policy; before it, a header must carry version `1`. Both versions are
 rejected at the wrong height, so the boundary is one block wide.
 
@@ -718,10 +722,10 @@ rejected at the wrong height, so the boundary is one block wide.
   requirement, because a version-2 header commits to the treasury. `172_800`
   with the configured genesis `2026-12-01T00:00:00Z` and a 15 s block target is
   about 30 days of continuous mining -- late December 2026 at the earliest, later
-  whenever blocks run slow -- and well before the `2_000_000`-block first halving.
+  whenever blocks run slow -- and long before the supply cap could matter.
 - **The minimum fee** is the floor on a version-2 fee; a transaction under it is
   refused (`fee_below_minimum`) and a header cannot claim the policy without it.
-  `0.66` LVR is the same amount version-1 blocks add on top of the network fee,
+  `0.66` NIGHTOWL is the same amount version-1 blocks add on top of the network fee,
   so the fork folds that surcharge into the fee instead of increasing it.
 - **The split** divides every version-2 fee: 20% to the block's miner, 80% to the
   treasury (`2_000` and `8_000` basis points; the treasury share is floored and
@@ -729,12 +733,12 @@ rejected at the wrong height, so the boundary is one block wide.
   inside the policy hash, so a header commits to the exact rates it was mined
   under.
 - **The treasury is a precondition.** At and after the fork the chain needs
-  `fees.wallets.lvr`, because the header commits to its address; without it the
+  `fees.wallets.nightowl`, because the header commits to its address; without it the
   node refuses blocks with `missing_fee_treasury` instead of falling back to the
   surcharge. Enabling that wallet is part of shipping the fork.
 
 The fork is inert on every chain this repository builds in a test -- reaching it
-would take a month of mining -- so `test/lvr-fork.test.ts` builds the boundary by
+would take a month of mining -- so `test/nightowl-fork.test.ts` builds the boundary by
 hand: version-1 history up to one block before the fork, then the fork block and
 the block before it, each checked for the right version, the right policy hash,
 and rejection of the other version.
@@ -755,10 +759,10 @@ override it.
 Create one wallet per asset and keep the key file private:
 
 ```bash
-node src/cli.ts fee-wallet new --asset LVR
+node src/cli.ts fee-wallet new --asset NIGHTOWL
 node src/cli.ts fee-wallet new --asset USDC --token 0xYourToken
 node src/cli.ts fee-wallet list
-node src/cli.ts fee-wallet show --asset LVR
+node src/cli.ts fee-wallet show --asset NIGHTOWL
 node src/cli.ts fee-wallet set-token --asset USDC --token 0xYourToken
 ```
 
@@ -770,14 +774,14 @@ For an EVM wallet, `--token` records the ERC-20 contract in the key file;
 `fee-wallet burn` and `fee-wallet burn-all` then use that contract without a
 second flag. Omit it for a native EVM asset. Add the resulting addresses to
 `fees.wallets` (lowercase asset keys) and to
-the deployed node's config. For LVR, set `fees.burnAddresses.lvr` to the same
+the deployed node's config. For NIGHTOWL, set `fees.burnAddresses.nightowl` to the same
 address you burn to: the state transition leaves that address uncredited, so
 the burn actually removes the coins from total supply. Transfers to any other
 address are credited normally. To burn a wallet's whole balance and delete its
 key:
 
 ```bash
-node src/cli.ts fee-wallet burn --asset LVR --rpc http://127.0.0.1:8545
+node src/cli.ts fee-wallet burn --asset NIGHTOWL --rpc http://127.0.0.1:8545
 node src/cli.ts fee-wallet burn --asset USDC --evm-rpc https://your-evm-rpc \
   --burn-address 0x000000000000000000000000000000000000dEaD
 ```
@@ -809,13 +813,13 @@ readable by it:
 ```bash
 sudo -u loveriver-entangle env \
   CHAIN_FEES_DIR=/var/lib/loveriver-entangle/fee-wallets \
-  node /opt/loveriver-entangle/chain/src/cli.ts fee-wallet new --asset LVR
+  node /opt/loveriver-entangle/chain/src/cli.ts fee-wallet new --asset NIGHTOWL
 ```
 
 Set `CHAIN_FEE_BURN_EVM_RPC` in `/etc/loveriver-entangle.env` when EVM fee
-wallets exist; LVR-only installs can leave it blank.
+wallets exist; NIGHTOWL-only installs can leave it blank.
 
-LVR and EVM wallets can be created and burned by this project. BTC and AUD
+NIGHTOWL and EVM wallets can be created and burned by this project. BTC and AUD
 cannot: there is no Bitcoin transaction signer and no fiat custody here. Their
 fee addresses can still be configured for disclosure, but burning them needs
 the operator's own wallet. A missing burn address fails that asset's burn and
@@ -1252,7 +1256,7 @@ API. CI runs the same commands plus a Docker build on every change under
 
 Quotes disclose `audTradeFee` separately from existing route/network fees and
 spread. The rate is 69.9991 basis points (0.699991%) of input market value in AUD for every asset, including BTC. Each asset keeps its
-own observed price. A Bitcoin reference does not assign Bitcoin's price to LVR.
+own observed price. A Bitcoin reference does not assign Bitcoin's price to NIGHTOWL.
 Market value is floored to integer AUD cents; the fee is then floored to cents.
 Half goes to the Loveriver allocation, with any odd cent assigned to the Bitcoin
 allocation. Missing or unsafe AUD valuation returns a null assessment, never a
