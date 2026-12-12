@@ -180,12 +180,41 @@ export async function sendEthereumTransaction(to, amount, fromPrivateKey) {
 }
 
 
-export async function sendTransaction(chain, to, amount, fromPrivateKey) {
+function chainSendInfo(chain) {
   const c = String(chain || 'ethereum-mainnet').toLowerCase()
-  if (c.startsWith('ethereum') || c === 'eth') {
-    return sendEthereumTransaction(to, amount, fromPrivateKey)
-  }
+  if (c.startsWith('ethereum') || c === 'eth') return { path: 'ethereum', currency: 'ETH' }
+  if (c.startsWith('bsc') || c.startsWith('bnb')) return { path: 'bsc', currency: 'BSC' }
+  if (c.startsWith('polygon') || c.startsWith('matic')) return { path: 'polygon', currency: 'MATIC' }
+  if (c.startsWith('base')) return { path: 'base', currency: 'ETH_BASE' }
+  if (c.startsWith('arbitrum') || c.startsWith('arb')) return { path: 'arb', currency: 'ETH_ARB' }
+  if (c.startsWith('optimism') || c.startsWith('op')) return { path: 'optimism', currency: 'ETH_OP' }
+  if (c.startsWith('avalanche') || c.startsWith('avax')) return { path: 'avalanche', currency: 'AVAX' }
+  if (c.startsWith('fantom') || c.startsWith('ftm')) return { path: 'fantom', currency: 'FTM' }
+  if (c.startsWith('celo')) return { path: 'celo', currency: 'CELO' }
   throw new Error(`send not supported for chain: ${chain}`)
+}
+
+export async function sendTransaction(chain, to, amount, fromPrivateKey) {
+  const info = chainSendInfo(chain)
+  const response = await tatumFetch(`/v3/${info.path}/transaction`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      currency: info.currency,
+      to,
+      amount: String(amount),
+      fromPrivateKey,
+    }),
+  })
+  if (!response.ok) {
+    throw new Error(`Tatum transaction send failed: ${response.status}`)
+  }
+  const body = await response.json()
+  const txId = body && (body.txId || body.txHash || body.id)
+  if (typeof txId !== 'string') {
+    throw new Error('Tatum transaction response missing txId')
+  }
+  return txId
 }
 
 export async function estimateGas(chain, from, to, amount) {
