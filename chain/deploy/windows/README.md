@@ -47,12 +47,14 @@ The script:
 2. Downloads branch `main`.
 3. Copies the chain code to `C:\loveriver-entangle\chain`.
 4. Creates the data folder `C:\ProgramData\loveriver-entangle`.
-5. Creates the miner wallet at `C:\ProgramData\loveriver-entangle\miner.json`.
-6. Writes `chain\start-node.cmd` with the node settings.
-7. Registers the task `LoveriverEntangle` and starts it.
-8. Waits for the API and prints the chain id, height, genesis hash and miner
+5. Installs the chain dependencies with `npm ci`.
+6. Creates the miner wallet at `C:\ProgramData\loveriver-entangle\miner.json`.
+7. Writes `chain\start-node.cmd` with the node settings.
+8. Starts the node once and checks the API. If it fails, no task is registered.
+9. Registers the task `LoveriverEntangle` and starts it.
+10. Waits for the API and prints the chain id, height, genesis hash and miner
    address.
-9. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
+11. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
 
 ## Options
 
@@ -156,6 +158,6 @@ after you back up the keys.
 | `EADDRINUSE` | Another process uses port `20100` or `8545` |
 | Peers cannot connect | TCP `20100` in Windows Firewall and the provider firewall |
 | `wallet_unreadable` | The miner key ACL or path in `start-node.cmd` |
-| Wrong chain | The `genesis` hash must be `00000351ee92128c4cbf70b1a53d27247fa503f60d5379e76cbcad233ea18947` |
+| Wrong chain | The `genesis` hash must be `000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942` |
 | Fee burn fails | `logs\fee-burn.log`; the fee key must be in `fee-wallets`; the API must answer on `8545` |
 | Old data after a genesis change | Stop the task and move `C:\ProgramData\loveriver-entangle\data` aside |
