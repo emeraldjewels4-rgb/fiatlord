@@ -4,13 +4,13 @@
 `deploy/vps/README.md` tells the operator to run this chain from the directory
 holding the tarball and its `.sha256`:
 
-    sha256sum -c fiatlord-vps.tar.gz.sha256 \\
-      && sudo mkdir -p /tmp/fiatlord \\
-      && sudo tar -xzf fiatlord-vps.tar.gz -C /tmp/fiatlord \\
-      && sudo /tmp/fiatlord/install.sh
+    sha256sum -c loveriver-entangle-vps.tar.gz.sha256 \\
+      && sudo mkdir -p /tmp/loveriver-entangle \\
+      && sudo tar -xzf loveriver-entangle-vps.tar.gz -C /tmp/loveriver-entangle \\
+      && sudo /tmp/loveriver-entangle/install.sh
 
 This check extracts that chain from the README and runs it in a temporary
-directory. `/tmp/fiatlord` is rewritten into that directory, and `sudo` is a
+directory. `/tmp/loveriver-entangle` is rewritten into that directory, and `sudo` is a
 shim on PATH, so the real host is never touched. The tarball's `install.sh` is
 a marker that writes a sentinel file in the work directory when it runs.
 
@@ -43,7 +43,7 @@ SENTINEL = "install-ran.marker"
 def documented_chain() -> str:
     text = README.read_text(encoding="utf-8")
     blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
-    chains = [b for b in blocks if "sha256sum -c fiatlord-vps.tar.gz.sha256" in b]
+    chains = [b for b in blocks if "sha256sum -c loveriver-entangle-vps.tar.gz.sha256" in b]
     if len(chains) != 1:
         raise SystemExit(
             f"gate: expected exactly one sha256sum chain in deploy/vps/README.md, found {len(chains)}"
@@ -55,21 +55,21 @@ def documented_chain() -> str:
 def make_bundle(workdir: pathlib.Path) -> None:
     """Write a tarball whose install.sh drops SENTINEL in the work directory."""
     script = f'#!/bin/sh\ntouch "$(dirname "$0")/../{SENTINEL}"\n'.encode()
-    tar_path = workdir / "fiatlord-vps.tar.gz"
+    tar_path = workdir / "loveriver-entangle-vps.tar.gz"
     with tarfile.open(tar_path, "w:gz") as tar:
         info = tarfile.TarInfo("install.sh")
         info.size = len(script)
         info.mode = 0o755
         tar.addfile(info, io.BytesIO(script))
     digest = hashlib.sha256(tar_path.read_bytes()).hexdigest()
-    (workdir / "fiatlord-vps.tar.gz.sha256").write_text(f"{digest}  fiatlord-vps.tar.gz\n")
+    (workdir / "loveriver-entangle-vps.tar.gz.sha256").write_text(f"{digest}  loveriver-entangle-vps.tar.gz\n")
 
 
 def run_chain(workdir: pathlib.Path, chain: str, shim_dir: pathlib.Path) -> int:
     shim = shim_dir / "sudo"
     shim.write_text('#!/bin/sh\nexec "$@"\n')
     shim.chmod(0o755)
-    command = chain.replace("/tmp/fiatlord", str(workdir / "fiatlord"))
+    command = chain.replace("/tmp/loveriver-entangle", str(workdir / "loveriver-entangle"))
     env = dict(os.environ, PATH=f"{shim_dir}{os.pathsep}{os.environ['PATH']}")
     result = subprocess.run(["bash", "-c", command], cwd=workdir, env=env,
                             capture_output=True, text=True)
@@ -103,13 +103,13 @@ def main() -> int:
         bad = base / "bad"
         bad.mkdir()
         make_bundle(bad)
-        with (bad / "fiatlord-vps.tar.gz").open("ab") as fh:
+        with (bad / "loveriver-entangle-vps.tar.gz").open("ab") as fh:
             fh.write(b"tampered")
         code = run_chain(bad, chain, shim_dir)
         if code == 0:
             print("gate: mismatched checksum exited 0")
             return 1
-        if (bad / "fiatlord").exists():
+        if (bad / "loveriver-entangle").exists():
             print("gate: mismatched checksum still extracted the tarball")
             return 1
         if (bad / SENTINEL).exists():

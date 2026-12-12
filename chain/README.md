@@ -1089,9 +1089,29 @@ It installs Node 24 and the chain's runtime dependencies, creates the
 `loveriver-entangle` service user, clones the repo to
 `/opt/loveriver-entangle`, generates a wallet in `/etc/loveriver-entangle/miner.json`,
 creates the fee-wallet directory, writes `/etc/loveriver-entangle.env`,
-installs and starts the node unit and the monthly fee-burn timer, opens
-20100/tcp, and prints the node's address. Re-running it updates the code and
-keeps the wallet, fee-wallet keys and chain data.
+installs and starts the node unit and the monthly fee-burn timer, installs the
+Fusion runner, opens 20100/tcp, and prints the node's address. Re-running it
+updates the code and keeps the wallet, fee-wallet keys and chain data.
+
+### Fusion on the node
+
+The bootstrap puts the [Fusion](../fusion/README.md) interpreter that ships in
+this checkout on the node, behind one fixed command:
+
+```bash
+loveriver-fusion script.fusion
+loveriver-fusion -e 'let x = 6; print(x * 7)'
+```
+
+`/usr/local/bin/loveriver-fusion` changes to the checkout and runs
+`python3 -m fusion`, so the interpreter is always the one from the deployed
+commit. The bootstrap installs `python3`, writes the runner, and stops with an
+error if `python3 -m fusion -e 'print("fusion ok")'` does not run. Set
+`FUSION_BIN` to choose another path for the runner.
+
+Fusion is separate from the chain: nothing in `chain/src` imports it, it never
+signs or broadcasts a transaction, and it cannot reach the wallet, the data
+directory or the env file. It runs as root only if you call it as root.
 
 The API stays on loopback. To publish the explorer, put nginx or Caddy in front
 of `127.0.0.1:8545`; never expose the unauthenticated API directly, especially

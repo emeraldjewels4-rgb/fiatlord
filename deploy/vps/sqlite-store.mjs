@@ -2,7 +2,7 @@
 // hosted-free SQLite.
 //
 // The Worker uses exactly one table and three statements (see
-// build/site-fiatlord.schema.sql):
+// build/site-loveriver-entangle.schema.sql):
 //
 //   CREATE TABLE IF NOT EXISTS price_snapshot (...)
 //   SELECT fetched_at, prices FROM price_snapshot WHERE id = 1

@@ -2,7 +2,7 @@
 #
 # Turn a fresh Ubuntu 22.04/24.04 or Debian 12 VPS into a Loveriver Entangle node.
 #
-#   sudo REPO_URL=https://github.com/you/fiatlord.git \
+#   sudo REPO_URL=https://github.com/you/loveriver-entangle.git \
 #        PEERS=203.0.113.10:20100 \
 #        bash chain/deploy/bootstrap-vps.sh
 #
@@ -20,6 +20,7 @@
 #   MINER      1 to mine, 0 to follow only    (default: 1)
 #   PEERS      comma-separated host:port list (default: none)
 #   EXPOSE_RPC 1 to open the API in ufw       (default: 0, loopback only)
+#   FUSION_BIN runner for Fusion scripts      (default: /usr/local/bin/loveriver-fusion)
 #
 # For a code-only update of an existing install (used by deploy-remote.sh):
 #
@@ -56,6 +57,7 @@ RPC_PORT="${RPC_PORT:-8545}"
 MINER="${MINER:-1}"
 PEERS="${PEERS:-}"
 EXPOSE_RPC="${EXPOSE_RPC:-0}"
+FUSION_BIN="${FUSION_BIN:-/usr/local/bin/loveriver-fusion}"
 UPDATE_ONLY="${UPDATE_ONLY:-0}"
 EXPECTED_COMMIT="${EXPECTED_COMMIT:-}"
 # deploy-remote.sh checks this marker before streaming an update. Keep it in
@@ -171,7 +173,7 @@ else
   log "installing base packages"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq ca-certificates curl git ufw >/dev/null
+  apt-get install -y -qq ca-certificates curl git ufw python3 >/dev/null
 
   if ! command -v node >/dev/null 2>&1 || [[ "$(node -p 'Number(process.versions.node.split(".")[0])')" -lt 22 ]]; then
     log "installing Node.js 24"
@@ -226,6 +228,30 @@ fi
 log "installing chain dependencies"
 ( cd "${INSTALL_DIR}/chain" && npm ci --omit=dev --no-audit --no-fund )
 chown -R "${NODE_USER}:${NODE_USER}" "${INSTALL_DIR}"
+
+# Fusion is the dependency-free interpreter in this checkout. The node keeps it
+# so a script can be run on the host without another toolchain, through one
+# fixed path. It stays outside the chain: nothing in chain/src imports it, and
+# the runner only reads the script it is given.
+log "installing the Fusion interpreter"
+if ! command -v python3 >/dev/null 2>&1; then
+  if [[ "${UPDATE_ONLY}" == "1" ]]; then
+    die "python3 is missing; Fusion needs it: apt-get install -y python3"
+  fi
+  apt-get install -y -qq python3 >/dev/null
+fi
+cat > "${FUSION_BIN}" <<WRAP
+#!/bin/sh
+# Run a Fusion script with the interpreter that ships in this node's checkout.
+#   loveriver-fusion script.fusion
+cd "${INSTALL_DIR}" || exit 1
+exec python3 -m fusion "\$@"
+WRAP
+chmod 0755 "${FUSION_BIN}"
+if ! ( cd "${INSTALL_DIR}" && python3 -m fusion -e 'print("fusion ok")' ) >/dev/null 2>&1; then
+  die "Fusion does not run from ${INSTALL_DIR}; check python3 and the checkout"
+fi
+printf 'fusion: %s runs %s/fusion\n' "${FUSION_BIN}" "${INSTALL_DIR}"
 
 if [[ "${UPDATE_ONLY}" == "0" ]]; then
   log "preparing data and config directories"
@@ -381,6 +407,7 @@ Loveriver Entangle node is running.
   fee wallets  ${FEE_DIR} (monthly burn timer)
   wallet       ${CONF_DIR}/miner.json ${WALLET_NOTE}
   mining       ${MINER}
+  fusion       ${FUSION_BIN} (a Fusion script: ${FUSION_BIN##*/} script.fusion)
 
   systemctl status loveriver-entangle
   systemctl list-timers loveriver-entangle-fee-burn.timer

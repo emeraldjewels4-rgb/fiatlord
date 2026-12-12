@@ -1,11 +1,11 @@
-// Behavioural checks for build/site-fiatlord.worker.js.
+// Behavioural checks for build/site-loveriver-entangle.worker.js.
 //
 // The worker is what makes the published page work at all: the prices route the
 // dashboard polls, the 501 JSON that stops it parsing the SPA shell as an
 // answer, and the cache headers that keep a hashed bundle from being re-fetched
 // while the shell stays revalidated. None of that is visible in the staged tree,
 // so staging alone cannot catch a regression in it. These checks run from
-// build/make_site_fiatlord.py --check and fail the staging run when the worker
+// build/make_site_loveriver_entangle.py --check and fail the staging run when the worker
 // stops behaving the way the deployed page depends on.
 //
 // Also runnable on its own:
@@ -24,9 +24,9 @@ import { readFileSync } from "node:fs";
 
 import { computeWorkerId } from "./worker-id.mjs";
 
-const WORKER = new URL("./site-fiatlord.worker.js", import.meta.url);
+const WORKER = new URL("./site-loveriver-entangle.worker.js", import.meta.url);
 
-const SHELL = "<!doctype html><title>FiatLord live crypto dashboard</title>";
+const SHELL = "<!doctype html><title>Loveriver Entangle live crypto dashboard</title>";
 const IMMUTABLE = "public, max-age=31536000, immutable";
 const SHELL_CACHE = "no-cache";
 const UNIMPLEMENTED = "CoinSpot signing is not available on this host";
@@ -148,7 +148,7 @@ async function call(worker, path, { method = "GET", env = host({}), ctx, body, h
   const init = { method, headers };
   if (body !== undefined) init.body = typeof body === "string" ? body : JSON.stringify(body);
   const response = await worker.fetch(
-    new Request(`https://fiatlord.example${path}`, init),
+    new Request(`https://loveriver-entangle.example${path}`, init),
     env,
     ctx,
   );
@@ -1273,7 +1273,7 @@ const CHECKED_TICKER = {
 {
   const bundle = "console.log('bundle');\n";
   const env = host({
-    "/assets/index-47a9e2aa9f75.js": {
+    "/assets/index-2153d236364c.js": {
       body: bundle,
       headers: {
         "content-type": "text/javascript; charset=utf-8",
@@ -1282,7 +1282,7 @@ const CHECKED_TICKER = {
     },
   });
   const worker = await load();
-  const { response, body } = await call(worker, "/assets/index-47a9e2aa9f75.js", { env });
+  const { response, body } = await call(worker, "/assets/index-2153d236364c.js", { env });
 
   eq("asset status", response.status, 200);
   eq("asset cache", response.headers.get("cache-control"), IMMUTABLE);

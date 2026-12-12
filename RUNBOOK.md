@@ -297,7 +297,7 @@ command line, a chat or a commit. `README.md` covers what each tool does with
 them; this table is only what a fresh checkout has to set before any of them can
 run.
 
-### Published host: FiatLord dashboard
+### Published host: Loveriver Entangle dashboard
 
 **Production is the live dashboard**:
 <https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site> (site
@@ -315,15 +315,15 @@ it has two environments, because a site is counted once while either one is
 published. Unpublishing preview does not free the slot while production stays
 published; both environments have to be unpublished to free it.
 
-### Public copy: build/make_site_fiatlord.py
+### Public copy: build/make_site_loveriver_entangle.py
 
-The dashboard published through `build/site-fiatlord.deploy.json` is staged, not
-hand-copied. `build/site-fiatlord` is disposable output: rebuild it from the
+The dashboard published through `build/site-loveriver-entangle.deploy.json` is staged, not
+hand-copied. `build/site-loveriver-entangle` is disposable output: rebuild it from the
 sources rather than editing it, or a stale file will be uploaded silently.
 
 ```
-$PY build/make_site_fiatlord.py --check   # what would change; writes nothing
-$PY build/make_site_fiatlord.py           # rebuild the staged tree
+$PY build/make_site_loveriver_entangle.py --check   # what would change; writes nothing
+$PY build/make_site_loveriver_entangle.py           # rebuild the staged tree
 ```
 
 The set comes from `build/web/index.html` and the same-origin files it
@@ -336,36 +336,86 @@ file is missing - and the tree should not be published until it resolves.
 
 #### Deploying from a clone: wrangler.jsonc
 
-`build/site-fiatlord.deploy.json` targets Freebuff Sites and names a site and a
+`build/site-loveriver-entangle.deploy.json` targets Freebuff Sites and names a site and a
 database that belong to this account. `wrangler.jsonc` is the same deployment
-for any Cloudflare account: the worker as `main`, `build/site-fiatlord` as its
+for any Cloudflare account: the worker as `main`, `build/site-loveriver-entangle` as its
 assets with the SPA fallback behind the worker, and D1 bound as `DB`. Only the
 database id needs editing.
+
+The two deploy targets are the renamed ones:
+
+| What | Name in `wrangler.jsonc` |
+| --- | --- |
+| Worker | `loveriver-entangle-dashboard` (`name`) |
+| D1 database | `loveriver-entangle-prices` (`d1_databases[0].database_name`) |
 
 1. Create the database, then paste the id it prints into `wrangler.jsonc`:
 
 ```
 npx wrangler login
-npx wrangler d1 create fiatlord-prices
+npx wrangler d1 create loveriver-entangle-prices
 ```
+
+   It prints the new database's `database_id`. Put that value in
+   `wrangler.jsonc`, in the entry that is already there, and leave
+   `database_name` alone:
+
+```jsonc
+"d1_databases": [
+  {
+    "binding": "DB",
+    "database_name": "loveriver-entangle-prices",
+    "database_id": "<the id wrangler printed>"
+  }
+]
+```
+
+   Leave a value of `REPLACE_WITH_DATABASE_ID` in place and the deploy fails: the
+   binding needs a real id. An account that ran the old deploy already has a
+   `fiatlord-prices` database and a `fiatlord-dashboard` Worker. This deploy does
+   not touch either, so the new names start with an empty table. To keep the old
+   rows, list what the account has and paste that id instead:
+
+```
+npx wrangler d1 list
+```
+
+   If you reuse the old database, set `database_name` to the name it reports
+   (`fiatlord-prices`) as well, so the file and the account agree.
 
 2. Stage the assets, then apply the schema:
 
 ```
-python build/make_site_fiatlord.py
-npx wrangler d1 execute fiatlord-prices --remote --file build/site-fiatlord.schema.sql
+python build/make_site_loveriver_entangle.py
+npx wrangler d1 execute loveriver-entangle-prices --remote --file build/site-loveriver-entangle.schema.sql
 ```
 
    Step 2 is optional - the worker creates the table on its first successful
    write - but doing it now means a wrong binding shows up immediately instead of
    as a carry-over that silently never appears.
 
-3. Deploy, then let a real quote seed the row:
+3. Deploy the Worker, then let a real quote seed the row:
 
 ```
 npx wrangler deploy
-curl -sS https://fiatlord-dashboard.<you>.workers.dev/api/coinspot/prices
-curl -sS 'https://fiatlord-dashboard.<you>.workers.dev/api/coinspot/prices?diag=stored'
+```
+
+   `name` in `wrangler.jsonc` is `loveriver-entangle-dashboard`, so this creates
+   that Worker (or updates it on a later run) and prints its
+   `<name>.<subdomain>.workers.dev` URL. Read the worker stamp first, so a deploy
+   that published another checkout is visible before the prices probe:
+
+```
+curl -sS https://loveriver-entangle-dashboard.<you>.workers.dev/api/version
+node build/worker-id.mjs
+```
+
+   `/api/version` answers `worker` with the stamp in the running Worker; the
+   second command prints the stamp of this checkout. They must match.
+
+```
+curl -sS https://loveriver-entangle-dashboard.<you>.workers.dev/api/coinspot/prices
+curl -sS 'https://loveriver-entangle-dashboard.<you>.workers.dev/api/coinspot/prices?diag=stored'
 ```
 
    The probe should answer `"source":"stored"` with `"stored":{"present":true}`.
@@ -376,7 +426,7 @@ curl -sS 'https://fiatlord-dashboard.<you>.workers.dev/api/coinspot/prices?diag=
    account.
 
 Locally the same binding works offline: `npx wrangler dev`, and once
-`npx wrangler d1 execute fiatlord-prices --local --file build/site-fiatlord.schema.sql`.
+`npx wrangler d1 execute loveriver-entangle-prices --local --file build/site-loveriver-entangle.schema.sql`.
 
 Two things about running that locally on Windows:
 
@@ -550,7 +600,7 @@ That is the 30 November 2026 hub build, not current `main`. A host built from
 the source in this checkout answers its own worker id, printed by
 `node build/worker-id.mjs`, with assets `3cf4bdcd06c0` and `db: "bound"`.
 
-- `worker` is sha256 of `build/site-fiatlord.worker.js` with that value zeroed
+- `worker` is sha256 of `build/site-loveriver-entangle.worker.js` with that value zeroed
   out, so it moves with any edit to the worker and can be recomputed from a
   clone: `node build/worker-id.mjs`. It is stamped by
   `node build/worker-id.mjs --write`, and the harness fails when the stamp is
@@ -596,7 +646,7 @@ The warning above has two outcomes, and they are not interchangeable:
 | Deliberately roll back to `main` | this checkout at `main` | worker from `node build/worker-id.mjs`, assets `3cf4bdcd06c0`, `db: "bound"` | 3,372 bytes | 400 JSON | exit 0 |
 
 The hub's worker source is not in this repository, so nothing here can rebuild
-it: `git checkout` and `build/make_site_fiatlord.py` produce the `main` row, not
+it: `git checkout` and `build/make_site_loveriver_entangle.py` produce the `main` row, not
 the hub row. A saved copy of the live shell or its `/assets` files is also not
 enough, because the worker id is a hash of the worker source they do not
 contain. Restore the deployment, or recover the source or build artifact first.
@@ -690,18 +740,18 @@ both version ids. Do it only when that loss of the hub shell is intended.
 
    ```
    node build/worker-id.mjs --check     # prints the current source id
-   $PY build/make_site_fiatlord.py --check
+   $PY build/make_site_loveriver_entangle.py --check
    ```
 
    The check must report every worker check passing and the manifest still
-   routing `/api/coinspot/prices` to `site-fiatlord.worker.js`. Stop on any
+   routing `/api/coinspot/prices` to `site-loveriver-entangle.worker.js`. Stop on any
    fault; do not stage over it.
 
-3. Rebuild the disposable tree, then deploy `build/site-fiatlord.deploy.json`
+3. Rebuild the disposable tree, then deploy `build/site-loveriver-entangle.deploy.json`
    to the same production environment and publish it:
 
    ```
-   $PY build/make_site_fiatlord.py
+   $PY build/make_site_loveriver_entangle.py
    ```
 
    Use the Sites deployment path for this manifest. Do not use
@@ -792,17 +842,17 @@ fallback only asks GitHub for the run the cron no longer starts.
 The token is a fine-grained PAT on `emeraldjewels4-rgb/fiatlord` alone, with
 `Actions: read and write` and nothing else, expiring in 90 days rather than the
 year it is allowed. It lives in
-`%USERPROFILE%\.config\fiatlord\live-check-token`, one line, with the file's ACL
+`%USERPROFILE%\.config\loveriver-entangle\live-check-token`, one line, with the file's ACL
 limited to that account. It is not in `.env`, and not in the Task Scheduler
 action: `schtasks` stores its action text in plain text, so the token goes in
 the file and the scheduled command names only the file.
 
-Two files outside the repository, both under `%USERPROFILE%\.config\fiatlord\`:
+Two files outside the repository, both under `%USERPROFILE%\.config\loveriver-entangle\`:
 
 - `dispatch-live-check.ps1` sends that `POST` with `Authorization: Bearer
   <token>`, `Accept: application/vnd.github+json` and `X-GitHub-Api-Version:
   2022-11-28`, then appends one line to
-  `%LOCALAPPDATA%\FiatLord\live-check-dispatch.log`:
+  `%LOCALAPPDATA%\Loveriver Entangle\live-check-dispatch.log`:
   `2026-11-25T15:52:04Z 204 accepted 412 ms`. The first field is the UTC time
   and the second is what happened.
 - `live-check-token`, the file above.
@@ -820,7 +870,7 @@ that never left the machine.
 From `cmd.exe`, as one line (`%USERPROFILE%` is expanded by cmd):
 
 ```
-schtasks /create /tn FiatLordLiveCheck /sc minute /mo 30 /st 00:07 /tr "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File %USERPROFILE%\.config\fiatlord\dispatch-live-check.ps1"
+schtasks /create /tn Loveriver EntangleLiveCheck /sc minute /mo 30 /st 00:07 /tr "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File %USERPROFILE%\.config\loveriver-entangle\dispatch-live-check.ps1"
 ```
 
 If the home path has a space in it, quote the script path inside `/tr` and
@@ -935,7 +985,7 @@ worker id is a deploy that is not this checkout, `db: "unbound"` is a deploy
 that lost its binding, and a 502 from the cold read is storage that is present
 but too old, unreadable, or empty.
 
-#### Caching contract: build/site-fiatlord.worker.js
+#### Caching contract: build/site-loveriver-entangle.worker.js
 
 The worker sets two cache policies, plus one rule that keeps them from
 colliding. All of it depends on names telling the truth about bytes:
@@ -987,9 +1037,9 @@ included. Those three expressions are:
 A second patch extended the default network list from 8 to 38: the `Me` array
 now also carries Arbitrum One, Gnosis, Polygon zkEVM, zkSync Era, Linea, Scroll, Mantle, opBNB, Fantom, Celo, Moonbeam, Aurora, Arbitrum Nova, Manta Pacific, Mode, Zora, Taiko, Sei, Berachain, Sonic, Unichain, Fraxtal, Metis, Kaia, Rootstock, Cronos, Kava, BOB, Ink and World Chain, each with its public RPC and
 explorer domain. A third patch lets the shell's network-API form feed extra chains in: `Me` now
-merges `localStorage["fiatlord.customNetworks"]` ahead of the built-in list, so a
+merges `localStorage["loveriver-entangle.customNetworks"]` ahead of the built-in list, so a
 saved feed appears in the selector without a rebuild. The
-patched file is `assets/index-47a9e2aa9f75.js`, named by the first 12 hex of the sha256 of its
+patched file is `assets/index-2153d236364c.js`, named by the first 12 hex of the sha256 of its
 own bytes rather than by Vite's hash -- the file is not a build output, so the
 name says what it is and still matches the bytes. `.github/check_shell_bytes.py`
 and `build/check_site_worker.mjs` name the current bundle: an intended change to
@@ -998,7 +1048,7 @@ both checks.
 
 | file | bytes | sha256 |
 | --- | --- | --- |
-| `assets/index-47a9e2aa9f75.js` | 978,534 | `47a9e2aa9f753428c680b8ee373c09606c32ef8ab3030c109fe2365ce256ecae` |
+| `assets/index-2153d236364c.js` | 978,574 | `2153d236364c767fdf539e33abe4e3983c2cb51e5003e0bfa3fcd3b3191aa54e` |
 | `assets/index-6o21nwvo.css` | 77,158 | `7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0` |
 
 The CSS name is the one the shell asked for; the JS name is not. Treat both as
@@ -1012,12 +1062,12 @@ The dashboard also runs on a plain VPS: the pinned worker unchanged under Node,
 with `env.ASSETS` served from `public/` and `env.DB` replaced by SQLite. The
 sources, systemd unit, nginx template and full procedure are in
 [deploy/vps/README.md](deploy/vps/README.md). Build the bundle with
-`$PY build/make_vps_bundle.py`, copy `build/fiatlord-vps.tar.gz` to the host,
+`$PY build/make_vps_bundle.py`, copy `build/loveriver-entangle-vps.tar.gz` to the host,
 extract it and run `sudo ./install.sh` from the extracted tree. Nothing in the
 repository connects to the host for you: SSH, DNS and the certificate are
 manual steps, documented in that README.
 
-The price snapshot is `/var/lib/fiatlord/prices.sqlite` (plus its `-wal` and
+The price snapshot is `/var/lib/loveriver-entangle/prices.sqlite` (plus its `-wal` and
 `-shm` files), the only path the unit may write to. The five-minute carry window
 and one-minute mirror interval are the Worker's own, unchanged, and
 `?diag=cold` reads this file -- so
@@ -1027,17 +1077,17 @@ as production.
 Back up by stopping the unit so the WAL is closed, then copying the directory:
 
 ```
-sudo systemctl stop fiatlord
-sudo tar -czf fiatlord-data.tar.gz -C /var/lib fiatlord
-sudo systemctl start fiatlord
+sudo systemctl stop loveriver-entangle
+sudo tar -czf loveriver-entangle-data.tar.gz -C /var/lib loveriver-entangle
+sudo systemctl start loveriver-entangle
 ```
 
 Reset by deleting the file; the next successful fetch recreates the table and
 seeds the row:
 
 ```
-sudo systemctl stop fiatlord && sudo rm -f /var/lib/fiatlord/prices.sqlite*
-sudo systemctl start fiatlord
+sudo systemctl stop loveriver-entangle && sudo rm -f /var/lib/loveriver-entangle/prices.sqlite*
+sudo systemctl start loveriver-entangle
 ```
 
 A reset costs the carry-over only: live quotes keep working, and

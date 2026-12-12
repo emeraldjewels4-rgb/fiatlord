@@ -1,4 +1,4 @@
-// Content identity for build/site-fiatlord.worker.js.
+// Content identity for build/site-loveriver-entangle.worker.js.
 //
 // The value lives in the worker as `const WORKER_ID = "<12 hex>";` and is the
 // first 12 hex of sha256 over the worker's own source with that value zeroed
@@ -6,7 +6,7 @@
 // recomputed from any clone, and it cannot be guessed from the deployed answer.
 //
 // The harness recomputes it and fails when the stamp is stale, so editing the
-// worker without restamping breaks `make_site_fiatlord.py --check` instead of
+// worker without restamping breaks `make_site_loveriver_entangle.py --check` instead of
 // shipping a host that misreports which code it runs.
 //
 //     node build/worker-id.mjs            # print the id this source hashes to
@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 
-export const WORKER_FILE = new URL("./site-fiatlord.worker.js", import.meta.url);
+export const WORKER_FILE = new URL("./site-loveriver-entangle.worker.js", import.meta.url);
 
 const STAMP = /const WORKER_ID = "[0-9a-f]{12}";/;
 const ZEROED = 'const WORKER_ID = "000000000000";';

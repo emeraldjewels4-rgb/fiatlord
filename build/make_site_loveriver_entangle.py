@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Stage the public dashboard: build/web -> build/site-fiatlord.
+"""Stage the public dashboard: build/web -> build/site-loveriver-entangle.
 
-build/site-fiatlord.deploy.json publishes build/site-fiatlord, so that directory
+build/site-loveriver-entangle.deploy.json publishes build/site-loveriver-entangle, so that directory
 has to be a copy of the sources, not a hand-maintained snapshot. A file left
 behind there is uploaded without complaint, and that is how the live page drifts
 from the page in the repo. This rebuilds the staged tree from build/web on
@@ -20,8 +20,8 @@ verbatim, so a deploy publishes exactly what build/web holds now.
 Nothing here touches the network. It only reads project files.
 
 Usage:
-    python build/make_site_fiatlord.py             # rebuild the staged tree
-    python build/make_site_fiatlord.py --check     # drift, plus the worker checks
+    python build/make_site_loveriver_entangle.py             # rebuild the staged tree
+    python build/make_site_loveriver_entangle.py --check     # drift, plus the worker checks
 
 --check also runs build/check_site_worker.mjs, the behavioural checks for the
 worker this manifest deploys: the prices route, the 501 JSON the other /api
@@ -50,9 +50,9 @@ import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "build" / "web"
-DEST = ROOT / "build" / "site-fiatlord"
-MANIFEST = ROOT / "build" / "site-fiatlord.deploy.json"
-WORKER = ROOT / "build" / "site-fiatlord.worker.js"
+DEST = ROOT / "build" / "site-loveriver-entangle"
+MANIFEST = ROOT / "build" / "site-loveriver-entangle.deploy.json"
+WORKER = ROOT / "build" / "site-loveriver-entangle.worker.js"
 WORKER_CHECK = ROOT / "build" / "check_site_worker.mjs"
 ENTRY = "index.html"
 PRICES_ROUTE = "/api/coinspot/prices"
@@ -243,7 +243,7 @@ def check_worker() -> list[str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Stage build/web into build/site-fiatlord.")
+    ap = argparse.ArgumentParser(description="Stage build/web into build/site-loveriver-entangle.")
     ap.add_argument("--check", action="store_true",
                     help="report what a run would change and write nothing")
     args = ap.parse_args()

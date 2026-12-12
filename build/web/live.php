@@ -208,7 +208,7 @@ function live_http_json(string $url): array
             CURLOPT_CONNECTTIMEOUT => 2,
             CURLOPT_TIMEOUT => LIVE_UPSTREAM_TIMEOUT_SECONDS,
             CURLOPT_HTTPHEADER => ['Accept: application/json'],
-            CURLOPT_USERAGENT => 'fiatlord-live/1.0',
+            CURLOPT_USERAGENT => 'loveriver-entangle-live/1.0',
         ]);
         $body = curl_exec($handle);
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
@@ -287,7 +287,7 @@ function live_fetch(string $origin, array $topics, ?array $previous = null): arr
 
 function live_cache_path(string $origin, array $topics): string
 {
-    return sys_get_temp_dir() . '/fiatlord-live-' . sha1($origin . '|' . implode(',', $topics)) . '.json';
+    return sys_get_temp_dir() . '/loveriver-entangle-live-' . sha1($origin . '|' . implode(',', $topics)) . '.json';
 }
 
 /** @return array<string, mixed>|null */
@@ -386,7 +386,7 @@ function live_slot(): array
 {
     $opened = false;
     for ($index = 0; $index < LIVE_MAX_STREAMS; $index += 1) {
-        $path = sys_get_temp_dir() . '/fiatlord-live-slot-' . $index . '.lock';
+        $path = sys_get_temp_dir() . '/loveriver-entangle-live-slot-' . $index . '.lock';
         $handle = @fopen($path, 'c');
         if ($handle === false) {
             continue;

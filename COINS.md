@@ -1,12 +1,13 @@
 # Coins and assets
 
 This repository creates **one coin: LVR**. Everything else below is either a
-planned Bitcoin Rune, a legacy mirror label, or an external asset that the
-dashboard and quote desk read.
+token on top of that coin's chain, a planned Bitcoin Rune, a legacy mirror
+label, or an external asset that the dashboard and quote desk read.
 
 | Name | What it is | Status |
 | --- | --- | --- |
 | **LVR** | Native coin of the Loveriver Entangle chain | Experimental chain coin |
+| **NIGHTOWL** | Token on top of Loveriver Entangle | Not implemented here: no contract, issuer or supply |
 | **BUFFRUNE** | Planned Bitcoin Rune | Not etched or deployed here |
 | **LWC/AUD**, `LWCBridged` | Legacy x10 mirror labels | Not a coin issued here |
 | **BTC, ETH, USDC, USDT, AVAX, AUD** | External market and quote assets | Not issued here |
@@ -21,6 +22,18 @@ and is the unit shown by the wallet, API and explorer.
 - Initial block reward: 50 LVR, halving every 2,000,000 blocks.
 - The chain is experimental and unaudited. It has no exchange or custody
   integration, and its coins should not be treated as valuable.
+
+## NIGHTOWL — a token on Loveriver Entangle
+
+NIGHTOWL is a token that sits **on top of** the chain, not the chain's coin. LVR
+stays the native coin: it pays block rewards and fees, and it is the unit the
+wallet, API and explorer show.
+
+Nothing in this repository issues NIGHTOWL. There is no token contract, no
+issuance rule, no supply and no balance for it in `chain/src`, and the explorer
+has no view for it. Treat the name as a documented plan: a token would need its
+own issuer and rules, the same way the chain's account model holds only LVR
+today.
 
 ## BUFFRUNE — a planned Bitcoin Rune
 

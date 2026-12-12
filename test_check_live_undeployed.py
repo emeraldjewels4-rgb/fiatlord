@@ -35,7 +35,7 @@ import time
 from unittest import SkipTest
 
 ROOT = pathlib.Path(__file__).resolve().parent
-WORKER_SOURCE = "build/site-fiatlord.worker.js"
+WORKER_SOURCE = "build/site-loveriver-entangle.worker.js"
 STAMP = re.compile(r'const WORKER_ID = "([0-9a-f]{12})"')
 PAGE_ID = "112233445566"
 KNOWN_WORKER = "19ca0fd6378c"

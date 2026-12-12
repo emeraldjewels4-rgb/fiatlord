@@ -42,7 +42,7 @@ jobs:
         run: python check_sources.py
 
       - name: Staged tree matches build/web, and the worker passes
-        run: python build/make_site_fiatlord.py --check
+        run: python build/make_site_loveriver_entangle.py --check
 
       # Deliberately after --check: --check compares the checkout with a tree
       # built from that same checkout, so a mangled line ending moves both and
@@ -106,7 +106,7 @@ jobs:
           import sys
           import tarfile
 
-          bundle = pathlib.Path('build/fiatlord-vps.tar.gz')
+          bundle = pathlib.Path('build/loveriver-entangle-vps.tar.gz')
           with tarfile.open(bundle, 'r:gz') as archive:
               members = [(member, archive.extractfile(member).read() if member.isfile() else None)
                          for member in archive.getmembers()]
@@ -130,7 +130,7 @@ jobs:
   # install.sh is the file a human actually runs on the VPS, and check_vps_host
   # boots the stage directory instead of it. This job runs the installer from
   # the extracted tarball twice -- fresh, then upgrade -- with a prefixed ROOT,
-  # and asserts the snapshot row and /etc/fiatlord.env survive while the worker,
+  # and asserts the snapshot row and /etc/loveriver-entangle.env survive while the worker,
   # page and build stamp are replaced.
   vps-install:
     name: VPS installer preserves data across an upgrade
@@ -157,18 +157,18 @@ jobs:
       - name: Verify the systemd unit
         run: |
           if ! command -v systemd-analyze >/dev/null 2>&1; then
-            echo "::error::systemd-analyze is not installed on this runner; fiatlord.service was not verified"
+            echo "::error::systemd-analyze is not installed on this runner; loveriver-entangle.service was not verified"
             exit 1
           fi
           sudo ln -sf "$(command -v node)" /usr/bin/node
-          # fiatlord.service names OnFailure=fiatlord-alert.service, and that
-          # unit runs /opt/fiatlord/report-failure.sh by absolute path. Stage
+          # loveriver-entangle.service names OnFailure=loveriver-entangle-alert.service, and that
+          # unit runs /opt/loveriver-entangle/report-failure.sh by absolute path. Stage
           # both where the units expect them, or verify reports them missing.
-          sudo mkdir -p /opt/fiatlord
-          sudo install -m 0755 deploy/vps/report-failure.sh /opt/fiatlord/report-failure.sh
-          sudo install -m 0644 deploy/vps/fiatlord-alert.service /etc/systemd/system/
+          sudo mkdir -p /opt/loveriver-entangle
+          sudo install -m 0755 deploy/vps/report-failure.sh /opt/loveriver-entangle/report-failure.sh
+          sudo install -m 0644 deploy/vps/loveriver-entangle-alert.service /etc/systemd/system/
           systemd-analyze verify --recursive-errors=no \
-            deploy/vps/fiatlord.service deploy/vps/fiatlord-alert.service
+            deploy/vps/loveriver-entangle.service deploy/vps/loveriver-entangle-alert.service
 
       # That script also hides the sqlite3 CLI from PATH and requires both an
       # upgrade and `install.sh --rollback` to refuse before they move `current`,
@@ -181,6 +181,12 @@ jobs:
 
       - name: Check the README checksum gate stops a bad tarball
         run: python build/check_vps_gate.py
+
+      # A host that was installed before the rename keeps its database and
+      # backups under the old paths. migrate.sh is the only step that moves
+      # them, so it runs here against a prefixed ROOT.
+      - name: Migrate an old-name install and check what arrives
+        run: python build/check_vps_migrate.py
 
   # Break-glass: the tarball only exists if someone builds it, and an outage is
   # the worst time to need a checkout, Python and Node. Every push to main
@@ -211,18 +217,18 @@ jobs:
       # one inside the tarball, not just a file that happens to share its name.
       - name: Checksum the tarball and verify its build stamp
         run: |
-          (cd build && sha256sum fiatlord-vps.tar.gz > fiatlord-vps.tar.gz.sha256)
-          cp build/vps-stage/BUILD.json build/fiatlord-vps.BUILD.json
-          tar -xOf build/fiatlord-vps.tar.gz BUILD.json | cmp - build/fiatlord-vps.BUILD.json
-          cat build/fiatlord-vps.tar.gz.sha256
+          (cd build && sha256sum loveriver-entangle-vps.tar.gz > loveriver-entangle-vps.tar.gz.sha256)
+          cp build/vps-stage/BUILD.json build/loveriver-entangle-vps.BUILD.json
+          tar -xOf build/loveriver-entangle-vps.tar.gz BUILD.json | cmp - build/loveriver-entangle-vps.BUILD.json
+          cat build/loveriver-entangle-vps.tar.gz.sha256
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fiatlord-vps-bundle
+          name: loveriver-entangle-vps-bundle
           path: |
-            build/fiatlord-vps.tar.gz
-            build/fiatlord-vps.tar.gz.sha256
-            build/fiatlord-vps.BUILD.json
+            build/loveriver-entangle-vps.tar.gz
+            build/loveriver-entangle-vps.tar.gz.sha256
+            build/loveriver-entangle-vps.BUILD.json
           if-no-files-found: error
           retention-days: 90
 

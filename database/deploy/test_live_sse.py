@@ -360,7 +360,7 @@ class LiveSseHarness(unittest.TestCase):
         handles = []
         try:
             for index in range(8):
-                path = self.temp_path / f"fiatlord-live-slot-{index}.lock"
+                path = self.temp_path / f"loveriver-entangle-live-slot-{index}.lock"
                 handle = path.open("a+")
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 handles.append(handle)

@@ -143,7 +143,7 @@ def main() -> int:
         fail(f"{SERVER.relative_to(ROOT)} is missing")
         return 1
 
-    workdir = pathlib.Path(tempfile.mkdtemp(prefix="fiatlord-failfast-check-"))
+    workdir = pathlib.Path(tempfile.mkdtemp(prefix="loveriver-entangle-failfast-check-"))
     try:
         corrupt = workdir / "corrupt-data"
         corrupt.mkdir()

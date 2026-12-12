@@ -10,7 +10,7 @@ running it:
     python build/check_vps_host.py
 
 It first reads the stamp inside the tarball already on disk
-(`build/fiatlord-vps.tar.gz` -> `BUILD.json`) and fails if that bundle predates
+(`build/loveriver-entangle-vps.tar.gz` -> `BUILD.json`) and fails if that bundle predates
 the checkout, then rebuilds `build/vps-stage` from the checkout (never from a
 bundle lying around), starts `build/vps-stage/server.mjs` on loopback with a
 throwaway `DATA_DIR`, and asserts the contract production serves:
@@ -48,10 +48,10 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
 STAGE = BUILD / "vps-stage"
-WORKER = BUILD / "site-fiatlord.worker.js"
+WORKER = BUILD / "site-loveriver-entangle.worker.js"
 WEB = BUILD / "web"
 SERVER = STAGE / "server.mjs"
-TARBALL = BUILD / "fiatlord-vps.tar.gz"
+TARBALL = BUILD / "loveriver-entangle-vps.tar.gz"
 
 # The lifetimes the Worker sets and the dashboard is built around. Spelled out
 # rather than imported: the point is to catch the Worker or a shim changing
@@ -340,7 +340,7 @@ def main() -> int:
     port = free_port()
     base = f"http://127.0.0.1:{port}"
 
-    workdir = pathlib.Path(tempfile.mkdtemp(prefix="fiatlord-vps-check-"))
+    workdir = pathlib.Path(tempfile.mkdtemp(prefix="loveriver-entangle-vps-check-"))
     data_dir = workdir / "data"
     data_dir.mkdir()
     log_path = workdir / "host.log"

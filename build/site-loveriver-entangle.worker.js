@@ -1,4 +1,4 @@
-// Static host for the FiatLord shell, plus the prices route and a build-identity
+// Static host for the Loveriver Entangle shell, plus the prices route and a build-identity
 // answer.
 //
 // The dashboard polls GET /api/coinspot/prices every 15 s (60 s while hidden)
@@ -248,7 +248,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "a2f44ce818b7";
+const WORKER_ID = "228b145b81c9";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";

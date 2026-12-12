@@ -11,21 +11,21 @@ This check uses the artefact that ships, not the stage directory:
 
     python build/check_vps_install.py
 
-It rebuilds `build/fiatlord-vps.tar.gz`, extracts that tarball to a temporary
+It rebuilds `build/loveriver-entangle-vps.tar.gz`, extracts that tarball to a temporary
 directory, and then runs the extracted `install.sh` twice with a prefixed `ROOT`
 (no service user, no systemd):
 
-  1. fresh install, then seed `var/lib/fiatlord/prices.sqlite` with a sentinel
-     row and a marker in `etc/fiatlord.env`;
+  1. fresh install, then seed `var/lib/loveriver-entangle/prices.sqlite` with a sentinel
+     row and a marker in `etc/loveriver-entangle.env`;
   2. upgrade: change the extracted worker, page and `BUILD.json`, install again.
 
 It passes only when the second run replaces `worker.js`, `public/` and
-`BUILD.json` and leaves the SQLite row and `etc/fiatlord.env` byte-for-byte
+`BUILD.json` and leaves the SQLite row and `etc/loveriver-entangle.env` byte-for-byte
 untouched. Exit 0 means the installer is safe to run over an existing host.
 
 A prefixed install has no service to restart, so it skips the post-restart
 health check. The last phase runs it anyway with `FORCE_HEALTH=1`, against a
-host booted from the bundle on a port written into `etc/fiatlord.env`. It
+host booted from the bundle on a port written into `etc/loveriver-entangle.env`. It
 passes only when `install.sh` uses that port and refuses a release whose
 `worker` stamp the answering process does not report. The refusal must also
 put `current` back on the release that ran before the upgrade. Two later phases
@@ -58,7 +58,7 @@ import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
-TARBALL = BUILD / "fiatlord-vps.tar.gz"
+TARBALL = BUILD / "loveriver-entangle-vps.tar.gz"
 
 SENTINEL_FETCHED_AT = 1_700_000_000_000
 SENTINEL_PRICES = '{"sentinel":"upgrade-drill"}'
@@ -97,7 +97,7 @@ def build_bundle() -> bool:
     # Publish the sidecar the way the break-glass workflow does, so the install
     # check can prove the extracted BUILD.json matches it.
     stage_stamp = BUILD / "vps-stage" / "BUILD.json"
-    sidecar = BUILD / "fiatlord-vps.BUILD.json"
+    sidecar = BUILD / "loveriver-entangle-vps.BUILD.json"
     if stage_stamp.is_file():
         sidecar.write_bytes(stage_stamp.read_bytes())
         ok("wrote the BUILD.json sidecar")
@@ -314,7 +314,7 @@ def missing_sqlite3_phase(
     exit non-zero and leave `current` where it was instead of moving to a
     release nobody backed up.
     """
-    db = root / "var" / "lib" / "fiatlord" / "prices.sqlite"
+    db = root / "var" / "lib" / "loveriver-entangle" / "prices.sqlite"
     if not db.is_file():
         fail("missing sqlite3: no prices.sqlite to protect")
         return
@@ -325,7 +325,7 @@ def missing_sqlite3_phase(
     previous = current.parent / "previous"
     prior_release = previous.resolve() if previous.is_symlink() else None
     backups_before = (
-        sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+        sorted(p.name for p in backup_dir.glob("loveriver-entangle-*.db"))
         if backup_dir.is_dir()
         else []
     )
@@ -361,7 +361,7 @@ def missing_sqlite3_phase(
         else:
             fail("missing sqlite3: current moved even though the install failed")
         backups_after = (
-            sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+            sorted(p.name for p in backup_dir.glob("loveriver-entangle-*.db"))
             if backup_dir.is_dir()
             else []
         )
@@ -404,7 +404,7 @@ def missing_sqlite3_rollback_phase(
         fail("missing sqlite3 rollback: current and previous are the same release")
         return
     backups_before = (
-        sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+        sorted(p.name for p in backup_dir.glob("loveriver-entangle-*.db"))
         if backup_dir.is_dir()
         else []
     )
@@ -436,7 +436,7 @@ def missing_sqlite3_rollback_phase(
     else:
         fail("missing sqlite3 rollback: previous moved even though the rollback failed")
     backups_after = (
-        sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+        sorted(p.name for p in backup_dir.glob("loveriver-entangle-*.db"))
         if backup_dir.is_dir()
         else []
     )
@@ -469,7 +469,7 @@ def tampered_shell_phase(
     live_index = (current / "public" / "index.html").read_bytes()
     releases_before = sorted(p.name for p in releases.iterdir() if p.is_dir())
     backups_before = (
-        sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+        sorted(p.name for p in backup_dir.glob("loveriver-entangle-*.db"))
         if backup_dir.is_dir()
         else []
     )
@@ -502,7 +502,7 @@ def tampered_shell_phase(
         else:
             fail(f"tampered shell: the refusal changed the releases: {releases_before} -> {releases_after}")
         backups_after = (
-            sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+            sorted(p.name for p in backup_dir.glob("loveriver-entangle-*.db"))
             if backup_dir.is_dir()
             else []
         )
@@ -529,7 +529,7 @@ def backup_copy_phase(
     directory that is not there has to stop the switch rather than leave a
     local backup that looks copied.
     """
-    env_file = root / "etc" / "fiatlord.env"
+    env_file = root / "etc" / "loveriver-entangle.env"
     if not env_file.is_file() or not current.is_symlink():
         fail("off-box copy: no env file or no current release to install over")
         return
@@ -555,14 +555,14 @@ def backup_copy_phase(
     try:
         mirror.mkdir(parents=True, exist_ok=True)
         set_copy_dir(mirror)
-        before = {p.name for p in backup_dir.glob("fiatlord-*.db")}
+        before = {p.name for p in backup_dir.glob("loveriver-entangle-*.db")}
         new_release("offboxCopyDrill")
         done = install(bundle, root, node_bin, sqlite3_dir=sqlite3_dir)
         if not check_install(done, "off-box copy"):
             print(tail(done.stdout + done.stderr))
             return
-        added = sorted({p.name for p in backup_dir.glob("fiatlord-*.db")} - before)
-        copied = sorted(p.name for p in mirror.glob("fiatlord-*.db"))
+        added = sorted({p.name for p in backup_dir.glob("loveriver-entangle-*.db")} - before)
+        copied = sorted(p.name for p in mirror.glob("loveriver-entangle-*.db"))
         if len(added) != 1:
             fail(f"off-box copy: expected one new local backup, got {added}")
         elif copied != added:
@@ -593,7 +593,7 @@ def backup_copy_phase(
             ok("off-box copy: current stayed on the live release")
         else:
             fail("off-box copy: current moved even though the copy failed")
-        if sorted(p.name for p in mirror.glob("fiatlord-*.db")) == copied:
+        if sorted(p.name for p in mirror.glob("loveriver-entangle-*.db")) == copied:
             ok("off-box copy: the failed copy added nothing to the mirror")
         else:
             fail("off-box copy: the failed copy left a file in the mirror")
@@ -603,16 +603,16 @@ def backup_copy_phase(
         previous_link = current.parent / "previous"
         before_links = (current.resolve(), previous_link.resolve())
         set_copy_dir(mirror)
-        local_before = {p.name for p in backup_dir.glob("fiatlord-*.db")}
-        mirror_before = {p.name for p in mirror.glob("fiatlord-*.db")}
+        local_before = {p.name for p in backup_dir.glob("loveriver-entangle-*.db")}
+        mirror_before = {p.name for p in mirror.glob("loveriver-entangle-*.db")}
         rolled = install(
             bundle, root, node_bin, sqlite3_dir=sqlite3_dir, args=("--rollback",)
         )
         if not check_install(rolled, "off-box copy on rollback"):
             print(tail(rolled.stdout + rolled.stderr))
             return
-        added = sorted({p.name for p in backup_dir.glob("fiatlord-*.db")} - local_before)
-        mirrored = sorted({p.name for p in mirror.glob("fiatlord-*.db")} - mirror_before)
+        added = sorted({p.name for p in backup_dir.glob("loveriver-entangle-*.db")} - local_before)
+        mirrored = sorted({p.name for p in mirror.glob("loveriver-entangle-*.db")} - mirror_before)
         if len(added) == 1 and mirrored == added:
             ok("off-box copy on rollback: the rollback backup is in the mirror")
         else:
@@ -663,7 +663,7 @@ def backup_name_phase(
     the next 20 seconds and require the run to pick a suffixed one instead.
     The mirror is asserted because local retention keeps only 5 files.
     """
-    env_file = root / "etc" / "fiatlord.env"
+    env_file = root / "etc" / "loveriver-entangle.env"
     if not env_file.is_file() or not current.is_symlink():
         fail("backup name: no env file or no current release")
         return
@@ -676,7 +676,7 @@ def backup_name_phase(
         for offset in range(20):
             stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(start + offset))
             for suffix in ("", "-1", "-2", "-3"):
-                path = backup_dir / f"fiatlord-{stamp}{suffix}.db"
+                path = backup_dir / f"loveriver-entangle-{stamp}{suffix}.db"
                 if not path.exists():
                     path.write_bytes(b"")
                     placeholders.append(path)
@@ -689,7 +689,7 @@ def backup_name_phase(
             print(tail(combined))
             return
         ok("backup name: install.sh --rollback survived a taken backup name")
-        match = re.search(r"backed up .* to (\S*fiatlord-[0-9T]+-\d+\.db)", combined)
+        match = re.search(r"backed up .* to (\S*loveriver-entangle-[0-9T]+-\d+\.db)", combined)
         if match is None:
             fail("backup name: the backup did not take a suffixed name")
             print(tail(combined))
@@ -707,6 +707,61 @@ def backup_name_phase(
             except OSError:
                 pass
         env_file.write_bytes(original_env)
+
+
+def previous_tree_phase(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    current: pathlib.Path,
+    sqlite3_dir: str,
+) -> None:
+    """A bundle that reuses a stamp but not a file must not reuse its release.
+
+    The release id has to cover the whole bundle. An id built from BUILD.json
+    alone lets a bundle with an edited worker.js land on the directory
+    `previous` names, and staging deletes and re-copies that tree before the
+    backup runs.
+    """
+    previous = current.parent / "previous"
+    if not current.is_symlink() or not previous.is_symlink():
+        fail("previous tree: no current/previous pair to install over")
+        return
+    old = previous.resolve()
+    old_worker = (old / "worker.js").read_bytes()
+    old_stamp = (old / "BUILD.json").read_bytes()
+    old_index = (old / "public" / "index.html").read_bytes()
+    worker = bundle / "worker.js"
+    stamp_path = bundle / "BUILD.json"
+    index_path = bundle / "public" / "index.html"
+    keep = (worker.read_bytes(), stamp_path.read_bytes(), index_path.read_bytes())
+    try:
+        # The older release's own stamp and page, so the identity check passes,
+        # with a worker.js that no release has run.
+        index_path.write_bytes(old_index)
+        stamp_path.write_bytes(old_stamp)
+        worker.write_bytes(old_worker + b"\n// previous-tree drill: edited worker\n")
+        done = install(bundle, root, node_bin, sqlite3_dir=sqlite3_dir)
+        if not check_install(done, "previous tree"):
+            print(tail(done.stdout + done.stderr))
+        # A successful install prunes the tree `previous` named, and that is
+        # fine: pruning runs after the backup and the switch. What must never
+        # happen is that tree coming back with different bytes in it.
+        reused = old.is_dir() and (old / "worker.js").is_file() and (
+            (old / "worker.js").read_bytes() != old_worker
+        )
+        if reused:
+            fail("previous tree: the install replaced the tree previous names")
+        else:
+            ok("previous tree: the tree previous named was not replaced")
+        if current.is_symlink() and current.resolve() != old:
+            ok("previous tree: the edited worker went to its own release")
+        else:
+            fail("previous tree: current moved onto the reused release directory")
+    finally:
+        worker.write_bytes(keep[0])
+        stamp_path.write_bytes(keep[1])
+        index_path.write_bytes(keep[2])
 
 
 def _point_link(link: pathlib.Path, target: pathlib.Path) -> None:
@@ -749,7 +804,7 @@ def rollback_schema_phase(
     original_current = current_stamp.read_bytes()
     original_previous = previous_stamp.read_bytes()
     backups_before = (
-        sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+        sorted(p.name for p in backup_dir.glob("loveriver-entangle-*.db"))
         if backup_dir.is_dir()
         else []
     )
@@ -789,7 +844,7 @@ def rollback_schema_phase(
             if previous.is_symlink() and previous.resolve() != old:
                 _point_link(previous, old)
         backups_after = (
-            sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+            sorted(p.name for p in backup_dir.glob("loveriver-entangle-*.db"))
             if backup_dir.is_dir()
             else []
         )
@@ -965,7 +1020,7 @@ def smoke_installed(
             "PUBLIC_DIR": str(installed / "public"),
         }
     )
-    log_fd, log_name = tempfile.mkstemp(prefix="fiatlord-smoke-")
+    log_fd, log_name = tempfile.mkstemp(prefix="loveriver-entangle-smoke-")
     os.close(log_fd)
     log_path = pathlib.Path(log_name)
     proc = subprocess.Popen(
@@ -1212,8 +1267,8 @@ def health_phase(
     boot; there is no curl to be missing.
     """
     root = workdir / "health-root"
-    env_file = root / "etc" / "fiatlord.env"
-    installed = root / "opt" / "fiatlord"
+    env_file = root / "etc" / "loveriver-entangle.env"
+    installed = root / "opt" / "loveriver-entangle"
     current = installed / "current"
     previous = installed / "previous"
 
@@ -1230,13 +1285,13 @@ def health_phase(
     if not set_env_port(env_file, port):
         return
 
-    proc = start_host(bundle, root / "var" / "lib" / "fiatlord", port, node_bin)
+    proc = start_host(bundle, root / "var" / "lib" / "loveriver-entangle", port, node_bin)
     if proc is None:
         return
 
     # Seed a snapshot row, so the failed upgrade below has to take a backup
     # before it moves `current`, and the revert path runs only after it.
-    if not seed_row(node_bin, root / "var" / "lib" / "fiatlord" / "prices.sqlite"):
+    if not seed_row(node_bin, root / "var" / "lib" / "loveriver-entangle" / "prices.sqlite"):
         return
 
     stamp_path = bundle / "BUILD.json"
@@ -1272,7 +1327,7 @@ def health_phase(
                 fail("health: the failed release is not recorded as previous")
 
             # The failure has to be visible on the host, not only on stderr.
-            data = root / "var" / "lib" / "fiatlord"
+            data = root / "var" / "lib" / "loveriver-entangle"
             marker = data / "FAILED"
             failure_log = data / "failures.log"
             if marker.is_file() and "health check" in marker.read_text():
@@ -1286,7 +1341,7 @@ def health_phase(
 
             # The swap and the revert both moved `current`, and both must sit
             # after a backup of the live database.
-            backups = sorted((installed / "backups").glob("fiatlord-*.db"))
+            backups = sorted((installed / "backups").glob("loveriver-entangle-*.db"))
             if backups:
                 ok("health: the failed upgrade took a backup before it moved current")
             else:
@@ -1307,10 +1362,10 @@ def health_phase(
                 fail(f"health: the check did not use the port from the env file ({wanted})")
                 print(tail(good.stdout))
             else:
-                ok("health: install.sh checked the port from /etc/fiatlord.env")
+                ok("health: install.sh checked the port from /etc/loveriver-entangle.env")
 
         # A release that answered its check must clear the older marker.
-        data = root / "var" / "lib" / "fiatlord"
+        data = root / "var" / "lib" / "loveriver-entangle"
         if not (data / "FAILED").exists():
             ok("health: a healthy install cleared the failure marker")
         else:
@@ -1394,7 +1449,7 @@ def main() -> int:
     if expected_worker is None:
         return 1
 
-    workdir = pathlib.Path(tempfile.mkdtemp(prefix="fiatlord-install-check-"))
+    workdir = pathlib.Path(tempfile.mkdtemp(prefix="loveriver-entangle-install-check-"))
     bundle = workdir / "bundle"
     root = workdir / "root"
     bundle.mkdir()
@@ -1441,7 +1496,7 @@ def main() -> int:
 
         # Build identity: the extracted BUILD.json must match the sidecar the
         # break-glass bundle publishes next to the tarball.
-        sidecar = BUILD / "fiatlord-vps.BUILD.json"
+        sidecar = BUILD / "loveriver-entangle-vps.BUILD.json"
         if sidecar.is_file():
             if build_stamp.read_bytes() != sidecar.read_bytes():
                 fail("extracted BUILD.json does not match the .BUILD.json sidecar")
@@ -1458,13 +1513,13 @@ def main() -> int:
             return 1
         ok("BUILD.json indexSha256 matches the shipped shell")
 
-        installed = root / "opt" / "fiatlord"
+        installed = root / "opt" / "loveriver-entangle"
         current = installed / "current"
         releases = installed / "releases"
         public = current / "public"
-        env_file = root / "etc" / "fiatlord.env"
-        unit = root / "etc" / "systemd" / "system" / "fiatlord.service"
-        data_db = root / "var" / "lib" / "fiatlord" / "prices.sqlite"
+        env_file = root / "etc" / "loveriver-entangle.env"
+        unit = root / "etc" / "systemd" / "system" / "loveriver-entangle.service"
+        data_db = root / "var" / "lib" / "loveriver-entangle" / "prices.sqlite"
 
         original_worker = (bundle / "worker.js").read_bytes()
         original_index = (bundle / "public" / "index.html").read_bytes()
@@ -1477,7 +1532,7 @@ def main() -> int:
             return 1
 
         if not env_file.is_file():
-            fail("fresh install wrote no /etc/fiatlord.env")
+            fail("fresh install wrote no /etc/loveriver-entangle.env")
             return 1
         if b"HOST=127.0.0.1" not in env_file.read_bytes():
             fail("fresh install's env file does not hold env.example's HOST")
@@ -1490,7 +1545,7 @@ def main() -> int:
             (current / "sqlite-store.mjs", "sqlite shim"),
             (current / "BUILD.json", "build stamp"),
             (unit, "systemd unit"),
-            (root / "etc" / "systemd" / "system" / "fiatlord-alert.service", "failure alert unit"),
+            (root / "etc" / "systemd" / "system" / "loveriver-entangle-alert.service", "failure alert unit"),
             (installed / "report-failure.sh", "failure recorder"),
         ):
             if path.is_file():
@@ -1498,10 +1553,10 @@ def main() -> int:
             else:
                 fail(f"fresh install did not write {label}: {path}")
 
-        if unit.is_file() and "OnFailure=fiatlord-alert.service" in unit.read_text():
+        if unit.is_file() and "OnFailure=loveriver-entangle-alert.service" in unit.read_text():
             ok("fresh install's unit starts the failure alert unit")
         else:
-            fail("the installed unit does not name OnFailure=fiatlord-alert.service")
+            fail("the installed unit does not name OnFailure=loveriver-entangle-alert.service")
 
         if not current.is_symlink():
             fail("fresh install did not create the current symlink")
@@ -1521,7 +1576,7 @@ def main() -> int:
 
         smoke_installed(
             current,
-            root / "var" / "lib" / "fiatlord",
+            root / "var" / "lib" / "loveriver-entangle",
             node_bin,
             expected_worker,
             original_index,
@@ -1592,11 +1647,11 @@ def main() -> int:
             ok("upgrade left no public.new behind")
 
         if not env_file.is_file():
-            fail("upgrade removed /etc/fiatlord.env")
+            fail("upgrade removed /etc/loveriver-entangle.env")
         elif env_file.read_bytes() != env_after_marker:
-            fail("upgrade rewrote /etc/fiatlord.env instead of leaving it alone")
+            fail("upgrade rewrote /etc/loveriver-entangle.env instead of leaving it alone")
         else:
-            ok("upgrade left /etc/fiatlord.env byte-for-byte unchanged")
+            ok("upgrade left /etc/loveriver-entangle.env byte-for-byte unchanged")
 
         row = read_row(node_bin, data_db)
         if row is None:
@@ -1610,7 +1665,7 @@ def main() -> int:
         # database before switching current. Exactly one backup should exist
         # now, and it must be a readable database with the same row.
         backup_dir = installed / "backups"
-        backup_files = sorted(backup_dir.glob("fiatlord-*.db")) if backup_dir.is_dir() else []
+        backup_files = sorted(backup_dir.glob("loveriver-entangle-*.db")) if backup_dir.is_dir() else []
         if len(backup_files) != 1:
             fail(
                 "upgrade did not leave exactly one backup; found "
@@ -1691,12 +1746,12 @@ def main() -> int:
             releases,
             backup_dir,
             sqlite3_on_path,
-            root / "var" / "lib" / "fiatlord",
+            root / "var" / "lib" / "loveriver-entangle",
         )
 
         smoke_installed(
             current,
-            root / "var" / "lib" / "fiatlord",
+            root / "var" / "lib" / "loveriver-entangle",
             node_bin,
             expected_worker,
             upgraded_index,
@@ -1734,7 +1789,7 @@ def main() -> int:
                     fail("failed copy: the worker changed even though the copy failed")
                 else:
                     ok("failed copy: the worker was not touched")
-                assert_serves(current, root / "var" / "lib" / "fiatlord", upgraded_index)
+                assert_serves(current, root / "var" / "lib" / "loveriver-entangle", upgraded_index)
         finally:
             index_source.chmod(0o644)
 
@@ -1765,6 +1820,12 @@ def main() -> int:
             root / "var" / "lib" / "offbox",
             sqlite3_on_path,
         )
+
+        # --- a stamp that does not cover the code --------------------------
+        # The release id hashes the whole bundle, so an edited worker.js can
+        # never land on the directory `previous` names.
+        previous_tree_phase(bundle, root, node_bin, current, sqlite3_on_path)
+
 
         if failures:
             return 1

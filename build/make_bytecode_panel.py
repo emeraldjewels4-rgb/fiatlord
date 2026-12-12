@@ -202,8 +202,8 @@ header('Cache-Control: no-cache');
 <head><meta charset="utf-8">
 
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bytecode panel - FiatLord</title>
-<meta name="description" content="The runtime bytecode of every deployed FiatLord contract, with its size, address and sha256.">
+<title>Bytecode panel - Loveriver Entangle</title>
+<meta name="description" content="The runtime bytecode of every deployed Loveriver Entangle contract, with its size, address and sha256.">
 <meta name="theme-color" content="#020617">
 <style>
   :root {

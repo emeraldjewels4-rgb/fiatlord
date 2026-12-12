@@ -7,7 +7,7 @@ is one edit away from `text=auto`: after it, a Windows clone with
 `core.autocrlf=true` rewrites the shell to LF and the page ships 3,303 bytes
 instead of 3,368.
 
-`build/make_site_fiatlord.py --check` cannot catch that on its own. It compares
+`build/make_site_loveriver_entangle.py --check` cannot catch that on its own. It compares
 the checkout in `build/web` with a staged copy built from that same checkout, so
 both sides move together and it reports no drift. These pins compare against the
 bytes that are actually published, which is the only fixed point available.
@@ -24,17 +24,15 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-# What production serves today, and what build/make_site_fiatlord.py stages from
+# What production serves today, and what build/make_site_loveriver_entangle.py stages from
 # build/web. An intended change to the page means new bytes here as well - that
 # is the point: the hash cannot drift without someone saying so.
 PINNED = {
-    "build/web/index.html": "42bd57698900719b26c731c5b3d0dc09008c4a75a1938ebac6a774305de6270a",
+    "build/web/index.html": "305339b0575d5525b0c3b127a57c7baa04f6ba04d01f948bce72d41d96ad1518",
     "build/web/ads.html": "b084a4ec91d0fbb3bf47d4ea5450fb289ccce30a253d1354a86d6affbe929922",
     "build/web/ads.js": "977d35b73e215bb4955e8c5655f05264cf471bca13d9579dc8e7389b868174dd",
-    "build/web/assets/index-6o21nwvo.css":
-        "7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0",
-    "build/web/assets/index-47a9e2aa9f75.js":
-        "47a9e2aa9f753428c680b8ee373c09606c32ef8ab3030c109fe2365ce256ecae",
+    "build/web/assets/index-6o21nwvo.css": "7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0",
+    "build/web/assets/index-2153d236364c.js": "2153d236364c767fdf539e33abe4e3983c2cb51e5003e0bfa3fcd3b3191aa54e",
 }
 
 

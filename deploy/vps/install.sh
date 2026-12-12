@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Install or upgrade the self-hosted FiatLord host.
+# Install or upgrade the self-hosted Loveriver Entangle host.
 #
 # Run from an extracted bundle, as root:
 #
 #     sudo ./install.sh
 #
-# The SQLite snapshot lives in /var/lib/fiatlord and is never touched here, so
-# re-running this after a new bundle is the upgrade path. /etc/fiatlord.env is
+# The SQLite snapshot lives in /var/lib/loveriver-entangle and is never touched here, so
+# re-running this after a new bundle is the upgrade path. /etc/loveriver-entangle.env is
 # created once and then left alone. Re-running it with the bundle that is
 # already current copies nothing and exits 0.
 #
 # Testing without touching the host: set ROOT to a writable directory. Nothing
 # is then installed system-wide, no user is created and systemctl is skipped:
 #
-#     ROOT=/tmp/fiatlord-test NODE_BIN=/usr/local/bin/node ./install.sh
+#     ROOT=/tmp/loveriver-entangle-test NODE_BIN=/usr/local/bin/node ./install.sh
 #
 # A prefixed install also skips the post-restart health check. FORCE_HEALTH=1
 # runs it anyway, which is how build/check_vps_install.py tests the check.
@@ -60,13 +60,13 @@ for arg in "$@"; do
   esac
 done
 
-opt_dir="$ROOT/opt/fiatlord"
+opt_dir="$ROOT/opt/loveriver-entangle"
 releases_dir="$opt_dir/releases"
 current_link="$opt_dir/current"
 previous_link="$opt_dir/previous"
-data_dir="$ROOT/var/lib/fiatlord"
+data_dir="$ROOT/var/lib/loveriver-entangle"
 etc_dir="$ROOT/etc"
-env_file="$ROOT/etc/fiatlord.env"
+env_file="$ROOT/etc/loveriver-entangle.env"
 systemd_dir="$ROOT/etc/systemd/system"
 
 schema_value() {
@@ -151,7 +151,7 @@ check_health() {
   # The process that answers /api/version must be the release named here. A
   # restart that did not happen leaves the old process answering, so the worker
   # stamp must match -- a 200 alone is not proof. The port comes from
-  # /etc/fiatlord.env, because install.sh writes that file once and the operator
+  # /etc/loveriver-entangle.env, because install.sh writes that file once and the operator
   # may change PORT afterwards.
   local release="$1" expected seen="" url
   expected=$(schema_value "$release/BUILD.json" worker)
@@ -168,14 +168,14 @@ check_health() {
     sleep 0.5
   done
   echo "health check did not pass: $url reports worker ${seen:-<none>}, the release is ${expected:-<any>}." >&2
-  echo "An old process may still be serving; check journalctl -u fiatlord." >&2
+  echo "An old process may still be serving; check journalctl -u loveriver-entangle." >&2
   return 1
 }
 
 restart_service() {
   # Restart the unit. A prefixed test install has no service to touch.
   if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl restart fiatlord
+    systemctl restart loveriver-entangle
     return
   fi
   return 0
@@ -188,10 +188,10 @@ backup_database() {
   if [ -n "$ROOT" ]; then
     # On a prefixed (test) install the env file still holds the real host path,
     # but the seeded database lives under ROOT, so use the install's data dir.
-    data_dir="$ROOT/var/lib/fiatlord"
+    data_dir="$ROOT/var/lib/loveriver-entangle"
     db_path="$data_dir/prices.sqlite"
   else
-    data_dir=$(env_file_value DATA_DIR /var/lib/fiatlord)
+    data_dir=$(env_file_value DATA_DIR /var/lib/loveriver-entangle)
     db_path="$data_dir/prices.sqlite"
   fi
 
@@ -210,12 +210,12 @@ backup_database() {
     return 1
   fi
 
-  backup_path="$backup_dir/fiatlord-$(date +%Y%m%dT%H%M%S).db"
+  backup_path="$backup_dir/loveriver-entangle-$(date +%Y%m%dT%H%M%S).db"
   # Two switches inside one second would name the same file, and VACUUM INTO
   # refuses to write over an existing one, so count up until the name is free.
   local n=1
   while [ -e "$backup_path" ]; do
-    backup_path="$backup_dir/fiatlord-$(date +%Y%m%dT%H%M%S)-$n.db"
+    backup_path="$backup_dir/loveriver-entangle-$(date +%Y%m%dT%H%M%S)-$n.db"
     n=$((n + 1))
   done
   if ! sqlite3 "$db_path" "VACUUM INTO '$backup_path'"; then
@@ -253,7 +253,7 @@ backup_database() {
   # Keep the last 5 backups; remove older ones by timestamp name. The copy
   # above comes first, so pruning can never take the backup this run just took
   # before it reaches the mirror, and the fresh file is never a prune target.
-  find "$backup_dir" -name 'fiatlord-*.db' -printf '%f\n' \
+  find "$backup_dir" -name 'loveriver-entangle-*.db' -printf '%f\n' \
     | sort -r \
     | tail -n +6 \
     | while IFS= read -r old; do
@@ -266,9 +266,9 @@ backup_database() {
 }
 
 record_failure() {
-  # Leave the same trace fiatlord-alert.service writes, so a failed restart or
+  # Leave the same trace loveriver-entangle-alert.service writes, so a failed restart or
   # health check is visible on the host without reading the journal.
-  if ! FIATLORD_DATA_DIR="$data_dir" "$opt_dir/report-failure.sh" "$1"; then
+  if ! LOVERIVER_ENTANGLE_DATA_DIR="$data_dir" "$opt_dir/report-failure.sh" "$1"; then
     echo "install.sh: could not record the failure in $data_dir/failures.log" >&2
   fi
 }
@@ -380,11 +380,11 @@ do_rollback() {
   echo "rolled back: current -> $previous_target"
 
   # Restart, then prove the release that is current now answers on the port
-  # from /etc/fiatlord.env with its own worker stamp.
+  # from /etc/loveriver-entangle.env with its own worker stamp.
   if [ -z "$ROOT" ]; then
     if command -v systemctl >/dev/null 2>&1; then
-      if ! systemctl restart fiatlord; then
-        record_failure "fiatlord did not restart after rolling back to $previous_target"
+      if ! systemctl restart loveriver-entangle; then
+        record_failure "loveriver-entangle did not restart after rolling back to $previous_target"
         exit 1
       fi
     else
@@ -433,16 +433,16 @@ verify_identity
 # prefixed test install runs as the current user.
 if [ -z "$ROOT" ]; then
   code_owner=(-o root -g root)
-  data_owner=(-o fiatlord -g fiatlord)
-  env_owner=(-o root -g fiatlord)
+  data_owner=(-o loveriver-entangle -g loveriver-entangle)
+  env_owner=(-o root -g loveriver-entangle)
 else
   code_owner=()
   data_owner=()
   env_owner=()
 fi
 
-if [ -z "$ROOT" ] && ! id -u fiatlord >/dev/null 2>&1; then
-  useradd --system --home-dir /opt/fiatlord --shell /usr/sbin/nologin fiatlord
+if [ -z "$ROOT" ] && ! id -u loveriver-entangle >/dev/null 2>&1; then
+  useradd --system --home-dir /opt/loveriver-entangle --shell /usr/sbin/nologin loveriver-entangle
 fi
 
 mkdir -p "$opt_dir" "$releases_dir" "$data_dir" "$etc_dir" "$systemd_dir"
@@ -460,8 +460,18 @@ build_stamp_id=$("$node_bin" -e '
   const b = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
   process.stdout.write((b.worker || "unknown") + "-" + (b.assets || "unknown"));
 ' "$here/BUILD.json" 2>/dev/null || true)
-build_hash=$(sha256sum "$here/BUILD.json" 2>/dev/null | awk '{print substr($1,1,8)}')
-if [ -z "$build_stamp_id" ]; then
+# The id must cover every file, not only BUILD.json. Two bundles can share a
+# stamp while their worker or page differs, and landing such a bundle on the
+# directory `previous` names would replace that tree before the backup runs.
+build_hash=$(
+  cd "$here" \
+    && find . -type f -print0 \
+    | sort -z \
+    | xargs -0 sha256sum \
+    | sha256sum \
+    | awk '{print substr($1,1,8)}'
+) || build_hash=""
+if [ -z "$build_stamp_id" ] || [ -z "$build_hash" ]; then
   build_id="release-$(date +%s)"
 else
   build_id="${build_stamp_id}-${build_hash}"
@@ -476,7 +486,7 @@ if [ -L "$current_link" ] \
   && cmp -s "$here/BUILD.json" "$release_dir/BUILD.json"; then
   echo "already installed: $release_dir is current."
   echo "nothing was copied and the service was not restarted."
-  echo "  systemctl restart fiatlord   (or $opt_dir/current/install.sh --rollback)"
+  echo "  systemctl restart loveriver-entangle   (or $opt_dir/current/install.sh --rollback)"
   exit 0
 fi
 
@@ -517,17 +527,17 @@ if [ ! -f "$env_file" ]; then
   install -m 0640 "${env_owner[@]}" "$release_dir/env.example" "$env_file"
 fi
 
-# Shared units: fiatlord.service points at current so a switch needs no unit
+# Shared units: loveriver-entangle.service points at current so a switch needs no unit
 # edit; OnFailure= pulls in the alert unit that records a failed start.
-install -m 0644 "${code_owner[@]}" "$release_dir/fiatlord.service" "$systemd_dir/fiatlord.service"
-install -m 0644 "${code_owner[@]}" "$release_dir/fiatlord-alert.service" "$systemd_dir/fiatlord-alert.service"
+install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle.service" "$systemd_dir/loveriver-entangle.service"
+install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-alert.service" "$systemd_dir/loveriver-entangle-alert.service"
 
 # A prefixed test install must never touch the host's systemd.
 if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
-  systemctl enable fiatlord >/dev/null
-  if ! systemctl restart fiatlord; then
-    record_failure "fiatlord did not restart after switching to $release_dir"
+  systemctl enable loveriver-entangle >/dev/null
+  if ! systemctl restart loveriver-entangle; then
+    record_failure "loveriver-entangle did not restart after switching to $release_dir"
     revert_failed_install "the service did not restart after the switch" || true
     exit 1
   fi
@@ -573,8 +583,8 @@ if [ -n "$ROOT" ]; then
   echo "  PORT=8787 HOST=127.0.0.1 DATA_DIR=$data_dir PUBLIC_DIR=$opt_dir/current/public $node_bin $opt_dir/current/server.mjs"
 fi
 echo "next (real install):"
-echo "  systemctl status fiatlord --no-pager"
-echo "  journalctl -u fiatlord -n 50 --no-pager"
+echo "  systemctl status loveriver-entangle --no-pager"
+echo "  journalctl -u loveriver-entangle -n 50 --no-pager"
 echo "  nginx: copy nginx.conf, set server_name, enable the site, run certbot"
 echo "rollback:"
 echo "  sudo $opt_dir/current/install.sh --rollback   (or the previous release's install.sh)"

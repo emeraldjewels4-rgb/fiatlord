@@ -1,5 +1,5 @@
 [Unit]
-Description=FiatLord dashboard (Node host for the pinned Worker)
+Description=Loveriver Entangle dashboard (Node host for the pinned Worker)
 Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
 After=network-online.target
 Wants=network-online.target
@@ -7,22 +7,22 @@ Wants=network-online.target
 # Restart=always keeps the host up, but an unusable DATA_DIR would otherwise
 # crash-loop forever while the unit still looked like it was trying. Five
 # starts in a minute makes systemd mark the unit failed instead; `journalctl
-# -u fiatlord` then has the fatal line naming the store it could not open.
+# -u loveriver-entangle` then has the fatal line naming the store it could not open.
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
 # A failed unit leaves a trace outside the journal: this one-shot unit records
-# the failure in /var/lib/fiatlord/FAILED and /var/lib/fiatlord/failures.log.
+# the failure in /var/lib/loveriver-entangle/FAILED and /var/lib/loveriver-entangle/failures.log.
 # install.sh calls the same recorder when a restart or the health check fails.
-OnFailure=fiatlord-alert.service
+OnFailure=loveriver-entangle-alert.service
 
 [Service]
 Type=simple
-User=fiatlord
-Group=fiatlord
-WorkingDirectory=/opt/fiatlord/current
-EnvironmentFile=/etc/fiatlord.env
-ExecStart=/usr/bin/node /opt/fiatlord/current/server.mjs
+User=loveriver-entangle
+Group=loveriver-entangle
+WorkingDirectory=/opt/loveriver-entangle/current
+EnvironmentFile=/etc/loveriver-entangle.env
+ExecStart=/usr/bin/node /opt/loveriver-entangle/current/server.mjs
 Restart=always
 RestartSec=2
 TimeoutStopSec=15
@@ -32,7 +32,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/fiatlord
+ReadWritePaths=/var/lib/loveriver-entangle
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]

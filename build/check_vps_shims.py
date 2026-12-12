@@ -1,5 +1,5 @@
 #!/usr/bin/env python3.12
-"""Fail if build/site-fiatlord.worker.js uses a D1/asset binding call that the
+"""Fail if build/site-loveriver-entangle.worker.js uses a D1/asset binding call that the
 VPS shims in deploy/vps/ do not implement.
 
 The self-hosted host (deploy/vps/server.mjs) runs the Worker unchanged and
@@ -22,7 +22,7 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-WORKER = ROOT / "build" / "site-fiatlord.worker.js"
+WORKER = ROOT / "build" / "site-loveriver-entangle.worker.js"
 STAGED = ROOT / "build" / "vps-stage" / "worker.js"
 
 SHIMS = {

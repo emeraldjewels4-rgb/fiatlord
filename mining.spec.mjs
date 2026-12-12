@@ -7,7 +7,7 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const miningHtml = await readFile(path.join(root, 'build/web/mining/index.html'), 'utf8');
 const web9999Html = await readFile(path.join(root, 'build/web/web9999/index.html'), 'utf8');
 const liveJs = await readFile(path.join(root, 'build/web/live.js'), 'utf8');
-const origin = 'http://fiatlord.test';
+const origin = 'http://loveriver-entangle.test';
 
 const COINS = {
   ok: true,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the deployed dashboard: this clone's worker, and a stored row that reads.
 
-Nothing in the repo looks at production. `make_site_fiatlord.py --check` compares
+Nothing in the repo looks at production. `make_site_loveriver_entangle.py --check` compares
 the checkout with a tree built from that same checkout, so a deploy that never
 landed, a host that lost its `DB` binding and a stored row that stopped being
 readable all pass it. The page hides all three the same way: it keeps serving
@@ -66,11 +66,11 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_URL = "https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site"
 # Python's own user agent is refused at the edge, so say what this actually is.
-USER_AGENT = "curl/8.0 (fiatlord live check)"
+USER_AGENT = "curl/8.0 (loveriver-entangle live check)"
 TIMEOUT = 20
 WINDOW_MS = 5 * 60 * 1000
 HEX12 = "0123456789abcdef"
-WORKER_SOURCE = "build/site-fiatlord.worker.js"
+WORKER_SOURCE = "build/site-loveriver-entangle.worker.js"
 STAMP = re.compile(r'const WORKER_ID = "([0-9a-f]{12})"')
 
 # Production is a separately built hub whose source is not in this history. The

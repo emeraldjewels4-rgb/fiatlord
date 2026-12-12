@@ -1,6 +1,6 @@
-// Self-hosted FiatLord host.
+// Self-hosted Loveriver Entangle host.
 //
-// This runs build/site-fiatlord.worker.js -- the same file the Sites deployment
+// This runs build/site-loveriver-entangle.worker.js -- the same file the Sites deployment
 // uploads -- under Node, unchanged. The Worker asks its environment for two
 // things a Worker runtime normally supplies:
 //
@@ -139,7 +139,7 @@ process.on("unhandledRejection", (error) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`fiatlord vps listening on http://${HOST}:${PORT}`);
+  console.log(`loveriver-entangle vps listening on http://${HOST}:${PORT}`);
   console.log(`public ${PUBLIC_DIR}`);
   console.log(`data   ${DATA_DIR}`);
 });

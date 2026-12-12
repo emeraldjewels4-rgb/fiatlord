@@ -9,7 +9,7 @@ files from deploy/vps. `install.sh` expects this exact layout.
 
 Outputs:
     build/vps-stage/            the installed tree, ready to inspect
-    build/fiatlord-vps.tar.gz   the tarball to copy to the VPS
+    build/loveriver-entangle-vps.tar.gz   the tarball to copy to the VPS
 
 Both are build products and are not tracked. The Worker's own stamp and every
 pinned shell byte are checked first, so a bundle cannot be built from a
@@ -29,8 +29,8 @@ import tarfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "deploy" / "vps"
 STAGE = ROOT / "build" / "vps-stage"
-TARBALL = ROOT / "build" / "fiatlord-vps.tar.gz"
-WORKER = ROOT / "build" / "site-fiatlord.worker.js"
+TARBALL = ROOT / "build" / "loveriver-entangle-vps.tar.gz"
+WORKER = ROOT / "build" / "site-loveriver-entangle.worker.js"
 WEB = ROOT / "build" / "web"
 
 FILES = [
@@ -39,12 +39,13 @@ FILES = [
     "sqlite-store.mjs",
     "package.json",
     "env.example",
-    "fiatlord.service",
-    "fiatlord-alert.service",
+    "loveriver-entangle.service",
+    "loveriver-entangle-alert.service",
     "report-failure.sh",
     "nginx.conf",
     "README.md",
     "install.sh",
+    "migrate.sh",
 ]
 
 
@@ -123,7 +124,7 @@ def main() -> int:
     print(f"sha256   {digest}")
     print(f"worker   {build['worker']}")
     print(f"assets   {build['assets']}")
-    print("install  sudo tar -xzf fiatlord-vps.tar.gz -C /tmp/fiatlord && sudo /tmp/fiatlord/install.sh")
+    print("install  sudo tar -xzf loveriver-entangle-vps.tar.gz -C /tmp/loveriver-entangle && sudo /tmp/loveriver-entangle/install.sh")
     return 0
 
 

@@ -1,8 +1,8 @@
 {
-  "name": "fiatlord-vps",
+  "name": "loveriver-entangle-vps",
   "version": "1.0.0",
   "private": true,
-  "description": "Self-hosted FiatLord dashboard: the pinned Worker running on Node with SQLite",
+  "description": "Self-hosted Loveriver Entangle dashboard: the pinned Worker running on Node with SQLite",
   "type": "module",
   "engines": {
     "node": ">=22.13"
