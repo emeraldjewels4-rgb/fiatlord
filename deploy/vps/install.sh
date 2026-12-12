@@ -211,21 +211,77 @@ backup_database() {
   fi
 
   backup_path="$backup_dir/fiatlord-$(date +%Y%m%dT%H%M%S).db"
+  # Two switches inside one second would name the same file, and VACUUM INTO
+  # refuses to write over an existing one, so count up until the name is free.
+  local n=1
+  while [ -e "$backup_path" ]; do
+    backup_path="$backup_dir/fiatlord-$(date +%Y%m%dT%H%M%S)-$n.db"
+    n=$((n + 1))
+  done
   if ! sqlite3 "$db_path" "VACUUM INTO '$backup_path'"; then
     echo "install.sh: VACUUM INTO backup of $db_path failed." >&2
     return 1
   fi
 
-  # Keep the last 5 backups; remove older ones by timestamp name.
+  # Optional off-box copy. BACKUP_COPY_DIR in the env file names a mounted
+  # share or another disk, so a lost disk does not take the backups with it.
+  # A configured directory that cannot take the file stops the install before
+  # `current` moves: the operator asked for a copy that survives this host.
+  local copy_dir copy_name
+  copy_dir=$(env_file_value BACKUP_COPY_DIR "")
+  if [ -n "$copy_dir" ]; then
+    copy_name=$(basename "$backup_path")
+    if [ ! -d "$copy_dir" ]; then
+      echo "install.sh: BACKUP_COPY_DIR is $copy_dir, but that directory is not there." >&2
+      echo "install.sh: mount it, or clear BACKUP_COPY_DIR in $env_file, then re-run install.sh." >&2
+      echo "install.sh: current was not switched." >&2
+      return 1
+    fi
+    if ! cp -p "$backup_path" "$copy_dir/$copy_name"; then
+      echo "install.sh: could not copy $backup_path to $copy_dir." >&2
+      echo "install.sh: current was not switched." >&2
+      return 1
+    fi
+    if [ ! -s "$copy_dir/$copy_name" ]; then
+      echo "install.sh: $copy_dir/$copy_name is empty after the copy." >&2
+      echo "install.sh: current was not switched." >&2
+      return 1
+    fi
+    echo "copied the backup to $copy_dir/$copy_name"
+  fi
+
+  # Keep the last 5 backups; remove older ones by timestamp name. The copy
+  # above comes first, so pruning can never take the backup this run just took
+  # before it reaches the mirror, and the fresh file is never a prune target.
   find "$backup_dir" -name 'fiatlord-*.db' -printf '%f\n' \
     | sort -r \
     | tail -n +6 \
     | while IFS= read -r old; do
+        [ "$backup_dir/$old" = "$backup_path" ] && continue
         rm -f "$backup_dir/$old"
       done
 
   echo "backed up $db_path to $backup_path"
   return 0
+}
+
+record_failure() {
+  # Leave the same trace fiatlord-alert.service writes, so a failed restart or
+  # health check is visible on the host without reading the journal.
+  if ! FIATLORD_DATA_DIR="$data_dir" "$opt_dir/report-failure.sh" "$1"; then
+    echo "install.sh: could not record the failure in $data_dir/failures.log" >&2
+  fi
+}
+
+clear_failure_trace() {
+  # The release that is current now passed its check, so an older failure is no
+  # longer current. The history stays in failures.log.
+  if [ -f "$data_dir/FAILED" ]; then
+    rm -f "$data_dir/FAILED"
+    printf '%s install.sh: cleared the failure marker; %s is healthy\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(readlink -f "$current_link")" \
+      >>"$data_dir/failures.log"
+  fi
 }
 
 revert_failed_install() {
@@ -327,7 +383,10 @@ do_rollback() {
   # from /etc/fiatlord.env with its own worker stamp.
   if [ -z "$ROOT" ]; then
     if command -v systemctl >/dev/null 2>&1; then
-      systemctl restart fiatlord
+      if ! systemctl restart fiatlord; then
+        record_failure "fiatlord did not restart after rolling back to $previous_target"
+        exit 1
+      fi
     else
       echo "rollback: systemctl not found; restart the service yourself." >&2
     fi
@@ -335,12 +394,15 @@ do_rollback() {
 
   if health_enabled; then
     if ! check_health "$previous_target"; then
+      record_failure "the rollback release $previous_target did not answer its health check"
       echo "rollback: health check did not pass" >&2
       exit 1
     fi
   else
     echo "rollback: health check skipped (prefixed install)."
   fi
+
+  clear_failure_trace
 }
 
 # Verify the bundle's build identity before touching the host: BUILD.json's
@@ -386,6 +448,10 @@ fi
 mkdir -p "$opt_dir" "$releases_dir" "$data_dir" "$etc_dir" "$systemd_dir"
 chmod 0755 "$opt_dir"
 chmod 0750 "$data_dir"
+
+# The failure recorder sits at a fixed path, outside any release: the alert unit
+# must be able to run it when `current` is the thing that is broken.
+install -m 0755 "${code_owner[@]}" "$here/report-failure.sh" "$opt_dir/report-failure.sh"
 
 # Build id for this release: worker stamp plus asset id, so two different
 # bundles never share a release directory.
@@ -451,14 +517,17 @@ if [ ! -f "$env_file" ]; then
   install -m 0640 "${env_owner[@]}" "$release_dir/env.example" "$env_file"
 fi
 
-# Shared unit: points at current so a switch needs no unit edit.
+# Shared units: fiatlord.service points at current so a switch needs no unit
+# edit; OnFailure= pulls in the alert unit that records a failed start.
 install -m 0644 "${code_owner[@]}" "$release_dir/fiatlord.service" "$systemd_dir/fiatlord.service"
+install -m 0644 "${code_owner[@]}" "$release_dir/fiatlord-alert.service" "$systemd_dir/fiatlord-alert.service"
 
 # A prefixed test install must never touch the host's systemd.
 if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
   systemctl enable fiatlord >/dev/null
   if ! systemctl restart fiatlord; then
+    record_failure "fiatlord did not restart after switching to $release_dir"
     revert_failed_install "the service did not restart after the switch" || true
     exit 1
   fi
@@ -471,6 +540,7 @@ fi
 # upgrade must not stay live, so put the earlier release back first.
 if health_enabled; then
   if ! check_health "$release_dir"; then
+    record_failure "the new release $release_dir did not answer its health check"
     revert_failed_install "the new release did not answer its health check" || true
     exit 1
   fi
@@ -491,6 +561,10 @@ for d in "$releases_dir"/*/; do
   if [ -n "$previous_target" ] && [ "$resolved" = "$previous_target" ]; then continue; fi
   rm -rf "$d"
 done
+
+# This release answered its check, so clear the marker an earlier failed deploy
+# left behind.
+clear_failure_trace
 
 echo
 echo "installed release $build_id to ${ROOT:-/}."

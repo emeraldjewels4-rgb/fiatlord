@@ -515,6 +515,200 @@ def tampered_shell_phase(
         shell.write_bytes(original_shell)
 
 
+def backup_copy_phase(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    current: pathlib.Path,
+    backup_dir: pathlib.Path,
+    sqlite3_dir: str,
+) -> None:
+    """BACKUP_COPY_DIR must copy the backup off the host, or stop the install.
+
+    The copy is the only thing that survives a lost disk, so a configured
+    directory that is not there has to stop the switch rather than leave a
+    local backup that looks copied.
+    """
+    env_file = root / "etc" / "fiatlord.env"
+    if not env_file.is_file() or not current.is_symlink():
+        fail("off-box copy: no env file or no current release to install over")
+        return
+    mirror = root / "var" / "lib" / "offbox"
+    absent = root / "var" / "lib" / "offbox-not-mounted"
+    worker = bundle / "worker.js"
+    stamp_path = bundle / "BUILD.json"
+    original_env = env_file.read_bytes()
+    original_worker = worker.read_bytes()
+    original_stamp = stamp_path.read_bytes()
+
+    def new_release(tag: str) -> None:
+        # A new build id, so the run does not take the "already installed" exit.
+        with worker.open("ab") as handle:
+            handle.write(b"\n// " + tag.encode() + b"\n")
+        stamp = json.loads(original_stamp)
+        stamp[tag] = True
+        stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
+
+    def set_copy_dir(path: pathlib.Path) -> None:
+        env_file.write_bytes(original_env + f"\nBACKUP_COPY_DIR={path}\n".encode())
+
+    try:
+        mirror.mkdir(parents=True, exist_ok=True)
+        set_copy_dir(mirror)
+        before = {p.name for p in backup_dir.glob("fiatlord-*.db")}
+        new_release("offboxCopyDrill")
+        done = install(bundle, root, node_bin, sqlite3_dir=sqlite3_dir)
+        if not check_install(done, "off-box copy"):
+            print(tail(done.stdout + done.stderr))
+            return
+        added = sorted({p.name for p in backup_dir.glob("fiatlord-*.db")} - before)
+        copied = sorted(p.name for p in mirror.glob("fiatlord-*.db"))
+        if len(added) != 1:
+            fail(f"off-box copy: expected one new local backup, got {added}")
+        elif copied != added:
+            fail(f"off-box copy: the mirror holds {copied}, the new backup is {added}")
+        else:
+            ok("off-box copy: the new backup is in the mirror")
+            if (mirror / added[0]).read_bytes() == (backup_dir / added[0]).read_bytes():
+                ok("off-box copy: the copy is byte-for-byte the local backup")
+            else:
+                fail("off-box copy: the copy differs from the local backup")
+
+        # A configured directory that is not there must stop the install before
+        # the switch, not leave a backup the operator believes is off the host.
+        live = current.resolve()
+        set_copy_dir(absent)
+        new_release("offboxMissingDrill")
+        refused = install(bundle, root, node_bin, sqlite3_dir=sqlite3_dir)
+        combined = refused.stdout + refused.stderr
+        if refused.returncode == 0:
+            fail("off-box copy: install.sh switched current with no mirror mounted")
+            print(tail(combined))
+        elif "BACKUP_COPY_DIR" not in combined or str(absent) not in combined:
+            fail("off-box copy: the refusal does not name BACKUP_COPY_DIR and the path")
+            print(tail(combined))
+        else:
+            ok("off-box copy: install.sh refused a missing mirror")
+        if current.is_symlink() and current.resolve() == live:
+            ok("off-box copy: current stayed on the live release")
+        else:
+            fail("off-box copy: current moved even though the copy failed")
+        if sorted(p.name for p in mirror.glob("fiatlord-*.db")) == copied:
+            ok("off-box copy: the failed copy added nothing to the mirror")
+        else:
+            fail("off-box copy: the failed copy left a file in the mirror")
+
+        # `--rollback` swaps both links, so it backs up first too: a mirror that
+        # works gives it a copy, and a mirror that is missing stops the swap.
+        previous_link = current.parent / "previous"
+        before_links = (current.resolve(), previous_link.resolve())
+        set_copy_dir(mirror)
+        local_before = {p.name for p in backup_dir.glob("fiatlord-*.db")}
+        mirror_before = {p.name for p in mirror.glob("fiatlord-*.db")}
+        rolled = install(
+            bundle, root, node_bin, sqlite3_dir=sqlite3_dir, args=("--rollback",)
+        )
+        if not check_install(rolled, "off-box copy on rollback"):
+            print(tail(rolled.stdout + rolled.stderr))
+            return
+        added = sorted({p.name for p in backup_dir.glob("fiatlord-*.db")} - local_before)
+        mirrored = sorted({p.name for p in mirror.glob("fiatlord-*.db")} - mirror_before)
+        if len(added) == 1 and mirrored == added:
+            ok("off-box copy on rollback: the rollback backup is in the mirror")
+        else:
+            fail(f"off-box copy on rollback: local {added}, mirror {mirrored}")
+        now_links = (current.resolve(), previous_link.resolve())
+        if now_links == (before_links[1], before_links[0]):
+            ok("off-box copy on rollback: the rollback swapped both links")
+        else:
+            fail(f"off-box copy on rollback: the links are {now_links}, expected a swap")
+
+        set_copy_dir(absent)
+        before_fail = (current.resolve(), previous_link.resolve())
+        refused_again = install(
+            bundle, root, node_bin, sqlite3_dir=sqlite3_dir, args=("--rollback",)
+        )
+        combined = refused_again.stdout + refused_again.stderr
+        if refused_again.returncode == 0:
+            fail("off-box copy on rollback: install.sh rolled back with no mirror mounted")
+            print(tail(combined))
+        elif "BACKUP_COPY_DIR" not in combined or str(absent) not in combined:
+            fail("off-box copy on rollback: the refusal does not name BACKUP_COPY_DIR and the path")
+            print(tail(combined))
+        else:
+            ok("off-box copy on rollback: install.sh refused a missing mirror")
+        if (current.resolve(), previous_link.resolve()) == before_fail:
+            ok("off-box copy on rollback: both links stayed put")
+        else:
+            fail("off-box copy on rollback: a link moved even though the rollback was refused")
+    finally:
+        env_file.write_bytes(original_env)
+        worker.write_bytes(original_worker)
+        stamp_path.write_bytes(original_stamp)
+
+
+def backup_name_phase(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    current: pathlib.Path,
+    backup_dir: pathlib.Path,
+    mirror: pathlib.Path,
+    sqlite3_dir: str,
+) -> None:
+    """Two switches in one second must not collide on the backup name.
+
+    VACUUM INTO refuses to write over an existing file, so a name built only
+    from the timestamp fails the second switch of a second. Fill the names for
+    the next 20 seconds and require the run to pick a suffixed one instead.
+    The mirror is asserted because local retention keeps only 5 files.
+    """
+    env_file = root / "etc" / "fiatlord.env"
+    if not env_file.is_file() or not current.is_symlink():
+        fail("backup name: no env file or no current release")
+        return
+    original_env = env_file.read_bytes()
+    mirror.mkdir(parents=True, exist_ok=True)
+    env_file.write_bytes(original_env + f"\nBACKUP_COPY_DIR={mirror}\n".encode())
+    placeholders: list[pathlib.Path] = []
+    start = time.time()
+    try:
+        for offset in range(20):
+            stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(start + offset))
+            for suffix in ("", "-1", "-2", "-3"):
+                path = backup_dir / f"fiatlord-{stamp}{suffix}.db"
+                if not path.exists():
+                    path.write_bytes(b"")
+                    placeholders.append(path)
+        done = install(
+            bundle, root, node_bin, sqlite3_dir=sqlite3_dir, args=("--rollback",)
+        )
+        combined = done.stdout + done.stderr
+        if done.returncode != 0:
+            fail("backup name: install.sh --rollback failed when its backup name was taken")
+            print(tail(combined))
+            return
+        ok("backup name: install.sh --rollback survived a taken backup name")
+        match = re.search(r"backed up .* to (\S*fiatlord-[0-9T]+-\d+\.db)", combined)
+        if match is None:
+            fail("backup name: the backup did not take a suffixed name")
+            print(tail(combined))
+            return
+        named = pathlib.Path(match.group(1)).name
+        ok(f"backup name: the backup used {named}")
+        if (mirror / named).is_file():
+            ok("backup name: the suffixed backup reached the mirror")
+        else:
+            fail(f"backup name: the mirror has no {named}")
+    finally:
+        for path in placeholders:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        env_file.write_bytes(original_env)
+
+
 def _point_link(link: pathlib.Path, target: pathlib.Path) -> None:
     """Repoint a symlink with a rename, the way install.sh does."""
     tmp = link.parent / f".{link.name}.check.{os.getpid()}"
@@ -1040,6 +1234,11 @@ def health_phase(
     if proc is None:
         return
 
+    # Seed a snapshot row, so the failed upgrade below has to take a backup
+    # before it moves `current`, and the revert path runs only after it.
+    if not seed_row(node_bin, root / "var" / "lib" / "fiatlord" / "prices.sqlite"):
+        return
+
     stamp_path = bundle / "BUILD.json"
     original_stamp = stamp_path.read_bytes()
     stamp = json.loads(original_stamp)
@@ -1072,6 +1271,27 @@ def health_phase(
             else:
                 fail("health: the failed release is not recorded as previous")
 
+            # The failure has to be visible on the host, not only on stderr.
+            data = root / "var" / "lib" / "fiatlord"
+            marker = data / "FAILED"
+            failure_log = data / "failures.log"
+            if marker.is_file() and "health check" in marker.read_text():
+                ok("health: the refused upgrade left a failure marker")
+            else:
+                fail("health: the refused upgrade wrote no FAILED marker")
+            if failure_log.is_file() and "did not answer its health check" in failure_log.read_text():
+                ok("health: the failure log names the failed check")
+            else:
+                fail("health: the failure log does not name the failed check")
+
+            # The swap and the revert both moved `current`, and both must sit
+            # after a backup of the live database.
+            backups = sorted((installed / "backups").glob("fiatlord-*.db"))
+            if backups:
+                ok("health: the failed upgrade took a backup before it moved current")
+            else:
+                fail("health: the failed upgrade moved current without a backup")
+
         # 2. A bundle with the real worker passes, which is only possible if the
         # check used the port from the env file. The stamp also gains a key, so
         # this is a new release and not the "already installed" early exit.
@@ -1088,6 +1308,18 @@ def health_phase(
                 print(tail(good.stdout))
             else:
                 ok("health: install.sh checked the port from /etc/fiatlord.env")
+
+        # A release that answered its check must clear the older marker.
+        data = root / "var" / "lib" / "fiatlord"
+        if not (data / "FAILED").exists():
+            ok("health: a healthy install cleared the failure marker")
+        else:
+            fail("health: the failure marker survived a healthy install")
+        failure_log = data / "failures.log"
+        if failure_log.is_file() and "cleared the failure marker" in failure_log.read_text():
+            ok("health: the failure log records the recovery")
+        else:
+            fail("health: the failure log does not record the recovery")
     finally:
         stamp_path.write_bytes(original_stamp)
         if proc.poll() is None:
@@ -1258,11 +1490,18 @@ def main() -> int:
             (current / "sqlite-store.mjs", "sqlite shim"),
             (current / "BUILD.json", "build stamp"),
             (unit, "systemd unit"),
+            (root / "etc" / "systemd" / "system" / "fiatlord-alert.service", "failure alert unit"),
+            (installed / "report-failure.sh", "failure recorder"),
         ):
             if path.is_file():
                 ok(f"fresh install wrote {label}")
             else:
                 fail(f"fresh install did not write {label}: {path}")
+
+        if unit.is_file() and "OnFailure=fiatlord-alert.service" in unit.read_text():
+            ok("fresh install's unit starts the failure alert unit")
+        else:
+            fail("the installed unit does not name OnFailure=fiatlord-alert.service")
 
         if not current.is_symlink():
             fail("fresh install did not create the current symlink")
@@ -1507,6 +1746,25 @@ def main() -> int:
         # release that is already current. A second run must stop before it
         # deletes and re-copies the tree the service is running from.
         reinstall_phase(bundle, root, node_bin, current, releases)
+
+        # --- backup copied off the host ------------------------------------
+        # BACKUP_COPY_DIR in the env file copies each pre-switch backup off the
+        # host; a configured directory that is missing must stop the switch.
+        backup_copy_phase(bundle, root, node_bin, current, backup_dir, sqlite3_on_path)
+
+        # --- two switches in one second ------------------------------------
+        # A backup name built only from the timestamp collides inside a second,
+        # and VACUUM INTO will not write over a file, so the second switch would
+        # fail. The name must count up instead.
+        backup_name_phase(
+            bundle,
+            root,
+            node_bin,
+            current,
+            backup_dir,
+            root / "var" / "lib" / "offbox",
+            sqlite3_on_path,
+        )
 
         if failures:
             return 1

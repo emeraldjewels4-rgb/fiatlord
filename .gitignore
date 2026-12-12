@@ -51,8 +51,10 @@
 !/deploy/vps/README.md
 !/deploy/vps/assets.mjs
 !/deploy/vps/env.example
+!/deploy/vps/fiatlord-alert.service
 !/deploy/vps/fiatlord.service
 !/deploy/vps/install.sh
+!/deploy/vps/report-failure.sh
 !/deploy/vps/nginx.conf
 !/deploy/vps/package.json
 !/deploy/vps/server.mjs

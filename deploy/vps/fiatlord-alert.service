@@ -1,0 +1,17 @@
+[Unit]
+Description=FiatLord failure alert (records a failed unit outside the journal)
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
+
+# Started by fiatlord.service through OnFailure=. A unit that systemd marks
+# failed then leaves /var/lib/fiatlord/FAILED and a line in failures.log, which
+# an operator sees on the next look instead of a journal entry only.
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/fiatlord.env
+ExecStart=/opt/fiatlord/report-failure.sh "fiatlord.service failed; see journalctl -u fiatlord"
+
+# Runs as root so it can write the data directory whatever its owner is. The
+# recorder needs no network and writes nothing outside that directory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full

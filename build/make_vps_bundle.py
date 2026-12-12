@@ -40,6 +40,8 @@ FILES = [
     "package.json",
     "env.example",
     "fiatlord.service",
+    "fiatlord-alert.service",
+    "report-failure.sh",
     "nginx.conf",
     "README.md",
     "install.sh",

@@ -48,9 +48,12 @@ not a PHP/SSE failover.
       sqlite-store.mjs    env.DB shim
       public/             copy of build/web (shell, bundles, web9999)
       BUILD.json          build stamp for this release
+  report-failure.sh   records a failed deploy (run by the alert unit)
 /etc/fiatlord.env     HOST, PORT, PUBLIC_DIR, DATA_DIR
 /var/lib/fiatlord/    prices.sqlite (+ WAL); the only writable path
+                      FAILED and failures.log after a failed deploy
 /etc/systemd/system/fiatlord.service
+/etc/systemd/system/fiatlord-alert.service   OnFailure= hook
 ```
 
 ## Install
@@ -210,7 +213,9 @@ Automatic backup before a switch
 before it repoints `current` during an upgrade or a rollback. The backup lands
 in `/opt/fiatlord/backups/fiatlord-YYYYMMDDTHHMMSS.db`, and the last 5 are
 kept; older ones are removed. A fresh install skips it because there is no
-database yet.
+database yet. Two switches inside the same second get `-1`, `-2` and so on
+after the timestamp, because `VACUUM INTO` will not write over a file that is
+already there.
 
 The host needs `sqlite3` on `PATH` whenever `prices.sqlite` exists. If it is
 missing while there is data, `install.sh` exits non-zero before it switches
@@ -220,8 +225,38 @@ and run `install.sh` again. A first install has no database yet and skips the
 backup, so it does not need `sqlite3`. For a one-off full copy (WAL included),
 stop the service and tar the directory as above.
 
+### Copy the backup off the host
+
+A backup on the same disk does not survive a lost host. Set `BACKUP_COPY_DIR` in
+`/etc/fiatlord.env` to a directory on a mounted share or another disk, and each
+backup is copied there right after it is taken:
+
+```
+BACKUP_COPY_DIR=/mnt/offbox/fiatlord
+```
+
+```bash
+sudo mkdir -p /mnt/offbox/fiatlord     # the mount must exist first
+sudo sed -i '/^BACKUP_COPY_DIR=/d' /etc/fiatlord.env
+printf 'BACKUP_COPY_DIR=/mnt/offbox/fiatlord\n' | sudo tee -a /etc/fiatlord.env
+ls -l /mnt/offbox/fiatlord
+```
+
+The copy has the same name as the local file (`fiatlord-YYYYMMDDTHHMMSS.db`).
+When the directory is missing or the copy fails, `install.sh` exits non-zero
+before it switches `current`, so the live release keeps serving and the next
+run still tries to copy. Clear the key, or unmount, only when you accept
+local-only backups again.
+
+The mirror is not pruned: `install.sh` deletes old backups in
+`/opt/fiatlord/backups` only. Remove old files on the mirror with your own
+retention, or let the share's snapshot policy do it.
+
+A first install takes no backup, because there is no database yet, so a first
+install does not need the mount.
+
 Reset is deleting the file; the table is recreated by the next successful
-mirror:
+fetch:
 
 ```bash
 sudo systemctl stop fiatlord && sudo rm -f /var/lib/fiatlord/prices.sqlite*
@@ -263,6 +298,29 @@ When that check does not pass, the upgrade does not stay live. `install.sh`
 puts `current` back on the release that ran before it, restarts, and checks
 that release; only then does it exit non-zero. A first install has nothing to
 return to, and says so.
+
+### A failed deploy leaves a file, not only journal text
+
+`fiatlord.service` carries `OnFailure=fiatlord-alert.service`. That one-shot
+unit runs `/opt/fiatlord/report-failure.sh`, which writes:
+
+- `/var/lib/fiatlord/FAILED` — the last failure, one line: UTC timestamp and
+  the reason.
+- `/var/lib/fiatlord/failures.log` — every failure, oldest first.
+
+`install.sh` runs the same recorder when a restart or the post-restart health
+check fails, for an upgrade and for a rollback. A successful install or
+rollback removes `FAILED` and appends a recovery line to `failures.log`, so the
+marker only names a failure that is still current.
+
+The alert unit runs even when `/opt/fiatlord/current` is broken, because the
+recorder lives beside the releases instead of inside one.
+
+```bash
+cat /var/lib/fiatlord/FAILED              # the last failure, if any
+tail -n 20 /var/lib/fiatlord/failures.log
+systemctl status fiatlord-alert.service   # what the alert unit did
+```
 
 Rollback (manual trigger only): run `install.sh --rollback` (or a separate
 `rollback.sh`). It repoints `current` to the previous release directory,
@@ -313,6 +371,10 @@ The SQLite row is compatible across builds; the schema has not changed.
   `fatal: cannot open the snapshot store at …`. Fix the path or permissions, or
   reset the file as under Data. `StartLimitBurst=5` is what stops the loop and
   marks the unit failed instead of retrying forever.
+- **An install or the host failed** — read `/var/lib/fiatlord/FAILED`; it
+  names the time and the reason, from a failed restart or a failed health
+  check. `failures.log` has the whole history, and a later successful install
+  removes `FAILED`. The same failure is in `journalctl -u fiatlord`.
 - **Old page after deploy** — the shell is `no-cache`; check nginx is not
   caching `/` and that `public/index.html` is the new file.
 - **`prices.sqlite exists but sqlite3 is not on PATH`** — an upgrade or
@@ -320,6 +382,10 @@ The SQLite row is compatible across builds; the schema has not changed.
   serving. Install the CLI (`sudo apt-get install -y sqlite3`), check
   `sqlite3 /var/lib/fiatlord/prices.sqlite '.tables'` works as root, and run
   `install.sh` again.
+- **`BACKUP_COPY_DIR is …, but that directory is not there`** — the off-box
+  copy is configured but the share is not mounted, so `install.sh` stopped
+  before switching `current`. Mount it and run `install.sh` again, or remove
+  `BACKUP_COPY_DIR` from `/etc/fiatlord.env` to keep local backups only.
 - **Address already in use** — change `PORT` in `/etc/fiatlord.env` and restart,
   then update the proxy target.
 

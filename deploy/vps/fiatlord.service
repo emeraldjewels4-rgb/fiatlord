@@ -11,6 +11,11 @@ Wants=network-online.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
+# A failed unit leaves a trace outside the journal: this one-shot unit records
+# the failure in /var/lib/fiatlord/FAILED and /var/lib/fiatlord/failures.log.
+# install.sh calls the same recorder when a restart or the health check fails.
+OnFailure=fiatlord-alert.service
+
 [Service]
 Type=simple
 User=fiatlord

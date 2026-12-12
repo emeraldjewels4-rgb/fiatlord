@@ -161,7 +161,14 @@ jobs:
             exit 1
           fi
           sudo ln -sf "$(command -v node)" /usr/bin/node
-          systemd-analyze verify --recursive-errors=no deploy/vps/fiatlord.service
+          # fiatlord.service names OnFailure=fiatlord-alert.service, and that
+          # unit runs /opt/fiatlord/report-failure.sh by absolute path. Stage
+          # both where the units expect them, or verify reports them missing.
+          sudo mkdir -p /opt/fiatlord
+          sudo install -m 0755 deploy/vps/report-failure.sh /opt/fiatlord/report-failure.sh
+          sudo install -m 0644 deploy/vps/fiatlord-alert.service /etc/systemd/system/
+          systemd-analyze verify --recursive-errors=no \
+            deploy/vps/fiatlord.service deploy/vps/fiatlord-alert.service
 
       # That script also hides the sqlite3 CLI from PATH and requires both an
       # upgrade and `install.sh --rollback` to refuse before they move `current`,
