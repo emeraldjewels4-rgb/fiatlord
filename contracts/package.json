@@ -8,7 +8,8 @@
     "check": "node build.cjs --check",
     "build:solidarity": "node build-solidarity.cjs",
     "check:solidarity": "node build-solidarity.cjs --check",
-    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs"
+    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs && node test/nightowl-bridge.test.cjs && node test/deploy-nightowl-bridge.test.cjs",
+    "deploy:nightowl-bridge": "node deploy-nightowl-bridge.cjs"
   },
   "devDependencies": {
     "ethers": "6.17.0",

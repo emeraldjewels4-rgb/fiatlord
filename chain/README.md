@@ -720,8 +720,8 @@ rejected at the wrong height, so the boundary is one block wide.
 
 - **The height** decides when version 2 begins, and with it the treasury
   requirement, because a version-2 header commits to the treasury. `172_800`
-  with the configured genesis `2026-12-01T00:00:00Z` and a 15 s block target is
-  about 30 days of continuous mining -- late December 2026 at the earliest, later
+  with the configured genesis `2026-12-12T12:00:00Z` and a 15 s block target is
+  about 30 days of continuous mining -- mid-January 2027 at the earliest, later
   whenever blocks run slow -- and long before the supply cap could matter.
 - **The minimum fee** is the floor on a version-2 fee; a transaction under it is
   refused (`fee_below_minimum`) and a header cannot claim the policy without it.

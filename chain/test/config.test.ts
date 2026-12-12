@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Chain } from "../src/chain.ts";
-import { configuredFiatVenues, loadConfig } from "../src/config.ts";
+import { configuredFiatVenues, defaultConfig, loadConfig } from "../src/config.ts";
 import { generateKeyPair } from "../src/crypto.ts";
 import { fiatPriceSource } from "../src/prices.ts";
 import { tempDir } from "./helpers.ts";
@@ -36,11 +36,25 @@ test("rejects a genesis timestamp that is not a date", async () => {
   assert.throws(() => loadConfig(path, {}), /genesis\.timestamp/);
 });
 
+test("the default config uses NightOwl's live genesis and fee rules", () => {
+  const config = defaultConfig();
+
+  assert.equal(config.chainId, "loveriver-entangle-1");
+  assert.equal(config.genesis.timestamp, 1797076800000);
+  assert.equal(config.genesis.difficulty, 4_000_000);
+  assert.equal(config.genesis.blockReward, "100000000");
+  assert.equal(config.genesis.halvingInterval, 0);
+  assert.equal(config.genesis.maxSupply, undefined);
+  assert.equal(config.fees.enabled, false);
+  assert.equal(config.fees.activationHeight, 0);
+  assert.equal(config.fees.wallets.nightowl, "flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo");
+});
+
 test("the shipped config loads and pins the documented genesis instant", () => {
   const config = loadConfig("chain.config.json", {});
 
   assert.equal(config.chainId, "loveriver-entangle-1");
-  assert.equal(config.genesis.timestamp, 1796083200000);
+  assert.equal(config.genesis.timestamp, 1797076800000);
   assert.equal(config.p2p.port, 20100);
   assert.equal(config.rpc.port, 8545);
   assert.equal(config.mining.enabled, false);
@@ -50,7 +64,7 @@ test("the shipped config loads and pins the documented genesis instant", () => {
   );
 });
 
-test("null maxSupply removes the cap instead of restoring the default", async () => {
+test("null maxSupply leaves the chain uncapped", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
     genesis: { maxSupply: null },

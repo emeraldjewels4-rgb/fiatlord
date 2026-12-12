@@ -1,0 +1,163 @@
+# NIGHTOWL bridge (testnet prototype)
+
+> **Not audited. Do not use real funds.** A fault in the validator set, the
+> custody key, the release service or the replay store can lose coins.
+
+## What is built
+
+- `contracts/NightOwlBridge.sol`: the wrapped NIGHTOWL token on an EVM chain.
+  It mints only with a threshold of validator signatures and burns to request
+  a release.
+- `chain/src/bridge.ts`: memo parsing, mint and release digests, threshold
+  signature checks, replay keys and a `BridgeService`.
+- `chain/src/bridge-store.ts`: `FileBridgeStore`, a single-host durable replay
+  store with an atomic lock file.
+- `chain/src/bridge-adapters.ts`: Loveriver deposit watcher, EVM mint/burn
+  adapter, EVM `Burn` watcher and Loveriver release sender.
+- Tests: `contracts/test/nightowl-bridge.test.cjs`,
+  `chain/test/bridge.test.ts`, `chain/test/bridge-watchers.test.ts` and
+  `chain/test/bridge-e2e.test.ts`.
+
+`bridge-e2e.test.ts` starts a local Loveriver node and Ganache, deploys the
+real contract, and passes a deposit mint and a burn release. Run it with:
+
+```bash
+cd chain
+node --test test/bridge-e2e.test.ts
+```
+
+## Security review
+
+### Fixed in this prototype
+
+- The service no longer holds every validator key. It calls a threshold signer
+  service (`BridgeSigningService.sign`) and then verifies the result.
+- The replay claim is atomic. `BridgeStore.reserve` must claim a key in one
+  operation, so two workers cannot both send for the same deposit or burn.
+- `FileBridgeStore` writes the owner PID into its lock. A lock left by a dead
+  process is removed on the next reserve. A live owner returns an error that
+  names the lock file and says to delete it only when that process is gone.
+- A release key includes the burn log index. One transaction can contain more
+  than one `Burn` log, and each log is released once.
+- The release digest binds the log index as well as the EVM chain, bridge
+  address, Loveriver chain and recipient, amount and burn transaction hash.
+- The contract rejects a malformed Loveriver recipient and rejects a
+  high-s ECDSA signature. The unused burn nonce was removed.
+
+### Still required before deployment
+
+- The custody key can move every locked NIGHTOWL. Use a multisig or an
+  HSM-backed service, not one hot key.
+- The validator threshold can mint without a deposit. Split the keys between
+  independent operators. Do not run all of them in one process.
+- The owner can replace validators and pause mint/burn. Use a multisig owner.
+- The release path has no on-chain check on Loveriver. The release service must
+  verify the burn log, the validator signatures and the replay claim.
+- Wait for enough confirmations on both chains before signing or releasing.
+  The watchers enforce their configured count; the service does not.
+- The watchers retry a failed poll on the next interval. They do not retry an
+  external mint or release: the replay claim is already written, so a failed
+  send needs manual reconciliation.
+- The Loveriver deposit watcher reads confirmed blocks from a saved height
+  cursor and checks every transaction in each block. It no longer depends on
+  the latest-50 list, so a busy chain cannot push a deposit out of the poll
+  window. Set `cursorPath` to keep the cursor across restarts; without it the
+  cursor is only in memory.
+- The Loveriver watcher and release sender time out every HTTP request after
+  10 seconds by default. Set `timeoutMs` on either adapter to change it. A
+  stalled node then fails the poll or release instead of hanging the bridge.
+- Use a durable, transactional store keyed by
+  `mint:<chain>:<deposit-tx>` and
+  `release:<chain>:<burn-tx>:<log-index>`. A failed send after a claim needs
+  manual reconciliation; never retry it automatically.
+- The store, the watchers, the signer service and the custody wallet need an
+  independent review. The tests here are not an audit.
+- A mint authorization has no expiry. Treat a signed mint as live until it is
+  used; do not sign before the deposit is final.
+
+## Why the lock side is an address, not a contract
+
+The Loveriver EVM path accepts transfers only. `chain/src/evm-tx.ts` rejects
+contract creation and call data, so a lock contract cannot run on Loveriver.
+A deposit is a normal NIGHTOWL transfer to a custody address with this memo:
+
+```text
+bridge:<evm-chain-id>:<0x-recipient>
+```
+
+The memo is at most 256 bytes; this form fits. The custody address holds the
+locked NIGHTOWL. Its key is the main trust boundary.
+
+## Flow
+
+1. The user sends NIGHTOWL to the custody address and puts the memo on the
+   transaction. The amount is in 8-decimal NIGHTOWL units.
+2. A Loveriver watcher passes the transaction to `BridgeService.handleDeposit`.
+   The service checks the address, memo, chain and amount, atomically reserves
+   the deposit key, and asks the threshold signer for a mint.
+3. The EVM adapter sends `mint(recipient, amount8, nonce, signatures)` to the
+   bridge contract. The contract checks the chain id, contract address,
+   recipient, amount, nonce and sorted validator signatures. It mints
+   `amount8 * 10^10` wrapped units, so the wrapped coin has 18 decimals.
+4. To withdraw, the holder calls `burn(amount8, loveriverRecipient)`. The
+   contract burns the wrapped amount and emits `Burn`.
+5. An EVM watcher passes the burn and its log index to
+   `BridgeService.handleBurn`. The service checks the chain, transaction,
+   log index, amount and `fl...` recipient, atomically reserves the release
+   key, and asks the threshold signer for a release.
+6. The Loveriver releaser sends the native NIGHTOWL from the custody address
+   to `loveriverRecipient`. The release signature binds the EVM chain id, the
+   bridge address, the Loveriver chain and recipient, the amount, the burn
+   transaction hash and the log index.
+
+## Trust model
+
+- The validator threshold can mint wrapped NIGHTOWL. A majority (or the
+  configured threshold) can create supply without a deposit.
+- The custody key can move the locked NIGHTOWL.
+- The owner can replace validators and pause mint/burn.
+- The release path has no on-chain check on Loveriver.
+- `MemoryBridgeStore` is for tests only. It is not durable.
+- The bridge contract does not verify the Loveriver address checksum. It only
+  checks the length and the `fl` prefix; the service does the full check.
+
+## EVM chains
+
+The same contract can be deployed to any EVM chain. Add each deployment to the
+service's `chains` record as `{ "bridge": "0x..." }` keyed by its decimal chain
+id. The mint digest includes the EVM chain id, so a signature for one chain
+cannot be used on another.
+
+Native Bitcoin is not an EVM chain. It is not covered by this contract. The
+existing BTC/AUD book only prices Bitcoin; it does not bridge NIGHTOWL to it.
+"All previous blockchains" therefore means every EVM chain you deploy to and
+add to the config, not every chain that exists.
+
+## Deploy and run
+
+1. Deploy `NightOwlBridge.sol` to a testnet with the deploy script. It takes a
+   sorted validator list and a threshold, rejects bad input and refuses known
+   mainnets:
+
+   ```bash
+   cd contracts
+   TESTNET_RPC_URL=https://... DEPLOYER_PRIVATE_KEY=0x... \
+     npm run deploy:nightowl-bridge -- \
+       --validators 0x...,0x...,0x... --threshold 2
+   ```
+
+   The constructor requires ascending addresses; the service and tests sort
+   them.
+2. Put the contract address, chain id, a funded relayer key and the threshold
+   signer endpoint in the service's secret store. Never commit keys.
+3. Wire the four adapters:
+   - `LoveriverDepositWatcher` -> `handleDeposit`.
+   - `JsonRpcEvmBridge` mint -> `handleDeposit`'s `evm` interface.
+   - `EvmBurnWatcher` -> `handleBurn` with the log index.
+   - `LoveriverRpcReleaser` -> `handleBurn`'s `loveriver` interface.
+4. Use `FileBridgeStore` for one host, or a transactional database with a
+   unique key constraint for several hosts. Keep each validator key on a
+   separate host.
+5. Test the full path on a testnet with small amounts before any real use.
+6. Get an independent audit of the contract, the service and the key
+   management. The prototype tests do not replace that audit.

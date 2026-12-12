@@ -26,7 +26,7 @@ const ASSET_SOURCE_NETWORKS = {
 
 // Polygon receiving representations (canonical, one per asset).
 const REPRESENTATIONS = {
-  lvr:  { recipient: POLYGON_RECIPIENT, token: null,     landing: 'unresolved', symbol: 'LVR',  decision: 'DECIDED' },
+  nightowl:  { recipient: POLYGON_RECIPIENT, token: null,     landing: 'unresolved', symbol: 'NIGHTOWL',  decision: 'DECIDED' },
   eth:  { recipient: POLYGON_RECIPIENT, token: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', landing: 'unresolved', symbol: 'ETH',  decision: 'DECIDED' },
   usdc: { recipient: POLYGON_RECIPIENT, token: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', landing: 'unresolved', symbol: 'USDC', decision: 'DECIDED' },
   usdt: { recipient: POLYGON_RECIPIENT, token: '0xdac17f958d2ee523a2206206994597c13d831ec7', landing: 'unresolved', symbol: 'USDT', decision: 'DECIDED' },
@@ -214,17 +214,17 @@ function assessReadiness(row, planDestination, now, workspaceRoot, quarantined) 
   const reasons = [];
   const add = (code, message) => reasons.push({ code, message });
 
-  // Quarantine check (lvr only)
-  if (row.currency === 'lvr' && quarantined.has(row.sourceAddress)) {
+  // Quarantine check (nightowl only)
+  if (row.currency === 'nightowl' && quarantined.has(row.sourceAddress)) {
     return { status: 'blocked', reasons: [{ code: 'WALLET_QUARANTINED', message: 'Wallet quarantined due to suspected key exposure.' }] };
   }
 
   // Not-planned routing decisions
-  if (row.currency === 'lvr' && row.nativeRoutingDecision === 'keep_on_native_chain') {
+  if (row.currency === 'nightowl' && row.nativeRoutingDecision === 'keep_on_native_chain') {
     add('KEEP_ON_NATIVE_CHAIN', 'Keep this wallet on the native chain; no Polygon transfer is planned.');
     return { status: 'not_planned', reasons };
   }
-  if (row.currency === 'lvr' && row.nativeRoutingDecision === 'exclude_from_consolidation') {
+  if (row.currency === 'nightowl' && row.nativeRoutingDecision === 'exclude_from_consolidation') {
     add('EXCLUDED_FROM_CONSOLIDATION', 'This wallet is explicitly excluded from consolidation.');
     return { status: 'not_planned', reasons };
   }
@@ -313,7 +313,7 @@ function processRow(row, planDestination, now, workspaceRoot, quarantined) {
     if (!tokenOk) delete fields[field].receivingTokenContract;
   }
 
-  const noTransfer = row.currency === 'lvr' && ['keep_on_native_chain', 'exclude_from_consolidation'].includes(row.nativeRoutingDecision);
+  const noTransfer = row.currency === 'nightowl' && ['keep_on_native_chain', 'exclude_from_consolidation'].includes(row.nativeRoutingDecision);
 
   const out = {
     ...fields,

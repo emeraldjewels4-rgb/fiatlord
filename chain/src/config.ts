@@ -37,8 +37,8 @@ export interface GenesisConfig {
   halvingInterval: number;
   /**
    * Total NIGHTOWL that can ever exist, in units. Block rewards stop at this cap.
-   * Defaults to 998,999,999,999,001 NIGHTOWL: 999 wallets at 999,999,999,999 each.
-   * Set it to null in chain.config.json for no cap.
+   * NightOwl has no cap; omit this field, or set it to null in chain.config.json.
+   * A unit string adds a cap.
    */
   maxSupply?: string;
   allocations: GenesisAllocation[];
@@ -223,14 +223,13 @@ export function defaultConfig(): ChainConfig {
     chainId: "loveriver-entangle-1",
     dataDir: "./data",
     genesis: {
-      timestamp: 1796083200000,
-      difficulty: 500000,
+      timestamp: 1797076800000,
+      difficulty: 4000000,
       blockReward: "100000000",
       blockTimeMs: 15000,
       retargetInterval: 20,
       minDifficulty: 1000,
       halvingInterval: 0,
-      maxSupply: "99899999999900100000000",
       allocations: [],
     },
     p2p: { host: "0.0.0.0", port: 20100, peers: [], maxPeers: 32, deny: [] },
@@ -247,7 +246,7 @@ export function defaultConfig(): ChainConfig {
     fees: {
       enabled: false,
       activationHeight: NIGHTOWL_FEE_ACTIVATION_HEIGHT,
-      wallets: {},
+      wallets: { nightowl: "flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo" },
       burnAddresses: {},
       dir: "./fee-wallets",
     },

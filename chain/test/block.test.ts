@@ -61,10 +61,13 @@ test("pays 1 NIGHTOWL far above the old cap when maxSupply is null", () => {
 
   assert.equal(config.genesis.maxSupply, undefined, "the launch config has no cap");
   assert.equal(blockRewardAt(config, 1_000_000, supply), 100_000_000n);
+
+  const capped = defaultConfig();
+  capped.genesis.maxSupply = (998_999_999_999_001n * 100_000_000n).toString();
   assert.equal(
-    blockRewardAt(defaultConfig(), 1_000_000, supply),
+    blockRewardAt(capped, 1_000_000, supply),
     0n,
-    "the default cap still stops rewards, so the null is what changes this",
+    "a configured cap stops rewards above the cap",
   );
 });
 

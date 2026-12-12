@@ -20,7 +20,29 @@ The first rewrites `Solidarity.sol`. The second rewrites
 or the recorded hashes do not match the data file, and the Fusion test suite
 fails while `Solidarity.sol` differs from the generated text.
 
+## NightOwlBridge testnet deployment
+
+`deploy-nightowl-bridge.cjs` compiles `NightOwlBridge.sol`, checks the RPC
+chain, deploys the contract and reads the validator set back. It refuses known
+mainnet chain ids.
+
+```bash
+cd contracts
+npm ci
+TESTNET_RPC_URL=https://sepolia.example.test \
+DEPLOYER_PRIVATE_KEY=0x... \
+npm run deploy:nightowl-bridge -- \
+  --validators 0x1111111111111111111111111111111111111111,0x2222222222222222222222222222222222222222 \
+  --threshold 2
+```
+
+The validator addresses must be sorted from lowest to highest. The script
+rejects an invalid address, a duplicate, the zero address, an unsorted list,
+a threshold outside `1..validators.length`, a malformed key, a non-HTTP RPC URL
+and a known mainnet. Add `--chain-id` to require an exact testnet.
+
 ## Tests
 
-Run `npm ci` once, then `npm test`. It runs the MetaKakoon cycle tests and the
-Solidarity runtime test.
+Run `npm ci` once, then `npm test`. It runs the MetaKakoon cycle tests, the
+Solidarity runtime test, the NightOwlBridge contract test and the deploy script
+input tests.

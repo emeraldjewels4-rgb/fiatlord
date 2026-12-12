@@ -22,10 +22,5 @@ jobs:
       - name: Typecheck
         run: |
           bunx tsc -p chain/tsconfig.json --noEmit
-          bunx tsc -p tatum/tsconfig.json --noEmit
-      - name: Run Tatum tests
-        run: cd tatum && bun test server/tatum.test.mjs --timeout 30000
-      - name: Run reconcile tests
-        run: cd tatum && bun test server/reconcile.test.mjs --timeout 30000
       - name: Run chain tests
         run: cd chain && node --test --test-concurrency=1 test/*.test.ts

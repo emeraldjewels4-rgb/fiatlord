@@ -1,9 +1,10 @@
 // Fill user wallets from admin wallets, in batches, on a local chain.
 //
-// Coins can only come from block rewards. One "cap" wallet mines every block
-// and holds the unminted supply. When an admin runs low, the cap wallet sends it
-// a refill; the admin then pays its share of the batch. Admins take turns in
-// order, and each batch of sends lands in one block.
+// Coins can only come from block rewards. One mining wallet mines every block
+// and supplies refills. When an admin is empty, the mining wallet sends it a
+// refill; the admin then pays its share of the batch. Admins take turns in
+// order, and each batch of sends lands in one block. Refills are unlimited by
+// default: the mining wallet can keep minting block rewards with no supply cap.
 //
 // The CLI wrapper is scripts/fill-wallets.mjs.
 
@@ -24,8 +25,8 @@ export const UNIT = 100_000_000n; // 8 decimals: 1 NIGHTOWL
 export const FEE = 1_000_000n; // 0.01 NIGHTOWL
 
 export interface FillOptions {
-  /** Total supply cap in units. */
-  cap: bigint;
+  /** Total supply cap in units. Omit it for unlimited refills. */
+  cap?: bigint;
   /** Amount each user wallet receives, in units. */
   perWallet: bigint;
   /** User wallets per block. */
@@ -80,7 +81,7 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
     retargetInterval: 1_000_000,
     blockReward: UNIT.toString(), // 1 NIGHTOWL per block
     halvingInterval: 0, // no halving
-    maxSupply: cap.toString(),
+    ...(cap === undefined ? {} : { maxSupply: cap.toString() }),
     allocations: [],
   };
   config.p2p = { ...config.p2p, host: "127.0.0.1", port: 0, peers: [] };
@@ -124,12 +125,12 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
     mempool.add(tx, chain.stateView);
   }
 
-  /** Send `amount` from the cap wallet, mining first if the cap wallet is short. */
-  async function payFromCap(to: string, amount: bigint): Promise<number> {
+  /** Send `amount` from the mining wallet, mining first if it is short. */
+  async function payFromMiningWallet(to: string, amount: bigint): Promise<number> {
     let mined = 0;
     while (chain.stateView.balance(capWallet.address) < amount + FEE) {
-      if (chain.stateView.totalSupply() >= cap) {
-        throw new Error(`supply is at the cap of ${formatUnits(cap)} NIGHTOWL; the cap wallet cannot pay`);
+      if (cap !== undefined && chain.stateView.totalSupply() >= cap) {
+        throw new Error(`supply is at the cap of ${formatUnits(cap)} NIGHTOWL; the mining wallet cannot pay`);
       }
       await mineBlock();
       mined += 1;
@@ -139,11 +140,14 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
     return mined + 1;
   }
 
-  /** Refill an admin from the cap wallet until it holds `target`. */
+  /** Refill an admin from the mining wallet until it holds `target`. */
   async function refill(admin: WalletFile, target: bigint): Promise<number> {
     let mined = 0;
     while (chain.stateView.balance(admin.address) < target) {
-      mined += await payFromCap(admin.address, target - chain.stateView.balance(admin.address));
+      mined += await payFromMiningWallet(
+        admin.address,
+        target - chain.stateView.balance(admin.address),
+      );
     }
     return mined;
   }
@@ -189,7 +193,9 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
         `#${first}-${last} ${batch.length} wallets in block ${chain.height}` +
           ` (${formatUnits(perWallet)} NIGHTOWL each)` +
           (mined > 0 ? ` (refilled admins with ${mined} blocks)` : "") +
-          ` | supply ${formatUnits(chain.stateView.totalSupply())} of ${formatUnits(cap)}`,
+          (cap === undefined
+            ? ` | supply ${formatUnits(chain.stateView.totalSupply())} NIGHTOWL (no cap)`
+            : ` | supply ${formatUnits(chain.stateView.totalSupply())} of ${formatUnits(cap)}`),
       );
     }
 

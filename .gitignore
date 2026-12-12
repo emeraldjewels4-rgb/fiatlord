@@ -101,13 +101,6 @@
 # wallets and logs still stay out of the repo even though the directory is in.
 !/chain/
 !/chain/**
-!/tatum/
-!/tatum/**
-/tatum/node_modules/
-/tatum/data/
-/tatum/*.log
-/tatum/data/
-/tatum/*.log
 /chain/node_modules/
 /chain/data/
 /chain/keys/
@@ -131,12 +124,14 @@
 !/contracts/MetaKakoon.build.json
 !/contracts/Solidarity.sol
 !/contracts/Solidarity.build.json
+!/contracts/NightOwlBridge.sol
 !/contracts/build.cjs
 !/contracts/build-solidarity.cjs
 !/contracts/package.json
 !/contracts/package-lock.json
 !/contracts/test/
 !/contracts/test/cycle.test.cjs
+!/contracts/test/nightowl-bridge.test.cjs
 !/contracts/test/solidarity.test.cjs
 #!/contracts/cycle.test.cjs
 !/contracts/immut2.js

@@ -36,8 +36,8 @@ confirms it after the block is mined.
 - The rule is built. A version-3 block may carry a body field
   `evmTransactions`: raw signed bytes in execution order. The field is covered
   by the merkle root. Versions 1 and 2 cannot carry it.
-- At a 15 s target from the `2026-12-01T00:00:00Z` genesis, that is 60 days,
-  about `2027-01-30T00:00:00Z`. Slow blocks move the date, not the height.
+- At a 15 s target from the `2026-12-12T12:00:00Z` genesis, that is 60 days,
+  about `2027-02-10T12:00:00Z`. Slow blocks move the date, not the height.
 - Version 3 adds one rule: a transaction may carry a secp256k1 key (MetaMask) as
   well as an ed25519 key. There is no new header field, no new address format
   and no state layout change. The block body adds one optional list.

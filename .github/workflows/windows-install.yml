@@ -141,16 +141,45 @@ jobs:
             if ($startAction.Arguments -notlike "*start-node.cmd*") {
               throw "The node task does not run start-node.cmd."
             }
+
+            $burnTriggers = @($burnTask.Triggers)
+            if ($burnTriggers.Count -ne 1) {
+              throw "The fee-burn task must have exactly one trigger, found $($burnTriggers.Count)."
+            }
+            $burnTrigger = $burnTriggers[0]
+            if ($burnTrigger.CimClass.CimClassName -ne "MSFT_TaskMonthlyTrigger") {
+              throw "The fee-burn trigger is not monthly: $($burnTrigger.CimClass.CimClassName)"
+            }
+            if (@($burnTrigger.DaysOfMonth) -notcontains 1) {
+              throw "The fee-burn trigger is not set for day 1."
+            }
+            if ([string]$burnTrigger.RandomDelay -ne "PT15M") {
+              throw "The fee-burn trigger has the wrong random delay: $($burnTrigger.RandomDelay)"
+            }
+            $startBoundary = [datetime]$burnTrigger.StartBoundary
+            if ($startBoundary.Day -ne 1 -or $startBoundary.Hour -ne 3 -or $startBoundary.Minute -ne 0) {
+              throw "The fee-burn trigger is not day 1 at 03:00: $($burnTrigger.StartBoundary)"
+            }
+            if (-not $burnTrigger.Enabled) {
+              throw "The fee-burn trigger is disabled."
+            }
+
             $burnAction = @($burnTask.Actions)[0]
+            if ($burnAction.Execute -notlike "*cmd.exe") {
+              throw "The fee-burn action is not cmd.exe: $($burnAction.Execute)"
+            }
             if ($burnAction.Arguments -notlike "*burn-fees.cmd*") {
               throw "The fee-burn task does not run burn-fees.cmd."
+            }
+            if ($burnAction.WorkingDirectory -notlike "*\chain") {
+              throw "The fee-burn action has the wrong working directory: $($burnAction.WorkingDirectory)"
             }
 
             $status = Invoke-RestMethod -Uri "http://127.0.0.1:28545/api/status" -TimeoutSec 10
             if ($status.chainId -ne "loveriver-entangle-1") {
               throw "Unexpected chain id: $($status.chainId)"
             }
-            Write-Host "Fee-burn smoke test passed: both tasks and burn-fees.cmd exist."
+            Write-Host "Fee-burn smoke test passed: monthly COM trigger and burn-fees.cmd action are correct."
           } finally {
             Stop-ScheduledTask -TaskName "LoveriverEntangle" -ErrorAction SilentlyContinue
             Unregister-ScheduledTask -TaskName "LoveriverEntangle" -Confirm:$false -ErrorAction SilentlyContinue

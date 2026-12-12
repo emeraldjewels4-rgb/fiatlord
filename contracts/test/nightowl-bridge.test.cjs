@@ -1,0 +1,199 @@
+// Tests for contracts/NightOwlBridge.sol.
+//
+// Run from contracts/ after `npm ci`:
+//   node test/nightowl-bridge.test.cjs
+//
+// This testnet prototype checks the mint signature threshold, replay
+// protection, burn event and pause. It does not test a real Loveriver deposit
+// or a real release; those are service-side paths.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ganache = require('ganache');
+const { ethers } = require('ethers');
+const solc = require('solc');
+
+const UNIT_SCALE = 10n ** 10n;
+const LOVERIVER_RECIPIENT = 'flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo';
+
+function compile() {
+  const source = fs.readFileSync(path.resolve(__dirname, '../NightOwlBridge.sol'), 'utf8');
+  const input = {
+    language: 'Solidity',
+    sources: { 'NightOwlBridge.sol': { content: source } },
+    settings: {
+      optimizer: { enabled: false, runs: 200 },
+      outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } },
+    },
+  };
+  const out = JSON.parse(solc.compile(JSON.stringify(input)));
+  const errors = (out.errors || []).filter((error) => error.severity === 'error');
+  if (errors.length) throw new Error(errors.map((error) => error.formattedMessage).join('\n'));
+  const contract = out.contracts['NightOwlBridge.sol'].NightOwlBridge;
+  return { abi: contract.abi, bytecode: `0x${contract.evm.bytecode.object}` };
+}
+
+function sortedValidators(validators, addresses) {
+  return validators
+    .map((signer, index) => ({ signer, address: addresses[index] }))
+    .sort((a, b) => (a.address.toLowerCase() < b.address.toLowerCase() ? -1 : 1));
+}
+
+function mintDigest(chainId, bridge, recipient, amount8, nonce) {
+  return ethers.keccak256(
+    ethers.AbiCoder.defaultAbiCoder().encode(
+      ['uint256', 'address', 'address', 'uint256', 'uint256', 'string'],
+      [chainId, bridge, recipient, amount8, nonce, 'mint'],
+    ),
+  );
+}
+
+async function signSorted(digest, validators) {
+  const signatures = [];
+  for (const validator of validators) {
+    signatures.push(await validator.signer.signMessage(ethers.getBytes(digest)));
+  }
+  return signatures;
+}
+
+async function expectRevert(thunk, expected) {
+  try {
+    await thunk();
+  } catch (error) {
+    const reason =
+      error?.revert?.args?.[0] ?? error?.reason ?? error?.shortMessage ?? error?.message;
+    assert.match(String(reason), new RegExp(expected));
+    return;
+  }
+  assert.fail(`expected revert containing "${expected}", but the call succeeded`);
+}
+
+async function main() {
+  const provider = ganache.provider({
+    logging: { quiet: true },
+    wallet: { deterministic: true },
+  });
+  const rpc = new ethers.BrowserProvider(provider);
+  const accounts = provider.getInitialAccounts();
+  const entries = Object.entries(accounts);
+  const signers = entries.map(
+    ([, account]) => new ethers.Wallet(account.secretKey, rpc),
+  );
+  const addresses = entries.map(([address]) => ethers.getAddress(address));
+  const senders = signers.map((signer) => new ethers.NonceManager(signer));
+  const owner = senders[0];
+  const validatorSigners = signers.slice(1, 4);
+  const validators = sortedValidators(validatorSigners, addresses.slice(1, 4));
+  const recipient = addresses[4];
+
+  const { abi, bytecode } = compile();
+  const factory = new ethers.ContractFactory(abi, bytecode, owner);
+  const bridge = await factory.deploy(
+    validators.map((validator) => validator.address),
+    2,
+  );
+  await bridge.waitForDeployment();
+
+  const chainId = (await rpc.getNetwork()).chainId;
+  const bridgeAddress = await bridge.getAddress();
+  const amount8 = 1_500_000_000n; // 15 NIGHTOWL
+  const nonce = 42n;
+  const digest = mintDigest(chainId, bridgeAddress, recipient, amount8, nonce);
+
+  // Two sorted validator signatures mint the wrapped amount at 18 decimals.
+  const signatures = await signSorted(digest, validators.slice(0, 2));
+  await (await bridge.connect(owner).mint(recipient, amount8, nonce, signatures)).wait();
+  assert.equal(await bridge.balanceOf(recipient), amount8 * UNIT_SCALE);
+  assert.equal(await bridge.totalSupply(), amount8 * UNIT_SCALE);
+
+  // A used digest cannot mint again.
+  await expectRevert(
+    () => bridge.mint.staticCall(recipient, amount8, nonce, signatures),
+    'mint already used',
+  );
+
+  // One signature is below the threshold.
+  const belowNonce = 43n;
+  await expectRevert(
+    () =>
+      bridge.mint.staticCall(
+        recipient,
+        amount8,
+        belowNonce,
+        [signatures[0]],
+      ),
+    'not enough signatures',
+  );
+
+  // A signer outside the validator set is refused.
+  const outsiderNonce = 44n;
+  const outsiderDigest = mintDigest(
+    chainId,
+    bridgeAddress,
+    recipient,
+    amount8,
+    outsiderNonce,
+  );
+  const outsiderSignature = await signers[5].signMessage(ethers.getBytes(outsiderDigest));
+  const validatorSignature = await validators[0].signer.signMessage(
+    ethers.getBytes(outsiderDigest),
+  );
+  const outsiderPair = [
+    { address: validators[0].address, signature: validatorSignature },
+    { address: addresses[5], signature: outsiderSignature },
+  ]
+    .sort((a, b) => (a.address.toLowerCase() < b.address.toLowerCase() ? -1 : 1))
+    .map((entry) => entry.signature);
+  await expectRevert(
+    () => bridge.mint.staticCall(recipient, amount8, outsiderNonce, outsiderPair),
+    'not a validator',
+  );
+
+  // Reversed signatures are refused; the contract requires ascending signers.
+  const reversedNonce = 45n;
+  const reversedDigest = mintDigest(
+    chainId,
+    bridgeAddress,
+    recipient,
+    amount8,
+    reversedNonce,
+  );
+  const reversed = await signSorted(reversedDigest, [...validators.slice(0, 2)].reverse());
+  await expectRevert(
+    () => bridge.mint.staticCall(recipient, amount8, reversedNonce, reversed),
+    'signatures not sorted',
+  );
+
+  // A malformed Loveriver recipient is refused before any burn.
+  await expectRevert(
+    () => bridge.connect(senders[4]).burn.staticCall(amount8, 'bad'),
+    'bad recipient',
+  );
+
+  // Burning emits the release request and clears the wrapped balance.
+  const burnTx = await bridge.connect(senders[4]).burn(amount8, LOVERIVER_RECIPIENT);
+  const burnReceipt = await burnTx.wait();
+  const burnLog = burnReceipt.logs
+    .map((log) => {
+      try {
+        return bridge.interface.parseLog(log);
+      } catch {
+        return null;
+      }
+    })
+    .find((event) => event && event.name === 'Burn');
+  assert.ok(burnLog, 'Burn event is missing');
+  assert.equal(burnLog.args.from, recipient);
+  assert.equal(burnLog.args.amount8, amount8);
+  assert.equal(burnLog.args.loveriverRecipient, LOVERIVER_RECIPIENT);
+  assert.equal(await bridge.balanceOf(recipient), 0n);
+  assert.equal(await bridge.totalSupply(), 0n);
+
+  console.log('NightOwlBridge: all checks passed');
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

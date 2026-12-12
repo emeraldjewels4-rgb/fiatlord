@@ -19,6 +19,8 @@
   "devDependencies": {
     "@types/mssql": "^12.3.2",
     "@types/node": "^24.10.1",
+    "ganache": "^7.9.2",
+    "solc": "^0.8.24",
     "typescript": "^5.9.3"
   },
   "dependencies": {

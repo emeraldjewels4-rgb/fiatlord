@@ -13,7 +13,7 @@ WorkingDirectory=/opt/loveriver-entangle/chain
 # defaults keep this unit usable if it is installed without that file.
 Environment=NODE_ENV=production
 Environment=CHAIN_RPC_PORT=8545
-Environment=CHAIN_FEE_BURN_EVM_RPC=
+Environment=CHAIN_FEE_BURN_EVM_RPC=https://robinhood-mainnet.gateway.tatum.io
 EnvironmentFile=-/etc/loveriver-entangle.env
 ExecStart=/usr/bin/node src/cli.ts fee-wallet burn-all --rpc=http://127.0.0.1:${CHAIN_RPC_PORT} --evm-rpc=${CHAIN_FEE_BURN_EVM_RPC}
 TimeoutStartSec=30min
