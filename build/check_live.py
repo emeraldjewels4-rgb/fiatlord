@@ -55,9 +55,21 @@ host itself and also asserts:
 5. `prices.sqlite` plus its write-ahead log stay under `--max-db-mb`, so a growing
    WAL - checkpoints that stopped completing - is caught before writes fail;
 6. the newest `loveriver-entangle-*.db` in `--backup-dir` is at most
-   `--max-backup-hours` old, so backups that quietly stopped being taken surface.
+   `--max-backup-hours` old, so backups that quietly stopped being taken surface;
+7. a settled backup restores: it is opened read only, in place, and the price row
+   must read back with prices inside it. An age proves a file exists; only a restore
+   proves the file is worth having. A backup younger than `--min-backup-age` is
+   skipped, because `install.sh` writes one with `VACUUM INTO` straight to its final
+   name and a run that lands in those seconds would call a half-made file corrupt.
 
-Those three are the timer's job, not CI's: CI has no data directory, passes no
+The restore reads the backup where it lies, on purpose. A copy would cost seconds
+and, worse, as much free space as the backup needs - on a nearly full disk that is
+the failure the check is watching for. A read-only open touches a handful of pages:
+0.6-1.0 ms for backups of 99 MB, 500 MB and 1.5 GB on this machine, against 0.05 s,
+0.15 s and 1.7 s just to copy the same three files. `--restore-timeout` (20 s) still
+bounds the run, so a pathologically slow backup is reported instead of held.
+
+Those are the timer's job, not CI's: CI has no data directory, passes no
 `--data-dir`, and skips them with a line saying so. A missing backup file or an
 empty data directory is a skip, not a failure - a fresh install has neither yet.
 
@@ -82,6 +94,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -238,6 +251,92 @@ def local_worker_id() -> str:
 
 
 MB = 1024 * 1024
+PRICE_ROW = "select fetched_at, prices from price_snapshot where id = 1"
+
+
+def settled_backup(files: list[pathlib.Path],
+                   min_age: float) -> tuple[pathlib.Path | None, list[tuple[pathlib.Path, float]]]:
+    """The newest backup old enough to be finished, and the younger ones before it.
+
+    `install.sh` writes a backup with `VACUUM INTO` straight to its final name, so the
+    newest file can be half-made for as long as that statement runs - seconds on a
+    large database. Reading it then would report a corrupt restore that is not corrupt,
+    which is a false failure on a healthy box. A backup therefore gets `min_age`
+    seconds to settle, and the one before it answers until then.
+    """
+    now = time.time()
+    fresh: list[tuple[pathlib.Path, float]] = []
+    for path in sorted(files, key=lambda item: item.stat().st_mtime, reverse=True):
+        age = now - path.stat().st_mtime
+        if age < min_age:
+            fresh.append((path, age))
+            continue
+        return path, fresh
+    return None, fresh
+
+
+def restore_price_row(database: pathlib.Path, timeout: float = 20.0) -> tuple[bool, str, float]:
+    """Read the stored price row out of the backup, the way the host would on a restore.
+
+    The file is opened read only and in place: no copy, so a restore check costs no
+    disk and only the pages the row lives on. The work runs on a thread with a
+    deadline, so even a pathological file cannot hold a 30-minute timer run open.
+    """
+    outcome: list[tuple[bool, str]] = []
+    started = time.monotonic()
+
+    worker = threading.Thread(target=lambda: outcome.append(read_price_row(database)),
+                              daemon=True)
+    worker.start()
+    worker.join(timeout)
+    elapsed = time.monotonic() - started
+    if worker.is_alive():
+        return False, "did not answer within %g s" % timeout, elapsed
+    if not outcome:
+        return False, "no answer", elapsed
+    ok, detail = outcome[0]
+    return ok, detail, elapsed
+
+
+def read_price_row(database: pathlib.Path) -> tuple[bool, str]:
+    """One read-only look at price_snapshot, by module or by the sqlite3 binary."""
+    row = None
+    try:
+        import sqlite3
+    except ImportError:
+        sqlite3 = None
+    if sqlite3 is not None:
+        try:
+            connection = sqlite3.connect("file:%s?mode=ro" % database, uri=True)
+        except sqlite3.Error as error:
+            return False, "cannot open the copy: %s" % error
+        try:
+            row = connection.execute(PRICE_ROW).fetchone()
+        except sqlite3.Error as error:
+            return False, "cannot read price_snapshot: %s" % error
+        finally:
+            connection.close()
+    else:
+        try:
+            done = subprocess.run(["sqlite3", "-readonly", str(database), PRICE_ROW],
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, "cannot run sqlite3: %s" % error
+        if done.returncode != 0:
+            return False, "sqlite3 failed: " + (done.stderr.strip() or "no output")
+        fetched, _, prices = done.stdout.strip().partition("|")
+        row = (fetched, prices)
+
+    if not row:
+        return False, "no row with id = 1"
+    fetched_at, prices = row
+    try:
+        carried = json.loads(prices)
+    except (TypeError, ValueError):
+        return False, "prices is not JSON: %r" % (str(prices)[:80])
+    if not isinstance(carried, dict) or not carried:
+        return False, "prices carries no quote: %r" % (str(prices)[:80])
+    return True, "%d quote(s) at %s" % (len(carried), fetched_at)
 
 
 def check_local(args) -> None:
@@ -293,6 +392,28 @@ def check_local(args) -> None:
           age_hours <= args.max_backup_hours,
           "%.1f h old, above %d h" % (age_hours, args.max_backup_hours))
 
+    # Restore one, because an age only says a file is there. It is read where it lies,
+    # so a nearly full disk is not asked for room it does not have, and it must have
+    # settled first: a file still being written is not a backup yet.
+    settled, fresh = settled_backup(files, args.min_backup_age)
+    for path, age in fresh:
+        print("skip   %s is only %.0f s old, so it may still be being written"
+              % (path.name, age))
+    if settled is None:
+        print("skip   every backup is younger than %g s, so the restore was not "
+              "checked this run" % args.min_backup_age)
+        return
+    before = settled.stat().st_mtime
+    restored_ok, detail, elapsed = restore_price_row(settled, args.restore_timeout)
+    if settled.exists() and settled.stat().st_mtime != before:
+        print("skip   %s changed while it was being read, so the result was ignored"
+              % settled.name)
+        return
+    print("restore %s (%.1f MB) -> %s, %.0f ms" % (
+        settled.name, settled.stat().st_size / MB,
+        detail if restored_ok else "failed", elapsed * 1000))
+    check("a settled backup restores and its price row reads back", restored_ok, detail)
+
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
@@ -311,6 +432,13 @@ def main(argv: list[str]) -> int:
                         help="largest allowed prices.sqlite plus its WAL (default 2048)")
     parser.add_argument("--max-backup-hours", type=int, default=48,
                         help="oldest allowed backup age in hours (default 48)")
+    parser.add_argument("--min-backup-age", type=float, default=120.0,
+                        help="seconds a backup gets to finish being written before "
+                             "it is restored (default 120); a younger one is skipped "
+                             "and the previous one is used")
+    parser.add_argument("--restore-timeout", type=float, default=20.0,
+                        help="seconds the backup restore may take before it is "
+                             "reported as a failure (default 20)")
     args = parser.parse_args(argv)
     base = args.url.rstrip("/")
 

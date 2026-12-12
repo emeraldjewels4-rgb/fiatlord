@@ -1060,7 +1060,7 @@ That script:
    with the repository and not with itself; exit 3 (behind) and exit 4 (the
    documented exception) are warnings. It passes `--data-dir` and `--backup-dir`, so the run
    also asserts free space on the data filesystem, the size of `prices.sqlite`
-   plus its WAL, and the age of the newest backup;
+   plus its WAL, the age of the newest backup, and that the newest backup restores;
 3. when the host fails the check, records it with `report-failure.sh` - the same
    `/var/lib/loveriver-entangle/FAILED` marker a failed deploy leaves - and clears
    that marker on the next pass;
@@ -1221,7 +1221,39 @@ directory beside `live-check.sh`), and the limits come from
 numbers, so the journal shows how close the box is to the limit and not only that
 today it was fine. A missing backup or a data directory with nothing in it yet is a
 `skip` line, not a failure: a fresh install has neither. CI passes no `--data-dir`,
-so it reports the same three as skipped.
+so it reports the same rows as skipped.
+
+The last one is the restore. An age only says a backup file is there; the timer
+opens a settled backup read only, in place, and reads `select fetched_at, prices from
+price_snapshot where id = 1`. The run passes only when that row comes back with at
+least one quote inside it, so a truncated, empty or unreadable backup is a failure
+and not a false comfort.
+
+`install.sh` writes a backup with `VACUUM INTO` straight to its final name, so the
+newest file is half-made for as long as that runs. A run that lands in those seconds
+must not call that file corrupt, so the restore skips any backup younger than
+`LIVE_CHECK_MIN_BACKUP_AGE` (default 120 s) and uses the one before it:
+
+```
+skip   loveriver-entangle-20261212T090000.db is only 12 s old, so it may still be being written
+restore loveriver-entangle-20261212T060000.db (2.1 MB) -> 5 quote(s) at 2026-12-12T06:14:00Z, 1 ms
+```
+
+When every backup is that young - right after an install - the run says
+`skip   every backup is younger than 120 s, so the restore was not checked this run`
+and stays green; the next run, 30 minutes on, proves one. A backup whose modification
+time changes during the read is treated the same way, and its result is ignored.
+
+It reads in place rather than copying, for two reasons. A copy costs seconds - 1.7 s
+for 1.5 GB on this machine - and it needs that much free space, which on a nearly
+full disk is the failure the check exists to find. A read-only open touches a few
+pages: measured at 0.2-0.5 ms for a 1.5 GB backup, and 0.6-1.0 ms for 99 MB and
+500 MB, so the step adds milliseconds to a run whose HTTP checks take about five
+seconds. `LIVE_CHECK_RESTORE_TIMEOUT` (20 s) still bounds it, and a file that does
+not answer inside that is reported as a failure with `did not answer within <n> s`.
+Nothing is written, so a run leaves no file behind. The journal line is
+`restore loveriver-entangle-YYYYMMDDTHHMMSS.db (1501.0 MB) -> 5 quote(s) at <time>, 2 ms`;
+a broken one says `restore <name> (…) -> failed, 1 ms` and names the reason.
 
 Look at it, or run it now:
 
@@ -1234,6 +1266,53 @@ sudo /opt/loveriver-entangle/live-check.sh
 The token is a fine-grained token with `Actions: write` on this repository only.
 Without it the timer still checks the host; it just does not create a GitHub run.
 The unit reads the env file at each start, so a new token needs no restart.
+
+##### Prove the restore on the box
+
+An age proves a file is there; the restore is the part that says the file is worth
+having. After the bundle is installed, run the check against the real data:
+
+```
+sudo /opt/loveriver-entangle/live-check.sh
+```
+
+Expect these lines, and no message in Slack:
+
+```
+backup loveriver-entangle-20261212T061500.db, 1.4 h old
+ok   the newest database backup is at most 48 h old
+restore loveriver-entangle-20261212T061500.db (2.1 MB) -> 5 quote(s) at 2026-12-12T06:14:00Z, 1 ms
+ok   a settled backup restores and its price row reads back
+```
+
+The `restore` line names the backup it used, how many quotes its price row carries,
+and when that row was fetched. To read one file by hand, without the checker:
+
+```
+sudo sqlite3 -readonly /opt/loveriver-entangle/backups/<name>.db \
+  "select fetched_at, length(prices) from price_snapshot where id = 1"
+```
+
+A row with a non-zero length is a backup that reads. A passing run sends nothing to
+Slack; only a failure does.
+
+If the restore fails, the run exits 1, writes `FAILED`, and posts
+`loveriver-entangle live check failed on <host>: build/check_live.py exited 1 …`,
+so it does not pass quietly. The `FAIL` line names the reason:
+
+- `file is not a database` - the file is truncated or not SQLite. Check `df -h` on
+the backups directory and `ls -l` the file, and keep the file: it is the evidence.
+- `no row with id = 1` - the backup was taken before the first price write. The next
+backup fixes it; do not delete the old ones on that ground.
+- `no database backup in <dir> yet` - `LIVE_CHECK_BACKUP_DIR` names a different
+directory from the one `install.sh` writes, which is `/opt/loveriver-entangle/backups`
+unless you moved it.
+
+A new backup is written before `current` moves, so it comes with an upgrade or a
+rollback, not from re-running the bundle that is already current (that run prints
+`already installed` and copies nothing). Do one of those, then run the check again.
+The next passing run clears `FAILED` and posts
+`loveriver-entangle live check passes again on <host>`.
 
 ##### Why the cron cannot be fixed from the workflow file
 

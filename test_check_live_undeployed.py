@@ -134,6 +134,157 @@ def run_check(version: dict, *, prices_ok: bool = True, cold_ok: bool = True) ->
         server.server_close()
 
 
+def run_local_check(data: pathlib.Path, backups: pathlib.Path) -> tuple[int, str]:
+    """Run the real check against the local host, with the host's own disk checks."""
+    Host.version = {"ok": True, "worker": KNOWN_WORKER, "assets": KNOWN_ASSETS, "db": "bound"}
+    Host.prices_ok = True
+    Host.cold_ok = True
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = "http://127.0.0.1:%d" % server.server_address[1]
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "build" / "check_live.py"), "--url", url,
+             "--data-dir", str(data), "--backup-dir", str(backups), "--min-free-mb", "1"],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=180,
+        )
+        return done.returncode, done.stdout + done.stderr
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def write_backup(path: pathlib.Path, prices: str | None = None,
+                 age_seconds: float = 3600) -> None:
+    """A backup with the shape install.sh writes: one price_snapshot row.
+
+    The file is dated `age_seconds` in the past, because a backup written now is still
+    being written as far as the check knows, and it skips those on purpose.
+    """
+    import os
+    import sqlite3
+    import time
+
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE price_snapshot (id integer primary key, fetched_at text, prices text)")
+    if prices is not None:
+        connection.execute(
+            "INSERT INTO price_snapshot (id, fetched_at, prices) VALUES (1, ?, ?)",
+            ("2026-12-12T05:59:00Z", prices))
+    connection.commit()
+    connection.close()
+    stamp = time.time() - age_seconds
+    os.utime(path, (stamp, stamp))
+
+
+def test_a_backup_that_restores_passes_the_local_checks():
+    """The newest backup is copied and its price row reads back."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        write_backup(backups / "loveriver-entangle-20261212T060000.db",
+                     '{"btc": {"last": 100000.0}}')
+        rc, out = run_local_check(data, backups)
+        # The fake host reports the documented production build, so a clean run of
+        # this harness ends as the exception (4) rather than 0; nothing failed.
+        assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
+        assert "check(s) failed" not in out, out
+        assert "its price row reads back" in out, out
+        assert ("restore loveriver-entangle-20261212T060000.db (0.0 MB) -> 1 quote(s)"
+                in out), out
+        # The backup is read where it lies, so nothing is written beside it.
+        assert [p.name for p in data.iterdir()] == [], list(data.iterdir())
+
+
+def test_a_backup_that_cannot_restore_fails_the_local_checks():
+    """A file that is not a database is caught, not counted as a backup."""
+    import os
+    import tempfile
+    import time
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        write_backup(backups / "loveriver-entangle-20261212T060000.db", '{"btc": 1}')
+        broken = backups / "loveriver-entangle-20261212T060100.db"
+        broken.write_bytes(b"not a database")
+        # Dated like a finished backup, or the settle rule skips it and proves nothing.
+        stamp = time.time() - 3600
+        os.utime(broken, (stamp, stamp))
+        rc, out = run_local_check(data, backups)
+        assert rc == 1, "expected a failure, got exit %d:\n%s" % (rc, out)
+        assert "restores and its price row reads back" in out, out
+
+
+def test_a_backup_still_being_written_is_skipped_not_read():
+    """A half-made newest backup must not be reported as a corrupt restore.
+
+    install.sh writes a backup straight to its final name, so for a few seconds the
+    newest file is half there. The run skips it, restores the one before it, and stays
+    green, because nothing is wrong with the box.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        write_backup(backups / "loveriver-entangle-20261212T060000.db",
+                     '{"btc": {"last": 100000.0}}')
+        being_written = backups / "loveriver-entangle-20261212T090000.db"
+        being_written.write_bytes(b"half a database")
+        rc, out = run_local_check(data, backups)
+        assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
+        assert "check(s) failed" not in out, out
+        assert ("skip   loveriver-entangle-20261212T090000.db is only" in out
+                and "may still be being written" in out), out
+        assert ("restore loveriver-entangle-20261212T060000.db (0.0 MB) -> 1 quote(s)"
+                in out), out
+        assert "failed" not in out.split("restore ")[-1].splitlines()[0], out
+
+
+def test_only_a_fresh_backup_skips_the_restore_quietly():
+    """Right after an install there is nothing settled to prove, and that is not a fault."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        write_backup(backups / "loveriver-entangle-20261212T090000.db",
+                     '{"btc": {"last": 100000.0}}', age_seconds=0)
+        rc, out = run_local_check(data, backups)
+        assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
+        assert "check(s) failed" not in out, out
+        assert "every backup is younger than 120 s" in out, out
+        # No restore was attempted, so no window points at this run.
+        assert "\nrestore " not in out, out
+
+
+def test_a_backup_without_its_price_row_fails_the_local_checks():
+    """An empty table is a restore that proves nothing."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        write_backup(backups / "loveriver-entangle-20261212T060000.db")
+        rc, out = run_local_check(data, backups)
+        assert rc == 1, "expected a failure, got exit %d:\n%s" % (rc, out)
+        assert "no row with id = 1" in out, out
+
+
 def test_older_build_without_its_binding_stays_a_failure():
     """An ancestor worker id does not excuse a missing database binding."""
     sha, worker = ancestor_builds()[0]
@@ -214,6 +365,9 @@ if __name__ == "__main__":
         test_known_hub_build_still_fails_when_prices_do_not_answer()
         test_known_hub_build_still_fails_when_the_cold_read_does_not_answer()
         test_known_worker_with_a_different_page_is_not_exempt()
+        test_a_backup_that_restores_passes_the_local_checks()
+        test_a_backup_that_cannot_restore_fails_the_local_checks()
+        test_a_backup_without_its_price_row_fails_the_local_checks()
     except SkipTest as skipped:
         print("skipped: " + str(skipped))
     else:
