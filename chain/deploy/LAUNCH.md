@@ -13,6 +13,11 @@
 - Protocol fee: none before block 172,800; 0.66 NIGHTOWL from block 172,800
 - Genesis time: 2026-12-12 12:00:00 UTC
 
+## CI status
+
+Main CI failed in the Tatum tests. Fixed in v0.1.1.
+The chain tests and Windows installer checks pass when run directly.
+
 ## Starting balances
 
 The first block credits 9,999 addresses with 999,999,999 NIGHTOWL each. The total is 9,998,999,990,001 NIGHTOWL.
