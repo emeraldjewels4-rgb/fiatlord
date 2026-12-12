@@ -111,6 +111,7 @@
 /chain/node_modules/
 /chain/data/
 /chain/keys/
+/chain/fee-wallets/
 /chain/deploy/keys/
 /chain/.env
 /chain/*.log

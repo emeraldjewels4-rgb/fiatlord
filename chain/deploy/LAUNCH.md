@@ -7,6 +7,8 @@
 - Block time: 15 seconds
 - Block reward: 1 NIGHTOWL, no halving
 - Max supply: unlimited, no cap
+- Fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
+- Transaction fee: 0.66 NIGHTOWL to the fee wallet
 - Genesis time: 2026-12-01 00:00:00 UTC
 
 ## Ports
@@ -17,16 +19,13 @@
 | 8545/tcp | API and explorer | Loopback only |
 | 8546/tcp | EVM JSON-RPC | Off |
 
-## Before block 172,800
+## Fee wallet
 
-The chain needs a NIGHTOWL fee wallet from block 172,800. Set `fees.wallets.nightowl` before that height, or the chain refuses new blocks. At 15 seconds per block this is about 30 days after the first block. Create one with:
+The fee wallet is enabled in `chain.config.json`. Every NIGHTOWL transfer pays 0.66 NIGHTOWL to it. At block 172,800 the fee splits: 20% to the miner and 80% to this wallet.
 
-```bash
-cd /opt/loveriver-entangle/chain
-sudo -u loveriver-entangle node src/cli.ts fee-wallet new --asset nightowl
-```
+The private key is not in the repo. It is at `chain/fee-wallets/nightowl.json` on the deploy machine. Copy it to `/var/lib/loveriver-entangle/fee-wallets/nightowl.json` on the server owned by `loveriver-entangle`, or the monthly burn cannot sign.
 
-Then put the printed address in `CHAIN_FEES_WALLETS` in `/etc/loveriver-entangle.env` and restart the node.
+Set `fees.burnAddresses.nightowl` if you want the monthly burn to run. With no burn address, fees stay in the wallet.
 
 ## Join
 

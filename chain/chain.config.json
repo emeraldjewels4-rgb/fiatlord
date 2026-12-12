@@ -40,9 +40,11 @@
     "maxBlockTransactions": 500
   },
   "fees": {
-    "enabled": false,
+    "enabled": true,
     "dir": "./fee-wallets",
-    "wallets": {},
+    "wallets": {
+      "nightowl": "flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo"
+    },
     "burnAddresses": {}
   },
   "fiat": {
