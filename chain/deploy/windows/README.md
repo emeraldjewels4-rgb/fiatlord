@@ -50,10 +50,11 @@ The script:
 5. Creates the data folder `C:\ProgramData\loveriver-entangle`.
 6. Creates the miner wallet at `C:\ProgramData\loveriver-entangle\miner.json`.
 7. Writes `chain\start-node.cmd` with the node settings.
-8. Registers the task `LoveriverEntangle` and starts it.
-9. Waits for the API and prints the chain id, height, genesis hash and miner
+8. Starts the node once and checks the API. If it fails, no task is registered.
+9. Registers the task `LoveriverEntangle` and starts it.
+10. Waits for the API and prints the chain id, height, genesis hash and miner
    address.
-10. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
+11. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
 
 ## Options
 

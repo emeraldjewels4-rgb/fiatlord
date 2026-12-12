@@ -347,6 +347,42 @@ $lines = @(
 )
 Set-Content -Path $startPath -Value $lines -Encoding ASCII
 
+Write-Step "Checking that the node starts"
+$probe = Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$startPath`"" -WorkingDirectory $chainDir -WindowStyle Hidden -PassThru
+$probeStatus = $null
+for ($i = 0; $i -lt 60; $i++) {
+  try {
+    $probeStatus = Invoke-RestMethod -Uri "http://127.0.0.1:$RpcPort/api/status" -TimeoutSec 2
+    break
+  } catch {
+    Start-Sleep -Seconds 1
+  }
+}
+if (-not $probeStatus) {
+  Write-Host ""
+  Write-Host "The node did not start from start-node.cmd. The tasks were not registered." -ForegroundColor Yellow
+  & taskkill.exe /PID $probe.Id /T /F 2>$null | Out-Null
+  $logPath = Join-Path $DataDir "logs\node.log"
+  if (Test-Path $logPath) {
+    Write-Host "Last 40 log lines:"
+    Get-Content -Path $logPath -Tail 40
+  }
+  throw "The node start check failed. Fix the error above and run the installer again."
+}
+& taskkill.exe /PID $probe.Id /T /F 2>$null | Out-Null
+for ($i = 0; $i -lt 20; $i++) {
+  $busy = @()
+  foreach ($port in @($RpcPort, $P2PPort)) {
+    $busy += @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+  }
+  if ($busy.Count -eq 0) { break }
+  Start-Sleep -Milliseconds 500
+}
+if ($busy.Count -gt 0) {
+  throw "The test node is still listening on $RpcPort or $P2PPort. Stop it and run the installer again."
+}
+Write-Host "Node start check passed: chain $($probeStatus.chainId), height $($probeStatus.height)."
+
 Write-Step "Registering the at-startup task"
 $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$startPath`"" -WorkingDirectory $chainDir
 $trigger = New-ScheduledTaskTrigger -AtStartup
