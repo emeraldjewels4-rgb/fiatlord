@@ -369,6 +369,15 @@ check fails, for an upgrade and for a rollback. A successful install or
 rollback removes `FAILED` and appends a recovery line to `failures.log`, so the
 marker only names a failure that is still current.
 
+The recorder also leaves the box. When `LIVE_CHECK_SLACK_WEBHOOK` is set in
+`/etc/loveriver-entangle.env`, it posts one Slack message with the same reason, so a
+deploy that breaks production reaches you without logging in. The alert unit reads
+that file itself; `install.sh` passes the value from the same file. A message Slack
+refuses is printed to the journal and never changes the exit status, and the file
+trace is always written first. A live-check failure is the one reason the recorder
+does not post: `live-check.sh` alerts on its own, once per spell, so the two do not
+double up.
+
 The alert unit runs even when `/opt/loveriver-entangle/current` is broken, because the
 recorder lives beside the releases instead of inside one.
 

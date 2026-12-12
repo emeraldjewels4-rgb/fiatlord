@@ -1075,7 +1075,14 @@ That script:
    as soon as the failure starts, and one more saying the check passes again when
    it clears. A failure that is still current sends nothing, so a broken host does
    not repeat itself every 30 minutes. Without that variable the failure stays on
-   the box and nobody hears about it.
+   the box and nobody hears about it;
+7. when `LIVE_CHECK_HEARTBEAT_URL` is set, reports every finished check to an
+   outside service: a passing check to that URL, a new failure to `<url>/fail`.
+   The service alerts when those reports stop, which is the only way a dead timer
+   or a stopped box is noticed. Without it, silence looks like a healthy host;
+8. when the host stays behind main for `LIVE_CHECK_BEHIND_HOURS` (3 by default),
+   sends the same Slack alert, so a deploy that never ran does not stay a line in
+   the journal. One message per spell, and one when the host catches up.
 
 ##### Make the failure reach you: the Slack webhook
 
@@ -1106,6 +1113,93 @@ touching the host: a `python3` that exits 1 stands in for a failed check.
 The unit reads the env file at each start, so a new webhook needs no restart. A
 message that Slack does not accept (HTTP not 2xx) is printed to the journal and
 never changes the result of the check.
+
+The same URL covers a failed deploy or rollback. `report-failure.sh` writes `FAILED`
+first, then posts one message with the same reason, so a release that will not come
+up or does not answer its health check reaches you away from the box. Both its
+callers pass the value through: `loveriver-entangle-alert.service` reads
+`/etc/loveriver-entangle.env` itself, and `install.sh` reads that key from the same
+file with `env_file_value`. One message per recorded failure; nothing is sent when
+the install or the rollback succeeds, and a message Slack refuses is printed to the
+journal and never changes the exit status. A live-check failure is the one reason
+the recorder does not post: the timer posts that itself, once per spell and once
+when it clears, and posting here as well would repeat it every 30 minutes.
+
+##### Make silence visible: the heartbeat
+
+Nothing on the box can say that the box died, that the timer stopped, or that
+someone revoked the webhook. Slack goes quiet, and quiet looks the same as healthy.
+The answer is a watcher that lives somewhere else.
+
+`LIVE_CHECK_HEARTBEAT_URL` is a ping URL from an outside service that expects one
+report per run - for example Healthchecks.io. Each finished check calls it:
+
+- a passing check (exit 0, or the warning exit 3) calls the URL itself;
+- a new failure calls it with `/fail` on the end, so the service alerts through its
+  own email or chat even when the Slack webhook on the box is dead;
+- a failure that is still current sends nothing, the same rule as Slack;
+- a check that could not run (exit 2) sends nothing. A broken checkout or a missing
+  tool is silence, and silence is the truth there: nobody is checking.
+
+To set it up:
+
+1. make a check at the service with a period of 30 minutes and a grace of about
+   1 hour, and copy its ping URL;
+2. add `LIVE_CHECK_HEARTBEAT_URL=<ping url>` to `/etc/loveriver-entangle.env`, and
+   keep that file at `0640 root:loveriver-entangle`;
+3. run `sudo /opt/loveriver-entangle/live-check.sh --ping`. It sends one report and
+   prints `heartbeat sent (pass)`. Look at the service and confirm the check shows
+   as up within a minute. A full `sudo /opt/loveriver-entangle/live-check.sh` sends
+   the same report after a real check;
+4. test the silence: `sudo systemctl stop loveriver-entangle-live-check.timer`,
+   wait one grace period, and confirm the service sends its alert. Then run
+   `sudo systemctl start loveriver-entangle-live-check.timer` again.
+
+The heartbeat goes out as soon as the check finishes, before the GitHub dispatch,
+so a refused dispatch token does not make a healthy host look silent.
+
+Silence is the alarm. Nothing on this box watches the box: the outside service is
+the only thing that notices a dead timer, a stopped VPS, a `live-check.sh` that
+someone broke, or a webhook that can no longer be reached. A check that cannot run
+at all - a missing tool, a checkout that will not fetch - sends no report on
+purpose, because nobody is checking and that is the truth. Keep the grace at about
+the length of one sleep or one maintenance window: too short and a reboot pages
+you, too long and a dead host stays unnoticed.
+
+A Slack message the webhook refuses is not dropped for good. The next failed run
+tries it again while that failure is still current, and stops trying once Slack
+accepts it.
+
+##### A deploy that never ran: the behind alert
+
+Exit 3 means the host is healthy but older than the checkout. That is a warning in
+the journal, and nobody reads the journal. `LIVE_CHECK_BEHIND_HOURS` (3 by default)
+says how long the host may stay behind before the Slack webhook above gets one
+message:
+
+- one message for each spell of being behind, not one every 30 minutes;
+- one message when the host runs main again;
+- nothing for the documented production exception, which is deliberate;
+- `/var/lib/loveriver-entangle/LIVE-CHECK-BEHIND` holds the first time the host was
+  seen behind, and `LIVE-CHECK-BEHIND-ALERTED` records that the message went out.
+  Both go away on a passing run, or when the host is the exception.
+
+With no webhook set the timer keeps the state and the journal line, and sends
+nothing. To test it without waiting three hours, set
+`LIVE_CHECK_BEHIND_HOURS=0`:
+
+```
+mkdir -p /tmp/stub3
+printf '#!/bin/sh\necho "warning  the host is not broken, it is behind: it runs the worker from"\necho "warning    worker abc123"\nexit 3\n' > /tmp/stub3/python3
+chmod +x /tmp/stub3/python3
+sudo env PATH=/tmp/stub3:$PATH LOVERIVER_ENTANGLE_DATA_DIR=/tmp/lc \
+  LIVE_CHECK_SRC=/opt/loveriver-entangle/check-src LIVE_CHECK_BEHIND_HOURS=0 \
+  /opt/loveriver-entangle/live-check.sh
+```
+
+That one sends the message and writes the markers under `/tmp/lc`, so the real
+`/var/lib/loveriver-entangle` is left alone. Run it once more and it sends nothing,
+because that spell of being behind was already reported.
 
 Look at it, or run it now:
 

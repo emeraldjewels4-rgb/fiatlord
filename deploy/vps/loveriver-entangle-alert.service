@@ -4,14 +4,17 @@ Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
 
 # Started by loveriver-entangle.service through OnFailure=. A unit that systemd marks
 # failed then leaves /var/lib/loveriver-entangle/FAILED and a line in failures.log, which
-# an operator sees on the next look instead of a journal entry only.
+# an operator sees on the next look instead of a journal entry only. When
+# LIVE_CHECK_SLACK_WEBHOOK is set in the env file below, the same reason also goes to
+# Slack, so a service that will not start reaches you away from the box.
 [Service]
 Type=oneshot
 EnvironmentFile=-/etc/loveriver-entangle.env
 ExecStart=/opt/loveriver-entangle/report-failure.sh "loveriver-entangle.service failed; see journalctl -u loveriver-entangle"
 
 # Runs as root so it can write the data directory whatever its owner is. The
-# recorder needs no network and writes nothing outside that directory.
+# recorder writes nothing outside that directory; with a webhook set it makes one
+# HTTPS call, so the network stays available here.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full

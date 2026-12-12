@@ -29,6 +29,25 @@
 # passes again. A failure that is still current sends nothing, so a broken host
 # does not fill the channel every 30 minutes.
 #
+# A host that is behind main is not broken, so the check calls it a warning. A
+# deploy that never ran is still someone's job, though, so a host that stays behind
+# main for LIVE_CHECK_BEHIND_HOURS (three by default) sends the same Slack alert,
+# once for each spell of being behind, and a message when it runs main again. The
+# documented production exception never alerts: it is deliberate.
+#
+# The dead-man switch. Slack cannot report its own silence: a dead timer, a stopped
+# VPS, a broken script or a revoked webhook all look the same from inside Slack - no
+# message. So when LIVE_CHECK_HEARTBEAT_URL is set, every finished check reports to
+# an outside service that expects one report per run, and a new failure reports to
+# <url>/fail. When the reports stop, that service alerts you, because a watcher that
+# lives on the box cannot notice the box is gone. A check that could not run sends
+# no report on purpose: that is silence, and silence is the truth.
+#
+#     /opt/loveriver-entangle/live-check.sh --ping   # send one report, prove it works
+#
+# If Slack refuses the alert, the next failed run tries again instead of staying
+# quiet for the rest of that failure.
+#
 # The checkout lives beside the releases, never inside one, so a deploy does not
 # touch it and a rollback does not remove it. It is shallow: the check walks the
 # commits that touched the worker source, which is a short list.
@@ -47,7 +66,36 @@ fail_marker="$data_dir/FAILED"
 problem_log="$data_dir/live-check.log"
 problem_marker="$data_dir/LIVE-CHECK-PROBLEM"
 webhook=${LIVE_CHECK_SLACK_WEBHOOK:-}
+heartbeat=${LIVE_CHECK_HEARTBEAT_URL:-}
+behind_hours=${LIVE_CHECK_BEHIND_HOURS:-3}
+behind_state="$data_dir/LIVE-CHECK-BEHIND"
+behind_alerted="$data_dir/LIVE-CHECK-BEHIND-ALERTED"
+alert_failed_marker="$data_dir/LIVE-CHECK-ALERT-FAILED"
 host=$(uname -n 2>/dev/null) || host=the host
+
+# Tell the outside service that a run finished. "pass" is the base URL; "fail"
+# adds /fail, which is the convention the usual ping services use. A heartbeat
+# that cannot be sent never changes the result of the check.
+ping_service() {
+  [ -n "$heartbeat" ] || return 0
+  if ! command -v curl >/dev/null 2>&1; then
+    printf 'live-check: curl is not installed, so no heartbeat was sent\n' >&2
+    return 1
+  fi
+  target=$heartbeat
+  if [ "$1" = fail ]; then
+    target="$heartbeat/fail"
+  fi
+  code=$(curl -sS -o /dev/null -m 15 -w '%{http_code}' "$target" 2>/dev/null) || code=000
+  case $code in
+    2??)
+      printf 'live-check: heartbeat sent (%s)\n' "$1"
+      ;;
+    *)
+      printf 'live-check: could not send the heartbeat (HTTP %s, 000 means no answer)\n' "$code" >&2
+      ;;
+  esac
+}
 
 # Off-box alert. A message into Slack through an incoming webhook, so a failure is
 # seen away from the box. The URL is read from the shared env file, never from this
@@ -65,9 +113,11 @@ notify() {
   case $code in
     2??)
       printf 'live-check: alert sent to Slack\n'
+      return 0
       ;;
     *)
       printf 'live-check: could not send the alert (HTTP %s, 000 means no answer)\n' "$code" >&2
+      return 1
       ;;
   esac
 }
@@ -83,10 +133,19 @@ fail() {
   fi
   printf 'live-check: %s\n' "$1" >&2
   "$here/report-failure.sh" "live check: $1" || true
-  if [ "$already" -eq 1 ]; then
+  if [ "$already" -eq 1 ] && [ ! -f "$alert_failed_marker" ]; then
     printf 'live-check: this failure was already on the box, so no new alert was sent\n'
   else
-    notify "loveriver-entangle live check failed on $host: $1 (see $fail_marker)" || true
+    if [ "$already" -eq 1 ]; then
+      printf 'live-check: the earlier alert did not reach Slack, so this run tries again\n'
+    fi
+    ping_service fail || true
+    if notify "loveriver-entangle live check failed on $host: $1 (see $fail_marker)"; then
+      rm -f "$alert_failed_marker" 2>/dev/null || true
+    else
+      printf '%s an alert from %s did not reach Slack\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$host" >"$alert_failed_marker" 2>/dev/null || true
+    fi
   fi
   exit 1
 }
@@ -118,6 +177,52 @@ clear_failure() {
   fi
 }
 
+# The host is behind main. Remember when that started, and alert once it has lasted
+# LONG enough to be a deploy that never ran. "known production exception" is the
+# documented older build, which is deliberate and never alerts.
+note_behind() {
+  if grep -q 'warning  known production exception' "$1" 2>/dev/null; then
+    rm -f "$behind_state" "$behind_alerted"
+    printf 'live-check: the host runs the documented production exception, so no behind alert\n'
+    return 0
+  fi
+  now=$(date -u +%s 2>/dev/null) || return 0
+  first=''
+  [ -f "$behind_state" ] && first=$(cut -d' ' -f1 "$behind_state" 2>/dev/null)
+  case $first in
+    ''|*[!0-9]*)
+      printf '%s %s\n' "$now" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$behind_state" 2>/dev/null || true
+      printf 'live-check: the host is behind main; the alert comes after %s hour(s)\n' "$behind_hours"
+      return 0
+      ;;
+  esac
+  age=$((now - first))
+  if [ "$age" -lt $((behind_hours * 3600)) ]; then
+    printf 'live-check: the host has been behind main for %d minute(s); the alert comes after %s hour(s)\n' \
+      "$((age / 60))" "$behind_hours"
+    return 0
+  fi
+  if [ -f "$behind_alerted" ]; then
+    printf 'live-check: the host is still behind main and was already reported\n'
+    return 0
+  fi
+  deployed=$(grep -m1 'warning    ' "$1" 2>/dev/null | sed 's/^warning    //')
+  [ -n "$deployed" ] || deployed="an older worker commit"
+  : >"$behind_alerted" 2>/dev/null || true
+  notify "loveriver-entangle host $host has run no main deploy for $behind_hours hour(s): it still runs $deployed. Deploy this checkout to clear it" || true
+}
+
+# A host that runs main again is no longer behind, so the state goes away. If the
+# alert went out, say that the host caught up.
+clear_behind() {
+  [ -f "$behind_state" ] || [ -f "$behind_alerted" ] || return 0
+  if [ -f "$behind_alerted" ]; then
+    notify "loveriver-entangle host $host now runs main again, so it is no longer behind" || true
+  fi
+  rm -f "$behind_state" "$behind_alerted"
+  printf 'live-check: cleared the behind-main state\n'
+}
+
 # The problem marker names a current problem only, so a clean run removes it. The
 # log keeps the history.
 clear_problem() {
@@ -126,6 +231,31 @@ clear_problem() {
     printf 'live-check: cleared the earlier live-check problem marker\n'
   fi
 }
+
+# Prove the dead-man switch without waiting for a failure: send one report and say
+# what happened. This is also the way to see whether the timer's own env file holds
+# a usable URL.
+case ${1:-} in
+  --ping)
+    if [ -z "$heartbeat" ]; then
+      printf 'live-check: LIVE_CHECK_HEARTBEAT_URL is not set, so there is no report to send\n' >&2
+      exit 2
+    fi
+    ping_service pass || exit 2
+    exit 0
+    ;;
+  --help|-h)
+    printf 'usage: %s [--ping]\n' "$0"
+    printf '  no flag  run the check against the host and report\n'
+    printf '  --ping   send one heartbeat to LIVE_CHECK_HEARTBEAT_URL and stop\n'
+    exit 0
+    ;;
+  '') ;;
+  *)
+    printf 'live-check: unknown argument %s (try --help)\n' "$1" >&2
+    exit 2
+    ;;
+esac
 
 for tool in git "$python" node; do
   command -v "$tool" >/dev/null 2>&1 || problem "$tool is not installed, so the check did not run"
@@ -144,21 +274,32 @@ else
 fi
 
 # 2. The check itself. 3 is a warning: the host is behind main, or it is the
-#    documented production exception, and its storage checks still passed.
-"$python" "$src/build/check_live.py"
+#    documented production exception, and its storage checks still passed. The
+#    output is kept so the two warnings can be told apart afterwards.
+check_out=$(mktemp 2>/dev/null) || check_out="/tmp/live-check.$$"
+"$python" "$src/build/check_live.py" >"$check_out" 2>&1
 status=$?
+cat "$check_out" 2>/dev/null
 case $status in
   0)
     clear_failure
+    clear_behind
     ;;
   3)
     printf 'live-check: the host is behind main or is the documented exception; not a failure\n'
     clear_failure
+    note_behind "$check_out"
     ;;
   *)
     fail "build/check_live.py exited $status"
     ;;
 esac
+rm -f "$check_out" 2>/dev/null || true
+
+# A check that finished is a check that ran, so the heartbeat goes out here and
+# not after the dispatch: a token GitHub refuses must not make the host look
+# silent to the outside service.
+ping_service pass || true
 
 # 3. Ask GitHub to run the workflow as well, when a token is configured. The
 #    token needs Actions: write on this repository; it is read from the shared env

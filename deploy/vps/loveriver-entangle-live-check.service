@@ -11,7 +11,12 @@ Wants=network-online.target
 # live-check.log and LIVE-CHECK-PROBLEM instead, so FAILED never claims the host
 # broke when only the token or the network did. A check failure also posts to the
 # Slack webhook in LIVE_CHECK_SLACK_WEBHOOK (one message when it starts, one when
-# it clears), so the failure is seen away from this box.
+# it clears), so the failure is seen away from this box. A host that stays behind
+# main for LIVE_CHECK_BEHIND_HOURS (3 by default) also alerts, because a deploy that
+# never ran is not a warning you can leave in the journal. When
+# LIVE_CHECK_HEARTBEAT_URL is set, every finished check also reports to an outside
+# service, which alerts when those reports stop - the only way a dead timer or a
+# stopped box is noticed.
 [Service]
 Type=oneshot
 EnvironmentFile=-/etc/loveriver-entangle.env

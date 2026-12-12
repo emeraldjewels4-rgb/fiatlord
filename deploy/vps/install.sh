@@ -267,8 +267,12 @@ backup_database() {
 
 record_failure() {
   # Leave the same trace loveriver-entangle-alert.service writes, so a failed restart or
-  # health check is visible on the host without reading the journal.
-  if ! LOVERIVER_ENTANGLE_DATA_DIR="$data_dir" "$opt_dir/report-failure.sh" "$1"; then
+  # health check is visible on the host without reading the journal. The Slack
+  # webhook is read from the shared env file, the same value the live check uses,
+  # so a failed deploy or rollback also leaves the box.
+  if ! LOVERIVER_ENTANGLE_DATA_DIR="$data_dir" \
+       LIVE_CHECK_SLACK_WEBHOOK="$(env_file_value LIVE_CHECK_SLACK_WEBHOOK '')" \
+       "$opt_dir/report-failure.sh" "$1"; then
     echo "install.sh: could not record the failure in $data_dir/failures.log" >&2
   fi
 }
