@@ -114,11 +114,35 @@ directory with its WAL files and the failure trace, moves `/opt/fiatlord` (so
 It refuses to run when a new-name install is already present, so it cannot merge
 two hosts. It is safe to re-run: when the old names are gone it changes nothing.
 
-CI proves it, with a prefixed `ROOT` and no service:
-`python build/check_vps_migrate.py` builds an old-name tree (database with its
-WAL, backups, failure trace, env file and both units), runs `migrate.sh`, and
-requires every byte under the new names, the rewritten env file, the removed old
-units, a no-op second run, and the refusal when the new names already exist.
+CI proves it: `python build/check_vps_migrate.py` builds an old-name tree
+(database with its WAL, backups, failure trace, env file and both units), runs
+`migrate.sh` with a prefixed `ROOT`, and requires every byte under the new
+names, the rewritten env file, the removed old units, a no-op second run, and
+the refusal when the new names already exist.
+
+The service and user steps run on the host only, so the check drives them with
+stub commands. `MIGRATE_SERVICE_CMDS` names a directory that `migrate.sh` puts
+first on `PATH`; the steps then run against the stubs, which log every call, and
+the check requires `systemctl stop fiatlord.service`, `systemctl disable
+fiatlord.service`, `groupmod --new-name loveriver-entangle fiatlord`, `usermod
+--login loveriver-entangle --home-dir <root>/opt/loveriver-entangle`, `chgrp
+loveriver-entangle <root>/etc/loveriver-entangle.env` and `systemctl
+daemon-reload` in that order. A stub directory short of a command stops the run
+with exit 2 before anything moves.
+
+What the check cannot reach, and therefore what a first real migration still
+has to show:
+
+- that systemd accepts `loveriver-entangle.service` and `loveriver-entangle-alert.service`
+  (`systemd-analyze verify` on CI covers the unit files, not a running host);
+- that the host answers `systemctl enable --now loveriver-entangle` after
+  `install.sh`, which is where the service first starts;
+- that the real `usermod` and `groupmod` keep the uid, the file ownership and
+  the home directory, and that the node can still read `/var/lib/loveriver-entangle`;
+- the root check itself (`migrate.sh must run as root`), since the stubs run
+  unprivileged;
+- `install.sh` after the migration, which is a separate check
+  (`build/check_vps_install.py`).
 
 To go back, stop the node, move the two directories and the env file back to the
 old names, and run the previous bundle's `install.sh`.

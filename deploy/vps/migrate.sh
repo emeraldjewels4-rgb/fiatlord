@@ -23,6 +23,26 @@ if [ -z "$ROOT" ] && [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+# The service and user steps below need a host: systemd, and an account that can
+# be renamed. To check those steps without either, point MIGRATE_SERVICE_CMDS at
+# a directory holding stub commands. They then run with that directory first on
+# PATH, so no real command is reachable by name, and every stub must be present
+# or nothing runs at all.
+service_steps=0
+if [ -n "${MIGRATE_SERVICE_CMDS:-}" ]; then
+  for cmd in systemctl usermod groupmod id getent chgrp; do
+    if [ ! -x "$MIGRATE_SERVICE_CMDS/$cmd" ]; then
+      echo "migrate.sh: MIGRATE_SERVICE_CMDS has no executable $cmd; nothing was done." >&2
+      exit 2
+    fi
+  done
+  PATH="$MIGRATE_SERVICE_CMDS:$PATH"
+  export PATH
+  service_steps=1
+elif [ -z "$ROOT" ]; then
+  service_steps=1
+fi
+
 old_opt="$ROOT/opt/fiatlord"
 old_data="$ROOT/var/lib/fiatlord"
 old_env="$ROOT/etc/fiatlord.env"
@@ -57,13 +77,13 @@ if [ -e "$new_opt" ] || [ -e "$new_env" ] || [ -e "$unit_dir/$new_unit" ]; then
 fi
 
 # Stop the old unit before its tree moves out from under it.
-if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
+if [ "$service_steps" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
   systemctl stop "$old_unit" >/dev/null 2>&1 || true
   systemctl disable "$old_unit" >/dev/null 2>&1 || true
 fi
 
 # The service user can keep its uid, so file ownership survives the rename.
-if [ -z "$ROOT" ] && id -u "$old_user" >/dev/null 2>&1 && ! id -u "$new_user" >/dev/null 2>&1; then
+if [ "$service_steps" -eq 1 ] && id -u "$old_user" >/dev/null 2>&1 && ! id -u "$new_user" >/dev/null 2>&1; then
   if getent group "$old_user" >/dev/null 2>&1 && ! getent group "$new_user" >/dev/null 2>&1; then
     groupmod --new-name "$new_user" "$old_user" || true
   fi
@@ -81,7 +101,7 @@ if [ -f "$old_env" ]; then
     -e "s#^PUBLIC_DIR=.*#PUBLIC_DIR=$host_opt/current/public#" \
     "$old_env" >"$new_env"
   chmod 0640 "$new_env"
-  if [ -z "$ROOT" ] && getent group "$new_user" >/dev/null 2>&1; then
+  if [ "$service_steps" -eq 1 ] && getent group "$new_user" >/dev/null 2>&1; then
     chgrp "$new_user" "$new_env"
   fi
   rm -f "$old_env"
@@ -108,7 +128,7 @@ fi
 # The old units are removed even on a prefixed root, so the next install
 # writes the only pair of units on the host.
 rm -f "$unit_dir/$old_unit" "$unit_dir/$old_alert"
-if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
+if [ "$service_steps" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 
