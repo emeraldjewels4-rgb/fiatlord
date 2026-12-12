@@ -1059,11 +1059,53 @@ That script:
 2. runs `build/check_live.py` from that checkout, so the answer compares the host
    with the repository and not with itself; exit 3 (behind, or the documented
    exception) is a warning;
-3. on a failure, records it with `report-failure.sh` - the same
+3. when the host fails the check, records it with `report-failure.sh` - the same
    `/var/lib/loveriver-entangle/FAILED` marker a failed deploy leaves - and clears
    that marker on the next pass;
 4. when `LIVE_CHECK_DISPATCH_TOKEN` is set in `/etc/loveriver-entangle.env`, asks
-   GitHub to run the workflow too, so Actions records the run and its summary.
+   GitHub to run the workflow too, so Actions records the run and its summary;
+5. when the check could not run (no git, python3, node or curl; a checkout that
+   will not fetch; a clone that fails) or GitHub will not take the dispatch (a
+   missing or refused token, a network error, an unexpected HTTP code), writes
+   `/var/lib/loveriver-entangle/live-check.log` and
+   `/var/lib/loveriver-entangle/LIVE-CHECK-PROBLEM` and exits 2. It does not touch
+   `FAILED`: a bad token is not a broken host. The log keeps the history; the
+   problem marker goes away on the next clean run;
+6. when `LIVE_CHECK_SLACK_WEBHOOK` is set, posts one Slack message with the reason
+   as soon as the failure starts, and one more saying the check passes again when
+   it clears. A failure that is still current sends nothing, so a broken host does
+   not repeat itself every 30 minutes. Without that variable the failure stays on
+   the box and nobody hears about it.
+
+##### Make the failure reach you: the Slack webhook
+
+`FAILED` is only on the host, so a failure there is invisible until someone logs
+in. The timer posts to Slack instead:
+
+1. In Slack, make an incoming webhook for the channel that should hear about a
+   broken host, and copy its URL (it starts `https://hooks.slack.com/services/`);
+2. add it to `/etc/loveriver-entangle.env` as
+   `LIVE_CHECK_SLACK_WEBHOOK=https://hooks.slack.com/services/...`, then keep that
+   file at `0640 root:loveriver-entangle`;
+3. check it works. A passing run sends nothing, so make a failing one without
+touching the host: a `python3` that exits 1 stands in for a failed check.
+
+   ```
+   mkdir -p /tmp/fakepy
+   printf '#!/bin/sh\nexit 1\n' > /tmp/fakepy/python3 && chmod +x /tmp/fakepy/python3
+   sudo env PATH=/tmp/fakepy:$PATH LOVERIVER_ENTANGLE_DATA_DIR=/tmp/lc \
+     LIVE_CHECK_SRC=/opt/loveriver-entangle/check-src \
+     /opt/loveriver-entangle/live-check.sh
+   ```
+
+   The channel gets one message, and `/tmp/lc/FAILED` stands in for the real
+   marker. Run the same command again: no second message, because that failure is
+   still current. Delete `/tmp/lc` when you are done. This test writes under
+   `/tmp/lc`, so the real `/var/lib/loveriver-entangle/FAILED` is not touched.
+
+The unit reads the env file at each start, so a new webhook needs no restart. A
+message that Slack does not accept (HTTP not 2xx) is printed to the journal and
+never changes the result of the check.
 
 Look at it, or run it now:
 

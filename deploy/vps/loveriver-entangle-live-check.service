@@ -6,7 +6,12 @@ Wants=network-online.target
 
 # Started by loveriver-entangle-live-check.timer. GitHub's own schedule fires only a
 # small fraction of its ticks, so this is what asks the host on a fixed cadence. A
-# failure is recorded with report-failure.sh, the same marker a failed deploy leaves.
+# host that fails the check is recorded with report-failure.sh, the same marker a
+# failed deploy leaves. A checkout or dispatch problem exits 2 and goes to
+# live-check.log and LIVE-CHECK-PROBLEM instead, so FAILED never claims the host
+# broke when only the token or the network did. A check failure also posts to the
+# Slack webhook in LIVE_CHECK_SLACK_WEBHOOK (one message when it starts, one when
+# it clears), so the failure is seen away from this box.
 [Service]
 Type=oneshot
 EnvironmentFile=-/etc/loveriver-entangle.env
