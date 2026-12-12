@@ -3,9 +3,10 @@
   Install the NIGHTOWL (Loveriver Entangle) node on a Windows Server VPS.
 
 .DESCRIPTION
-  Downloads the branch, installs Node.js 24, creates the miner wallet, writes a
-  start script, registers an at-startup scheduled task, opens the peer port in
-  Windows Firewall, and waits for the node to answer.
+  Downloads the branch, installs Node.js 24 and the chain dependencies, creates
+  the miner wallet, writes a start script, starts the node once to check it,
+  registers an at-startup scheduled task, opens the peer port in Windows
+  Firewall, and waits for the node to answer.
 
   The code goes to -InstallDir. The chain data, miner key and fee wallet key go
   to -DataDir, so a code update with -Force keeps them.
@@ -273,6 +274,20 @@ New-Item -ItemType Directory -Path (Join-Path $DataDir "data") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $DataDir "fee-wallets") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $DataDir "logs") -Force | Out-Null
 
+Write-Step "Installing chain packages"
+$npm = Join-Path (Split-Path $nodeExe) "npm.cmd"
+if (-not (Test-Path $npm)) {
+  $npmCommand = Get-Command npm.cmd -ErrorAction SilentlyContinue
+  if ($npmCommand) { $npm = $npmCommand.Source } else { throw "npm was not found. Reinstall Node.js 24." }
+}
+Push-Location $chainDir
+try {
+  & $npm ci --omit=dev --no-audit --no-fund
+  if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE." }
+} finally {
+  Pop-Location
+}
+
 Write-Step "Preparing the miner wallet"
 $minerPath = Join-Path $DataDir "miner.json"
 if (-not (Test-Path $minerPath)) {
@@ -328,6 +343,42 @@ $lines = @(
   "`"$nodeExe`" src\cli.ts node >> `"$DataDir\logs\node.log`" 2>&1"
 )
 Set-Content -Path $startPath -Value $lines -Encoding ASCII
+
+Write-Step "Checking that the node starts"
+$probe = Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$startPath`"" -WorkingDirectory $chainDir -WindowStyle Hidden -PassThru
+$probeStatus = $null
+for ($i = 0; $i -lt 60; $i++) {
+  try {
+    $probeStatus = Invoke-RestMethod -Uri "http://127.0.0.1:$RpcPort/api/status" -TimeoutSec 2
+    break
+  } catch {
+    Start-Sleep -Seconds 1
+  }
+}
+if (-not $probeStatus) {
+  Write-Host ""
+  Write-Host "The node did not start from start-node.cmd. The tasks were not registered." -ForegroundColor Yellow
+  & taskkill.exe /PID $probe.Id /T /F 2>$null | Out-Null
+  $logPath = Join-Path $DataDir "logs\node.log"
+  if (Test-Path $logPath) {
+    Write-Host "Last 40 log lines:"
+    Get-Content -Path $logPath -Tail 40
+  }
+  throw "The node start check failed. Fix the error above and run the installer again."
+}
+& taskkill.exe /PID $probe.Id /T /F 2>$null | Out-Null
+for ($i = 0; $i -lt 20; $i++) {
+  $busy = @()
+  foreach ($port in @($RpcPort, $P2PPort)) {
+    $busy += @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+  }
+  if ($busy.Count -eq 0) { break }
+  Start-Sleep -Milliseconds 500
+}
+if ($busy.Count -gt 0) {
+  throw "The test node is still listening on $RpcPort or $P2PPort. Stop it and run the installer again."
+}
+Write-Host "Node start check passed: chain $($probeStatus.chainId), height $($probeStatus.height)."
 
 Write-Step "Registering the at-startup task"
 $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$startPath`"" -WorkingDirectory $chainDir

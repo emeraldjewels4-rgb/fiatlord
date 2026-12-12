@@ -94,3 +94,62 @@ jobs:
           Write-Host "zip   $zipUrl"
           Write-Host "raw   $rawUrl"
           Write-Host "chain $($cfg.chainId), $count wallets, sha256 $zipHash"
+
+  fee-burn-smoke:
+    name: Installer fee-burn smoke
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run installer with -FeeBurnTask
+        shell: powershell
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:BRANCH)) { throw "No branch in the event." }
+
+          $installDir = "C:\nightowl-ci\install"
+          $dataDir = "C:\nightowl-ci\data"
+          Remove-Item "C:\nightowl-ci" -Recurse -Force -ErrorAction SilentlyContinue
+
+          try {
+            & ".\chain\deploy\windows\install-service.ps1" `
+              -Branch $env:BRANCH `
+              -InstallDir $installDir `
+              -DataDir $dataDir `
+              -P2PPort 28100 `
+              -RpcPort 28545 `
+              -NoMine `
+              -FeeBurnTask
+
+            $startTask = Get-ScheduledTask -TaskName "LoveriverEntangle" -ErrorAction Stop
+            $burnTask = Get-ScheduledTask -TaskName "LoveriverEntangleFeeBurn" -ErrorAction Stop
+            $burnFile = Join-Path $installDir "chain\burn-fees.cmd"
+            if (-not (Test-Path $burnFile)) { throw "burn-fees.cmd was not written: $burnFile" }
+            if (-not (Select-String -Path $burnFile -Pattern "fee-wallet burn-all" -Quiet)) {
+              throw "burn-fees.cmd does not call fee-wallet burn-all."
+            }
+
+            $startAction = @($startTask.Actions)[0]
+            if ($startAction.Arguments -notlike "*start-node.cmd*") {
+              throw "The node task does not run start-node.cmd."
+            }
+            $burnAction = @($burnTask.Actions)[0]
+            if ($burnAction.Arguments -notlike "*burn-fees.cmd*") {
+              throw "The fee-burn task does not run burn-fees.cmd."
+            }
+
+            $status = Invoke-RestMethod -Uri "http://127.0.0.1:28545/api/status" -TimeoutSec 10
+            if ($status.chainId -ne "loveriver-entangle-1") {
+              throw "Unexpected chain id: $($status.chainId)"
+            }
+            Write-Host "Fee-burn smoke test passed: both tasks and burn-fees.cmd exist."
+          } finally {
+            Stop-ScheduledTask -TaskName "LoveriverEntangle" -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName "LoveriverEntangle" -Confirm:$false -ErrorAction SilentlyContinue
+            Stop-ScheduledTask -TaskName "LoveriverEntangleFeeBurn" -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName "LoveriverEntangleFeeBurn" -Confirm:$false -ErrorAction SilentlyContinue
+          }
