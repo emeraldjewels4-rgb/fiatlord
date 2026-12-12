@@ -41,6 +41,12 @@ jobs:
       - name: Python sources parse and hold no NUL bytes
         run: python check_sources.py
 
+      # The live host is written in three files that cannot read each other.
+      # build/live-host.json is the one copy; this fails when the page, the
+      # runbook or check_live.py says something else.
+      - name: Live site name and URL agree everywhere
+        run: python build/check_live_host.py
+
       - name: Staged tree matches build/web, and the worker passes
         run: python build/make_site_loveriver_entangle.py --check
 

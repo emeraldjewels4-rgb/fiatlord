@@ -64,7 +64,24 @@ import urllib.error
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-DEFAULT_URL = "https://loveriver-entangle-dashboard-u777fu.freebuff.site"
+LIVE_HOST_FILE = ROOT / "build" / "live-host.json"
+
+
+def live_host_url() -> str:
+    """The live site's URL, from the one file that holds its name and URL."""
+    try:
+        data = json.loads(LIVE_HOST_FILE.read_text("utf-8"))
+    except OSError as exc:
+        raise SystemExit("FAIL cannot read %s: %s" % (LIVE_HOST_FILE, exc))
+    except ValueError as exc:
+        raise SystemExit("FAIL %s is not JSON: %s" % (LIVE_HOST_FILE, exc))
+    url = data.get("url")
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise SystemExit("FAIL %s has no https url" % LIVE_HOST_FILE)
+    return url
+
+
+DEFAULT_URL = live_host_url()
 # Python's own user agent is refused at the edge, so say what this actually is.
 USER_AGENT = "curl/8.0 (loveriver-entangle live check)"
 TIMEOUT = 20
