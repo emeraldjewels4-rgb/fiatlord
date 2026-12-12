@@ -251,6 +251,77 @@ def test_a_backup_still_being_written_is_skipped_not_read():
         assert "failed" not in out.split("restore ")[-1].splitlines()[0], out
 
 
+def test_a_backup_still_being_written_by_a_real_vacuum_into_is_skipped():
+    """A real VACUUM INTO in flight is skipped, and the previous backup answers.
+
+    The file is not dated by hand here: sqlite3 writes a large database to the same
+    path install.sh uses, and the check runs while that file is still short of its
+    source. A half-made file read at that moment would fail as corrupt, so this is
+    the race the settle rule exists for.
+    """
+    import sqlite3
+    import tempfile
+    import threading
+    import time
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        write_backup(backups / "loveriver-entangle-20261212T060000.db",
+                     '{"btc": {"last": 100000.0}}')
+
+        source = pathlib.Path(tmp) / "prices.sqlite"
+        connection = sqlite3.connect(source)
+        connection.execute(
+            "CREATE TABLE price_snapshot (id integer primary key, fetched_at text, prices text)")
+        connection.execute(
+            "INSERT INTO price_snapshot (id, fetched_at, prices) VALUES "
+            "(1, '2026-12-12T06:00:00Z', '{\"btc\": {\"last\": 100000.0}}')")
+        connection.execute("CREATE TABLE padding (value blob)")
+        connection.executemany("INSERT INTO padding (value) VALUES (?)",
+                               [(b"\0" * (1 << 20),) for _ in range(700)])
+        connection.commit()
+        connection.close()
+
+        target = backups / "loveriver-entangle-20261212T090000.db"
+        started = threading.Event()
+
+        def write_it_the_way_install_sh_does() -> None:
+            started.set()
+            writer = sqlite3.connect(source)
+            writer.execute("VACUUM INTO ?", (str(target),))
+            writer.close()
+
+        writer = threading.Thread(target=write_it_the_way_install_sh_does)
+        writer.start()
+        started.wait(10)
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if target.exists() and 0 < target.stat().st_size < source.stat().st_size:
+                break
+            time.sleep(0.02)
+        print("\nvacuum in flight: %s is %d MB of %d MB"
+              % (target.name,
+                 target.stat().st_size // (1 << 20) if target.exists() else -1,
+                 source.stat().st_size // (1 << 20)))
+        assert target.exists() and target.stat().st_size < source.stat().st_size, (
+            "the vacuum finished before the check could run against it")
+
+        rc, out = run_local_check(data, backups)
+        writer.join(60)
+        print(out)
+        assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
+        assert "check(s) failed" not in out, out
+        assert ("skip   loveriver-entangle-20261212T090000.db is only" in out
+                and "may still be being written" in out), out
+        assert ("restore loveriver-entangle-20261212T060000.db (0.0 MB) -> 1 quote(s)"
+                in out), out
+        # The file sqlite3 was writing is complete now, so it holds the price row too.
+        assert target.stat().st_size == source.stat().st_size
+
+
 def test_only_a_fresh_backup_skips_the_restore_quietly():
     """Right after an install there is nothing settled to prove, and that is not a fault."""
     import tempfile

@@ -397,8 +397,10 @@ def check_local(args) -> None:
     # settled first: a file still being written is not a backup yet.
     settled, fresh = settled_backup(files, args.min_backup_age)
     for path, age in fresh:
+        # A file sqlite3 is writing can carry a modification time a shade ahead of
+        # this process's clock, so a negative age is printed as zero.
         print("skip   %s is only %.0f s old, so it may still be being written"
-              % (path.name, age))
+              % (path.name, max(0.0, age)))
     if settled is None:
         print("skip   every backup is younger than %g s, so the restore was not "
               "checked this run" % args.min_backup_age)
