@@ -4,11 +4,12 @@
   "genesis": {
     "timestamp": "2026-12-01T00:00:00.000Z",
     "difficulty": 500000,
-    "blockReward": "5000000000",
+    "blockReward": "100000000",
     "blockTimeMs": 15000,
     "retargetInterval": 20,
     "minDifficulty": 1000,
-    "halvingInterval": 2000000,
+    "halvingInterval": 0,
+    "maxSupply": null,
     "allocations": []
   },
   "p2p": {

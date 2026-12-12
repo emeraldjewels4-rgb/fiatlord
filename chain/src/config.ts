@@ -38,6 +38,7 @@ export interface GenesisConfig {
   /**
    * Total NIGHTOWL that can ever exist, in units. Block rewards stop at this cap.
    * Defaults to 998,999,999,999,001 NIGHTOWL: 999 wallets at 999,999,999,999 each.
+   * Set it to null in chain.config.json for no cap.
    */
   maxSupply?: string;
   allocations: GenesisAllocation[];
@@ -278,6 +279,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** `genesis.maxSupply: null` asks for an uncapped chain. */
+function hasUnlimitedSupply(raw: unknown): boolean {
+  return (
+    isPlainObject(raw) &&
+    isPlainObject(raw.genesis) &&
+    raw.genesis.maxSupply === null
+  );
+}
+
 function mergeConfig(base: unknown, override: unknown): unknown {
   if (!isPlainObject(base) || !isPlainObject(override)) return override ?? base;
   const out: Record<string, unknown> = { ...base };
@@ -317,6 +327,9 @@ export function loadConfig(
 
   rejectFeePolicyOverrides(raw);
   const merged = mergeConfig(defaultConfig(), raw) as ChainConfig;
+  // The default config carries a cap. A null in the file removes it instead of
+  // letting the default put it back.
+  if (hasUnlimitedSupply(raw)) delete merged.genesis.maxSupply;
   normalizeGenesisTimestamp(merged);
   applyEnvOverrides(merged, env);
   // Validate the user's list before filling the legacy fallback so an explicit

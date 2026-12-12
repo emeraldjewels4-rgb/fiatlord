@@ -49,6 +49,16 @@ test("the shipped config loads and pins the documented genesis instant", () => {
   );
 });
 
+test("null maxSupply removes the cap instead of restoring the default", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    genesis: { maxSupply: null },
+  });
+
+  const config = loadConfig(path, {});
+  assert.equal(config.genesis.maxSupply, undefined);
+});
+
 test("accepts valid NIGHTOWL fee and burn addresses", async () => {
   const address = generateKeyPair().address;
   const path = await writeConfig({
