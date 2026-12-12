@@ -50,6 +50,31 @@ test("the shipped config loads and pins the documented genesis instant", () => {
   );
 });
 
+test("the shipped config applies its genesis allocations", async () => {
+  const config = loadConfig("chain.config.json", {});
+  assert.equal(config.genesis.allocations.length, 9999);
+  const expected = config.genesis.allocations.reduce(
+    (sum, allocation) => sum + BigInt(allocation.amount),
+    0n,
+  );
+
+  const directory = await tempDir();
+  config.dataDir = directory;
+  config.p2p.port = 0;
+  config.rpc.port = 0;
+  const chain = await Chain.open(config);
+  try {
+    assert.equal(chain.height, 0);
+    assert.equal(chain.stateView.totalSupply(), expected);
+    const first = config.genesis.allocations[0]!;
+    const last = config.genesis.allocations[config.genesis.allocations.length - 1]!;
+    assert.equal(chain.stateView.balance(first.address), BigInt(first.amount));
+    assert.equal(chain.stateView.balance(last.address), BigInt(last.amount));
+  } finally {
+    await chain.close();
+  }
+});
+
 test("null maxSupply removes the cap instead of restoring the default", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
