@@ -8,7 +8,7 @@
 - Block reward: 1 NIGHTOWL, no halving
 - Max supply: unlimited, no cap
 - Fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
-- Transaction fee: 0.66 NIGHTOWL to the fee wallet
+- Protocol fee: none before block 172,800; 0.66 NIGHTOWL from block 172,800
 - Genesis time: 2026-12-01 00:00:00 UTC
 
 ## Ports
@@ -21,7 +21,9 @@
 
 ## Fee wallet
 
-The fee wallet is enabled in `chain.config.json`. Every NIGHTOWL transfer pays 0.66 NIGHTOWL to it. At block 172,800 the fee splits: 20% to the miner and 80% to this wallet.
+The fee wallet address is set in `chain.config.json`, but the protocol fee is off until block 172,800. Before that height a transfer pays only the network fee, 0.001 NIGHTOWL by default.
+
+From block 172,800 the fee is 0.66 NIGHTOWL. It splits 20% to the miner and 80% to this wallet. The address must stay set, because the fork needs it.
 
 The private key is not in the repo. It is at `chain/fee-wallets/nightowl.json` on the deploy machine. Copy it to `/var/lib/loveriver-entangle/fee-wallets/nightowl.json` on the server owned by `loveriver-entangle`, or the monthly burn cannot sign.
 
