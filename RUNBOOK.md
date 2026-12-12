@@ -1047,9 +1047,52 @@ POST /repos/emeraldjewels4-rgb/fiatlord/actions/workflows/live-check.yaml/dispat
 {"ref": "main"}
 ```
 
+##### Run it without a push: the timer on the host
+
+GitHub's schedule is best-effort and delivers only a small fraction of its ticks,
+so the host asks itself. `deploy/vps/loveriver-entangle-live-check.timer` runs
+`/opt/loveriver-entangle/live-check.sh` every 30 minutes, and 5 minutes after boot.
+That script:
+
+1. keeps a shallow checkout of `main` in `/opt/loveriver-entangle/check-src`
+   (`git fetch` then `reset --hard`, or a clone on the first run);
+2. runs `build/check_live.py` from that checkout, so the answer compares the host
+   with the repository and not with itself; exit 3 (behind, or the documented
+   exception) is a warning;
+3. on a failure, records it with `report-failure.sh` - the same
+   `/var/lib/loveriver-entangle/FAILED` marker a failed deploy leaves - and clears
+   that marker on the next pass;
+4. when `LIVE_CHECK_DISPATCH_TOKEN` is set in `/etc/loveriver-entangle.env`, asks
+   GitHub to run the workflow too, so Actions records the run and its summary.
+
+Look at it, or run it now:
+
+```
+systemctl list-timers loveriver-entangle-live-check.timer --no-pager
+journalctl -u loveriver-entangle-live-check -n 50 --no-pager
+sudo /opt/loveriver-entangle/live-check.sh
+```
+
+The token is a fine-grained token with `Actions: write` on this repository only.
+Without it the timer still checks the host; it just does not create a GitHub run.
+The unit reads the env file at each start, so a new token needs no restart.
+
+##### Why the cron cannot be fixed from the workflow file
+
 The workflow file is `.yaml` rather than `.yml` because it was renamed once to
 test whether a fresh path - and therefore a fresh workflow id - would make the
 cron register. At the time it did not.
+
+> **Status update (2026-12-12):** the schedule does fire, but only a small
+> fraction of its ticks. The workflow is `active`, the repository is public and
+> not archived, the default branch is `main`, and the cron is ordinary syntax.
+> The `live-check` workflow has 37 `schedule` runs from 2026-11-25 to
+> 2026-12-11, about 2.3 per day against the 48 per day the cron asks for, at
+> random times: the last two were `2026-12-11T04:12:58Z` and
+> `2026-12-11T21:15:16Z`, 17 hours apart. So the earlier note that no scheduled
+> workflow had ever fired is wrong, and so is the idea that registration is the
+> problem. Nothing in the repository raises that rate. Use the timer above, or a
+> dispatch, when the check has to run on a fixed cadence.
 
 > **Status update (2026-12-03):** GitHub schedule events are firing now. The
 > `live-check` workflow has 18 `schedule` runs from 2026-11-25 through

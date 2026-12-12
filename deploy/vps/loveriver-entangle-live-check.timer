@@ -1,0 +1,16 @@
+[Unit]
+Description=Run the Loveriver Entangle live check every 30 minutes
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
+
+# The cadence the live-check workflow asks for. GitHub delivers only a small
+# fraction of those ticks, so the host is asked from here instead, and the
+# workflow is dispatched from the same run when a token is set.
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+AccuracySec=1min
+Persistent=true
+Unit=loveriver-entangle-live-check.service
+
+[Install]
+WantedBy=timers.target

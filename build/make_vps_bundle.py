@@ -47,6 +47,11 @@ FILES = [
     "loveriver-entangle.service",
     "loveriver-entangle-alert.service",
     "report-failure.sh",
+    # The live check runs from its own timer, because GitHub's schedule fires only
+    # a small fraction of its ticks. Both units and the script must ship together.
+    "live-check.sh",
+    "loveriver-entangle-live-check.service",
+    "loveriver-entangle-live-check.timer",
     "nginx.conf",
     "README.md",
     "install.sh",

@@ -1,0 +1,20 @@
+[Unit]
+Description=Loveriver Entangle live check (does the host still run main?)
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
+After=network-online.target
+Wants=network-online.target
+
+# Started by loveriver-entangle-live-check.timer. GitHub's own schedule fires only a
+# small fraction of its ticks, so this is what asks the host on a fixed cadence. A
+# failure is recorded with report-failure.sh, the same marker a failed deploy leaves.
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/loveriver-entangle.env
+ExecStart=/opt/loveriver-entangle/live-check.sh
+
+# Runs as root so it can write the data directory and the checkout beside the
+# releases. It needs git, python3, node and curl; it writes nothing outside the
+# checkout and the data directory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full

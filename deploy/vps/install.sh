@@ -453,6 +453,10 @@ chmod 0750 "$data_dir"
 # must be able to run it when `current` is the thing that is broken.
 install -m 0755 "${code_owner[@]}" "$here/report-failure.sh" "$opt_dir/report-failure.sh"
 
+# The live check sits beside it for the same reason: the timer must be able to run
+# it whatever `current` points at, and it must survive a rollback.
+install -m 0755 "${code_owner[@]}" "$here/live-check.sh" "$opt_dir/live-check.sh"
+
 # Build id for this release: worker stamp plus asset id, so two different
 # bundles never share a release directory.
 build_stamp_id=$("$node_bin" -e '
@@ -531,11 +535,21 @@ fi
 # edit; OnFailure= pulls in the alert unit that records a failed start.
 install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle.service" "$systemd_dir/loveriver-entangle.service"
 install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-alert.service" "$systemd_dir/loveriver-entangle-alert.service"
+# The live check runs on its own timer, not on a push: GitHub's schedule fires only
+# a small fraction of its ticks.
+install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-live-check.service" "$systemd_dir/loveriver-entangle-live-check.service"
+install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-live-check.timer" "$systemd_dir/loveriver-entangle-live-check.timer"
 
 # A prefixed test install must never touch the host's systemd.
 if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
   systemctl enable loveriver-entangle >/dev/null
+  # A timer that will not start is not a reason to fail a deploy that answered its
+  # health check, so say so and carry on.
+  if ! systemctl enable --now loveriver-entangle-live-check.timer >/dev/null 2>&1; then
+    echo "warning: could not enable loveriver-entangle-live-check.timer; run it by hand:" >&2
+    echo "  sudo systemctl enable --now loveriver-entangle-live-check.timer" >&2
+  fi
   if ! systemctl restart loveriver-entangle; then
     record_failure "loveriver-entangle did not restart after switching to $release_dir"
     revert_failed_install "the service did not restart after the switch" || true
@@ -584,6 +598,8 @@ if [ -n "$ROOT" ]; then
 fi
 echo "next (real install):"
 echo "  systemctl status loveriver-entangle --no-pager"
+echo "  systemctl list-timers loveriver-entangle-live-check.timer --no-pager"
+echo "  sudo $opt_dir/live-check.sh   (run the live check now)"
 echo "  journalctl -u loveriver-entangle -n 50 --no-pager"
 echo "  nginx: copy nginx.conf, set server_name, enable the site, run certbot"
 echo "rollback:"
