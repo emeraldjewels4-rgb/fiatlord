@@ -1,16 +1,17 @@
 # NIGHTOWL launch notes
 
 - Chain id: `loveriver-entangle-1`
-- Genesis hash: `00000351ee92128c4cbf70b1a53d27247fa503f60d5379e76cbcad233ea18947`
+- Genesis hash: `000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942`
 - Seed peer: **Pending.** The bootstrap has not run. Do not join a closed port.
 - Miner address: **Pending.** The bootstrap prints it. Do not copy a placeholder.
 - Block time: 15 seconds
+- Genesis difficulty: 4,000,000
 - Block reward: 1 NIGHTOWL, no halving
 - Max supply: unlimited, no cap
 - Starting supply: 9,998,999,990,001 NIGHTOWL: 9,999 wallets hold 999,999,999 NIGHTOWL each
 - Fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
 - Protocol fee: none before block 172,800; 0.66 NIGHTOWL from block 172,800
-- Genesis time: 2026-12-01 00:00:00 UTC
+- Genesis time: 2026-12-12 12:00:00 UTC
 
 ## Starting balances
 

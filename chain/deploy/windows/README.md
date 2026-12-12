@@ -156,6 +156,6 @@ after you back up the keys.
 | `EADDRINUSE` | Another process uses port `20100` or `8545` |
 | Peers cannot connect | TCP `20100` in Windows Firewall and the provider firewall |
 | `wallet_unreadable` | The miner key ACL or path in `start-node.cmd` |
-| Wrong chain | The `genesis` hash must be `00000351ee92128c4cbf70b1a53d27247fa503f60d5379e76cbcad233ea18947` |
+| Wrong chain | The `genesis` hash must be `000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942` |
 | Fee burn fails | `logs\fee-burn.log`; the fee key must be in `fee-wallets`; the API must answer on `8545` |
 | Old data after a genesis change | Stop the task and move `C:\ProgramData\loveriver-entangle\data` aside |

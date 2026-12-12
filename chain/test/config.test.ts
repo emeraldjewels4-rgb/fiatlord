@@ -40,7 +40,7 @@ test("the shipped config loads and pins the documented genesis instant", () => {
   const config = loadConfig("chain.config.json", {});
 
   assert.equal(config.chainId, "loveriver-entangle-1");
-  assert.equal(config.genesis.timestamp, 1796083200000);
+  assert.equal(config.genesis.timestamp, 1797076800000);
   assert.equal(config.p2p.port, 20100);
   assert.equal(config.rpc.port, 8545);
   assert.equal(config.mining.enabled, false);

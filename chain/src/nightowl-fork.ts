@@ -23,8 +23,8 @@
  * - `NIGHTOWL_FORK_HEIGHT` (`172_800`) says when version 2 begins. Before it, a
  *   version-2 block is invalid; from it, a version-1 block is. It also starts the
  *   treasury requirement, because a version-2 header commits to the treasury.
- *   With the configured genesis (2026-12-01T00:00:00Z) and a 15 s block target
- *   that is about 30 days of continuous mining -- late December 2026 at the
+ *   With the configured genesis (2026-12-12T12:00:00Z) and a 15 s block target
+ *   that is about 30 days of continuous mining -- mid-January 2027 at the
  *   earliest, later when blocks run slow -- and long before the supply cap could
  *   matter.
  * - `NIGHTOWL_MINIMUM_FEE` (`0.66` NIGHTOWL) is the floor on a version-2 fee. A transaction
