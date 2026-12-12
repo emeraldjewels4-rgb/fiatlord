@@ -1240,16 +1240,36 @@ from price_snapshot where id = 1`. The run passes only when that row comes back 
 at least one quote inside it, so a truncated, empty or unreadable backup is a failure
 and not a false comfort.
 
+The prices inside must also be recent: `fetched_at` must be inside
+`LIVE_CHECK_MAX_BACKUP_HOURS` (48 by default). A fresh file with week-old prices is
+what a host whose price writes stopped looks like, and the file age alone cannot see
+it. `fetched_at` is read as an epoch number in seconds or milliseconds, or as an ISO
+string, so either store format works. A value that is not a time fails the run, and
+one in the future counts as fresh because it is a clock that moved, not old prices.
+
 There is no settling rule, and none is needed. `install.sh` writes each backup with
 `VACUUM INTO` to `<name>.db.part` and renames it to `<name>.db` when the file is
 whole. A rename on one filesystem is one step, so the name this check looks for only
 appears complete, and the `.part` file matches neither the check's glob nor the
 pruning. A run can land in the middle of a backup and still read a finished file:
 
+Before the rename, `install.sh` proves the file: `PRAGMA quick_check` on the
+`.part` file must say `ok`, and `select count(*) from price_snapshot where id = 1
+and length(prices) > 0` must return 1. If either fails, it prints the reason,
+deletes the `.part` file, and stops with `the backup is not proven, so current was
+not switched`. So a release never lands on a backup that is complete but empty or
+unreadable. A good run says `checked the backup: quick_check ok, the price row is
+there`.
+
 ```
 backup loveriver-entangle-20261212T060000.db, 1.0 h old
 restore loveriver-entangle-20261212T060000.db (2.1 MB) -> 5 quote(s) at 2026-12-12T06:14:00Z, 1 ms
+prices 1.0 h old (fetched_at 2026-12-12T06:14:00Z)
+ok   the prices in that backup are at most 48 h old
 ```
+
+A week-old row fails with `the prices are 168.0 h old, above 48 h` and the run exits
+1, even when the file was taken an hour ago.
 
 It reads in place rather than copying, for two reasons. A copy costs seconds - 1.7 s
 for 1.5 GB on this machine - and it needs that much free space, which on a nearly

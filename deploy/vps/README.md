@@ -277,6 +277,11 @@ newest backup, so a reader can never see half a file under the backup name. A
 failed backup removes its `.part` file and stops the install before `current`
 moves.
 
+Before the rename, `install.sh` proves the file: it runs `PRAGMA quick_check` on
+the `.part` file and reads the price row back. If either fails, it prints why,
+deletes the `.part` file, and stops before `current` moves - a backup that is
+complete but unreadable never takes the backup name.
+
 The host needs `sqlite3` on `PATH` whenever `prices.sqlite` exists. If it is
 missing while there is data, `install.sh` exits non-zero before it switches
 `current`, so the release that is already live keeps running and is not

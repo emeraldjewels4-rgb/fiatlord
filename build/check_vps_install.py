@@ -250,18 +250,35 @@ def _stage_sqlite3_bin(dest: pathlib.Path) -> bool:
         node_e_arg,
         "\"",
         "    ;;",
+        '  *quick_check*|*count\\(*)',
+        '    exec node "$(dirname "$0")/sqlite3-query.mjs" "$DB" "$sql"',
+        "    ;;",
         "  *)",
-        "    echo 'sqlite3: only VACUUM INTO is supported by this staged wrapper' >&2",
+        "    echo 'sqlite3: only VACUUM INTO and a single-row query are supported "
+        "by this staged wrapper' >&2",
         "    exit 1",
         "    ;;",
         "esac",
     ]
     script = "\n".join(script_lines) + "\n"
 
+    # install.sh now runs PRAGMA quick_check and reads the price row out of the
+    # `.part` file before it renames the backup. The wrapper answers those two
+    # reads through the same node:sqlite the VACUUM INTO uses.
+    query = dest.parent / "sqlite3-query.mjs"
     try:
+        query.write_text(
+            "import { DatabaseSync } from 'node:sqlite';\n"
+            "const [file, sql] = process.argv.slice(2);\n"
+            "const db = new DatabaseSync(file);\n"
+            "const row = db.prepare(sql.replace(/;\\s*$/, '')).get();\n"
+            "db.close();\n"
+            "console.log(row ? String(Object.values(row)[0]) : 'no answer');\n"
+        )
         dest.write_text(script)
         dest.chmod(0o755)
-        return dest.exists() and os.access(dest, os.X_OK)
+        return (dest.exists() and os.access(dest, os.X_OK)
+                and query.exists())
     except OSError:
         return False
 
@@ -444,6 +461,95 @@ def missing_sqlite3_rollback_phase(
         ok("missing sqlite3 rollback: the failed rollback wrote no backup")
     else:
         fail(f"missing sqlite3 rollback: the failed rollback wrote backups {backups_after}")
+
+
+def unproven_backup_phase(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    sqlite3_dir: str,
+) -> None:
+    """A backup that reads but holds no price row must stop the switch.
+
+    install.sh runs PRAGMA quick_check and reads the price row out of the `.part`
+    file before it renames the backup and moves `current`. A file that is complete
+    and readable but carries no prices is not a backup to switch on.
+    """
+    copy = root.parent / "unproven-bundle"
+    if copy.exists():
+        shutil.rmtree(copy, ignore_errors=True)
+    try:
+        shutil.copytree(bundle, copy)
+    except OSError as exc:
+        fail(f"unproven backup: could not copy the bundle: {exc}")
+        return
+
+    first = install(copy, root, node_bin, sqlite3_dir=sqlite3_dir)
+    if first.returncode != 0:
+        fail("unproven backup: the drill's first install failed")
+        print(tail(first.stdout + first.stderr))
+        return
+
+    # A different build now, so the second install is a switch and not "already
+    # installed", with a stamp that still covers the code it ships.
+    try:
+        with (copy / "worker.js").open("ab") as handle:
+            handle.write(b"\n// unproven-backup drill\n")
+        stamp_path = copy / "BUILD.json"
+        stamp = json.loads(stamp_path.read_text())
+        index = (copy / "public" / "index.html").read_bytes()
+        stamp["assets"] = hashlib.sha256(index).hexdigest()[:12]
+        stamp["indexSha256"] = hashlib.sha256(index).hexdigest()
+        stamp["unprovenBackupDrill"] = True
+        stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
+    except (OSError, json.JSONDecodeError) as exc:
+        fail(f"unproven backup: could not stage the drill bundle: {exc}")
+        return
+
+    installed = root / "opt" / "loveriver-entangle"
+    current = installed / "current"
+    backups = installed / "backups"
+    live_release = current.resolve() if current.is_symlink() else None
+    live_db = root / "var" / "lib" / "loveriver-entangle" / "prices.sqlite"
+
+    # A live database the service could really produce: the table exists, no row.
+    seeded = node_db(
+        node_bin,
+        live_db,
+        "db.exec(\"CREATE TABLE IF NOT EXISTS price_snapshot (id INTEGER PRIMARY KEY "
+        "CHECK (id = 1), fetched_at INTEGER NOT NULL, prices TEXT NOT NULL);\");\n"
+        "db.exec(\"DELETE FROM price_snapshot;\");",
+    )
+    if seeded.returncode != 0:
+        fail("unproven backup: could not seed an empty price_snapshot")
+        print(tail(seeded.stdout + seeded.stderr))
+        return
+
+    second = install(copy, root, node_bin, sqlite3_dir=sqlite3_dir)
+    combined = second.stdout + second.stderr
+    if second.returncode == 0:
+        fail("unproven backup: install.sh switched current with no price row in the backup")
+        print(tail(combined))
+    elif "not proven" not in combined:
+        fail("unproven backup: the refusal does not say the backup is not proven")
+        print(tail(combined))
+    else:
+        ok("unproven backup: the switch was refused")
+        if "price row(s) with prices" in combined:
+            ok("unproven backup: the refusal names the missing price row")
+        else:
+            fail("unproven backup: the refusal does not name the price row")
+
+    if live_release is not None and current.is_symlink() and current.resolve() == live_release:
+        ok("unproven backup: current stayed on the live release")
+    else:
+        fail("unproven backup: current moved even though the backup was not proven")
+
+    left = sorted(p.name for p in backups.glob("loveriver-entangle-*")) if backups.is_dir() else []
+    if left:
+        fail(f"unproven backup: the refused switch left {left}")
+    else:
+        ok("unproven backup: the refused switch left no backup file")
 
 
 def tampered_shell_phase(
@@ -1682,6 +1788,11 @@ def main() -> int:
                      + ", ".join(p.name for p in leftover))
             else:
                 ok("backup: the temporary .part name is gone once the file is whole")
+            upgrade_out = second.stdout + second.stderr
+            if "checked the backup: quick_check ok, the price row is there" in upgrade_out:
+                ok("backup: install.sh proved quick_check and the price row before the switch")
+            else:
+                fail("backup: install.sh did not report the backup check before the switch")
             backup_path = backup_files[0]
             backup_row = node_db(
                 node_bin,
@@ -1833,6 +1944,16 @@ def main() -> int:
         # The release id hashes the whole bundle, so an edited worker.js can
         # never land on the directory `previous` names.
         previous_tree_phase(bundle, root, node_bin, current, sqlite3_on_path)
+
+        # --- a backup that reads but holds no price row ---------------------
+        # The check before the switch is what makes "checked the backup" mean
+        # something: a file with no prices must stop the release from landing.
+        unproven_backup_phase(
+            bundle,
+            workdir / "unproven-root",
+            node_bin,
+            sqlite3_on_path,
+        )
 
 
         if failures:

@@ -154,17 +154,24 @@ def run_local_check(data: pathlib.Path, backups: pathlib.Path) -> tuple[int, str
         server.server_close()
 
 
-def write_backup(path: pathlib.Path, prices: str | None = None) -> None:
-    """A backup with the shape install.sh writes: one price_snapshot row."""
+def write_backup(path: pathlib.Path, prices: str | None = None,
+                 fetched_at: str | None = None) -> None:
+    """A backup with the shape install.sh writes: one price_snapshot row.
+
+    `fetched_at` defaults to now, because the check now requires the prices inside
+    the row to be recent as well as the file.
+    """
     import sqlite3
+    import time
 
     connection = sqlite3.connect(path)
     connection.execute(
         "CREATE TABLE price_snapshot (id integer primary key, fetched_at text, prices text)")
     if prices is not None:
+        stamp = fetched_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         connection.execute(
             "INSERT INTO price_snapshot (id, fetched_at, prices) VALUES (1, ?, ?)",
-            ("2026-12-12T05:59:00Z", prices))
+            (stamp, prices))
     connection.commit()
     connection.close()
 
@@ -321,9 +328,10 @@ def test_a_backup_written_under_a_temporary_name_is_never_read_half_made():
         connection = sqlite3.connect(source)
         connection.execute(
             "CREATE TABLE price_snapshot (id integer primary key, fetched_at text, prices text)")
+        fetched_stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         connection.execute(
             "INSERT INTO price_snapshot (id, fetched_at, prices) VALUES "
-            "(1, '2026-12-12T06:00:00Z', '{\"btc\": {\"last\": 100000.0}}')")
+            "(1, '%s', '{\"btc\": {\"last\": 100000.0}}')" % fetched_stamp)
         connection.execute("CREATE TABLE padding (value blob)")
         connection.executemany("INSERT INTO padding (value) VALUES (?)",
                                [(b"\0" * (1 << 20),) for _ in range(700)])
@@ -375,6 +383,30 @@ def test_a_backup_written_under_a_temporary_name_is_never_read_half_made():
         assert "check(s) failed" not in out, out
         assert ("\nrestore loveriver-entangle-20261212T090000.db (" in out
                 and "-> 1 quote(s)" in out), out
+
+
+def test_a_backup_with_week_old_prices_fails_the_local_checks():
+    """A file taken an hour ago that carries week-old prices is a stopped writer.
+
+    The backup age proves the installer ran; this proves the prices inside it are
+    still from a host that was working.
+    """
+    import tempfile
+    import time
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        week_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                 time.gmtime(time.time() - 7 * 24 * 3600))
+        write_backup(backups / "loveriver-entangle-20261212T060000.db",
+                     '{"btc": {"last": 100000.0}}', fetched_at=week_ago)
+        rc, out = run_local_check(data, backups)
+        assert rc == 1, "expected a failure, got exit %d:\n%s" % (rc, out)
+        assert "the prices in that backup are at most 48 h old" in out, out
+        assert "above 48 h" in out, out
 
 
 def test_a_backup_without_its_price_row_fails_the_local_checks():

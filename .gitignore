@@ -90,6 +90,7 @@
 # One failed restart reaches report-failure.sh twice; this test proves that sends
 # one Slack message, against a local endpoint and a temporary data directory.
 !/test_report_failure_once.py
+!/test_live_check_heartbeat.py
 !/requirements.txt
 !/pyproject.toml
 

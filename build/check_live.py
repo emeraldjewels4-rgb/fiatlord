@@ -58,7 +58,8 @@ host itself and also asserts:
    `--max-backup-hours` old, so backups that quietly stopped being taken surface;
 7. the newest backup restores: it is opened read only, in place, and the price row
    must read back with prices inside it. An age proves a file exists; only a restore
-   proves the file is worth having. No settling rule is needed: `install.sh` writes
+   proves the file is worth having. The prices must also be recent - fetched_at
+   inside `--max-backup-hours` - because a fresh file can carry stale prices. No settling rule is needed: `install.sh` writes
    each backup to a temporary `.part` name and renames it into place, so a name this
    check looks for only appears once the file is whole.
 
@@ -88,6 +89,7 @@ Exit codes: 0 every check answered as expected, 1 a check failed, 2 usage,
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import pathlib
@@ -254,14 +256,46 @@ MB = 1024 * 1024
 PRICE_ROW = "select fetched_at, prices from price_snapshot where id = 1"
 
 
-def restore_price_row(database: pathlib.Path, timeout: float = 20.0) -> tuple[bool, str, float]:
+def price_age_hours(fetched_at) -> float | None:
+    """How long ago the prices were fetched, or None when the value is not a time.
+
+    The store writes `fetched_at` as an integer, and older backups carry an ISO
+    string, so both are read here. A value in the future is a clock that moved, not
+    old prices, and comes back as a negative age.
+    """
+    seconds = None
+    if isinstance(fetched_at, (int, float)):
+        seconds = float(fetched_at)
+    else:
+        text = str(fetched_at or "").strip()
+        if re.fullmatch(r"-?\d+(\.\d+)?", text):
+            seconds = float(text)
+        else:
+            try:
+                stamp = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=datetime.timezone.utc)
+            seconds = stamp.timestamp()
+    if seconds is None:
+        return None
+    # Milliseconds are a common way to store an epoch, and are 1000x too large.
+    if abs(seconds) > 1e11:
+        seconds = seconds / 1000.0
+    return (time.time() - seconds) / 3600.0
+
+
+def restore_price_row(database: pathlib.Path, timeout: float = 20.0) -> tuple[bool, str, float, object]:
     """Read the stored price row out of the backup, the way the host would on a restore.
 
     The file is opened read only and in place: no copy, so a restore check costs no
     disk and only the pages the row lives on. The work runs on a thread with a
     deadline, so even a pathological file cannot hold a 30-minute timer run open.
+    The fetched_at value comes back too, so the caller can say how old the prices are
+    rather than only that a row is there.
     """
-    outcome: list[tuple[bool, str]] = []
+    outcome: list[tuple[bool, str, object]] = []
     started = time.monotonic()
 
     worker = threading.Thread(target=lambda: outcome.append(read_price_row(database)),
@@ -270,14 +304,14 @@ def restore_price_row(database: pathlib.Path, timeout: float = 20.0) -> tuple[bo
     worker.join(timeout)
     elapsed = time.monotonic() - started
     if worker.is_alive():
-        return False, "did not answer within %g s" % timeout, elapsed
+        return False, "did not answer within %g s" % timeout, elapsed, None
     if not outcome:
-        return False, "no answer", elapsed
-    ok, detail = outcome[0]
-    return ok, detail, elapsed
+        return False, "no answer", elapsed, None
+    ok, detail, fetched_at = outcome[0]
+    return ok, detail, elapsed, fetched_at
 
 
-def read_price_row(database: pathlib.Path) -> tuple[bool, str]:
+def read_price_row(database: pathlib.Path) -> tuple[bool, str, object]:
     """One read-only look at price_snapshot, by module or by the sqlite3 binary."""
     row = None
     try:
@@ -288,11 +322,11 @@ def read_price_row(database: pathlib.Path) -> tuple[bool, str]:
         try:
             connection = sqlite3.connect("file:%s?mode=ro" % database, uri=True)
         except sqlite3.Error as error:
-            return False, "cannot open the copy: %s" % error
+            return False, "cannot open the copy: %s" % error, None
         try:
             row = connection.execute(PRICE_ROW).fetchone()
         except sqlite3.Error as error:
-            return False, "cannot read price_snapshot: %s" % error
+            return False, "cannot read price_snapshot: %s" % error, None
         finally:
             connection.close()
     else:
@@ -300,22 +334,22 @@ def read_price_row(database: pathlib.Path) -> tuple[bool, str]:
             done = subprocess.run(["sqlite3", "-readonly", str(database), PRICE_ROW],
                                   capture_output=True, text=True, timeout=60)
         except (OSError, subprocess.SubprocessError) as error:
-            return False, "cannot run sqlite3: %s" % error
+            return False, "cannot run sqlite3: %s" % error, None
         if done.returncode != 0:
-            return False, "sqlite3 failed: " + (done.stderr.strip() or "no output")
+            return False, "sqlite3 failed: " + (done.stderr.strip() or "no output"), None
         fetched, _, prices = done.stdout.strip().partition("|")
         row = (fetched, prices)
 
     if not row:
-        return False, "no row with id = 1"
+        return False, "no row with id = 1", None
     fetched_at, prices = row
     try:
         carried = json.loads(prices)
     except (TypeError, ValueError):
-        return False, "prices is not JSON: %r" % (str(prices)[:80])
+        return False, "prices is not JSON: %r" % (str(prices)[:80]), fetched_at
     if not isinstance(carried, dict) or not carried:
-        return False, "prices carries no quote: %r" % (str(prices)[:80])
-    return True, "%d quote(s) at %s" % (len(carried), fetched_at)
+        return False, "prices carries no quote: %r" % (str(prices)[:80]), fetched_at
+    return True, "%d quote(s) at %s" % (len(carried), fetched_at), fetched_at
 
 
 def check_local(args) -> None:
@@ -374,11 +408,26 @@ def check_local(args) -> None:
     # Restore it, because an age only says a file is there. It is read where it lies,
     # so a nearly full disk is not asked for room it does not have. install.sh renames
     # a finished backup into this name, so the file is whole when it is opened.
-    restored_ok, detail, elapsed = restore_price_row(newest, args.restore_timeout)
+    restored_ok, detail, elapsed, fetched_at = restore_price_row(newest, args.restore_timeout)
     print("restore %s (%.1f MB) -> %s, %.0f ms" % (
         newest.name, newest.stat().st_size / MB,
         detail if restored_ok else "failed", elapsed * 1000))
     check("the newest backup restores and its price row reads back", restored_ok, detail)
+    if not restored_ok:
+        return
+
+    # A row is not enough: the prices inside it must be recent. A backup that is a
+    # day old but carries week-old prices would otherwise pass, and that is the
+    # shape of a host whose price writes stopped while its files kept changing.
+    price_age = price_age_hours(fetched_at)
+    if price_age is None:
+        check("the prices in that backup are at most %d h old" % args.max_backup_hours,
+              False, "fetched_at is %r, which is not a time" % (str(fetched_at)[:40],))
+        return
+    print("prices %.1f h old (fetched_at %s)" % (price_age, fetched_at))
+    check("the prices in that backup are at most %d h old" % args.max_backup_hours,
+          price_age <= args.max_backup_hours,
+          "the prices are %.1f h old, above %d h" % (price_age, args.max_backup_hours))
 
 
 def main(argv: list[str]) -> int:
