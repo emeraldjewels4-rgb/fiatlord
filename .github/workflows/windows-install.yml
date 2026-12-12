@@ -119,6 +119,7 @@ jobs:
           if ($status.genesisHash -ne "000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942") {
             throw "Unexpected genesis hash: $($status.genesisHash)"
           }
+          if ($status.miner.running) { throw "Mining is on with -NoMine." }
           $task = Get-ScheduledTask -TaskName "LoveriverEntangle" -ErrorAction Stop
           if ($task.State -ne "Running") { throw "Task state is $($task.State), expected Running" }
           $miner = Get-Content "C:\ProgramData\loveriver-entangle\miner.json" -Raw | ConvertFrom-Json

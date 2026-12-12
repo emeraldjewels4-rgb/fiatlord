@@ -318,7 +318,7 @@ async function runNode(flags: Map<string, string>, mine: boolean | undefined): P
       `p2p          ${node.config.p2p.host}:${node.ports.p2p}`,
       `rpc          http://${node.config.rpc.host === "0.0.0.0" ? "127.0.0.1" : node.config.rpc.host}:${node.ports.rpc}`,
       `explorer     http://127.0.0.1:${node.ports.rpc}/`,
-      `mining       ${node.miner ? `yes (${node.miner.minerAddress})` : "no"}`,
+      `mining       ${node.miner?.mining ? `yes (${node.miner.minerAddress})` : "no"}`,
       "",
     ].join("\n"),
   );
