@@ -20,11 +20,18 @@
 // worker.
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 import { computeWorkerId } from "./worker-id.mjs";
 
-const WORKER = new URL("./site-loveriver-entangle.worker.js", import.meta.url);
+const SOURCE = new URL("./site-loveriver-entangle.worker.js", import.meta.url);
+const BUNDLE = new URL("./site-loveriver-entangle.worker.bundle.js", import.meta.url);
+// The worker imports @supabase/supabase-js, so its source needs node_modules to
+// load. The esbuild bundle does not, and it is the file the Sites manifest and
+// the VPS host actually run, so the cases load it when it was built and fall
+// back to the source otherwise. The stamp below is always read from the source,
+// because that is where WORKER_ID is written.
+const WORKER = existsSync(BUNDLE) ? BUNDLE : SOURCE;
 
 const SHELL = "<!doctype html><title>Loveriver Entangle live crypto dashboard</title>";
 const IMMUTABLE = "public, max-age=31536000, immutable";
@@ -999,7 +1006,7 @@ const CHECKED_TICKER = {
   // commit -- a deployment uploads the file verbatim -- so it carries a hash of
   // its own source, and reports the shell's hash for the page it serves. Both
   // are recomputed from the clone, so one call compares deployment with source.
-  const source = readFileSync(WORKER, "utf8");
+  const source = readFileSync(SOURCE, "utf8");
   const expected = computeWorkerId(source);
   const shellHash = createHash("sha256").update(SHELL, "utf8").digest("hex").slice(0, 12);
 
