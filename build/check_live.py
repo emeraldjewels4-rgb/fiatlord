@@ -43,6 +43,8 @@ the check exits 3 only after the database binding, prices and cold read have
 still been checked. Its worker id alone is not enough - a different page served
 under that worker is not the documented build and stays a failure.
 
+This file is one of the two push paths in .github/workflows/live-check.yaml, so an edit here starts a run.
+
     python build/check_live.py                      # the production host
     python build/check_live.py --url http://127.0.0.1:8787
 
