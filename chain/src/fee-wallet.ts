@@ -17,6 +17,7 @@ import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/pro
 import { dirname, resolve } from "node:path";
 import type { ChainConfig } from "./config.ts";
 import { ChainError, errorMessage } from "./errors.ts";
+import { burnAddressFor } from "./fees.ts";
 import {
   NIGHTOWL_MINIMUM_FEE,
   nightowlForkHeight,
@@ -85,6 +86,9 @@ export interface BurnAllResult {
   ok: boolean;
   result?: BurnResult;
   error?: string;
+  /** True when the asset has no burn address, so there was nothing to do. */
+  skipped?: boolean;
+  reason?: string;
 }
 
 function walletDirectory(config: ChainConfig): string {
@@ -339,9 +343,22 @@ export async function burnAllFeeWallets(
   // the same as omitting the flag instead of creating an empty RPC URL.
   const evmRpcUrl = options.evmRpcUrl?.trim() || options.rpcUrl;
   for (const wallet of await listFeeWallets(config)) {
+    // A missing burn address is a deployment choice, not a failure: the timer
+    // skips the asset and stays green until an address is configured.
+    const burnAddress = options.burnAddress ?? burnAddressFor(config.fees, wallet.asset);
+    if (!burnAddress) {
+      out.push({
+        asset: wallet.asset,
+        ok: true,
+        skipped: true,
+        reason: "no burn address configured",
+      });
+      continue;
+    }
     try {
       const result = await burnFeeWallet(config, wallet.asset, {
         ...options,
+        burnAddress,
         // Each EVM wallet knows its own ERC-20 contract. The per-wallet record
         // wins over a global --token so one asset's contract cannot be used
         // for another.

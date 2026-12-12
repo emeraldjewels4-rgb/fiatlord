@@ -256,6 +256,29 @@ test("burn-all uses each EVM fee wallet's recorded ERC-20 contract", async () =>
   }
 });
 
+test("burn-all skips an asset with no burn address", async () => {
+  const config = await testConfig();
+  config.fees.dir = join(await tempDir(), "fee-wallets");
+  config.fees.burnAddresses = {};
+  await createFeeWallet(config, "nightowl");
+
+  // An unreachable RPC proves the skip happens before any network call.
+  const results = await burnAllFeeWallets(config, {
+    rpcUrl: "http://127.0.0.1:1",
+    deleteKey: false,
+  });
+
+  assert.deepEqual(results, [
+    {
+      asset: "nightowl",
+      ok: true,
+      skipped: true,
+      reason: "no burn address configured",
+    },
+  ]);
+  assert.equal((await listFeeWallets(config)).length, 1, "the key is not deleted");
+});
+
 test("fee wallets are stored per asset and readable without exposing keys in summaries", async () => {
   const config = await testConfig();
   config.fees.dir = join(await tempDir(), "fee-wallets");
