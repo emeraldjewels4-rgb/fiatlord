@@ -36,6 +36,8 @@
 
 # Build tooling and the worker.
 !/build/check_live.py
+!/build/check_live_host.py
+!/build/live-host.json
 !/build/check_site_worker.mjs
 !/build/make_site_loveriver_entangle.py
 !/build/make_bytecode_panel.py
@@ -73,7 +75,7 @@
 !/build/web/ads.js
 !/build/web/index.html
 !/build/web/assets/index-6o21nwvo.css
-!/build/web/assets/index-e23a0fbab92a.js
+!/build/web/assets/index-b77a18eb5fa9.js
 
 # The deployed page served at /. x10_deploy compares this copy with the host and
 # uploads it on push, so a change to the live page starts here as a reviewable

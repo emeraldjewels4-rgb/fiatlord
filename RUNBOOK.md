@@ -306,6 +306,13 @@ only URL that serves the page. The site record is named `Loveriver Entangle
 dashboard` and its host starts with the same words, so the page, the hub row in
 it and this runbook name one site.
 
+The name and the URL are written **once**, in `build/live-host.json`.
+`build/check_live.py` reads the URL from that file, and
+`build/check_live_host.py` fails when this section or the hub row in
+`build/web/index.html` says something else. CI runs it, so a rename that reaches
+one place and not the others is a red build instead of a stale host in a
+schedule.
+
 The preview environment is **unpublished**:
 `loveriver-entangle-dashboard-u777fu-preview.freebuff.site` answers 404, so do
 not quote it as a preview of what is live. Deploying does not publish: a new
@@ -1058,7 +1065,7 @@ now also carries Arbitrum One, Gnosis, Polygon zkEVM, zkSync Era, Linea, Scroll,
 explorer domain. A third patch lets the shell's network-API form feed extra chains in: `Me` now
 merges `localStorage["loveriver-entangle.customNetworks"]` ahead of the built-in list, so a
 saved feed appears in the selector without a rebuild. The
-patched file is `assets/index-e23a0fbab92a.js`, named by the first 12 hex of the sha256 of its
+patched file is `assets/index-b77a18eb5fa9.js`, named by the first 12 hex of the sha256 of its
 own bytes rather than by Vite's hash -- the file is not a build output, so the
 name says what it is and still matches the bytes. `.github/check_shell_bytes.py`
 and `build/check_site_worker.mjs` name the current bundle: an intended change to
@@ -1067,7 +1074,7 @@ both checks.
 
 | file | bytes | sha256 |
 | --- | --- | --- |
-| `assets/index-e23a0fbab92a.js` | 978,584 | `e23a0fbab92a98d00e64553672c7ce61c483463a44f0d7351344b88fb1ea3bc2` |
+| `assets/index-b77a18eb5fa9.js` | 978,620 | `b77a18eb5fa9a681367ff29b0205314153306856a3651f7427a10236a29b3557` |
 | `assets/index-6o21nwvo.css` | 77,158 | `7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0` |
 
 The CSS name is the one the shell asked for; the JS name is not. Treat both as
