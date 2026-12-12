@@ -27,6 +27,10 @@ not a PHP/SSE failover.
 
 - Linux with systemd (Ubuntu 22.04/24.04 tested shape).
 - **Node 22.13 or newer** at `/usr/bin/node` (NodeSource's `node_22.x` or `node_24.x`).
+- **`sqlite3` on `PATH`** whenever `/var/lib/fiatlord/prices.sqlite` exists. An
+  upgrade or rollback takes a `VACUUM INTO` backup first, so the installer
+  stops when the CLI is missing and the database file is there. A first
+  install has no database yet and does not need it.
 - Optional: nginx (or Caddy) for TLS. The Node process binds loopback only.
 - Outbound HTTPS for `www.coinspot.com.au` and `fiatgod.x10.mx`.
 
@@ -199,6 +203,23 @@ sudo tar -czf fiatlord-data.tar.gz -C /var/lib fiatlord
 sudo systemctl start fiatlord
 ```
 
+Automatic backup before a switch
+---------------------------------
+
+`install.sh` backs up the live `prices.sqlite` with `sqlite3 ... VACUUM INTO`
+before it repoints `current` during an upgrade or a rollback. The backup lands
+in `/opt/fiatlord/backups/fiatlord-YYYYMMDDTHHMMSS.db`, and the last 5 are
+kept; older ones are removed. A fresh install skips it because there is no
+database yet.
+
+The host needs `sqlite3` on `PATH` whenever `prices.sqlite` exists. If it is
+missing while there is data, `install.sh` exits non-zero before it switches
+`current`, so the release that is already live keeps running and is not
+upgraded without a backup. Install it with `sudo apt-get install -y sqlite3`
+and run `install.sh` again. A first install has no database yet and skips the
+backup, so it does not need `sqlite3`. For a one-off full copy (WAL included),
+stop the service and tar the directory as above.
+
 Reset is deleting the file; the table is recreated by the next successful
 mirror:
 
@@ -294,6 +315,11 @@ The SQLite row is compatible across builds; the schema has not changed.
   marks the unit failed instead of retrying forever.
 - **Old page after deploy** — the shell is `no-cache`; check nginx is not
   caching `/` and that `public/index.html` is the new file.
+- **`prices.sqlite exists but sqlite3 is not on PATH`** — an upgrade or
+  rollback stopped before switching `current`, so the live release is still
+  serving. Install the CLI (`sudo apt-get install -y sqlite3`), check
+  `sqlite3 /var/lib/fiatlord/prices.sqlite '.tables'` works as root, and run
+  `install.sh` again.
 - **Address already in use** — change `PORT` in `/etc/fiatlord.env` and restart,
   then update the proxy target.
 

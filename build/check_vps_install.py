@@ -28,7 +28,9 @@ health check. The last phase runs it anyway with `FORCE_HEALTH=1`, against a
 host booted from the bundle on a port written into `etc/fiatlord.env`. It
 passes only when `install.sh` uses that port and refuses a release whose
 `worker` stamp the answering process does not report. The refusal must also
-put `current` back on the release that ran before the upgrade.
+put `current` back on the release that ran before the upgrade. A later phase
+hides the `sqlite3` CLI from `PATH` and requires an install over live data to
+exit non-zero without moving `current` or writing a backup.
 """
 
 from __future__ import annotations
@@ -126,6 +128,8 @@ def install(
     root: pathlib.Path,
     node_bin: str,
     force_health: bool = False,
+    sqlite3_dir: str | None = None,
+    path_override: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env["ROOT"] = str(root)
@@ -133,6 +137,10 @@ def install(
     env.pop("FORCE_HEALTH", None)
     if force_health:
         env["FORCE_HEALTH"] = "1"
+    if path_override is not None:
+        env["PATH"] = path_override
+    elif sqlite3_dir:
+        env["PATH"] = f"{sqlite3_dir}:{env.get('PATH', '')}"
     return subprocess.run(
         ["bash", str(bundle / "install.sh")],
         cwd=str(bundle),
@@ -187,6 +195,174 @@ def node_db(node_bin: str, db: pathlib.Path, code: str) -> subprocess.CompletedP
         text=True,
         timeout=60,
     )
+
+
+def _stage_sqlite3_bin(dest: pathlib.Path) -> bool:
+    """Stage a sqlite3 CLI into *dest* when the check's host has none.
+
+    The sandbox ships libsqlite3 without the CLI, so the installer's
+    VACUUM INTO cannot run there. This helper builds a tiny wrapper that uses
+    Node's node:sqlite to perform VACUUM INTO, which is what the real CLI would
+    do, so the install check exercises the same code path.
+    """
+    try:
+        probe = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "import { DatabaseSync } from 'node:sqlite';"
+             "new DatabaseSync(':memory:').close();"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if probe.returncode != 0:
+            return False
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return False
+
+    node_e_arg = (
+        "import { DatabaseSync } from 'node:sqlite';\n"
+        "const db = new DatabaseSync(\\\"" + "$DB" + "\\\");\n"
+        "db.exec(\\\"" + "$sql" + "\\\");\n"
+        "db.close();\n"
+    )
+    script_lines = [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        "",
+        "DB=\"$1\"",
+        "shift",
+        "",
+        "sql=\"$*\"",
+        "",
+        "case \"$sql\" in",
+        "  *VACUUM*INTO*)",
+        "    target=$(printf '%s' '$sql' | sed -n \"s/.*INTO '\\\\([^'\\\\\\\"]\\\\+\\\\)'.*/\\\\1/p\")",
+        "    [ -z '$target' ] && { echo 'sqlite3: cannot parse VACUUM INTO target' >&2; exit 1; }",
+        "    mkdir -p \"$(dirname \"$target\")\"",
+        "    node --input-type=module -e \"",
+        node_e_arg,
+        "\"",
+        "    ;;",
+        "  *)",
+        "    echo 'sqlite3: only VACUUM INTO is supported by this staged wrapper' >&2",
+        "    exit 1",
+        "    ;;",
+        "esac",
+    ]
+    script = "\n".join(script_lines) + "\n"
+
+    try:
+        dest.write_text(script)
+        dest.chmod(0o755)
+        return dest.exists() and os.access(dest, os.X_OK)
+    except OSError:
+        return False
+
+
+def sanitized_path_without_sqlite3(dest: pathlib.Path) -> str | None:
+    """Build a PATH that holds every command except the sqlite3 CLI.
+
+    The check may run on a host that ships sqlite3 (CI images usually do), so
+    dropping a directory from PATH would not prove the refusal. Shadow every
+    other executable as a symlink and leave sqlite3 out.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    seen: set[str] = set()
+    for raw in os.environ.get("PATH", "").split(os.pathsep):
+        if not raw:
+            continue
+        try:
+            names = os.listdir(raw)
+        except OSError:
+            continue
+        for name in names:
+            if name in seen or name == "sqlite3":
+                continue
+            source = pathlib.Path(raw) / name
+            try:
+                if not source.is_file() or not os.access(source, os.X_OK):
+                    continue
+                (dest / name).symlink_to(source)
+            except OSError:
+                continue
+            seen.add(name)
+    if "bash" not in seen:
+        return None
+    if shutil.which("sqlite3", path=str(dest)) is not None:
+        return None
+    return str(dest)
+
+
+def missing_sqlite3_phase(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    current: pathlib.Path,
+    backup_dir: pathlib.Path,
+    shadow_dir: pathlib.Path,
+) -> None:
+    """Live data plus no sqlite3 CLI must fail the install before the switch.
+
+    The backup depends on sqlite3, so an upgrade over an existing database must
+    exit non-zero and leave `current` where it was instead of moving to a
+    release nobody backed up.
+    """
+    db = root / "var" / "lib" / "fiatlord" / "prices.sqlite"
+    if not db.is_file():
+        fail("missing sqlite3: no prices.sqlite to protect")
+        return
+    if not current.is_symlink():
+        fail("missing sqlite3: no current release to keep")
+        return
+    live = current.resolve()
+    backups_before = (
+        sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+        if backup_dir.is_dir()
+        else []
+    )
+    shadow = sanitized_path_without_sqlite3(shadow_dir)
+    if shadow is None:
+        fail("missing sqlite3: could not build a PATH without the sqlite3 CLI")
+        return
+
+    worker = bundle / "worker.js"
+    stamp_path = bundle / "BUILD.json"
+    original_worker = worker.read_bytes()
+    original_stamp = stamp_path.read_bytes()
+    # Make this a new bundle; the current one would take the early exit and
+    # never reach the backup.
+    with worker.open("ab") as handle:
+        handle.write(b"\n// missing-sqlite3-drill: replaced worker\n")
+    stamp = json.loads(original_stamp)
+    stamp["missingSqlite3Drill"] = True
+    stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
+    try:
+        done = install(bundle, root, node_bin, path_override=shadow)
+        combined = done.stdout + done.stderr
+        if done.returncode == 0:
+            fail("missing sqlite3: install.sh switched current without a backup")
+            print(tail(combined))
+        elif "sqlite3 is not on PATH" not in combined:
+            fail("missing sqlite3: the refusal does not name sqlite3")
+            print(tail(combined))
+        else:
+            ok("missing sqlite3: install.sh refused to switch current")
+        if current.is_symlink() and current.resolve() == live:
+            ok("missing sqlite3: current stayed on the live release")
+        else:
+            fail("missing sqlite3: current moved even though the install failed")
+        backups_after = (
+            sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+            if backup_dir.is_dir()
+            else []
+        )
+        if backups_after == backups_before:
+            ok("missing sqlite3: the failed install wrote no backup")
+        else:
+            fail(f"missing sqlite3: the failed install wrote backups {backups_after}")
+    finally:
+        worker.write_bytes(original_worker)
+        stamp_path.write_bytes(original_stamp)
 
 
 def seed_row(node_bin: str, db: pathlib.Path) -> bool:
@@ -565,6 +741,8 @@ def health_phase(
     workdir: pathlib.Path,
     node_bin: str,
     expected_worker: str,
+    sqlite3_dir: str,
+    _install: callable,
 ) -> None:
     """The post-restart check must read PORT from the env file and match the worker.
 
@@ -611,7 +789,7 @@ def health_phase(
         # 1. A release whose worker stamp no process reports must not pass.
         stamp["worker"] = "deliberately-stale-health"
         stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
-        stale = install(bundle, root, node_bin, force_health=True)
+        stale = _install(bundle, root, True)
         combined = stale.stdout + stale.stderr
         if stale.returncode == 0:
             fail("health: install.sh accepted a release the live process does not report")
@@ -642,7 +820,7 @@ def health_phase(
         stamp["worker"] = expected_worker
         stamp["healthDrill"] = True
         stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
-        good = install(bundle, root, node_bin, force_health=True)
+        good = _install(bundle, root, True)
         if not check_install(good, "health: install over a live host"):
             print(tail(good.stdout + good.stderr))
         else:
@@ -730,6 +908,26 @@ def main() -> int:
     bundle = workdir / "bundle"
     root = workdir / "root"
     bundle.mkdir()
+
+    # The installer now runs sqlite3 VACUUM INTO before switching current, so
+    # the check needs the sqlite3 CLI on PATH during the install.sh runs. When
+    # the host has no CLI (libsqlite3 may be present without it, as in this
+    # sandbox), stage a thin wrapper into the workdir.
+    sqlite3_dir = shutil.which("sqlite3")
+    if sqlite3_dir is None:
+        sqlite3_dir = str(workdir / "bin")
+        (workdir / "bin").mkdir()
+        staged = workdir / "bin" / "sqlite3"
+        if not _stage_sqlite3_bin(staged):
+            fail("could not stage a sqlite3 binary for the install check")
+            return 1
+    else:
+        sqlite3_dir = os.path.dirname(sqlite3_dir)
+    sqlite3_on_path = sqlite3_dir
+    sqlite3_dir_inner = sqlite3_on_path
+    def _install(b, r, fh=False):
+        return install(b, r, node_bin, force_health=fh, sqlite3_dir=sqlite3_dir_inner)
+
     try:
         if not extract(TARBALL, bundle):
             return 1
@@ -784,7 +982,7 @@ def main() -> int:
         original_release = None
 
         # --- fresh install -------------------------------------------------
-        first = install(bundle, root, node_bin)
+        first = install(bundle, root, node_bin, sqlite3_dir=sqlite3_on_path)
         if not check_install(first, "fresh install"):
             return 1
 
@@ -859,7 +1057,7 @@ def main() -> int:
         build_stamp.write_text(json.dumps(stamp, indent=2) + "\n")
         upgraded_stamp = build_stamp.read_bytes()
 
-        second = install(bundle, root, node_bin)
+        second = install(bundle, root, node_bin, sqlite3_dir=sqlite3_on_path)
         if not check_install(second, "upgrade install"):
             return 1
 
@@ -911,6 +1109,53 @@ def main() -> int:
         else:
             ok("upgrade preserved the price_snapshot row")
 
+        # The installer must have taken a VACUUM INTO backup of the live
+        # database before switching current. Exactly one backup should exist
+        # now, and it must be a readable database with the same row.
+        backup_dir = installed / "backups"
+        backup_files = sorted(backup_dir.glob("fiatlord-*.db")) if backup_dir.is_dir() else []
+        if len(backup_files) != 1:
+            fail(
+                "upgrade did not leave exactly one backup; found "
+                f"{len(backup_files)}: "
+                + ", ".join(p.name for p in backup_files)
+            )
+        else:
+            ok("upgrade took a timestamped SQLite backup")
+            backup_path = backup_files[0]
+            backup_row = node_db(
+                node_bin,
+                backup_path,
+                "const row = db.prepare(\"SELECT fetched_at, prices FROM price_snapshot WHERE id = 1\").get();"
+                "console.log(JSON.stringify(row ?? null));",
+            )
+            if backup_row.returncode != 0:
+                fail("backup is not a readable SQLite database")
+                print(tail(backup_row.stdout + backup_row.stderr))
+            else:
+                try:
+                    backup_row_data = json.loads(backup_row.stdout.strip())
+                except json.JSONDecodeError as exc:
+                    fail(f"backup row did not return JSON: {exc}")
+                else:
+                    if (
+                        backup_row_data.get("fetched_at") != SENTINEL_FETCHED_AT
+                        or backup_row_data.get("prices") != SENTINEL_PRICES
+                    ):
+                        fail(
+                            "backup row does not match the live row: "
+                            f"{backup_row_data!r}"
+                        )
+                    else:
+                        ok("backup contains the seeded snapshot row")
+
+        # --- sqlite3 missing with live data --------------------------------
+        # The backup shells out to sqlite3, so an upgrade over an existing
+        # database must fail before the switch when the CLI is gone.
+        missing_sqlite3_phase(
+            bundle, root, node_bin, current, backup_dir, workdir / "bin-no-sqlite3"
+        )
+
         smoke_installed(
             current,
             root / "var" / "lib" / "fiatlord",
@@ -933,7 +1178,7 @@ def main() -> int:
                     "0000 file"
                 )
             else:
-                third = install(bundle, root, node_bin)
+                third = install(bundle, root, node_bin, sqlite3_dir=sqlite3_on_path)
                 if third.returncode == 0:
                     fail("failed copy: install.sh exited 0 with an unreadable page")
                 else:
@@ -956,7 +1201,7 @@ def main() -> int:
             index_source.chmod(0o644)
 
         # --- forced health check -------------------------------------------
-        health_phase(bundle, workdir, node_bin, expected_worker)
+        health_phase(bundle, workdir, node_bin, expected_worker, sqlite3_on_path, _install)
 
         # --- reinstall the same bundle --------------------------------------
         # The build id comes from BUILD.json, so the same tarball names the

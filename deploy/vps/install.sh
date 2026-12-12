@@ -181,6 +181,53 @@ restart_service() {
   return 0
 }
 
+backup_database() {
+  # Take a timestamped VACUUM INTO backup of the live SQLite database
+  # before the current symlink is switched. Keep the last 5 backups.
+  local data_dir db_path backup_dir backup_path
+  if [ -n "$ROOT" ]; then
+    # On a prefixed (test) install the env file still holds the real host path,
+    # but the seeded database lives under ROOT, so use the install's data dir.
+    data_dir="$ROOT/var/lib/fiatlord"
+    db_path="$data_dir/prices.sqlite"
+  else
+    data_dir=$(env_file_value DATA_DIR /var/lib/fiatlord)
+    db_path="$data_dir/prices.sqlite"
+  fi
+
+  # Nothing to back up when the database file does not exist yet.
+  if [ ! -f "$db_path" ]; then
+    return 0
+  fi
+
+  backup_dir="$opt_dir/backups"
+  mkdir -p "$backup_dir"
+
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    echo "install.sh: $db_path exists but sqlite3 is not on PATH." >&2
+    echo "install.sh: the pre-switch backup cannot run, so current was not switched." >&2
+    echo "install.sh: install it (apt-get install -y sqlite3) and re-run install.sh." >&2
+    return 1
+  fi
+
+  backup_path="$backup_dir/fiatlord-$(date +%Y%m%dT%H%M%S).db"
+  if ! sqlite3 "$db_path" "VACUUM INTO '$backup_path'"; then
+    echo "install.sh: VACUUM INTO backup of $db_path failed." >&2
+    return 1
+  fi
+
+  # Keep the last 5 backups; remove older ones by timestamp name.
+  find "$backup_dir" -name 'fiatlord-*.db' -printf '%f\n' \
+    | sort -r \
+    | tail -n +6 \
+    | while IFS= read -r old; do
+        rm -f "$backup_dir/$old"
+      done
+
+  echo "backed up $db_path to $backup_path"
+  return 0
+}
+
 revert_failed_install() {
   # An upgrade that did not restart or answer must not stay live. Put current
   # back on the release that ran before this install, restart, and check that
@@ -260,6 +307,10 @@ do_rollback() {
     echo "rollback refused: the releases disagree on schema version; the shared SQLite row may not be readable." >&2
     exit 1
   fi
+
+  # Back up the live database before swapping the symlinks, so a rollback
+  # never silently discards data it could not back up.
+  backup_database
 
   # Swap the two symlinks. Nothing is deleted.
   local tmp_prev tmp_cur
@@ -382,6 +433,11 @@ if [ -L "$current_link" ]; then
     ln -sfn "$old_target" "$previous_link"
   fi
 fi
+
+# Back up the live SQLite database before switching current. A failure here
+# leaves the old release running and exits non-zero, so an upgrade never
+# silently overwrites data it could not back up first.
+backup_database
 
 # Switch current to the new release with a single rename.
 tmp_link="$opt_dir/.current.new.$$"
