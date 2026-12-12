@@ -1,26 +1,24 @@
 # NIGHTOWL launch notes
 
 - Chain id: `loveriver-entangle-1`
-- Genesis hash: `00000a8fca2c907df59137c72b5025835d78ab52e141a6b58d7e781b5142c7a1`
+- Genesis hash: `000008d9b9a17556651bb97d3cd726029a070c5b8b929a2f75c9bfe6bd306494`
 - Seed peer: **Pending.** The bootstrap has not run. Do not join a closed port.
 - Miner address: **Pending.** The bootstrap prints it. Do not copy a placeholder.
 - Block time: 15 seconds
 - Block reward: 1 NIGHTOWL, no halving
 - Max supply: unlimited, no cap
-- Starting balances: 9,999 wallets hold 99,909,990,999 NIGHTOWL each
+- Starting supply: 0. No premine.
 - Fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
 - Protocol fee: none before block 172,800; 0.66 NIGHTOWL from block 172,800
 - Genesis time: 2026-12-01 00:00:00 UTC
 
-## Starting balances
+## No premine
 
-The first block creates 998,999,999,999,001 NIGHTOWL and credits 9,999 addresses with 99,909,990,999 NIGHTOWL each. This is the old cap.
+The first block creates no coins. The first NIGHTOWL comes from mining: 1 per block, no cap.
 
-The addresses are in `chain.config.json`. The private keys are in `chain/keys/generated/users/` on the deploy machine. They are not in git.
+The 9,999 generated wallets are not in the public genesis. They hold 0 on this chain. Their funded local chain stays at `chain/keys/generated/chain-max` and is separate from the public chain.
 
-Back up the keys. Anyone with a key controls that balance. After the first block, these balances are fixed by the genesis hash.
-
-Mining adds 1 NIGHTOWL per block after this. There is no cap.
+The 9,999 keys still exist. They can receive coins later, by mining or by a transfer.
 
 Every node must use this `chain.config.json`. A different file makes a different first block.
 
