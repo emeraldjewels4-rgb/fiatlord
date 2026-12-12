@@ -15,8 +15,7 @@
     "build:worker": "node build/worker-id.mjs --check && esbuild build/site-fiatlord.worker.js --bundle --format=esm --platform=browser --target=es2022 --outfile=build/site-fiatlord.worker.bundle.js",
     "test:supabase": "node --test build/supabase.test.mjs",
     "prepare": "husky",
-    "typecheck": "tsc -p chain/tsconfig.json --noEmit && tsc -p tatum/tsconfig.json --noEmit",
-    "test:tatum:derive": "cd tatum && bun test server/derive.test.mjs"
+    "typecheck": "tsc -p chain/tsconfig.json --noEmit"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
