@@ -271,6 +271,12 @@ database yet. Two switches inside the same second get `-1`, `-2` and so on
 after the timestamp, because `VACUUM INTO` will not write over a file that is
 already there.
 
+The file is written to `<name>.db.part` and renamed into place when it is whole.
+`VACUUM INTO` of a large database runs for seconds, and the live check restores the
+newest backup, so a reader can never see half a file under the backup name. A
+failed backup removes its `.part` file and stops the install before `current`
+moves.
+
 The host needs `sqlite3` on `PATH` whenever `prices.sqlite` exists. If it is
 missing while there is data, `install.sh` exits non-zero before it switches
 `current`, so the release that is already live keeps running and is not

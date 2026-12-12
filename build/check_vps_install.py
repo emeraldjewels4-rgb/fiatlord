@@ -1674,6 +1674,14 @@ def main() -> int:
             )
         else:
             ok("upgrade took a timestamped SQLite backup")
+            # The backup is written as `.part` and renamed when whole, so a complete
+            # one leaves no temporary name behind for the live check to read.
+            leftover = sorted(backup_dir.glob("loveriver-entangle-*.part"))
+            if leftover:
+                fail("a finished backup left a temporary file: "
+                     + ", ".join(p.name for p in leftover))
+            else:
+                ok("backup: the temporary .part name is gone once the file is whole")
             backup_path = backup_files[0]
             backup_row = node_db(
                 node_bin,

@@ -154,16 +154,9 @@ def run_local_check(data: pathlib.Path, backups: pathlib.Path) -> tuple[int, str
         server.server_close()
 
 
-def write_backup(path: pathlib.Path, prices: str | None = None,
-                 age_seconds: float = 3600) -> None:
-    """A backup with the shape install.sh writes: one price_snapshot row.
-
-    The file is dated `age_seconds` in the past, because a backup written now is still
-    being written as far as the check knows, and it skips those on purpose.
-    """
-    import os
+def write_backup(path: pathlib.Path, prices: str | None = None) -> None:
+    """A backup with the shape install.sh writes: one price_snapshot row."""
     import sqlite3
-    import time
 
     connection = sqlite3.connect(path)
     connection.execute(
@@ -174,8 +167,6 @@ def write_backup(path: pathlib.Path, prices: str | None = None,
             ("2026-12-12T05:59:00Z", prices))
     connection.commit()
     connection.close()
-    stamp = time.time() - age_seconds
-    os.utime(path, (stamp, stamp))
 
 
 def test_a_backup_that_restores_passes_the_local_checks():
@@ -203,9 +194,7 @@ def test_a_backup_that_restores_passes_the_local_checks():
 
 def test_a_backup_that_cannot_restore_fails_the_local_checks():
     """A file that is not a database is caught, not counted as a backup."""
-    import os
     import tempfile
-    import time
 
     with tempfile.TemporaryDirectory() as tmp:
         data = pathlib.Path(tmp) / "data"
@@ -215,49 +204,18 @@ def test_a_backup_that_cannot_restore_fails_the_local_checks():
         write_backup(backups / "loveriver-entangle-20261212T060000.db", '{"btc": 1}')
         broken = backups / "loveriver-entangle-20261212T060100.db"
         broken.write_bytes(b"not a database")
-        # Dated like a finished backup, or the settle rule skips it and proves nothing.
-        stamp = time.time() - 3600
-        os.utime(broken, (stamp, stamp))
         rc, out = run_local_check(data, backups)
         assert rc == 1, "expected a failure, got exit %d:\n%s" % (rc, out)
         assert "restores and its price row reads back" in out, out
 
 
-def test_a_backup_still_being_written_is_skipped_not_read():
-    """A half-made newest backup must not be reported as a corrupt restore.
+def test_a_backup_written_under_a_temporary_name_is_never_read_half_made():
+    """install.sh's write-then-rename leaves nothing half-made under the backup name.
 
-    install.sh writes a backup straight to its final name, so for a few seconds the
-    newest file is half there. The run skips it, restores the one before it, and stays
-    green, because nothing is wrong with the box.
-    """
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as tmp:
-        data = pathlib.Path(tmp) / "data"
-        backups = pathlib.Path(tmp) / "backups"
-        data.mkdir()
-        backups.mkdir()
-        write_backup(backups / "loveriver-entangle-20261212T060000.db",
-                     '{"btc": {"last": 100000.0}}')
-        being_written = backups / "loveriver-entangle-20261212T090000.db"
-        being_written.write_bytes(b"half a database")
-        rc, out = run_local_check(data, backups)
-        assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
-        assert "check(s) failed" not in out, out
-        assert ("skip   loveriver-entangle-20261212T090000.db is only" in out
-                and "may still be being written" in out), out
-        assert ("restore loveriver-entangle-20261212T060000.db (0.0 MB) -> 1 quote(s)"
-                in out), out
-        assert "failed" not in out.split("restore ")[-1].splitlines()[0], out
-
-
-def test_a_backup_still_being_written_by_a_real_vacuum_into_is_skipped():
-    """A real VACUUM INTO in flight is skipped, and the previous backup answers.
-
-    The file is not dated by hand here: sqlite3 writes a large database to the same
-    path install.sh uses, and the check runs while that file is still short of its
-    source. A half-made file read at that moment would fail as corrupt, so this is
-    the race the settle rule exists for.
+    sqlite3 writes a large database to the `.part` name install.sh uses, and the real
+    check runs while that file is still short of its source. The check restores the
+    previous backup and stays green, because the name it looks for is not there yet.
+    After the rename into place, the next run restores the new backup.
     """
     import sqlite3
     import tempfile
@@ -286,12 +244,13 @@ def test_a_backup_still_being_written_by_a_real_vacuum_into_is_skipped():
         connection.close()
 
         target = backups / "loveriver-entangle-20261212T090000.db"
+        partial = pathlib.Path(str(target) + ".part")
         started = threading.Event()
 
         def write_it_the_way_install_sh_does() -> None:
             started.set()
             writer = sqlite3.connect(source)
-            writer.execute("VACUUM INTO ?", (str(target),))
+            writer.execute("VACUUM INTO ?", (str(partial),))
             writer.close()
 
         writer = threading.Thread(target=write_it_the_way_install_sh_does)
@@ -299,46 +258,36 @@ def test_a_backup_still_being_written_by_a_real_vacuum_into_is_skipped():
         started.wait(10)
         deadline = time.time() + 30
         while time.time() < deadline:
-            if target.exists() and 0 < target.stat().st_size < source.stat().st_size:
+            if partial.exists() and 0 < partial.stat().st_size < source.stat().st_size:
                 break
             time.sleep(0.02)
         print("\nvacuum in flight: %s is %d MB of %d MB"
-              % (target.name,
-                 target.stat().st_size // (1 << 20) if target.exists() else -1,
+              % (partial.name,
+                 partial.stat().st_size // (1 << 20) if partial.exists() else -1,
                  source.stat().st_size // (1 << 20)))
-        assert target.exists() and target.stat().st_size < source.stat().st_size, (
+        assert partial.exists() and partial.stat().st_size < source.stat().st_size, (
             "the vacuum finished before the check could run against it")
+        assert not target.exists(), "the backup name appeared before the file was whole"
 
         rc, out = run_local_check(data, backups)
-        writer.join(60)
         print(out)
         assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
         assert "check(s) failed" not in out, out
-        assert ("skip   loveriver-entangle-20261212T090000.db is only" in out
-                and "may still be being written" in out), out
+        # The half-made file is invisible: not named, not globbed, not restored.
+        assert ".part" not in out, out
         assert ("restore loveriver-entangle-20261212T060000.db (0.0 MB) -> 1 quote(s)"
                 in out), out
-        # The file sqlite3 was writing is complete now, so it holds the price row too.
-        assert target.stat().st_size == source.stat().st_size
 
-
-def test_only_a_fresh_backup_skips_the_restore_quietly():
-    """Right after an install there is nothing settled to prove, and that is not a fault."""
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as tmp:
-        data = pathlib.Path(tmp) / "data"
-        backups = pathlib.Path(tmp) / "backups"
-        data.mkdir()
-        backups.mkdir()
-        write_backup(backups / "loveriver-entangle-20261212T090000.db",
-                     '{"btc": {"last": 100000.0}}', age_seconds=0)
+        # install.sh now renames the finished file into place, and the check uses it.
+        writer.join(60)
+        assert partial.stat().st_size == source.stat().st_size
+        partial.rename(target)
         rc, out = run_local_check(data, backups)
+        print(out)
         assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
         assert "check(s) failed" not in out, out
-        assert "every backup is younger than 120 s" in out, out
-        # No restore was attempted, so no window points at this run.
-        assert "\nrestore " not in out, out
+        assert ("\nrestore loveriver-entangle-20261212T090000.db (" in out
+                and "-> 1 quote(s)" in out), out
 
 
 def test_a_backup_without_its_price_row_fails_the_local_checks():

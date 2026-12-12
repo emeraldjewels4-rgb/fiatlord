@@ -1224,25 +1224,21 @@ today it was fine. A missing backup or a data directory with nothing in it yet i
 so it reports the same rows as skipped.
 
 The last one is the restore. An age only says a backup file is there; the timer
-opens a settled backup read only, in place, and reads `select fetched_at, prices from
-price_snapshot where id = 1`. The run passes only when that row comes back with at
-least one quote inside it, so a truncated, empty or unreadable backup is a failure
+opens the newest backup read only, in place, and reads `select fetched_at, prices
+from price_snapshot where id = 1`. The run passes only when that row comes back with
+at least one quote inside it, so a truncated, empty or unreadable backup is a failure
 and not a false comfort.
 
-`install.sh` writes a backup with `VACUUM INTO` straight to its final name, so the
-newest file is half-made for as long as that runs. A run that lands in those seconds
-must not call that file corrupt, so the restore skips any backup younger than
-`LIVE_CHECK_MIN_BACKUP_AGE` (default 120 s) and uses the one before it:
+There is no settling rule, and none is needed. `install.sh` writes each backup with
+`VACUUM INTO` to `<name>.db.part` and renames it to `<name>.db` when the file is
+whole. A rename on one filesystem is one step, so the name this check looks for only
+appears complete, and the `.part` file matches neither the check's glob nor the
+pruning. A run can land in the middle of a backup and still read a finished file:
 
 ```
-skip   loveriver-entangle-20261212T090000.db is only 12 s old, so it may still be being written
+backup loveriver-entangle-20261212T060000.db, 1.0 h old
 restore loveriver-entangle-20261212T060000.db (2.1 MB) -> 5 quote(s) at 2026-12-12T06:14:00Z, 1 ms
 ```
-
-When every backup is that young - right after an install - the run says
-`skip   every backup is younger than 120 s, so the restore was not checked this run`
-and stays green; the next run, 30 minutes on, proves one. A backup whose modification
-time changes during the read is treated the same way, and its result is ignored.
 
 It reads in place rather than copying, for two reasons. A copy costs seconds - 1.7 s
 for 1.5 GB on this machine - and it needs that much free space, which on a nearly
@@ -1282,7 +1278,7 @@ Expect these lines, and no message in Slack:
 backup loveriver-entangle-20261212T061500.db, 1.4 h old
 ok   the newest database backup is at most 48 h old
 restore loveriver-entangle-20261212T061500.db (2.1 MB) -> 5 quote(s) at 2026-12-12T06:14:00Z, 1 ms
-ok   a settled backup restores and its price row reads back
+ok   the newest backup restores and its price row reads back
 ```
 
 The `restore` line names the backup it used, how many quotes its price row carries,

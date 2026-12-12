@@ -285,8 +285,7 @@ trap 'rm -f "$check_out" 2>/dev/null || true' 0
   --min-free-mb "${LIVE_CHECK_MIN_FREE_MB:-512}" \
   --max-db-mb "${LIVE_CHECK_MAX_DB_MB:-2048}" \
   --max-backup-hours "${LIVE_CHECK_MAX_BACKUP_HOURS:-48}" \
-  --restore-timeout "${LIVE_CHECK_RESTORE_TIMEOUT:-20}" \
-  --min-backup-age "${LIVE_CHECK_MIN_BACKUP_AGE:-120}" >"$check_out" 2>&1
+  --restore-timeout "${LIVE_CHECK_RESTORE_TIMEOUT:-20}" >"$check_out" 2>&1
 status=$?
 cat "$check_out" 2>/dev/null
 case $status in

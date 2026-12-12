@@ -56,11 +56,11 @@ host itself and also asserts:
    WAL - checkpoints that stopped completing - is caught before writes fail;
 6. the newest `loveriver-entangle-*.db` in `--backup-dir` is at most
    `--max-backup-hours` old, so backups that quietly stopped being taken surface;
-7. a settled backup restores: it is opened read only, in place, and the price row
+7. the newest backup restores: it is opened read only, in place, and the price row
    must read back with prices inside it. An age proves a file exists; only a restore
-   proves the file is worth having. A backup younger than `--min-backup-age` is
-   skipped, because `install.sh` writes one with `VACUUM INTO` straight to its final
-   name and a run that lands in those seconds would call a half-made file corrupt.
+   proves the file is worth having. No settling rule is needed: `install.sh` writes
+   each backup to a temporary `.part` name and renames it into place, so a name this
+   check looks for only appears once the file is whole.
 
 The restore reads the backup where it lies, on purpose. A copy would cost seconds
 and, worse, as much free space as the backup needs - on a nearly full disk that is
@@ -254,27 +254,6 @@ MB = 1024 * 1024
 PRICE_ROW = "select fetched_at, prices from price_snapshot where id = 1"
 
 
-def settled_backup(files: list[pathlib.Path],
-                   min_age: float) -> tuple[pathlib.Path | None, list[tuple[pathlib.Path, float]]]:
-    """The newest backup old enough to be finished, and the younger ones before it.
-
-    `install.sh` writes a backup with `VACUUM INTO` straight to its final name, so the
-    newest file can be half-made for as long as that statement runs - seconds on a
-    large database. Reading it then would report a corrupt restore that is not corrupt,
-    which is a false failure on a healthy box. A backup therefore gets `min_age`
-    seconds to settle, and the one before it answers until then.
-    """
-    now = time.time()
-    fresh: list[tuple[pathlib.Path, float]] = []
-    for path in sorted(files, key=lambda item: item.stat().st_mtime, reverse=True):
-        age = now - path.stat().st_mtime
-        if age < min_age:
-            fresh.append((path, age))
-            continue
-        return path, fresh
-    return None, fresh
-
-
 def restore_price_row(database: pathlib.Path, timeout: float = 20.0) -> tuple[bool, str, float]:
     """Read the stored price row out of the backup, the way the host would on a restore.
 
@@ -392,29 +371,14 @@ def check_local(args) -> None:
           age_hours <= args.max_backup_hours,
           "%.1f h old, above %d h" % (age_hours, args.max_backup_hours))
 
-    # Restore one, because an age only says a file is there. It is read where it lies,
-    # so a nearly full disk is not asked for room it does not have, and it must have
-    # settled first: a file still being written is not a backup yet.
-    settled, fresh = settled_backup(files, args.min_backup_age)
-    for path, age in fresh:
-        # A file sqlite3 is writing can carry a modification time a shade ahead of
-        # this process's clock, so a negative age is printed as zero.
-        print("skip   %s is only %.0f s old, so it may still be being written"
-              % (path.name, max(0.0, age)))
-    if settled is None:
-        print("skip   every backup is younger than %g s, so the restore was not "
-              "checked this run" % args.min_backup_age)
-        return
-    before = settled.stat().st_mtime
-    restored_ok, detail, elapsed = restore_price_row(settled, args.restore_timeout)
-    if settled.exists() and settled.stat().st_mtime != before:
-        print("skip   %s changed while it was being read, so the result was ignored"
-              % settled.name)
-        return
+    # Restore it, because an age only says a file is there. It is read where it lies,
+    # so a nearly full disk is not asked for room it does not have. install.sh renames
+    # a finished backup into this name, so the file is whole when it is opened.
+    restored_ok, detail, elapsed = restore_price_row(newest, args.restore_timeout)
     print("restore %s (%.1f MB) -> %s, %.0f ms" % (
-        settled.name, settled.stat().st_size / MB,
+        newest.name, newest.stat().st_size / MB,
         detail if restored_ok else "failed", elapsed * 1000))
-    check("a settled backup restores and its price row reads back", restored_ok, detail)
+    check("the newest backup restores and its price row reads back", restored_ok, detail)
 
 
 def main(argv: list[str]) -> int:
@@ -434,10 +398,6 @@ def main(argv: list[str]) -> int:
                         help="largest allowed prices.sqlite plus its WAL (default 2048)")
     parser.add_argument("--max-backup-hours", type=int, default=48,
                         help="oldest allowed backup age in hours (default 48)")
-    parser.add_argument("--min-backup-age", type=float, default=120.0,
-                        help="seconds a backup gets to finish being written before "
-                             "it is restored (default 120); a younger one is skipped "
-                             "and the previous one is used")
     parser.add_argument("--restore-timeout", type=float, default=20.0,
                         help="seconds the backup restore may take before it is "
                              "reported as a failure (default 20)")

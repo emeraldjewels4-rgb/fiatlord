@@ -184,7 +184,7 @@ restart_service() {
 backup_database() {
   # Take a timestamped VACUUM INTO backup of the live SQLite database
   # before the current symlink is switched. Keep the last 5 backups.
-  local data_dir db_path backup_dir backup_path
+  local data_dir db_path backup_dir backup_path partial_path
   if [ -n "$ROOT" ]; then
     # On a prefixed (test) install the env file still holds the real host path,
     # but the seeded database lives under ROOT, so use the install's data dir.
@@ -218,8 +218,21 @@ backup_database() {
     backup_path="$backup_dir/loveriver-entangle-$(date +%Y%m%dT%H%M%S)-$n.db"
     n=$((n + 1))
   done
-  if ! sqlite3 "$db_path" "VACUUM INTO '$backup_path'"; then
+  # Write to a temporary name and rename when the file is whole. VACUUM INTO on a
+  # large database runs for seconds, and the live check reads the newest backup;
+  # a rename is one step on one filesystem, so the name the check looks for only
+  # appears once the file is complete. The `.part` suffix keeps it out of that
+  # check's `loveriver-entangle-*.db` glob and out of the pruning below.
+  partial_path="$backup_path.part"
+  rm -f "$partial_path"
+  if ! sqlite3 "$db_path" "VACUUM INTO '$partial_path'"; then
     echo "install.sh: VACUUM INTO backup of $db_path failed." >&2
+    rm -f "$partial_path"
+    return 1
+  fi
+  if ! mv -f "$partial_path" "$backup_path"; then
+    echo "install.sh: could not rename $partial_path to $backup_path." >&2
+    rm -f "$partial_path"
     return 1
   fi
 
