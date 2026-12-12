@@ -195,9 +195,10 @@
           amount /= 1000;
           index += 1;
         }
-        return `${amount.toLocaleString('en-US', {
-          maximumFractionDigits: amount < 10 ? 2 : amount < 100 ? 1 : 0,
-        })} ${units[index]}`;
+        const shown = amount < 100
+          ? amount.toFixed(2)
+          : amount.toLocaleString('en-US', { maximumFractionDigits: 0 });
+        return `${shown} ${units[index]}`;
       }
 
       function count(value) {

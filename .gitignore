@@ -15,6 +15,7 @@
 !/package.json
 !/package-lock.json
 !/web9999.spec.mjs
+!/mining.spec.mjs
 
 # CI.
 !/.github/
