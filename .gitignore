@@ -56,6 +56,7 @@
 !/build/site-loveriver-entangle.schema.sql
 !/build/site-loveriver-entangle.worker.js
 !/build/worker-id.mjs
+!/build/patch_shell.py
 !/build/check_live_host.py
 !/build/live-host.json
 !/build/site-loveriver-entangle.worker.bundle.js

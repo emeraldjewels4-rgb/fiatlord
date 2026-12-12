@@ -1318,6 +1318,21 @@ both checks.
 | `assets/index-b77a18eb5fa9.js` | 978,620 | `b77a18eb5fa9a681367ff29b0205314153306856a3651f7427a10236a29b3557` |
 | `assets/index-6o21nwvo.css` | 77,158 | `7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0` |
 
+Do not do those edits by hand. `build/patch_shell.py` applies the patch, renames
+the file to its new hash, updates `build/web/index.html`, `.gitignore`,
+`.github/check_shell_bytes.py`, `build/check_site_worker.mjs` and this file,
+restages `build/site-loveriver-entangle` and rebuilds the VPS bundle:
+
+```bash
+python3.12 build/patch_shell.py --replace 'old text=new text' [--replace ...]
+python3.12 build/patch_shell.py --check
+```
+
+It writes nothing when the tree already drifts, and `--check` writes nothing at
+all: it fails while the page, a pin, the whitelist, the worker check, this file,
+the staged tree or the VPS bundle names or holds anything but the one bundle on
+disk. A half-done patch therefore cannot pass as a finished one.
+
 The CSS name is the one the shell asked for; the JS name is not. Treat both as
 a pinned snapshot: they are not rebuilt from `build/web/*.php`, so a PHP change
 published through `x10_deploy.py push` does not reach this page until a newer
