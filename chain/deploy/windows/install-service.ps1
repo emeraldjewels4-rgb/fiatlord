@@ -455,7 +455,7 @@ if ($FeeBurnTask) {
   $definition.Principal.LogonType = 5
   $definition.Principal.RunLevel = 1
 
-  $trigger = $definition.Triggers.Create(3)
+  $trigger = $definition.Triggers.Create(4)
   $trigger.DaysOfMonth = 1
   $trigger.MonthsOfYear = 0x0FFF
   $trigger.StartBoundary = $start.ToString("yyyy-MM-ddTHH:mm:ss")
