@@ -1259,11 +1259,12 @@ API. CI runs the same commands plus a Docker build on every change under
 ## AUD application fee assessment
 
 Quotes disclose `audTradeFee` separately from existing route/network fees and
-spread. The rate is 69.9991 basis points (0.699991%) of input market value in AUD for every asset, including BTC. Each asset keeps its
+spread. The rate is 2.50% plus 0.6666%, 316.66 basis points (3.1666%), of
+input market value in AUD for every asset, including BTC. Each asset keeps its
 own observed price. A Bitcoin reference does not assign Bitcoin's price to NIGHTOWL.
 Market value is floored to integer AUD cents; the fee is then floored to cents.
-Half goes to the Loveriver allocation, with any odd cent assigned to the Bitcoin
-allocation. Missing or unsafe AUD valuation returns a null assessment, never a
+Half goes to NIGHTOWL and half to the Loveriver allocation, with any odd cent
+assigned to Loveriver. Missing or unsafe AUD valuation returns a null assessment, never a
 fabricated price. The integer fee calculator has no trade-size cap.
 
 These are `assessed-not-collected` amounts: quote output and executable route

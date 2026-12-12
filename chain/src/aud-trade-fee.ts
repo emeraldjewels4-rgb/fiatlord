@@ -3,25 +3,25 @@ export interface AudTradeFee {
   status: 'assessed-not-collected';
   currency: 'AUD';
   basis: 'input-market-value';
-  rateBps: '69.9991';
+  rateBps: '316.66';
   tradeCents: string;
   totalCents: string;
+  nightowlCents: string;
   loveriverCents: string;
-  bitcoinCents: string;
-  rounding: 'floor-total-cents; odd-cent-to-bitcoin';
+  rounding: 'floor-total-cents; odd-cent-to-loveriver';
 }
 
 export function assessAudTradeFee(_asset: string, tradeCents: bigint): AudTradeFee {
   if (tradeCents < 0n) throw new RangeError('AUD trade cents must be non-negative');
   // Four decimal places of basis points, using integer arithmetic throughout.
-  const numerator = 699991n;
+  const numerator = 3166600n;
   const total = tradeCents * numerator / 100000000n;
-  const loveriver = total / 2n;
+  const nightowl = total / 2n;
   return {
     status: 'assessed-not-collected', currency: 'AUD', basis: 'input-market-value',
-    rateBps: '69.9991', tradeCents: tradeCents.toString(),
-    totalCents: total.toString(), loveriverCents: loveriver.toString(),
-    bitcoinCents: (total - loveriver).toString(),
-    rounding: 'floor-total-cents; odd-cent-to-bitcoin',
+    rateBps: '316.66', tradeCents: tradeCents.toString(),
+    totalCents: total.toString(), nightowlCents: nightowl.toString(),
+    loveriverCents: (total - nightowl).toString(),
+    rounding: 'floor-total-cents; odd-cent-to-loveriver',
   };
 }
