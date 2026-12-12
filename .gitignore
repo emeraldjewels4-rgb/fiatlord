@@ -73,7 +73,7 @@
 !/build/web/ads.js
 !/build/web/index.html
 !/build/web/assets/index-6o21nwvo.css
-!/build/web/assets/index-2153d236364c.js
+!/build/web/assets/index-e23a0fbab92a.js
 
 # The deployed page served at /. x10_deploy compares this copy with the host and
 # uploads it on push, so a change to the live page starts here as a reviewable

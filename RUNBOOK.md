@@ -300,15 +300,31 @@ run.
 ### Published host: Loveriver Entangle dashboard
 
 **Production is the live dashboard**:
-<https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site> (site
-`fae2424c-44d4-41e2-8a33-01a01800735c`, environment `8eeb1769-…`). That is the
-only URL that serves the page.
+<https://loveriver-entangle-dashboard-u777fu.freebuff.site> (site
+`7c9a1f3e-2b64-4d58-9a71-3e5c8d0b4f26`, environment `06c1761f-…`). That is the
+only URL that serves the page. The site record is named `Loveriver Entangle
+dashboard` and its host starts with the same words, so the page, the hub row in
+it and this runbook name one site.
 
 The preview environment is **unpublished**:
-`…-9jx1bv-preview.freebuff.site` answers 404, so do not quote it as a preview of
-what is live. Deploying does not publish: a new build can be uploaded to an
-environment and still be offline, so check the environment's `published` flag
-before saying a URL is live, not the fact that a deployment succeeded.
+`loveriver-entangle-dashboard-u777fu-preview.freebuff.site` answers 404, so do
+not quote it as a preview of what is live. Deploying does not publish: a new
+build can be uploaded to an environment and still be offline, so check the
+environment's `published` flag before saying a URL is live, not the fact that a
+deployment succeeded.
+
+The site this replaced, `fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site`
+(site `fae2424c-44d4-41e2-8a33-01a01800735c`), is unpublished and answers 404.
+Its code and its D1 rows are kept: unpublishing never deletes either. Do not
+quote that host as the live dashboard.
+
+The deploy manifest cannot carry the name. `build/site-loveriver-entangle.deploy.json`
+accepts only `entrypoint`, `compatibilityDate`, `modules`, `compatibilityFlags`,
+`assetsDirectory`, `spa`, `runtime`, `realtime` and `cache`; an extra `site`
+block is refused with `unknown field "site"`. The name lives in the site
+record, so this section and the hub row in `build/web/index.html` are where the
+repo states it. The site's D1 is bound as `DB` (one per environment), and the
+deploy that follows the storage step is what attaches it.
 
 The site counts **once** against the six-published-site allowance, even though
 it has two environments, because a site is counted once while either one is
@@ -492,7 +508,7 @@ route and look for `"state":"written"`:
 
 ```
 for i in 1 2 3 4 5; do
-  curl -sS https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site/api/coinspot/prices \
+  curl -sS https://loveriver-entangle-dashboard-u777fu.freebuff.site/api/coinspot/prices \
     | grep -o '"snapshot":{[^}]*}'
   sleep 3
 done
@@ -536,7 +552,7 @@ old), `no stored row` (table empty), `no DB binding`, `stored row is unreadable`
 or `stored row read failed: ...`.
 
 ```
-curl -sS 'https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site/api/coinspot/prices?diag=stored'
+curl -sS 'https://loveriver-entangle-dashboard-u777fu.freebuff.site/api/coinspot/prices?diag=stored'
 ```
 
 A 200 with `"source":"stored"` proves the row is readable and that the carried
@@ -561,7 +577,7 @@ memory is dropped, and the next ordinary request refetches as it would on a host
 that had never answered, so the prices path is untouched.
 
 ```
-curl -sS 'https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site/api/coinspot/prices?diag=cold'
+curl -sS 'https://loveriver-entangle-dashboard-u777fu.freebuff.site/api/coinspot/prices?diag=cold'
 ```
 
 Run it within five minutes of a good fetch, because the carry is refused outside
@@ -661,7 +677,7 @@ Run this against the production URL and keep the output with the deployment
 record. It is the same block to repeat afterwards.
 
 ```
-HOST=https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site
+HOST=https://loveriver-entangle-dashboard-u777fu.freebuff.site
 curl -sS "$HOST/api/version"
 curl -sS -o /dev/null -w 'shell %{http_code} %{size_download}\n' "$HOST/"
 curl -sS -o /dev/null -w 'networks %{http_code}\n' "$HOST/api/networks"
@@ -697,6 +713,9 @@ read with `diag: "cold"`, `cleared: true`, and an `ageMs` inside five minutes.
 `check_live.py` exits 3 on the hub and 0 on `main` when they pass.
 
 ##### Restore the 30 November hub
+
+This receipt belongs to the previous site, which is now unpublished. Use it to
+compare an old build; it is not the way back to the live dashboard.
 
 1. In Freebuff Sites, open site `fae2424c-44d4-41e2-8a33-01a01800735c` and its
    production environment `8eeb1769-f582-4216-a26f-3a2233ab4ee9`.
@@ -1039,7 +1058,7 @@ now also carries Arbitrum One, Gnosis, Polygon zkEVM, zkSync Era, Linea, Scroll,
 explorer domain. A third patch lets the shell's network-API form feed extra chains in: `Me` now
 merges `localStorage["loveriver-entangle.customNetworks"]` ahead of the built-in list, so a
 saved feed appears in the selector without a rebuild. The
-patched file is `assets/index-2153d236364c.js`, named by the first 12 hex of the sha256 of its
+patched file is `assets/index-e23a0fbab92a.js`, named by the first 12 hex of the sha256 of its
 own bytes rather than by Vite's hash -- the file is not a build output, so the
 name says what it is and still matches the bytes. `.github/check_shell_bytes.py`
 and `build/check_site_worker.mjs` name the current bundle: an intended change to
@@ -1048,13 +1067,113 @@ both checks.
 
 | file | bytes | sha256 |
 | --- | --- | --- |
-| `assets/index-2153d236364c.js` | 978,574 | `2153d236364c767fdf539e33abe4e3983c2cb51e5003e0bfa3fcd3b3191aa54e` |
+| `assets/index-e23a0fbab92a.js` | 978,584 | `e23a0fbab92a98d00e64553672c7ce61c483463a44f0d7351344b88fb1ea3bc2` |
 | `assets/index-6o21nwvo.css` | 77,158 | `7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0` |
 
 The CSS name is the one the shell asked for; the JS name is not. Treat both as
 a pinned snapshot: they are not rebuilt from `build/web/*.php`, so a PHP change
 published through `x10_deploy.py push` does not reach this page until a newer
 bundle can be fetched and staged.
+
+#### Browser and PHP suites without root
+
+CI runs the Playwright specs and the PHP suites with root, so `npm run test:web`
+and `apt-get install php-cli` both work there. On a machine without root they
+do not, and two failures look like page bugs when they are not: Chromium will
+not start without its shared libraries, and text is invisible when no font is
+installed. Everything below goes under `/tmp` and touches nothing outside it.
+
+Match the packages to the machine's release first. The block assumes Ubuntu
+24.04 (`noble`); read `/etc/os-release` and change the two `noble` lines if the
+machine is a different release, or the download finds nothing.
+
+```bash
+# One-time: npm package, then Chromium. Never --with-deps here: it calls sudo.
+npm ci --no-audit --no-fund
+npx playwright install chromium
+
+# Libraries Chromium needs, plus fontconfig and fonts, plus PHP, all unpacked
+# into /tmp/pwlibs. The Dir:: options give apt its own state, so no write to
+# /var/lib/apt is attempted.
+W=/tmp/pwlibs
+mkdir -p "$W/etc/apt" "$W/var/lib/apt/lists/partial" \
+         "$W/var/cache/apt/archives/partial" "$W/root" "$W/fccache"
+printf 'deb http://archive.ubuntu.com/ubuntu noble main universe\ndeb http://archive.ubuntu.com/ubuntu noble-updates main universe\n' \
+  > "$W/etc/sources.list"
+OPTS="-o Dir::Etc::sourcelist=$W/etc/sources.list -o Dir::Etc::sourceparts=- \
+ -o Dir::State::lists=$W/var/lib/apt/lists -o Dir::Cache=$W/var/cache/apt \
+ -o Dir::State::status=/var/lib/dpkg/status -o APT::Sandbox::User=$(id -un) \
+ -o Debug::NoLocking=1 -o APT::Get::List-Cleanup=0"
+apt-get $OPTS update
+apt-get $OPTS install --download-only -y --no-install-recommends \
+  libglib2.0-0t64 libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 \
+  libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+  libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2t64 libatspi2.0-0t64 \
+  libx11-6 libxcb1 libexpat1 fontconfig libfontconfig1 fonts-dejavu-core \
+  fonts-liberation php-cli
+for f in "$W"/var/cache/apt/archives/*.deb; do dpkg-deb -x "$f" "$W/root"; done
+
+# Fonts need a config that points at the unpacked directory, not /usr/share.
+cat > "$W/fonts.conf" <<'XML'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>/tmp/pwlibs/root/usr/share/fonts</dir>
+  <cachedir>/tmp/pwlibs/fccache</cachedir>
+</fontconfig>
+XML
+export LD_LIBRARY_PATH="$W/root/usr/lib/x86_64-linux-gnu:$W/root/lib/x86_64-linux-gnu"
+export FONTCONFIG_FILE="$W/fonts.conf"
+export FONTCONFIG_PATH="$W/root/etc/fonts"
+"$W/root/usr/bin/fc-cache" -f
+
+# PHP, on PATH under the name the suites look for. `php8.3` is the file name on
+# 24.04; on another release use the version it ships (`ls "$W"/root/usr/bin/php*`).
+mkdir -p /tmp/phpbin
+ln -sf "$W/root/usr/bin/php8.3" /tmp/phpbin/php
+export PHPRC=/tmp/phpbin
+export PATH="/tmp/phpbin:$PATH"
+php -v
+```
+
+Put the exports in a file you can source, because a new shell loses them:
+
+```bash
+cat > /tmp/pw-env.sh <<'SH'
+export LD_LIBRARY_PATH="/tmp/pwlibs/root/usr/lib/x86_64-linux-gnu:/tmp/pwlibs/root/lib/x86_64-linux-gnu"
+export FONTCONFIG_FILE="/tmp/pwlibs/fonts.conf"
+export FONTCONFIG_PATH="/tmp/pwlibs/root/etc/fonts"
+export PHPRC=/tmp/phpbin
+export PATH="/tmp/phpbin:$PATH"
+SH
+```
+
+```bash
+. /tmp/pw-env.sh
+npm run test:web -- --reporter=list            # 5 passed: 3 mining, 2 web9999
+python3.12 -m unittest database.deploy.test_live_origin -v   # Ran 1 test, OK
+python3.12 -m unittest database.deploy.test_live_sse -v      # Ran 2 tests, OK, ~23 s
+```
+
+What each failure means:
+
+- `error while loading shared libraries: libglib-2.0.so.0` — `LD_LIBRARY_PATH`
+  is not set, or the `.deb` files were not unpacked into `$W/root`.
+- `expect(locator).toBeVisible() failed ... Received: hidden` while the text is
+  in the HTML — no font is installed. Every text box has zero height, so the
+  heading is "hidden" although nothing in the page hides it. Fix the fontconfig
+  block, not the page.
+- `sudo: The "no new privileges" flag is set` — `--with-deps` was used on a
+  container. Install the libraries the way above instead.
+- `Permission denied ... /var/lib/apt/lists/partial` — apt ran without the `Dir::`
+  options, so it tried to write outside `/tmp`.
+- The PHP suites pass with no PHP installed because they are skipped, and a skip
+  reads as `OK`. Run `php -v` first: it must print a version.
+
+`/tmp` does not survive a restart of this machine, so the whole block has to run
+again after one. Plan for a few minutes for the download, about 325 MB under
+`/tmp` (the packages plus what was unpacked from them), and Chromium's own
+~170 MB in `~/.cache/ms-playwright`, which `npx playwright install` manages.
 
 ### Self-hosted VPS
 
