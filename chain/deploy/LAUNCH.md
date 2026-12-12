@@ -1,15 +1,28 @@
 # NIGHTOWL launch notes
 
 - Chain id: `loveriver-entangle-1`
-- Genesis hash: `000008d9b9a17556651bb97d3cd726029a070c5b8b929a2f75c9bfe6bd306494`
+- Genesis hash: `00000a8fca2c907df59137c72b5025835d78ab52e141a6b58d7e781b5142c7a1`
 - Seed peer: **Pending.** The bootstrap has not run. Do not join a closed port.
 - Miner address: **Pending.** The bootstrap prints it. Do not copy a placeholder.
 - Block time: 15 seconds
 - Block reward: 1 NIGHTOWL, no halving
 - Max supply: unlimited, no cap
+- Starting balances: 9,999 wallets hold 99,909,990,999 NIGHTOWL each
 - Fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
 - Protocol fee: none before block 172,800; 0.66 NIGHTOWL from block 172,800
 - Genesis time: 2026-12-01 00:00:00 UTC
+
+## Starting balances
+
+The first block creates 998,999,999,999,001 NIGHTOWL and credits 9,999 addresses with 99,909,990,999 NIGHTOWL each. This is the old cap.
+
+The addresses are in `chain.config.json`. The private keys are in `chain/keys/generated/users/` on the deploy machine. They are not in git.
+
+Back up the keys. Anyone with a key controls that balance. After the first block, these balances are fixed by the genesis hash.
+
+Mining adds 1 NIGHTOWL per block after this. There is no cap.
+
+Every node must use this `chain.config.json`. A different file makes a different first block.
 
 ## Ports
 
@@ -25,9 +38,7 @@ The fee wallet address is set in `chain.config.json`, but the protocol fee is of
 
 From block 172,800 the fee is 0.66 NIGHTOWL. It splits 20% to the miner and 80% to this wallet. The address must stay set, because the fork needs it.
 
-The private key is not in the repo. It is at `chain/fee-wallets/nightowl.json` on the deploy machine. Copy it to `/var/lib/loveriver-entangle/fee-wallets/nightowl.json` on the server owned by `loveriver-entangle`, or the monthly burn cannot sign.
-
-Set `fees.burnAddresses.nightowl` if you want the monthly burn to run. With no burn address, fees stay in the wallet.
+The private key is at `chain/fee-wallets/nightowl.json` on the deploy machine. A copy is outside the repo at `~/nightowl-backups/2026-12-12/nightowl-fee-wallet.json`. Copy it to the server if the monthly burn should run.
 
 ## Join
 
