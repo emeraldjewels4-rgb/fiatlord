@@ -1075,7 +1075,7 @@ fills.
 
 ## Running on a VPS
 
-### Script (Ubuntu 22.04/24.04, Debian 12)
+### Script (Debian 12, Ubuntu 22.04/24.04)
 
 ```bash
 sudo REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git \
@@ -1172,12 +1172,15 @@ docker compose -f deploy/docker-compose.yml up -d
 That brings up three nodes on one network: `node1` mines, `node2` and `node3`
 validate and relay. The explorer is on ports 8545, 8546 and 8547.
 
+The image is based on Debian 12 slim (`node:24-bookworm-slim`).
+
 The key is bind-mounted read-only into the container, which runs as the image's
 `loveriver-entangle` user, so the file has to be readable by that uid. Generating it with
 the `docker run` command above does that; a key written by a host `node`
 process is usually owned by your login and will fail with `wallet_unreadable`.
-In that case run `sudo chown 100:101 deploy/keys/node1.json` (check the image's
-ids with `docker run --rm loveriver-entangle:local id`).
+In that case read the uid and gid with `docker run --rm loveriver-entangle:local id`
+and chown the key to them, for example `sudo chown 999:999 deploy/keys/node1.json`.
+The ids depend on the image build, so use the printed values.
 
 ### Manual systemd install
 
