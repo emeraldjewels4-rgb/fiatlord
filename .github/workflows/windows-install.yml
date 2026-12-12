@@ -5,11 +5,15 @@ on:
     paths:
       - "chain/deploy/windows/**"
       - "chain/chain.config.json"
+      - "chain/package.json"
+      - "chain/package-lock.json"
       - ".github/workflows/windows-install.yml"
   pull_request:
     paths:
       - "chain/deploy/windows/**"
       - "chain/chain.config.json"
+      - "chain/package.json"
+      - "chain/package-lock.json"
       - ".github/workflows/windows-install.yml"
 
 permissions:
