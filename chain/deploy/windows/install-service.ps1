@@ -12,7 +12,12 @@
   to -DataDir, so a code update with -Force keeps them.
 
 .PARAMETER Branch
-  Git branch to download. Default: main.
+  Git branch to download. Default: main. Ignored when -SourceRoot is used.
+
+.PARAMETER SourceRoot
+  Local folder that contains the chain folder. Use this for an offline package;
+  when omitted, the script uses a chain folder next to itself, or downloads
+  the Branch.
 
 .PARAMETER InstallDir
   Code folder. Default: C:\loveriver-entangle.
@@ -67,6 +72,7 @@
 [CmdletBinding()]
 param(
   [string]$Branch = "main",
+  [string]$SourceRoot = "",
   [string]$InstallDir = "C:\loveriver-entangle",
   [string]$DataDir = "C:\ProgramData\loveriver-entangle",
   [int]$P2PPort = 20100,
@@ -245,17 +251,31 @@ if (-not $nodeExe) {
 }
 Write-Host "Using $nodeExe ($(& $nodeExe --version))"
 
-Write-Step "Downloading branch $Branch"
-$temp = Join-Path $env:TEMP ("nightowl-" + [guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $temp -Force | Out-Null
-$zipPath = Join-Path $temp "chain.zip"
-$zipUrl = "https://codeload.github.com/emeraldjewels4-rgb/fiatlord/zip/refs/heads/$Branch"
-Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
-Expand-Archive -Path $zipPath -DestinationPath $temp -Force
-$source = Get-ChildItem -Path $temp -Directory |
-  Where-Object { Test-Path (Join-Path $_.FullName "chain\chain.config.json") } |
-  Select-Object -First 1
-if (-not $source) { throw "The downloaded archive does not contain the chain folder." }
+$temp = $null
+$source = $null
+if ($SourceRoot -ne "") {
+  $localRoot = [IO.Path]::GetFullPath($SourceRoot)
+  if (-not (Test-Path (Join-Path $localRoot "chain\chain.config.json"))) {
+    throw "SourceRoot $localRoot does not contain chain\chain.config.json"
+  }
+  $source = Get-Item $localRoot
+} elseif (Test-Path (Join-Path $PSScriptRoot "chain\chain.config.json")) {
+  $source = Get-Item $PSScriptRoot
+}
+
+if (-not $source) {
+  Write-Step "Downloading branch $Branch"
+  $temp = Join-Path $env:TEMP ("nightowl-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory -Path $temp -Force | Out-Null
+  $zipPath = Join-Path $temp "chain.zip"
+  $zipUrl = "https://codeload.github.com/emeraldjewels4-rgb/fiatlord/zip/refs/heads/$Branch"
+  Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
+  Expand-Archive -Path $zipPath -DestinationPath $temp -Force
+  $source = Get-ChildItem -Path $temp -Directory |
+    Where-Object { Test-Path (Join-Path $_.FullName "chain\chain.config.json") } |
+    Select-Object -First 1
+  if (-not $source) { throw "The downloaded archive does not contain the chain folder." }
+}
 
 $chainDir = Join-Path $InstallDir "chain"
 if (Test-Path $chainDir) {
@@ -266,7 +286,7 @@ if (Test-Path $chainDir) {
 }
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 Copy-Item -Path (Join-Path $source.FullName "chain") -Destination $InstallDir -Recurse -Force
-Remove-Item -Path $temp -Recurse -Force -ErrorAction SilentlyContinue
+if ($temp) { Remove-Item -Path $temp -Recurse -Force -ErrorAction SilentlyContinue }
 
 Write-Step "Preparing data folders"
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null

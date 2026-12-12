@@ -60,7 +60,8 @@ The script:
 
 | Option | Default | Use |
 | --- | --- | --- |
-| `-Branch` | `main` | Branch to install |
+| `-Branch` | `main` | Branch to install when no local source is present |
+| `-SourceRoot` | auto | Parent folder of `chain`; the packaged installer sets this |
 | `-InstallDir` | `C:\loveriver-entangle` | Code folder |
 | `-DataDir` | `C:\ProgramData\loveriver-entangle` | Data and keys |
 | `-P2PPort` | `20100` | Public peer port |
