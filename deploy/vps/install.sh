@@ -184,7 +184,7 @@ restart_service() {
 backup_database() {
   # Take a timestamped VACUUM INTO backup of the live SQLite database
   # before the current symlink is switched. Keep the last 5 backups.
-  local data_dir db_path backup_dir backup_path partial_path verified price_rows
+  local data_dir db_path backup_dir backup_path partial_path verified price_rows unproven
   if [ -n "$ROOT" ]; then
     # On a prefixed (test) install the env file still holds the real host path,
     # but the seeded database lives under ROOT, so use the install's data dir.
@@ -234,28 +234,21 @@ backup_database() {
   # Prove the file before it takes the backup name and `current` moves. A backup
   # that is complete but unreadable is not a backup: quick_check walks the whole
   # file, and the price row proves the data is in it rather than only the schema.
-  # Neither check writes to the file.
+  # Neither check writes to the file. The first failure stops the install, so the
+  # reason is kept in `unproven` and printed once.
+  unproven=""
   if ! verified=$(sqlite3 "$partial_path" 'PRAGMA quick_check;' 2>&1); then
-    echo "install.sh: sqlite3 cannot read the backup $partial_path: $verified" >&2
-    echo "install.sh: the backup is not proven, so current was not switched." >&2
-    rm -f "$partial_path"
-    return 1
-  fi
-  if [ "$verified" != ok ]; then
-    echo "install.sh: PRAGMA quick_check on $partial_path said: $verified" >&2
-    echo "install.sh: the backup is not proven, so current was not switched." >&2
-    rm -f "$partial_path"
-    return 1
-  fi
-  if ! price_rows=$(sqlite3 "$partial_path" \
+    unproven="sqlite3 cannot read it: $verified"
+  elif [ "$verified" != ok ]; then
+    unproven="PRAGMA quick_check said: $verified"
+  elif ! price_rows=$(sqlite3 "$partial_path" \
       'select count(*) from price_snapshot where id = 1 and length(prices) > 0;' 2>&1); then
-    echo "install.sh: cannot read the price row from $partial_path: $price_rows" >&2
-    echo "install.sh: the backup is not proven, so current was not switched." >&2
-    rm -f "$partial_path"
-    return 1
+    unproven="cannot read the price row: $price_rows"
+  elif [ "$price_rows" != 1 ]; then
+    unproven="$price_rows price row(s) with prices, not 1"
   fi
-  if [ "$price_rows" != 1 ]; then
-    echo "install.sh: $partial_path has $price_rows price row(s) with prices, not 1." >&2
+  if [ -n "$unproven" ]; then
+    echo "install.sh: $partial_path is not a backup to switch on: $unproven" >&2
     echo "install.sh: the backup is not proven, so current was not switched." >&2
     rm -f "$partial_path"
     return 1

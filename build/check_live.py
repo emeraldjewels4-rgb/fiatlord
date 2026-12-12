@@ -259,9 +259,9 @@ PRICE_ROW = "select fetched_at, prices from price_snapshot where id = 1"
 def price_age_hours(fetched_at) -> float | None:
     """How long ago the prices were fetched, or None when the value is not a time.
 
-    The store writes `fetched_at` as an integer, and older backups carry an ISO
-    string, so both are read here. A value in the future is a clock that moved, not
-    old prices, and comes back as a negative age.
+    The store writes `fetched_at` as epoch milliseconds, and older backups carry an
+    ISO string, so both are read here. A value in the future is a clock that moved,
+    not old prices, and comes back as a negative age.
     """
     seconds = None
     if isinstance(fetched_at, (int, float)):

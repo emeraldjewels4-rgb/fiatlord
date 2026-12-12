@@ -155,7 +155,7 @@ def run_local_check(data: pathlib.Path, backups: pathlib.Path) -> tuple[int, str
 
 
 def write_backup(path: pathlib.Path, prices: str | None = None,
-                 fetched_at: str | None = None) -> None:
+                 fetched_at=None) -> None:
     """A backup with the shape install.sh writes: one price_snapshot row.
 
     `fetched_at` defaults to now, because the check now requires the prices inside
@@ -216,48 +216,54 @@ def test_a_backup_that_cannot_restore_fails_the_local_checks():
         assert "restores and its price row reads back" in out, out
 
 
-def test_a_hung_git_call_ends_one_run_instead_of_stopping_them_all():
-    """A network that hangs costs one run, not every run after it.
+def run_live_check_with_git(root: pathlib.Path, git_script: str,
+                           git_timeout: str = "120") -> tuple[int, str, pathlib.Path, float]:
+    """Run the real live-check.sh with a fake git, and report what it did.
 
-    The timer starts the next run only after this one exits, so a git call with no
-    deadline would hold the timer for ever and the box would go quiet. `timeout`
-    ends the call, the run exits 2, and the next timer tick runs normally.
+    The fake git stands in for the network: one that sleeps is a dead network, and
+    one that exits with git's own status is a failure that never reached the limit.
+    Returns (exit code, output, data directory, seconds taken); the caller owns
+    `root` and removes it.
     """
     import os
     import stat
-    import tempfile
     import time
 
-    with tempfile.TemporaryDirectory() as tmp:
-        root = pathlib.Path(tmp)
-        data = root / "data"
-        data.mkdir()
-        fake_bin = root / "bin"
-        fake_bin.mkdir()
-        # A git that never answers, the way a broken network behaves.
-        stuck = fake_bin / "git"
-        stuck.write_text("#!/bin/sh\nexec sleep 60\n")
-        stuck.chmod(stuck.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    data = root / "data"
+    data.mkdir()
+    fake_bin = root / "bin"
+    fake_bin.mkdir()
+    git = fake_bin / "git"
+    git.write_text(git_script)
+    git.chmod(git.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-        env = dict(os.environ)
-        env.update({
-            "PATH": str(fake_bin) + os.pathsep + env["PATH"],
-            "LIVE_CHECK_SRC": str(root / "check-src"),
-            "LIVE_CHECK_REPO": "https://example.invalid/fiatlord.git",
-            "LIVE_CHECK_GIT_TIMEOUT": "1",
-            "LOVERIVER_ENTANGLE_DATA_DIR": str(data),
-            "LIVE_CHECK_SLACK_WEBHOOK": "",
-            "LIVE_CHECK_HEARTBEAT_URL": "",
-            "LIVE_CHECK_DISPATCH_TOKEN": "",
-        })
-        started = time.monotonic()
-        done = subprocess.run(["/bin/sh", str(ROOT / "deploy" / "vps" / "live-check.sh")],
-                              cwd=str(ROOT), capture_output=True, text=True,
-                              timeout=90, env=env)
-        elapsed = time.monotonic() - started
-        out = done.stdout + done.stderr
-        assert done.returncode == 2, "expected a problem exit, got %d:\n%s" % (
-            done.returncode, out)
+    env = dict(os.environ)
+    env.update({
+        "PATH": str(fake_bin) + os.pathsep + env["PATH"],
+        # No .git, so the script takes the clone path; the fake git answers it.
+        "LIVE_CHECK_SRC": str(root / "check-src"),
+        "LIVE_CHECK_REPO": "https://example.invalid/fiatlord.git",
+        "LIVE_CHECK_GIT_TIMEOUT": git_timeout,
+        "LOVERIVER_ENTANGLE_DATA_DIR": str(data),
+        "LIVE_CHECK_SLACK_WEBHOOK": "",
+        "LIVE_CHECK_HEARTBEAT_URL": "",
+        "LIVE_CHECK_DISPATCH_TOKEN": "",
+    })
+    started = time.monotonic()
+    done = subprocess.run(["/bin/sh", str(ROOT / "deploy" / "vps" / "live-check.sh")],
+                          cwd=str(ROOT), capture_output=True, text=True,
+                          timeout=90, env=env)
+    return done.returncode, done.stdout + done.stderr, data, time.monotonic() - started
+
+
+def test_a_hung_git_call_ends_one_run_instead_of_stopping_them_all():
+    """A network that hangs costs one run, not every run after it."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        rc, out, data, elapsed = run_live_check_with_git(
+            pathlib.Path(tmp), "#!/bin/sh\nexec sleep 60\n", git_timeout="1")
+        assert rc == 2, "expected a problem exit, got %d:\n%s" % (rc, out)
         assert "did not answer within 1 s" in out, out
         assert elapsed < 20, "the run waited %.0f s on a hung git" % elapsed
         # A hung network is not a host failure: it goes to the problem marker.
@@ -267,38 +273,12 @@ def test_a_hung_git_call_ends_one_run_instead_of_stopping_them_all():
 
 def test_a_git_failure_that_did_not_hit_the_limit_keeps_its_own_reason():
     """A DNS or key failure is not a time limit, and the message must not say it was."""
-    import os
-    import stat
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
-        root = pathlib.Path(tmp)
-        data = root / "data"
-        data.mkdir()
-        fake_bin = root / "bin"
-        fake_bin.mkdir()
-        # git's own status for a fetch that cannot resolve or authenticate.
-        broken = fake_bin / "git"
-        broken.write_text("#!/bin/sh\nexit 128\n")
-        broken.chmod(broken.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-
-        env = dict(os.environ)
-        env.update({
-            "PATH": str(fake_bin) + os.pathsep + env["PATH"],
-            "LIVE_CHECK_SRC": str(root / "check-src"),
-            "LIVE_CHECK_REPO": "https://example.invalid/fiatlord.git",
-            "LIVE_CHECK_GIT_TIMEOUT": "120",
-            "LOVERIVER_ENTANGLE_DATA_DIR": str(data),
-            "LIVE_CHECK_SLACK_WEBHOOK": "",
-            "LIVE_CHECK_HEARTBEAT_URL": "",
-            "LIVE_CHECK_DISPATCH_TOKEN": "",
-        })
-        done = subprocess.run(["/bin/sh", str(ROOT / "deploy" / "vps" / "live-check.sh")],
-                              cwd=str(ROOT), capture_output=True, text=True,
-                              timeout=90, env=env)
-        out = done.stdout + done.stderr
-        assert done.returncode == 2, "expected a problem exit, got %d:\n%s" % (
-            done.returncode, out)
+        # 128 is git's own status for a fetch that cannot resolve or authenticate.
+        rc, out, _, _ = run_live_check_with_git(pathlib.Path(tmp), "#!/bin/sh\nexit 128\n")
+        assert rc == 2, "expected a problem exit, got %d:\n%s" % (rc, out)
         assert "git exited 128" in out, out
         assert "within" not in out, out
 
@@ -389,7 +369,9 @@ def test_a_backup_with_week_old_prices_fails_the_local_checks():
     """A file taken an hour ago that carries week-old prices is a stopped writer.
 
     The backup age proves the installer ran; this proves the prices inside it are
-    still from a host that was working.
+    still from a host that was working. The row is written the way the host writes
+    it, in epoch milliseconds: read as seconds, that number would look like a clock
+    far in the future and pass, so this is also the test that the format is right.
     """
     import tempfile
     import time
@@ -399,8 +381,7 @@ def test_a_backup_with_week_old_prices_fails_the_local_checks():
         backups = pathlib.Path(tmp) / "backups"
         data.mkdir()
         backups.mkdir()
-        week_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                 time.gmtime(time.time() - 7 * 24 * 3600))
+        week_ago = int((time.time() - 7 * 24 * 3600) * 1000)
         write_backup(backups / "loveriver-entangle-20261212T060000.db",
                      '{"btc": {"last": 100000.0}}', fetched_at=week_ago)
         rc, out = run_local_check(data, backups)

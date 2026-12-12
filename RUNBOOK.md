@@ -1077,7 +1077,7 @@ That script:
    that marker on the next pass;
 4. when `LIVE_CHECK_DISPATCH_TOKEN` is set in `/etc/loveriver-entangle.env`, asks
    GitHub to run the workflow too, so Actions records the run and its summary;
-5. when the check could not run (no git, python3, node or curl; a checkout that
+5. when the check could not run (no git, timeout, python3, node or curl; a checkout that
    will not fetch; a clone that fails) or GitHub will not take the dispatch (a
    missing or refused token, a network error, an unexpected HTTP code), writes
    `/var/lib/loveriver-entangle/live-check.log` and

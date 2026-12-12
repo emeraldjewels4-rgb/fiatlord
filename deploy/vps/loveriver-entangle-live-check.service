@@ -29,8 +29,8 @@ EnvironmentFile=-/etc/loveriver-entangle.env
 ExecStart=/opt/loveriver-entangle/live-check.sh
 
 # Runs as root so it can write the data directory and the checkout beside the
-# releases. It needs git, python3, node and curl; it writes nothing outside the
-# checkout and the data directory.
+# releases. It needs git, timeout, python3, node and curl; it writes nothing
+# outside the checkout and the data directory.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
