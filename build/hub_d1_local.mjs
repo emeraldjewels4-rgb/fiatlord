@@ -16,7 +16,7 @@
 // older runtime gets a clear message instead of an import stack trace.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,14 @@ const NODE_SQLITE_REQUIREMENT = `Node.js ${MIN_NODE}+ on the 22.x line, 23.4.0+,
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
 const SCHEMA_PATH = join(HERE, "site-loveriver-entangle.schema.sql");
-const WORKER_URL = new URL("./site-loveriver-entangle.worker.js", import.meta.url);
+// The worker imports @supabase/supabase-js, so its source needs node_modules to
+// load and a checkout without one dies here. The esbuild bundle needs none and
+// is the file that ships, so this loads the bundle when it was built and falls
+// back to the source otherwise. Only worker.fetch and worker.scheduled are used.
+const BUNDLE_URL = new URL("./site-loveriver-entangle.worker.bundle.js", import.meta.url);
+const WORKER_URL = existsSync(BUNDLE_URL)
+  ? BUNDLE_URL
+  : new URL("./site-loveriver-entangle.worker.js", import.meta.url);
 const DEFAULT_DB = join(ROOT, ".tmp", "hub-local.sqlite");
 const TABLES = [
   "price_snapshot",
