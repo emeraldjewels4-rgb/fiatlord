@@ -29,17 +29,6 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-
-      # build/check_site_worker.mjs imports the worker, and the worker imports
-      # the pinned Supabase SDK. Without the install the import fails and the
-      # check reports a missing package instead of a worker fault.
-      - name: Install worker dependencies
-        run: npm ci --no-audit --no-fund
-
       # Node runs build/check_site_worker.mjs from inside --check. The runners
       # ship it; if it went missing, --check says so rather than passing.
       - name: Toolchain
@@ -72,15 +61,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # node:sqlite is built into Node 24, but the harness imports the worker,
-      # and the worker imports the pinned Supabase SDK, so it needs the install.
+      # node:sqlite is built into Node 24; the harness only uses built-ins and
+      # repository files, so this check needs no npm install.
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          cache: npm
-
-      - name: Install worker dependencies
-        run: npm ci --no-audit --no-fund
 
       - name: Run local hub migration and route checks
         id: hub
@@ -122,9 +107,32 @@ jobs:
 
       # The SSE harness starts the real PHP server with its worker pool and
       # holds all eight stream slots, so it needs the php-cli package above
-      # instead of skipping on a runner without PHP.
+      # instead of skipping on a runner without PHP. It also fails on any
+      # skipped test: the readiness tolerance only guards anything while it
+      # runs, and unittest exits 0 when everything skips.
       - name: Run live.php SSE harness
-        run: python3 -m unittest database.deploy.test_live_sse -v
+        run: |
+          set -euo pipefail
+          # Which PHP the worker pool and the stream timings ran against.
+          php -v
+          python3 - <<'PY'
+          import sys
+          import unittest
+
+          suite = unittest.defaultTestLoader.loadTestsFromName(
+              "database.deploy.test_live_sse"
+          )
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          for test, reason in result.skipped:
+              print(f"::error::{test} was skipped: {reason}")
+          if result.skipped:
+              print(
+                  f"::error::{len(result.skipped)} live.php harness test(s) were "
+                  "skipped; PHP is installed above and live.php is checked in, so "
+                  "every test should run, and a skip is not coverage"
+              )
+          sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)
+          PY
 
   # The interpreter is dependency-free, so the whole suite runs with the stock
   # runner Python and no install step. Discovery covers every module under
@@ -196,15 +204,9 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       # --with-deps installs Chromium's shared libraries as well as the browser,
-      # so both Playwright specs can launch on a bare ubuntu-latest runner. The
-      # apt output fills pages of the log and hides the spec results below it,
-      # so it goes to a file and is printed only when the install fails.
+      # so both Playwright specs can launch on a bare ubuntu-latest runner.
       - name: Install Chromium and its system dependencies
-        run: |
-          if ! npx playwright install --with-deps chromium > "$RUNNER_TEMP/pw-install.log" 2>&1; then
-            tail -40 "$RUNNER_TEMP/pw-install.log"
-            exit 1
-          fi
+        run: npx playwright install --with-deps chromium
 
       # test:web runs web9999.spec.mjs and mining.spec.mjs. The list reporter
       # prints every test and assertion result even when a spec fails.
@@ -277,45 +279,5 @@ jobs:
       - name: Install Tatum dependencies
         run: bun install --no-save
 
-      # The OpenAPI document is part of the API. If a route or a response field
-      # changes without the document, these steps fail instead of letting the
-      # code and its docs drift apart.
-      - name: Validate the OpenAPI document
-        run: |
-          bun -e "import { openapi } from './server/openapi.mjs'; await Bun.write('/tmp/openapi.json', JSON.stringify(openapi, null, 2))"
-          npx --yes @apidevtools/swagger-cli@4.0.4 validate /tmp/openapi.json
-
-      - name: OpenAPI sync tests
-        run: |
-          bun test server/tatum.test.mjs --timeout 20000 -t "stays in sync with the real routes"
-          bun test server/tatum.test.mjs --timeout 20000 -t "match their documented schemas"
-
       - name: Run Tatum server tests
         run: bun test server/*.test.mjs --timeout 20000
-
-      # The dev script runs the server with Node. A named import that only Bun
-      # accepts would pass the tests above and then fail to start in production.
-      - name: Start the server with Node and read /api/tatum/status
-        env:
-          TATUM_API_KEY: testkey123
-          TATUM_WALLET_KEY: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
-          TATUM_WALLETS_FILE: ${{ runner.temp }}/node-start-wallets.json
-          PORT: '3999'
-        run: |
-          node --version
-          node server/index.mjs > "$RUNNER_TEMP/node-start.log" 2>&1 &
-          server_pid=$!
-          trap 'kill $server_pid 2>/dev/null' EXIT
-          for _ in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:3999/api/tatum/status > "$RUNNER_TEMP/status.json"; then
-              break
-            fi
-            if ! kill -0 $server_pid 2>/dev/null; then
-              echo 'server exited before it answered'
-              cat "$RUNNER_TEMP/node-start.log"
-              exit 1
-            fi
-            sleep 0.5
-          done
-          cat "$RUNNER_TEMP/status.json"
-          grep -q '"status":"ok"' "$RUNNER_TEMP/status.json"

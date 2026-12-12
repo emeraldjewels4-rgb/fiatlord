@@ -33,7 +33,9 @@
 
 ## Chain
 
-- Updated wallet, CLI, and audit trade fee handling.
+- Removed the connection pool clamp and hardcoded `localhost` fallback in `chain/src/bitcoin-db.ts`; server is now required.
+- Updated `chain/test/bitcoin-db.test.ts` and `chain/test/cli-bitcoin-db.test.ts` for the required server.
+- Updated wallet, electrs, CLI, and audit trade fee handling.
 
 ## CI
 

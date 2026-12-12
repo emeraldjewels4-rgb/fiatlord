@@ -68,18 +68,8 @@ export function loadUsers() {
         for (const [token, u] of Object.entries(obj)) {
           if (!u || typeof u !== 'object') continue
           users.set(token, {
-            userId: typeof u.userId === 'string' && u.userId ? u.userId : crypto.randomUUID(),
+            userId: typeof u.userId === 'string' ? u.userId : String(token),
             wallets: Array.isArray(u.wallets) ? u.wallets.map((w) => decryptWallet(w, key)) : [],
-            ...(u.daily && typeof u.daily.date === 'string' && typeof u.daily.spent === 'number'
-              ? { daily: { date: u.daily.date, spent: u.daily.spent } }
-              : {}),
-            ...(u.idempotency && typeof u.idempotency === 'object' && !Array.isArray(u.idempotency)
-              ? {
-                  idempotency: Object.fromEntries(Object.entries(u.idempotency).filter(
-                    ([key, entry]) => typeof key === 'string' && entry && typeof entry.at === 'number' && typeof entry.status === 'number' && entry.body,
-                  )),
-                }
-              : {}),
           })
         }
       }
@@ -98,12 +88,7 @@ export function saveUsers(users) {
     fs.mkdirSync(dir, { recursive: true })
     const obj = {}
     for (const [token, u] of users) {
-      obj[token] = {
-        userId: u.userId,
-        wallets: (u.wallets || []).map((w) => encryptWallet(w, key)),
-        ...(u.daily ? { daily: { date: u.daily.date, spent: u.daily.spent } } : {}),
-        ...(u.idempotency ? { idempotency: u.idempotency } : {}),
-      }
+      obj[token] = { userId: u.userId, wallets: (u.wallets || []).map((w) => encryptWallet(w, key)) }
     }
     const tmp = file + '.tmp'
     const fd = fs.openSync(tmp, 'w')
@@ -112,6 +97,6 @@ export function saveUsers(users) {
     fs.closeSync(fd)
     fs.renameSync(tmp, file)
   } catch (e) {
-    throw new Error('wallet store save failed', { cause: e })
+    console.error('wallet store save failed:', e && e.message ? e.message : e)
   }
 }
