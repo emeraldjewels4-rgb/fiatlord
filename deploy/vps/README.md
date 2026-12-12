@@ -378,6 +378,11 @@ trace is always written first. A live-check failure is the one reason the record
 does not post: `live-check.sh` alerts on its own, once per spell, so the two do not
 double up.
 
+One failed restart is reported twice - once by the alert unit that `OnFailure=`
+starts, once by `install.sh` - so the recorder sends one message for the pair: a
+second restart report within `LIVE_CHECK_ALERT_DEDUPE_SECONDS` (120) is written to
+`failures.log` and not posted. `test_report_failure_once.py` covers it.
+
 The alert unit runs even when `/opt/loveriver-entangle/current` is broken, because the
 recorder lives beside the releases instead of inside one.
 

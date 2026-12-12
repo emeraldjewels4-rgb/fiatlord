@@ -13,10 +13,10 @@
 #      checkout stamps, and the cold read must come back from storage. On this host
 #      it also checks free disk space, the size of prices.sqlite and its WAL, and
 #      the age of the newest backup, so a full disk is caught before the price
-#      writes stop. Exit 0 and
-#      exit 3 pass - 3 means the host is behind main, or is the documented
-#      production exception, which is a warning and not a failure. Exit 1 records a
-#      failure with report-failure.sh, so the next look at the box finds it.
+#      writes stop. Exit 0, 3 and 4 pass - 3 means the host is behind main, 4 means
+#      it is the documented production exception, and both are warnings and not
+#      failures. Exit 1 records a failure with report-failure.sh, so the next look
+#      at the box finds it.
 #   2. If LIVE_CHECK_DISPATCH_TOKEN is set, asks GitHub to run the live-check
 #      workflow too. GitHub's own schedule fires only a small fraction of its ticks
 #      (37 runs in 16 days for a 30-minute cron), so this is what keeps the run and
@@ -93,9 +93,11 @@ ping_service() {
   case $code in
     2??)
       printf 'live-check: heartbeat sent (%s)\n' "$1"
+      return 0
       ;;
     *)
       printf 'live-check: could not send the heartbeat (HTTP %s, 000 means no answer)\n' "$code" >&2
+      return 1
       ;;
   esac
 }
@@ -181,14 +183,9 @@ clear_failure() {
 }
 
 # The host is behind main. Remember when that started, and alert once it has lasted
-# LONG enough to be a deploy that never ran. "known production exception" is the
-# documented older build, which is deliberate and never alerts.
+# LONG enough to be a deploy that never ran. This only sees exit 3: the documented
+# exception exits 4 and never reaches here.
 note_behind() {
-  if grep -q 'warning  known production exception' "$1" 2>/dev/null; then
-    rm -f "$behind_state" "$behind_alerted"
-    printf 'live-check: the host runs the documented production exception, so no behind alert\n'
-    return 0
-  fi
   now=$(date -u +%s 2>/dev/null) || return 0
   first=''
   [ -f "$behind_state" ] && first=$(cut -d' ' -f1 "$behind_state" 2>/dev/null)
@@ -280,6 +277,8 @@ fi
 #    documented production exception, and its storage checks still passed. The
 #    output is kept so the two warnings can be told apart afterwards.
 check_out=$(mktemp 2>/dev/null) || check_out="/tmp/live-check.$$"
+# Every exit path removes it: a failed run used to leave one file per 30 minutes.
+trap 'rm -f "$check_out" 2>/dev/null || true' 0
 "$python" "$src/build/check_live.py" \
   --data-dir "$data_dir" \
   --backup-dir "${LIVE_CHECK_BACKUP_DIR:-$here/backups}" \
@@ -294,15 +293,19 @@ case $status in
     clear_behind
     ;;
   3)
-    printf 'live-check: the host is behind main or is the documented exception; not a failure\n'
+    printf 'live-check: the host is behind main; not a failure\n'
     clear_failure
     note_behind "$check_out"
+    ;;
+  4)
+    printf 'live-check: the host runs the documented production exception, which is deliberate; no alert\n'
+    clear_failure
+    rm -f "$behind_state" "$behind_alerted" 2>/dev/null || true
     ;;
   *)
     fail "build/check_live.py exited $status"
     ;;
 esac
-rm -f "$check_out" 2>/dev/null || true
 
 # A check that finished is a check that ran, so the heartbeat goes out here and
 # not after the dispatch: a token GitHub refuses must not make the host look

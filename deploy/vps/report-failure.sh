@@ -26,6 +26,14 @@
 # /etc/loveriver-entangle.env; install.sh passes it from the same file. A failed
 # message never changes the exit status, and the file trace is written first.
 #
+# One incident is one message. A restart that fails reaches this script twice
+# within a second: systemd starts the alert unit through OnFailure=, and install.sh
+# calls the recorder itself for the same restart. Both lines are kept in the log,
+# but only the first restart report inside LIVE_CHECK_ALERT_DEDUPE_SECONDS (120 by
+# default) posts, so one failed deploy sends one Slack message. The window applies
+# to restart reasons only: two unrelated failures a few seconds apart are two
+# incidents, and both speak.
+#
 # The data directory comes from LOVERIVER_ENTANGLE_DATA_DIR, then DATA_DIR (the alert unit
 # reads /etc/loveriver-entangle.env), then the default below.
 set -eu
@@ -35,6 +43,29 @@ data_dir="${LOVERIVER_ENTANGLE_DATA_DIR:-${DATA_DIR:-/var/lib/loveriver-entangle
 log="$data_dir/failures.log"
 marker="$data_dir/FAILED"
 stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+dedupe=${LIVE_CHECK_ALERT_DEDUPE_SECONDS:-120}
+
+# The marker's age and reason decide whether this call belongs to an incident that
+# was already reported, so both are read before the file is replaced. A clock that
+# moved backwards counts as "no earlier failure".
+previous=0
+previous_reason=""
+if [ -f "$marker" ]; then
+  previous=$(stat -c '%Y' "$marker" 2>/dev/null) || previous=0
+  case $previous in
+    ''|*[!0-9]*) previous=0 ;;
+  esac
+  previous_reason=$(sed -n '1p' "$marker" 2>/dev/null | cut -d' ' -f2-)
+fi
+
+# A restart is the one failure two callers report at once: systemd's alert unit and
+# install.sh, seconds apart, for the same restart.
+is_restart() {
+  case $1 in
+    *"did not restart"*|*"service failed"*|*"StartLimitBurst"*) return 0 ;;
+  esac
+  return 1
+}
 
 mkdir -p "$data_dir"
 printf '%s %s\n' "$stamp" "$reason" >>"$log"
@@ -52,6 +83,17 @@ webhook=${LIVE_CHECK_SLACK_WEBHOOK:-}
 case $reason in
   "live check: "*) webhook="" ;;
 esac
+
+now=$(date -u +%s)
+if [ -n "$webhook" ] && [ "$previous" -gt "$now" ]; then
+  previous=0
+fi
+if [ -n "$webhook" ] && [ "$previous" -ne 0 ] && [ $((now - previous)) -lt "$dedupe" ] \
+   && is_restart "$reason" && is_restart "$previous_reason"; then
+  echo "loveriver-entangle: this restart was reported $((now - previous))s ago, so no second Slack message was sent"
+  webhook=""
+fi
+
 if [ -n "$webhook" ]; then
   if ! command -v curl >/dev/null 2>&1; then
     echo "loveriver-entangle: curl is not installed, so no Slack alert was sent" >&2

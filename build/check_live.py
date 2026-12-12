@@ -36,10 +36,13 @@ deployed, and exits 3 so the workflow can turn it into a warning. A worker id
 that is not in this history at all stays a failure - that is a deployment from
 something other than this checkout, not a commit waiting to be shipped.
 
+The documented exception has its own exit code, 4, so a caller never has to read
+the output to tell the two warnings apart.
+
 The one exception is the documented 30 November 2026 production hub build,
 whose source is not in this history. That exact worker and asset pair is a known
 production exception: the build-identity assertion is reported as a warning and
-the check exits 3 only after the database binding, prices and cold read have
+the check exits 4 only after the database binding, prices and cold read have
 still been checked. Its worker id alone is not enough - a different page served
 under that worker is not the documented build and stays a failure.
 
@@ -66,9 +69,9 @@ This file is one of the two push paths in .github/workflows/live-check.yaml, so 
         --backup-dir /opt/loveriver-entangle/backups   # on the host, adds the disk checks
 
 Exit codes: 0 every check answered as expected, 1 a check failed, 2 usage,
-            3 the host is healthy but does not run this checkout's build: an
-            older commit, or the documented production exception after its
-            storage, prices and cold-read checks pass.
+            3 the host is healthy and runs an older commit of this checkout,
+            4 the host runs the documented production exception, after its
+            binding, prices and cold-read checks passed.
 """
 from __future__ import annotations
 
@@ -453,7 +456,7 @@ def main(argv: list[str]) -> int:
         return 1
     if known_exception:
         print("all applicable live checks passed; the host runs a known production exception")
-        return 3
+        return 4
     print("all live checks passed")
     return 0
 

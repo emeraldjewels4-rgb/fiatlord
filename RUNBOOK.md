@@ -894,7 +894,7 @@ The warning above has two outcomes, and they are not interchangeable:
 
 | Destination | Source | `/api/version` | Shell | `/api/networks` | `check_live.py` |
 | --- | --- | --- | --- | --- | --- |
-| Restore the 30 November hub | production deployment history | worker `19ca0fd6378c`, assets `42bd57698900`, `db: "bound"` | 20,756 bytes | 400 JSON | exit 3 (known exception) |
+| Restore the 30 November hub | production deployment history | worker `19ca0fd6378c`, assets `42bd57698900`, `db: "bound"` | 20,756 bytes | 400 JSON | exit 4 (known exception) |
 | Deliberately roll back to `main` | this checkout at `main` | worker from `node build/worker-id.mjs`, assets `3cf4bdcd06c0`, `db: "bound"` | 3,372 bytes | 400 JSON | exit 0 |
 
 The hub's worker source is not in this repository, so nothing here can rebuild
@@ -967,7 +967,7 @@ compare an old build; it is not the way back to the live dashboard.
    current saved deployment, not the 30 November one.
 4. Run the preflight block again after the rollout settles. Expect worker
    `19ca0fd6378c`, assets `42bd57698900`, the 20,756-byte shell, the 400
-   `/api/networks` answer, and `check_live.py` exit 3.
+   `/api/networks` answer, and `check_live.py` exit 4.
 
 If the history exposes the receipt but no rollback or redeploy action, stop.
 There is no command in this repository that can reconstruct that worker, and
@@ -1057,8 +1057,8 @@ That script:
 1. keeps a shallow checkout of `main` in `/opt/loveriver-entangle/check-src`
    (`git fetch` then `reset --hard`, or a clone on the first run);
 2. runs `build/check_live.py` from that checkout, so the answer compares the host
-   with the repository and not with itself; exit 3 (behind, or the documented
-   exception) is a warning. It passes `--data-dir` and `--backup-dir`, so the run
+   with the repository and not with itself; exit 3 (behind) and exit 4 (the
+   documented exception) are warnings. It passes `--data-dir` and `--backup-dir`, so the run
    also asserts free space on the data filesystem, the size of `prices.sqlite`
    plus its WAL, and the age of the newest backup;
 3. when the host fails the check, records it with `report-failure.sh` - the same
@@ -1127,6 +1127,14 @@ journal and never changes the exit status. A live-check failure is the one reaso
 the recorder does not post: the timer posts that itself, once per spell and once
 when it clears, and posting here as well would repeat it every 30 minutes.
 
+A failed restart is the one failure two callers report at once: systemd starts the
+alert unit through `OnFailure=`, and `install.sh` calls the recorder itself for the
+same restart, about a second later. Both lines stay in `failures.log`, and only the
+first message goes out: a restart report inside `LIVE_CHECK_ALERT_DEDUPE_SECONDS`
+(120) of the previous restart report is a log line only. The window covers restart
+reasons alone, so two unrelated failures seconds apart still each alert.
+`test_report_failure_once.py` proves both halves against a local endpoint.
+
 ##### Make silence visible: the heartbeat
 
 Nothing on the box can say that the box died, that the timer stopped, or that
@@ -1136,7 +1144,7 @@ The answer is a watcher that lives somewhere else.
 `LIVE_CHECK_HEARTBEAT_URL` is a ping URL from an outside service that expects one
 report per run - for example Healthchecks.io. Each finished check calls it:
 
-- a passing check (exit 0, or the warning exit 3) calls the URL itself;
+- a passing check (exit 0, or a warning exit 3 or 4) calls the URL itself;
 - a new failure calls it with `/fail` on the end, so the service alerts through its
   own email or chat even when the Slack webhook on the box is dead;
 - a failure that is still current sends nothing, the same rule as Slack;
@@ -1411,12 +1419,13 @@ python build/check_live.py --url http://127.0.0.1:8787
   before the row does.
 
 `python build/check_live.py` exits 0 when the host matches, 1 when a check
-fails, and 3 when the host is healthy but does not run this checkout's build -
-either an older commit of this checkout or the documented 30 November hub
-build. The workflow turns 3 into a warning annotation and a green run.
-Production currently takes the documented-exception path: `19ca0fd6378c` is not
-in this repository's history, so expect exit 3, not 1, while the binding, prices
-and cold read pass. The exception is exact: the worker and assets must both
+fails, 3 when the host is healthy and runs an older commit of this checkout, and
+4 when it runs the documented 30 November hub build with every other check
+passing. The workflow turns 3 and 4 into a warning annotation and a green run,
+and the exit code alone says which one happened, so no caller has to read the
+output. Production currently takes the documented-exception path:
+`19ca0fd6378c` is not in this repository's history, so expect exit 4, not 1,
+while the binding, prices and cold read pass. The exception is exact: the worker and assets must both
 match, and it skips only the build-identity assertion. A missing binding, a
 failed prices answer or a failed cold read still makes the run exit 1.
 
@@ -1437,7 +1446,7 @@ and a host that never settles fails as `matched only on the last try after
 There are three outcomes for a worker id that does not match, and they are no
 longer the same colour. The documented 30 November worker and asset pair is the
 known production exception: the check reports it as a warning and still runs the
-binding, prices and cold-read checks before exiting 3. If the id is the stamp of
+binding, prices and cold-read checks before exiting 4. If the id is the stamp of
 an ancestor commit, the host is healthy and simply runs an older build: the
 check names that commit, lists the worker commits after it that are not
 deployed, and exits 3, which the workflow turns into a `::warning::` annotation

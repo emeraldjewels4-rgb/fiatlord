@@ -102,7 +102,9 @@ jobs:
           python build/check_live.py 2>&1 | tee live-check.log
           rc=${PIPESTATUS[0]}
           set -e
-          if [ "$rc" -eq 3 ]; then
+          # 3 is a host behind this checkout, 4 is the documented exception: two
+          # different warnings with two codes, so this step needs no log parsing.
+          if [ "$rc" -eq 3 ] || [ "$rc" -eq 4 ]; then
             reason=$(grep -m1 '^warning  ' live-check.log | sed 's/^warning  //' || true)
             if [ -z "$reason" ]; then
               reason="The host is healthy but does not run this checkout's build."
@@ -114,7 +116,7 @@ jobs:
           exit "$rc"
 
       # Always runs, so a red run still shows which checks failed without
-      # opening the raw log. The job stays failed unless the check exited 3,
+      # opening the raw log. The job stays failed unless the check exited 3 or 4,
       # which the step above turns into a warning on a green run.
       - name: Summary
         if: always()

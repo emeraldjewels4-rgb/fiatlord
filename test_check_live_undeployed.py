@@ -162,9 +162,9 @@ def test_older_build_that_is_healthy_is_a_warning_naming_it():
 
 
 def test_known_hub_build_is_a_warning_after_the_other_checks():
-    """The documented build is tolerated, but only after storage still works."""
+    """The documented build has its own exit code, 4, after storage still works."""
     rc, out = run_check(known_hub_version())
-    assert rc == 3, "expected the warning exit, got %d:\n%s" % (rc, out)
+    assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
     assert "known production exception" in out, out
     assert "has the database bound" in out, out
     assert "prices answers 200" in out, out
