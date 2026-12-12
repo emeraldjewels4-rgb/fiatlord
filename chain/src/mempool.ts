@@ -8,7 +8,8 @@
  */
 
 import { ChainError } from "./errors.ts";
-import type { State } from "./state.ts";
+import type { EvmTransfer } from "./evm-tx.ts";
+import type { FeePolicy, State } from "./state.ts";
 import { parseSignedTx, txHash, validateTransaction } from "./tx.ts";
 import type { SignedTx } from "./types.ts";
 import { parseUnits } from "./units.ts";
@@ -20,6 +21,19 @@ export interface MempoolEntry {
   size: number;
 }
 
+/**
+ * A decoded EVM transfer waiting for a block.
+ *
+ * Its sender signed secp256k1 bytes, not this chain's canonical JSON, so it
+ * cannot use `SignedTx` or the ed25519 check. It waits in its own lane and the
+ * miner writes the raw bytes into a version-3 block.
+ */
+export interface EvmPendingEntry extends EvmTransfer {
+  receivedAt: number;
+}
+
+export type EvmPendingInput = EvmTransfer;
+
 interface SenderQueue {
   sender: string;
   transactions: SignedTx[];
@@ -29,6 +43,7 @@ interface SenderQueue {
 
 export class Mempool {
   private readonly entries = new Map<string, MempoolEntry>();
+  private readonly evmEntries = new Map<string, EvmPendingEntry>();
   private readonly maxTransactions: number;
 
   constructor(maxTransactions: number) {
@@ -36,7 +51,7 @@ export class Mempool {
   }
 
   get size(): number {
-    return this.entries.size;
+    return this.entries.size + this.evmEntries.size;
   }
 
   has(hash: string): boolean {
@@ -78,6 +93,143 @@ export class Mempool {
     };
     this.entries.set(hash, entry);
     return entry;
+  }
+
+  // -------------------------------------------------------------------------
+  // EVM transfers
+
+  hasEvm(hash: string): boolean {
+    return this.evmEntries.has(hash);
+  }
+
+  getEvm(hash: string): EvmPendingEntry | undefined {
+    return this.evmEntries.get(hash);
+  }
+
+  evmAll(): EvmPendingEntry[] {
+    return [...this.evmEntries.values()].sort((a, b) => b.receivedAt - a.receivedAt);
+  }
+
+  /**
+   * Adds a decoded EVM transfer after checking it against the tip state.
+   * A later nonce is accepted, as for a native transaction; a nonce the chain
+   * has already used is refused.
+   */
+  addEvm(input: EvmPendingInput, state: State): EvmPendingEntry {
+    if (this.evmEntries.has(input.hash)) {
+      throw new ChainError("transaction is already in the mempool", "duplicate_transaction");
+    }
+    if (!Number.isInteger(input.nonce) || input.nonce < 0) {
+      throw new ChainError("transaction nonce must be a non-negative integer", "bad_nonce");
+    }
+    if (input.nonce < state.nonce(input.from)) {
+      throw new ChainError(
+        `transaction nonce ${input.nonce} is already used (account nonce ${state.nonce(input.from)})`,
+        "stale_nonce",
+      );
+    }
+    if (state.balance(input.from) < input.amount + input.fee) {
+      throw new ChainError(
+        `insufficient funds: balance ${state.balance(input.from)} < ${input.amount + input.fee}`,
+        "insufficient_funds",
+      );
+    }
+
+    for (const [hash, entry] of this.evmEntries) {
+      if (entry.from !== input.from || entry.nonce !== input.nonce) continue;
+      if (entry.fee >= input.fee) {
+        throw new ChainError(
+          "a transaction with this nonce and an equal or higher fee is already pending",
+          "replacement_too_cheap",
+        );
+      }
+      this.evmEntries.delete(hash);
+    }
+
+    if (this.size >= this.maxTransactions) {
+      throw new ChainError(
+        `mempool is full (${this.maxTransactions} transactions)`,
+        "mempool_full",
+      );
+    }
+
+    const entry: EvmPendingEntry = { ...input, receivedAt: Date.now() };
+    this.evmEntries.set(input.hash, entry);
+    return entry;
+  }
+
+  /**
+   * Picks EVM transfers for a block, in nonce order per sender, highest fee
+   * first across senders. `state` is the state they will run on; senders in
+   * `excludeSenders` already have a native transaction in this block, so their
+   * later nonces wait for the next block.
+   */
+  selectEvmForBlock(
+    state: State,
+    limit: number,
+    excludeSenders: ReadonlySet<string> = new Set(),
+  ): EvmPendingEntry[] {
+    interface Queue {
+      entries: EvmPendingEntry[];
+      nextNonce: number;
+      remaining: bigint;
+    }
+
+    const queues = new Map<string, Queue>();
+    for (const entry of this.evmEntries.values()) {
+      if (excludeSenders.has(entry.from)) continue;
+      let queue = queues.get(entry.from);
+      if (!queue) {
+        queue = { entries: [], nextNonce: state.nonce(entry.from), remaining: state.balance(entry.from) };
+        queues.set(entry.from, queue);
+      }
+      queue.entries.push(entry);
+    }
+    for (const queue of queues.values()) {
+      queue.entries.sort((a, b) => a.nonce - b.nonce);
+    }
+
+    const selected: EvmPendingEntry[] = [];
+    while (selected.length < limit) {
+      let best: { queue: Queue; entry: EvmPendingEntry } | null = null;
+
+      for (const queue of queues.values()) {
+        while (queue.entries.length > 0 && queue.entries[0]!.nonce < queue.nextNonce) {
+          queue.entries.shift();
+        }
+        const head = queue.entries[0];
+        if (!head || head.nonce !== queue.nextNonce) continue;
+        const cost = head.amount + head.fee;
+        if (cost > queue.remaining) {
+          queue.entries.length = 0;
+          continue;
+        }
+        const better =
+          !best || head.fee > best.entry.fee ||
+          (head.fee === best.entry.fee && head.hash < best.entry.hash);
+        if (better) best = { queue, entry: head };
+      }
+
+      if (!best) break;
+      selected.push(best.entry);
+      best.queue.entries.shift();
+      best.queue.nextNonce += 1;
+      best.queue.remaining -= best.entry.amount + best.entry.fee;
+    }
+
+    return selected;
+  }
+
+  /** Drops a pending EVM transfer whose nonce the chain has already used. */
+  purgeEvm(state: State): number {
+    let dropped = 0;
+    for (const [hash, entry] of this.evmEntries) {
+      if (entry.nonce < state.nonce(entry.from)) {
+        this.evmEntries.delete(hash);
+        dropped += 1;
+      }
+    }
+    return dropped;
   }
 
   /** Drops a pending transaction with the same sender and nonce when the new fee is higher. */
@@ -123,9 +275,18 @@ export class Mempool {
   selectForBlock(
     state: State,
     limit: number,
-    protocolFee = 0n,
+    feePolicy: FeePolicy | bigint | null = null,
     burnAddress?: string,
   ): SignedTx[] {
+    // The bigint form is the pre-fork API used by older callers and tests.
+    const policy: FeePolicy | null =
+      typeof feePolicy === "bigint"
+        ? feePolicy === 0n && burnAddress === undefined
+          ? null
+          : { wallet: "", surcharge: feePolicy, activationHeight: 0, burnAddress }
+        : feePolicy;
+    const split = policy?.mode === "split" ? policy : null;
+    const legacy = policy !== null && policy.mode !== "split" ? policy : null;
     const queues = new Map<string, SenderQueue>();
     for (const entry of this.entries.values()) {
       const sender = entry.tx.from;
@@ -157,15 +318,23 @@ export class Mempool {
         const head = queue.transactions[0];
         if (!head || head.nonce !== queue.nextNonce) continue;
 
-        const surcharge = burnAddress !== undefined && head.to === burnAddress ? 0n : protocolFee;
-        const cost = parseUnits(head.amount) + parseUnits(head.fee) + surcharge;
+        const fee = parseUnits(head.fee);
+        if (split && fee < split.minimumFee) {
+          // A later nonce cannot run until this one does, so the whole queue waits.
+          queue.transactions.length = 0;
+          continue;
+        }
+        const surcharge = split
+          ? 0n
+          : legacy?.burnAddress !== undefined && head.to === legacy.burnAddress
+            ? 0n
+            : (legacy?.surcharge ?? 0n);
+        const cost = parseUnits(head.amount) + fee + surcharge;
         if (cost > queue.remaining) {
           // This sender cannot afford the next nonce, so nothing after it can run either.
           queue.transactions.length = 0;
           continue;
         }
-
-        const fee = parseUnits(head.fee);
         const better =
           !best ||
           fee > best.fee ||

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Turn a fresh Ubuntu 22.04/24.04 or Debian 12 VPS into a Loveriver Entangle node.
+# Turn a fresh Debian 12 (or Ubuntu 22.04/24.04) VPS into a Loveriver Entangle node.
 #
 #   sudo REPO_URL=https://github.com/you/loveriver-entangle.git \
 #        PEERS=203.0.113.10:20100 \
@@ -168,7 +168,7 @@ if [[ "${UPDATE_ONLY}" == "1" ]]; then
   [[ -f "${CONF_DIR}/miner.json" ]] || die "no ${CONF_DIR}/miner.json; run the full bootstrap first"
   [[ "$(node -p 'Number(process.versions.node.split(".")[0])')" -ge 22 ]] || die "UPDATE_ONLY needs Node.js 22 or newer"
 else
-  command -v apt-get >/dev/null 2>&1 || die "this script supports Ubuntu/Debian only"
+  command -v apt-get >/dev/null 2>&1 || die "this script supports Debian/Ubuntu only"
 
   log "installing base packages"
   export DEBIAN_FRONTEND=noninteractive
@@ -305,7 +305,7 @@ CHAIN_MINE=${MINER}
 CHAIN_MINER_KEY=${CONF_DIR}/miner.json
 CHAIN_LOG_LEVEL=info
 CHAIN_FEES_DIR=${FEE_DIR}
-CHAIN_FEE_BURN_EVM_RPC=
+CHAIN_FEE_BURN_EVM_RPC=https://robinhood-mainnet.gateway.tatum.io
 EOF
   chmod 600 "${ENV_FILE}"
   chown root:root "${ENV_FILE}"

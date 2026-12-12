@@ -24,6 +24,10 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORKER = ROOT / "build" / "site-loveriver-entangle.worker.js"
 STAGED = ROOT / "build" / "vps-stage" / "worker.js"
+# make_vps_bundle ships the esbuild bundle when it exists, so compare
+# the staged copy with whichever file is actually shipped.
+BUNDLE = ROOT / "build" / "site-loveriver-entangle.worker.bundle.js"
+SHIPPED = BUNDLE if BUNDLE.is_file() else WORKER
 
 SHIMS = {
     "DB": ROOT / "deploy" / "vps" / "sqlite-store.mjs",
@@ -33,7 +37,7 @@ SHIMS = {
 # Binding surface implemented by each shim. Update these when a shim gains a
 # method; the existence check below fails if a listed method disappears.
 SHIM_METHODS = {
-    "DB": {"prepare", "bind", "run", "first", "all"},
+    "DB": {"prepare", "bind", "run", "first", "all", "batch"},
     "ASSETS": {"fetch"},
 }
 
@@ -47,7 +51,7 @@ STANDARD_METHODS = {
     "includes", "indexOf", "join", "keys", "values", "entries", "flat",
     "flatMap", "sort", "reverse", "fill", "trim", "split", "replace",
     "replaceAll", "toLowerCase", "toUpperCase",     "startsWith", "endsWith", "charAt", "match", "toString", "valueOf", "get", "set", "has",
-    "padStart", "padEnd",
+    "padStart", "padEnd", "toISOString",
     "clear", "digest", "timeout", "searchParams", "subtle",
 }
 LOOSE_ALLOWED = PROMISE_METHODS | STANDARD_METHODS | set().union(*SHIM_METHODS.values())
@@ -136,7 +140,7 @@ def main() -> int:
     # failure, not a note -- check_vps_host.py rebuilds before booting, so a
     # stale tree here means something else produced it.
     if STAGED.exists():
-        if STAGED.read_bytes() != WORKER.read_bytes():
+        if STAGED.read_bytes() != SHIPPED.read_bytes():
             failed += 1
             print(f"FAIL {STAGED.relative_to(ROOT)} differs from "
                   f"{WORKER.relative_to(ROOT)}: stale bundle")

@@ -1,0 +1,143 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "chain/deploy/windows/**"
+      - "chain/chain.config.json"
+      - ".github/workflows/windows-install.yml"
+  pull_request:
+    paths:
+      - "chain/deploy/windows/**"
+      - "chain/chain.config.json"
+      - ".github/workflows/windows-install.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Parse and download check
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($PSVersionTable.PSVersion.Major -ne 5) {
+            throw "Expected Windows PowerShell 5.1, got $($PSVersionTable.PSVersion)"
+          }
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            "chain/deploy/windows/install-service.ps1",
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object {
+              Write-Host ("{0}:{1} {2}" -f $_.Extent.StartLineNumber, $_.Extent.StartColumnNumber, $_.Message)
+            }
+            throw "$($errors.Count) parse error(s) in install-service.ps1"
+          }
+          Write-Host "PowerShell $($PSVersionTable.PSVersion) parsed install-service.ps1"
+
+      - name: Check branch zip and config URLs
+        shell: powershell
+        env:
+          REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+          $repo = $env:REPO
+          $branch = $env:BRANCH
+          if ([string]::IsNullOrWhiteSpace($repo)) { throw "No repository in the event." }
+          if ([string]::IsNullOrWhiteSpace($branch)) { throw "No branch in the event." }
+
+          $zipUrl = "https://codeload.github.com/$repo/zip/refs/heads/$branch"
+          $rawUrl = "https://raw.githubusercontent.com/$repo/$branch/chain/chain.config.json"
+          $zip = Join-Path $env:RUNNER_TEMP "nightowl.zip"
+          $raw = Join-Path $env:RUNNER_TEMP "chain.config.json"
+          $dest = Join-Path $env:RUNNER_TEMP "nightowl-zip"
+
+          Write-Host "branch $branch"
+          Invoke-WebRequest -Uri $zipUrl -OutFile $zip -UseBasicParsing
+          Invoke-WebRequest -Uri $rawUrl -OutFile $raw -UseBasicParsing
+
+          if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $zipConfig = Get-ChildItem -Path $dest -Recurse -Filter "chain.config.json" |
+            Where-Object { $_.Directory.Name -eq "chain" } |
+            Select-Object -First 1
+          if (-not $zipConfig) { throw "The zip has no chain/chain.config.json." }
+
+          $zipHash = (Get-FileHash -Path $zipConfig.FullName -Algorithm SHA256).Hash
+          $rawHash = (Get-FileHash -Path $raw -Algorithm SHA256).Hash
+          if ($zipHash -ne $rawHash) {
+            throw "The zip and raw configs differ: $zipHash vs $rawHash"
+          }
+
+          $cfg = Get-Content -Path $raw -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($cfg.chainId -ne "loveriver-entangle-1") {
+            throw "Unexpected chain id: $($cfg.chainId)"
+          }
+          $count = @($cfg.genesis.allocations).Count
+          if ($count -ne 9999) {
+            throw "Expected 9999 allocations, found $count"
+          }
+
+          Write-Host "zip   $zipUrl"
+          Write-Host "raw   $rawUrl"
+          Write-Host "chain $($cfg.chainId), $count wallets, sha256 $zipHash"
+
+  install:
+    name: Install on Windows Server
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the node
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          powershell -ExecutionPolicy Bypass -File .\chain\deploy\windows\install-service.ps1 -NoMine -OpenFirewall
+
+      - name: Check the node and task
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $status = Invoke-RestMethod "http://127.0.0.1:8545/api/status" -TimeoutSec 5
+          if ($status.chainId -ne "loveriver-entangle-1") { throw "Unexpected chain id: $($status.chainId)" }
+          if ($status.genesisHash -ne "000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942") {
+            throw "Unexpected genesis hash: $($status.genesisHash)"
+          }
+          if ($status.miner.running) { throw "Mining is on with -NoMine." }
+          $task = Get-ScheduledTask -TaskName "LoveriverEntangle" -ErrorAction Stop
+          if ($task.State -ne "Running") { throw "Task state is $($task.State), expected Running" }
+          $miner = Get-Content "C:\ProgramData\loveriver-entangle\miner.json" -Raw | ConvertFrom-Json
+          if ([string]::IsNullOrWhiteSpace($miner.address)) { throw "The miner address is empty." }
+          Write-Host "chain $($status.chainId), height $($status.height), miner $($miner.address), task $($task.State)"
+
+      - name: Show logs and clean up
+        if: always()
+        shell: powershell
+        run: |
+          $log = "C:\ProgramData\loveriver-entangle\logs\node.log"
+          if (Test-Path $log) {
+            Write-Host "Last 60 node log lines:"
+            Get-Content $log -Tail 60
+          }
+          Get-ScheduledTaskInfo -TaskName "LoveriverEntangle" -ErrorAction SilentlyContinue | Format-List
+          Stop-ScheduledTask -TaskName "LoveriverEntangle" -ErrorAction SilentlyContinue
+          Unregister-ScheduledTask -TaskName "LoveriverEntangle" -Confirm:$false -ErrorAction SilentlyContinue
+          Remove-NetFirewallRule -DisplayName "NIGHTOWL peer 20100" -ErrorAction SilentlyContinue
+          Remove-Item "C:\loveriver-entangle" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ProgramData\loveriver-entangle" -Recurse -Force -ErrorAction SilentlyContinue

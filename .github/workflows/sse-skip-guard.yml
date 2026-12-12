@@ -1,0 +1,130 @@
+name: sse-skip-guard
+
+# Proves the fail-on-skip path in dashboard.yml, which nothing else exercises.
+#
+# The real step exits non-zero when the live.php harness skips, because a skip is
+# not coverage: with PHP installed and live.php checked in, every test must run.
+# That path is invisible on a normal run -- the suite passes, so nothing says the
+# check would ever fail -- and a suite that stopped checking skips would leave
+# dashboard.yml green with zero coverage. So this job deletes the one thing that
+# makes the tests skip, reruns the real step verbatim, and requires it to exit
+# non-zero with the skip annotations on the log. It is dispatched, not scheduled:
+# it takes minutes and changes no repository state.
+#
+# The step body is copied from dashboard.yml rather than included from there, so
+# a drift between the two is visible. If dashboard.yml's step changes, change
+# this one in the same commit: the ::error:: lines and the exit status are what
+# this job asserts on.
+#
+# The harness step runs with `set +e` and its status captured, because a failing
+# step would otherwise stop the job before the assertion. The assertion is then
+# explicit: non-zero exit, at least one ::error:: line, a "was skipped" report,
+# and that the skip reason is the missing live.php rather than some other
+# problem. An ImportError or a crash would exit non-zero without those
+# annotations, so they are checked separately.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sse-skip-guard
+  cancel-in-progress: true
+
+jobs:
+  missing-live-php:
+    name: Step fails with live.php absent
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out fiatlord
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The real step relies on PHP being present; installing it here so the
+      # failure below is the missing live.php, not a missing interpreter (which
+      # would pass for the wrong reason).
+      - name: Install PHP CLI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends php-cli
+          php -v
+
+      - name: Remove live.php
+        run: |
+          set -euo pipefail
+          if [ ! -f build/web/live.php ]; then
+            echo "::error::build/web/live.php is already absent; this check would prove nothing"
+            exit 1
+          fi
+          rm -rf build/web/live.php
+          if [ -e build/web/live.php ]; then
+            echo "::error::build/web/live.php still exists after removal"
+            exit 1
+          fi
+          echo "build/web/live.php removed"
+
+      # The exact step from dashboard.yml's php-regression job, with its status
+      # captured so it can be asserted on instead of stopping the job.
+      - name: The harness step must fail with the skip annotations
+        run: |
+          set -uo pipefail
+          if [ -z "${GITHUB_STEP_SUMMARY:-}" ]; then
+            GITHUB_STEP_SUMMARY=/tmp/sse-skip-guard-summary.md
+          fi
+          set +e
+          {
+            # Which PHP the worker pool and the stream timings ran against.
+            php -v
+            python3 - <<'PY'
+          import sys
+          import unittest
+
+          suite = unittest.defaultTestLoader.loadTestsFromName(
+              "database.deploy.test_live_sse"
+          )
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          for test, reason in result.skipped:
+              print(f"::error::{test} was skipped: {reason}")
+          if result.skipped:
+              print(
+                  f"::error::{len(result.skipped)} live.php harness test(s) were "
+                  "skipped; PHP is installed above and live.php is checked in, so "
+                  "every test should run, and a skip is not coverage"
+              )
+          sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)
+          PY
+          } 2>&1 | tee "$RUNNER_TEMP/sse-skip-guard.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          cat "$RUNNER_TEMP/sse-skip-guard.log" >> "$GITHUB_STEP_SUMMARY"
+
+          {
+            echo "### SSE fail-on-skip check"
+            echo
+            echo "- harness exit status: \`$status\` (expected non-zero)"
+            echo "- ::error:: annotations on the log: $(grep -c '^::error::' "$RUNNER_TEMP/sse-skip-guard.log" || true)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$status" -eq 0 ]; then
+            echo "::error::the harness step passed with live.php absent, so the fail-on-skip path in dashboard.yml is not enforced"
+            exit 1
+          fi
+          if ! grep -q '^::error::' "$RUNNER_TEMP/sse-skip-guard.log"; then
+            echo "::error::the harness step failed, but printed no ::error:: annotations; that is not the skip path (a traceback or a crash looks like this too)"
+            exit 1
+          fi
+          if ! grep -q 'was skipped' "$RUNNER_TEMP/sse-skip-guard.log"; then
+            echo "::error::the harness step failed without reporting a skip, so the failure is not the missing live.php"
+            exit 1
+          fi
+          if ! grep -q 'live.php is not in this checkout' "$RUNNER_TEMP/sse-skip-guard.log"; then
+            echo "::error::the harness skipped for a reason other than the missing live.php; the check would pass for the wrong reason"
+            exit 1
+          fi
+          echo "the harness step exited $status with the skip annotations, as intended"

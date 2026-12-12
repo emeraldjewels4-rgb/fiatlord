@@ -1,26 +1,65 @@
 # Deposit checklist
 
 Ordered, top-to-bottom checklist for mirroring the working project from the operator's
-machine into this repository in **one commit**, as the README's "Script and config deposit"
-item requires. Paths follow the README's "Intended layout" exactly.
+machine into this repository. Paths follow the README's "Intended layout" where that layout
+covers them; "Where this repository stands" below lists what it does not, and the one naming
+scheme that has not been deposited.
+
+The deposit landed in several commits rather than the single one this checklist originally
+asked for, and steps 2–12 are satisfied by the files on `main` today. Those steps therefore
+record what to copy on a **re-deposit** and the check that still has to pass — they are not a
+statement that the file is missing. Step 13's `docs/runbook.md` is written here rather than
+copied, and step 14 applies to the next deposit.
 
 Two rules, both from the README:
 
 - **Copy, do not rewrite.** Each file is taken byte-for-byte from the working project so this
   repo and the project never diverge. If a file needs a change, change it upstream first. The
-  only file authored here is this checklist.
+  files written in this repository rather than taken from the project are listed under "Where
+  this repository stands".
 - **No values in the repo.** Nothing mirrored may contain a credential. Hosts, ports, users and
   passwords live in `deploy/secrets.env`, which is untracked, or in the operator's own store.
   This document records *where* each value goes, never *what* it is — the value column below
   stays empty until the operator fills it in on the machine.
 
+## Where this repository stands
+
+Every path the checklist names is on `main`. The differences from the layout it was written
+against:
+
+- **The connector filenames are not node-suffixed here.** `deploy/connectors/` holds one triple
+  for the whole project — `source-mariadb.json`, `sink-mutable.json`, `sink-ledger.json` — and
+  no `source-mariadb-<node>.json` or `sink-<node>-{mutable,ledger}.json` exists. Preflight
+  accepts either form and prefers the per-node file when both are present
+  (`connector_file()` in `deploy/bootstrap-deploy.sh`), so today's files are complete for a
+  deployment; a per-node set is three new files per node, not a rename. The connector `name`
+  fields are the node-less `mariadb-source-1`, `jdbc-sink-mutable-1`, `jdbc-sink-ledger-1`. No
+  connector filename carries a node, and the names that do appear — the `origin_node` enum in
+  `sql/schema.sql` (`windows`, `linux`, `x10`) and the README's host bullet — are the stack's
+  defaults, not a per-deployment list. Which nodes exist stays the operator's to supply.
+- **`kafka-connect/` sits at the repository root**, beside `deploy/`, `sql/`, `scripts/` and
+  `docs/` — not under `deploy/`. `kafka-connect/OriginNodePredicate.java` and
+  `kafka-connect/pom.xml` are there, and neither is built by a workflow nor referenced by a
+  connector or properties file: the predicate is source only, as the README says.
+- **Files written here, not deposited**, so "copy from the working project" does not apply to
+  them: `sql/soft-delete.sql`, `sql/verify-keys.sql`, `scripts/recon_check.py`,
+  `scripts/gate.py`, `scripts/coins_check.py`, `scripts/sql_reader_check.py`,
+  `scripts/test_coins_check.py`, `scripts/test_apply_consumer.py`,
+  `scripts/test_sql_reader_check.py`, `deploy/dry-run.sh`, `deploy/test-gate-cases.sh`,
+  `docs/soft-delete-recon.md`, `deploy/DEPOSIT.md` itself, and everything under
+  `.github/workflows/`.
+- `docs/DATABASE-OPTIONS.md` is under `docs/`; preflight also accepts
+  `deploy/DATABASE-OPTIONS.md` (`db_options_file()`), which is why step 2 names both.
+
 ## Before you start
 
 1. Operator machine reachable, and you know which nodes exist. Do not infer node names from
    this repo: the README's layout only defines the file naming scheme `source-mariadb-<node>.json`
-   and friends, and the only node name that appears anywhere in the bundle is `x10`, via the
-   `X10_*` keys in `deploy/secrets.env.example`. Take the real list from the operator.
-2. Clean tree on a branch off `main`; the whole deposit lands as one commit.
+   and friends, no connector file carries one, and the names that do appear — the `origin_node`
+   enum in `sql/schema.sql` (`windows`, `linux`, `x10`) and the README's host bullet — are the
+   stack's defaults, not a per-deployment list. Take the real list from the operator.
+2. Clean tree on a branch off `main`. A re-deposit lands as one commit; the deposit already
+   here landed in several, so `git log` on the paths below shows more than one.
 3. `deploy/bootstrap-deploy.sh`, `deploy/Makefile` and `deploy/deploy` already exist here.
    Never overwrite them from the operator's copy without reading the difference first — see
    the last section.
@@ -32,7 +71,7 @@ the value column on the operator's machine only; do not write values into this f
 
 | Detail | Lands in | Agrees with | Value |
 | --- | --- | --- | --- |
-| Each node's name | the `connectors/*.json` filenames: one triple per node (`*-<node>-*.json`), or the single-node triplet the project ships today | `origin_node` inside the source connector; `OriginNodePredicate` allowlist | |
+| Each node's name | the `connectors/*.json` filenames: the unsuffixed triple on `main` today, or one triple per node (`*-<node>-*.json`) when the operator wants per-node configs | `origin_node` inside the source connector; `OriginNodePredicate` allowlist | |
 | Each node's suffix: the node name uppercased, with `-` folded to `_` | the `<KEY>__<SUFFIX>` names in `deploy/secrets.env` | the connector filenames; one suffix per node, no two nodes folding to the same one | |
 | Connect worker listener / advertised host and port | `deploy/connect-distributed.properties` | `KAFKA_CONNECT_HOST` / `KAFKA_CONNECT_PORT` | |
 | Connect worker REST credentials | `deploy/secrets.env` (`KAFKA_CONNECT_*`) | worker's REST auth | |
@@ -133,8 +172,9 @@ as well.
 
 ### 5. `deploy/connectors/` — one triple, per node if there is more than one
 
-The project ships one triple for the whole stack. With more than one node the same three
-files are written per node, and preflight prefers the per-node file when both exist:
+This repository carries one triple for the whole stack, unsuffixed, and preflight uses it for
+every node. With more than one node the same three files are written per node, and preflight
+prefers the per-node file when both exist — no per-node file is present today:
 
 - [ ] `deploy/connectors/source-mariadb.json` (or `source-mariadb-<node>.json`) — Debezium source.
 - [ ] `deploy/connectors/sink-mutable.json` (or `sink-<node>-mutable.json`) — JDBC sink, mutable tables.
@@ -162,10 +202,9 @@ files are written per node, and preflight prefers the per-node file when both ex
       `CONNECT_SOURCE_DB_PASSWORD` / `CONNECT_SINK_DB_PASSWORD` keys. A literal there is a
       placeholder, never the value to use. See "Gaps in the deposit as it stands".
 
-Count check before moving on: `ls deploy/connectors/*.json | wc -l` prints `3` for the
-single-node triple, or three times the node count when the files are per node. The number is
-the check, not the status — the pipeline's exit code is `wc`'s, so it reads `0` even when the
-count is wrong.
+Count check before moving on: `ls deploy/connectors/*.json | wc -l` prints `3` today, and `3`
+per node once the files are per node. The number is the check, not the status — the pipeline's
+exit code is `wc`'s, so it reads `0` even when the count is wrong.
 
 ### 6. `scripts/apply_consumer.py`
 
@@ -296,6 +335,10 @@ What it must do — the contract, not an implementation:
 
 ### 11. `kafka-connect/OriginNodePredicate.java`
 
+Present at the repository root in `kafka-connect/`, not under `deploy/`. Nothing compiles or
+runs it — no connector, properties file or workflow refers to it — so this step is about what
+the file must contain, not about it being absent.
+
 - [ ] Copy from the working project.
 - [ ] Check: fails closed on null/unknown `origin_node` (README), and its allowlist contains
       exactly the node names the deployment uses (the per-node files from step 5, or the node
@@ -303,18 +346,24 @@ What it must do — the contract, not an implementation:
 
 ### 12. `kafka-connect/pom.xml`
 
+Present at the same path (`artifactId` `kafka-connect`); no workflow builds it.
+
 - [ ] Copy from the working project.
 - [ ] Check: builds the predicate above; pin versions as the working project has them.
 
 ### 13. `docs/runbook.md`
 
-- [ ] Copy from the working project.
-- [ ] Add, or confirm it already has, the operator checklist the README names: the one-page
-      host/port matrix from the table, the node list, and the install → verify → recon order.
-      This is the only step where content is added rather than copied, and only for details
-      that exist on the operator's machine.
+Present, and written here rather than copied: it names this repository's files and their exit
+codes, and it holds the operator checklist the README points at — the host/port matrix, the
+node list, and the install → verify → recon order. A re-deposit must not overwrite it with the
+working project's copy without reading the difference first; machine-side values belong in
+`deploy/secrets.env` and the operator's own config, not here.
 
-### 14. Single commit
+- [ ] Keep the matrix, node list and install → verify → recon order in whatever version lands.
+
+### 14. Single commit (for the next deposit)
+
+The deposit has already landed in several commits, so this step is what a re-deposit does.
 
 - [ ] `git add` the mirrored files and `docs/runbook.md`. Never `git add -A` on a tree that
       holds `deploy/secrets.env`.
@@ -336,38 +385,47 @@ exit `0` or `2`, so it is not what you judge the deposit by.
 deploy/deploy gate                  # separate pre-flight; 4 NOT RUN when nothing on the machine can check
 deploy/deploy install NODE=<node>   # 4 NOT RUN   -- deposit complete, nothing executed on a node
 deploy/deploy upgrade NODE=<node>   # 4 NOT RUN   -- schema-only path, same placeholder steps
-deploy/deploy verify  NODE=<node>   # 4 NOT RUN   -- placeholders, and recon 0 or 4; see below
-deploy/deploy recon   NODE=<node>   # 3 BLOCKED   -- checker not deposited; 0 clean / 1 drift once it is
+deploy/deploy verify  NODE=<node>   # 2 here (recon cannot start); 4 with a clean recon
+deploy/deploy recon   NODE=<node>   # 2 here (no RECON_HOST/RECON_TOKEN); 0 clean / 1 drift / 3 unreadable
 ```
 
 The node goes in as `NODE=<node>`; a bare positional node is a usage error (`64`).
 
 What each code means here:
 
-- `gate` is the pre-deploy gate `main` landed: selftests, the explorer check and the coins
-  check, then the highest-severity child code. It is a **separate target** taking no node,
-  because its checks are about the machine rather than the deposit or the node — `pytest`, a
-  probe script, a live coins endpoint. `install` and `upgrade` name it and do not run it, so
-  their code describes the deposit, and a machine without that tooling still reaches `4 NOT
-  RUN` instead of being stuck at the gate forever. Run it before deploying.
+- `gate` is the pre-deploy gate `main` landed: selftests and the coins check, then the
+  highest-severity child code. It is a **separate target** taking no node, because its checks
+  are about the machine rather than the deposit or the node — `pytest`, a live coins endpoint.
+  `install` and `upgrade` name it and do not run it, so their code describes the deposit, and a
+  machine without that tooling still reaches `4 NOT RUN` instead of being stuck at the gate
+  forever. Run it before deploying.
+
+  The explorer probe is not one of the gate's steps: this repository carries no explorer
+  endpoint, payload shape or credential, so a probe here could only be a stub that always
+  passes. Both implementations run selftests and coins, and neither reports `2` for a missing
+  probe. Restoring the step means changing `scripts/gate.py`, the shell gate, the decision table
+  in `deploy/test-gate-cases.sh` and the README together.
 
   Without `scripts/gate.py` in the checkout the gate falls back to the machine-side commands
-  `main` called: `${OPT_SCRIPTS:-/opt/scripts}/{selftest,explorer,coins-check}.sh`, same order,
-  same aggregation, a missing one reported as `2 HARNESS ERROR` naming the path — not skipped as
-  `4 NOT RUN`, which ranks below a failure and would let the gate pass without it.
+  `${OPT_SCRIPTS:-/opt/scripts}/{selftest,coins-check}.sh`, same order, same aggregation, a
+  missing one reported as `2 HARNESS ERROR` naming the path — not skipped as `4 NOT RUN`, which
+  ranks below a failure and would let the gate pass without it.
   `OPT_SCRIPTS` exists so `deploy/dry-run.sh` can exercise that branch against a stand-in
   directory; a real machine leaves it unset.
 
-  Two things stay `4 NOT RUN` in both implementations. `pytest` missing skips the selftests step,
-  and the coins check finding **no timestamp provider at all** — its `unreadable-timestamp` with
-  `source: null` and no `error` — is skipped, because a machine with no provider has not produced
-  a verdict about the node and must not read as a failure. A missing check script is not in that
-  set: `scripts/explorer_check.py` or `scripts/coins_check.py` absent is `2 HARNESS ERROR` naming
-  the path, since a step that cannot exist yet is not a step that merely did not run. A check that
-  **runs** keeps its own code: a malformed attestation still reports `2`, stale still `1`, an
-  unconfigured refresh still `3`. On this tree the selftests step and the coins step are skipped
-  as `4` while the absent explorer script makes the gate `2`, and `install` / `upgrade` are
-  unaffected either way at `4`.
+  `4 NOT RUN` exists only in the shell gate, and it has both readings: it skips the selftests
+  step when `pytest` cannot be imported, and skips coins when the check finds **no timestamp
+  provider at all** — its `unreadable-timestamp` with `source: null` and no `error` — because a
+  machine with no provider has not produced a verdict about the node and must not read as a
+  failure. `scripts/gate.py` has neither reading: it runs pytest through the interpreter, so a
+  missing `pytest` is a failed step (`1`), and it hands the checker no data, so its coins step is
+  `2`. A missing check script is skipped in neither: `scripts/coins_check.py` absent is
+  `2 HARNESS ERROR` naming the path, since a step that cannot exist yet is not a step that merely
+  did not run. A check that **runs** keeps its own code: a malformed attestation still reports
+  `2`, stale still `1`, an unconfigured refresh still `3`. On this tree the shell gate reports
+  both steps as skipped `4`, and `scripts/gate.py` reports `2` for the same machine (selftests
+  fails at `1`, coins is `2`, and `2` outranks `1`); `install` / `upgrade` are unaffected either
+  way at `4`.
 - `4 NOT RUN` on `install`, `upgrade` and `verify` is the pass condition for this checklist:
   the deposit is complete and nothing has run against a node yet. Both documented paths are
   covered — `install` for a fresh node, `upgrade` for an existing one, schema-only.
@@ -390,14 +448,15 @@ What each code means here:
   `3 BLOCKED` means it started and a node could not be read: a rejected credential, an unreachable
   endpoint, or a captured table without `deleted_at`. No report was read either way. `0` is a
   clean report, `1` is drift on the node, and `4` means one node or a table that is not there yet.
-  That code is why
-  `verify` reports `3` here rather than `4`: recon's code is folded in, and `3` outranks `4`,
-  so a deposit whose read-only check never ran cannot show the pass condition.
+  That code is why `verify` reports recon's
+  own result rather than `4`: with no `RECON_HOST`/`RECON_TOKEN` recon reports `2`, and both `2`
+  and `3` outrank `4`, so a deposit whose read-only check never ran cannot show the pass
+  condition.
 
 Close with:
 
 ```sh
-git log --oneline -1    # exits 0; one commit holding every path above
+git log --oneline -3    # exits 0; the commits holding every path above
 git status --short      # exits 0 and prints nothing (deploy/secrets.env is ignored)
 ```
 
@@ -415,7 +474,9 @@ is. The two password strings in the connector files are named placeholders (`PLA
 `PASSWORD`), not credentials and not a leak; they are still wrong for a registration-ready
 config, because a literal sitting in a config is one edit away from being used by mistake.
 
-The rest are missing files and one transform that does not match the README's design. They are
+The rest are the per-node connector naming scheme that has not been deposited, a checker that is
+not installed on any machine, one transform that does not match the README's design, and the
+placeholder passwords. They are
 deliberately not patched here: this checklist's first rule is copy, do not rewrite, so each is a
 change to make in the working project and then re-deposit — and each needs content only that
 project has (node names, the explorer's endpoints, the recon queries), which inventing here would
@@ -423,7 +484,7 @@ be exactly what this document exists to prevent.
 
 | Path | What is here | Who supplies it | Today |
 | --- | --- | --- | --- |
-| `scripts/explorer_check.py` | absent, though `scripts/gate.py` runs it and the README's gate names it | the working project | both gates exit `2 HARNESS ERROR` naming the missing path, so the gate cannot pass without it |
+| `scripts/explorer_check.py` | absent, and no longer a gate step: both gates run selftests and coins only | the working project, if it wants a probe on the machine | not part of the gate, so its absence cannot make the gate `2`; a stub here would be a verdict nothing produced |
 | `scripts/recon_check.py` | present (step 7), but not installed on any machine | operator: copy to `/usr/local/bin` and `chmod +x`, then set `RECON_HOST`/`RECON_TOKEN` in `/etc/recon/config` | until the config exists, `recon` reports `2 HARNESS ERROR` (its vars are empty) and `verify` inherits `2` |
 | `deploy/connectors/source-mariadb.json` | config key `"database.password": "PLACEHOLDER"` | operator, from `CONNECT_SOURCE_DB_PASSWORD` in `deploy/secrets.env`, at registration | a placeholder, so step 5 accepts it; a real value here would be the defect |
 | `deploy/connectors/sink-mutable.json`, `deploy/connectors/sink-ledger.json` | config key `"connection.password": "PASSWORD"` | operator, from `CONNECT_SINK_DB_PASSWORD` | same |
@@ -440,8 +501,10 @@ and `install` / `upgrade` no longer depend on the machine's gate, so they are un
 `deploy/dry-run.sh` replays the steps that need no operator: it copies this checkout to a
 temporary directory, writes `deploy/secrets.env` from the example, then runs the checks from
 steps 1, 2, 5, 9 and 10 and the four commands from step 15 against the deposit as it stands here
-— no stub files and no invented connector names. It exits `0` when every check passes and
-`install` / `upgrade` / `verify` / `recon` report `4/4/4/4`, `1` when one of them does not
+— no stub files and no invented connector names. It exits `0` when every check passes,
+`install` and `upgrade` report `4`, and `verify` / `recon` report `2` (their config is empty on
+a machine with no `RECON_HOST`/`RECON_TOKEN`, so they must not read as a pass); `1` when a check
+does not
 (leaving the scratch tree and its logs behind for reading), and `2` when the harness itself
 could not run. `NODE=<name>` runs it for another node.
 
@@ -459,6 +522,13 @@ true fails here instead of on a node.
 | `deploy/secrets.env` | untracked by design; holds the only real values |
 | `deploy/secrets.env.example` | already here; touched only if a new key is needed |
 | `deploy/dry-run.sh` | authored here: replays this checklist in a throwaway copy |
+| `deploy/test-gate-cases.sh` | authored here: pins the gate's decision table, run by `deploy/dry-run.sh` |
+| `deploy/test_live_sse.py` | taken from fiatlord: the live.php SSE harness its `dashboard.yml` runs as `database.deploy.test_live_sse`. Carried here so a mirror run cannot delete it; it is not part of a node deposit |
+| `deploy/test_live_origin.py` | taken from fiatlord: the live.php origin cases its `dashboard.yml` runs as `database.deploy.test_live_origin`. Carried here so a mirror run cannot delete it; it is not part of a node deposit |
+| `scripts/gate.py`, `scripts/coins_check.py` | authored here; `gate.py` is also pinned byte-for-byte to `ops/gate.py` in `lovewebconnection-cli` by `.github/workflows/byte-identity-check.yml` |
+| `scripts/sql_reader_check.py`, `scripts/test_*.py` | authored here: the reader guard and the Python tests it and `coins_check.py` / `apply_consumer.py` are covered by |
+| `sql/verify-keys.sql`, `docs/soft-delete-recon.md` | authored here: the read-only key probe and the soft-delete design note |
+| `.github/workflows/` | CI for this repository (schema, readers, connector configs, byte identity, the dry run, the mirror); it is not part of a node deposit, and the mirror excludes it |
 
 ## If the operator's bootstrap/Makefile differ from this repo's
 

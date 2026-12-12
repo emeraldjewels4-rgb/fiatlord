@@ -1,0 +1,115 @@
+name: contracts
+
+# MetaKakoon is cited in the plan's Phase 3 gate by bytecode hash, so a change
+# to its cycle rules has to be compiled and exercised here rather than on the
+# machine that changes it. The suite pins the chain clock to a fixed slot, so it
+# is deterministic: a failed assertion fails the job, not just the log.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cycle-tests:
+    name: MetaKakoon cycle tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: contracts/package-lock.json
+
+      # The contracts .gitignore is a whitelist (it ignores everything except
+      # the tracked set). A new contract, library, deploy helper or test file can
+      # therefore be silently dropped by `git status` and never reach the recorded
+      # build or this suite. Confirm the files this job depends on are present and
+      # not gitignored before installing or compiling anything.
+      - name: Verify contracts dependency files are tracked
+        working-directory: contracts
+        run: |
+          set -o pipefail
+          REPO_ROOT=$(git rev-parse --show-toplevel)
+          missing=0
+          for p in MetaKakoon.sol MetaKakoon.build.json Solidarity.sol Solidarity.build.json build.cjs build-solidarity.cjs package.json package-lock.json test/cycle.test.cjs test/solidarity.test.cjs; do
+            rel="contracts/$p"
+            if [ ! -e "$REPO_ROOT/$rel" ]; then
+              echo "MISSING: $rel"; missing=1; continue
+            fi
+            if git -C "$REPO_ROOT" check-ignore --quiet "$rel" 2>/dev/null; then
+              echo "IGNORED: $rel"; missing=1; continue
+            fi
+            if ! git -C "$REPO_ROOT" ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+              echo "UNTRACKED: $rel"; missing=1; continue
+            fi
+            echo "tracked: $rel"
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo
+            echo "FAIL: contracts dependency files are missing, ignored or untracked."
+            echo "The .gitignore whitelist may be silently dropping a file."
+            exit 1
+          fi
+
+      # npm ci installs exactly the pinned ethers, ganache and solc from the
+      # committed lockfile. solc 0.8.24 is the version the recorded creation and
+      # runtime hashes were produced with, so the suite compiles the same source
+      # with the same compiler instead of whatever is newest.
+      - name: Install contract test dependencies
+        run: npm ci --no-audit --no-fund
+
+      # The Phase 3 gate cites creation and runtime digests, so a source edit
+      # that forgets to rebuild has to fail here rather than at deployment time.
+      - name: Recorded bytecode hashes still match
+        id: hashes
+        run: npm run check
+
+      - name: Recorded Solidarity bytecode hashes still match
+        id: solidarity_hashes
+        run: npm run check:solidarity
+
+      # npm test exits non-zero on the first failed assertion, which fails the
+      # step and therefore the check.
+      - name: Run MetaKakoon cycle tests
+        id: cycle
+        run: npm test
+
+      - name: Report cycle test result
+        if: always()
+        run: |
+          {
+            echo "### MetaKakoon contract checks"
+            echo
+            echo "- Command: \`npm run check\` in \`contracts/\`"
+            echo "- Result: \`${{ steps.hashes.outcome }}\`"
+            echo "- Command: \`npm run check:solidarity\` in \`contracts/\`"
+            echo "- Result: \`${{ steps.solidarity_hashes.outcome }}\`"
+            echo "- Command: \`npm test\` in \`contracts/\`"
+            echo "- Result: \`${{ steps.cycle.outcome }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  glossary-drift:
+    name: Solidarity glossary drift check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Regenerate Solidity and Fusion files from the data file
+        run: python fusion/tools/generate_solidarity.py
+
+      - name: Fail if generated files drifted from the data file
+        run: git diff --exit-code -- contracts/Solidarity.sol fusion/examples/solidarity.fusion

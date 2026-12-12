@@ -297,6 +297,128 @@ command line, a chat or a commit. `README.md` covers what each tool does with
 them; this table is only what a fresh checkout has to set before any of them can
 run.
 
+### Coin refresh schedule
+
+The host's cPanel cron is the only scheduled coin refresh: it runs the deployed
+PHP file locally every six hours. The GitHub workflow is manual-only, with
+`workflow_dispatch` and no `schedule`, so it does not run automatically alongside
+the host cron. Both paths call the same
+`public_html/api/web9999/coins.php`; neither path deploys page or API code.
+
+#### Primary schedule: cPanel cron (host-local)
+
+In cPanel → Cron Jobs → Add New Cron Job, use the schedule `17 */6 * * *` and
+this command (cPanel reads the five fields in the account/server timezone, not
+UTC):
+
+```sh
+/usr/local/bin/php "$HOME/public_html/api/web9999/coins.php" >> "$HOME/coins-refresh.log" 2>&1
+```
+
+`$HOME` is the cPanel account home, so the path is
+`$X10_REMOTE_DIR/api/web9999/coins.php`; `X10_REMOTE_DIR` is normally
+`/home/<user>/public_html`. This executes the already-deployed file in place
+and does not upload, rebuild or swap the page or API directory. If
+`/usr/local/bin/php` is not the account's PHP CLI, replace it with the absolute
+path printed by `which php` in cPanel Terminal; cron does not inherit an
+interactive shell's `PATH`. If the cron runner does not expand `$HOME`, replace
+it with the account's absolute path, such as
+`/home/<cpanel-user>/public_html/api/web9999/coins.php`. The log redirect is
+optional but keeps a failed refresh visible.
+
+Direct CLI execution refreshes the coins: `coins.php` treats `PHP_SAPI ===
+'cli'` as a refresh request and skips the HTTP token check entirely. No
+`WEB9999_REFRESH_TOKEN` is needed for this path. Add `--chain=<name>` to
+refresh one chain instead of all of them.
+
+#### Manual fallback: token caller (HTTP)
+
+Use this for a one-off refresh, when the host's PHP CLI is unavailable, or when
+the host cron has failed. It is not a second schedule. POST to the same endpoint
+with the token in `X-Web9999-Token`; set `WEB9999_REFRESH_TOKEN` in the calling
+shell or in the repository secret. Do not paste it into the cPanel cron command
+line or a commit. The value is the raw token, not a `Bearer` credential:
+
+```sh
+curl -fsS --max-time 120 -X POST \
+  -H "X-Web9999-Token: $WEB9999_REFRESH_TOKEN" \
+  https://fiatgod.x10.mx/api/web9999/coins.php
+```
+
+The endpoint does not read a request body and does not require
+`Content-Type`; `--data '{}'` would be ignored. It checks the header with
+`hash_equals`, answers `503` when the host has no configured token, and `403`
+when the header is missing or wrong. Add `?chain=<name>` to refresh one chain.
+A full refresh visits 17 chains with a two-second pause between calls, so allow
+at least 120 seconds.
+
+`coins_refresh.py` sends this request. `.github/workflows/coins-refresh.yml`
+uses it for manual runs only (`workflow_dispatch`); the host cron remains the
+only scheduler. The workflow needs `WEB9999_REFRESH_TOKEN` as a repository secret
+and must be on the default branch for GitHub to offer **Run workflow**. From a
+checkout, the manual commands are:
+
+```sh
+gh workflow run coins-refresh.yml
+WEB9999_REFRESH_TOKEN=... python3 coins_refresh.py
+```
+
+The token is never printed by the caller, and a missing token exits `2` before
+any request. This contract is from
+`api/web9999/coins.php` in `lovewebconnection-cli` at commit
+`5d367cb0bf01992345a5469c64cfc13319d62a78`.
+
+#### Verify a fresh read without deploying
+
+Run the host command once (in cPanel Terminal, or wait for the next cron tick),
+then read the public endpoint. This is a GET only; it does not push, upload or
+alter the page or API tree:
+
+```sh
+python3 - <<'PY'
+import json
+import time
+import urllib.request
+
+url = "https://fiatgod.x10.mx/api/web9999/coins.php"
+with urllib.request.urlopen(url, timeout=30) as response:
+    payload = json.load(response)
+
+if payload.get("ok") is not True:
+    raise SystemExit(f"coin read failed: {payload.get('error') or payload}")
+rows = payload.get("coins") if isinstance(payload.get("coins"), list) else []
+reads = [row["read_at"] for row in rows
+         if isinstance(row, dict) and isinstance(row.get("read_at"), (int, float))]
+if not reads:
+    raise SystemExit("no coin row has read_at; the refresh did not write a reading")
+newest = max(reads)
+age = int(time.time()) - newest
+print(f"newest read_at: {newest} ({age}s ago)")
+if payload.get("stale"):
+    raise SystemExit("the endpoint still reports stale")
+if age > 86400:
+    raise SystemExit(f"the reading is older than 24h: {age}s")
+print("fresh read confirmed")
+PY
+```
+
+`read_at` is the per-chain epoch-seconds value the page uses. A successful
+refresh moves at least one row's `read_at` forward, clears `stale`, and leaves
+the API directory unchanged. Run the verifier before and after the host command
+when you need proof that it changed a row; otherwise it only proves the stored
+reading is already fresh. Do not use `x10_deploy.py push` or `verify` as a
+freshness check: `push` uploads code, and `verify` only proves the deployed
+files answer.
+
+Run the local mock test (no production request) with:
+
+```
+python3 -m unittest test_coins_refresh -v
+```
+
+`--url` overrides the endpoint for staging or a local mock.
+
+### Published host: FiatLord dashboard
 ### Published host: Loveriver Entangle dashboard
 
 **Production is the live dashboard**:
@@ -451,7 +573,29 @@ curl -sS 'https://loveriver-entangle-dashboard.<you>.workers.dev/api/coinspot/pr
 Locally the same binding works offline: `npx wrangler dev`, and once
 `npx wrangler d1 execute loveriver-entangle-prices --local --file build/site-loveriver-entangle.schema.sql`.
 
-Two things about running that locally on Windows:
+For a check that needs no Wrangler, account id or production binding, the
+repository also has a local SQLite-backed D1 harness:
+
+```
+npm run db:hub:local     # apply build/site-loveriver-entangle.schema.sql to .tmp/hub-local.sqlite
+npm run test:hub:local   # fresh temp DB, schema, scheduled capture, then hub routes
+```
+
+Both commands require Node.js 22.13.0+ on the 22.x line, 23.4.0+, or 24+,
+because they use the built-in `node:sqlite` module. That range is recorded in
+the root `package.json` `engines` field. `build/hub_d1_local.mjs` checks the
+runtime before importing SQLite, so an older runner exits `1` with a version
+message and install instruction instead of an import stack trace.
+
+`test:hub:local` stubs the scheduled capture's upstream at `https://hub.invalid`,
+so it makes no network request. It applies the real schema, runs the worker's
+`scheduled()` path to populate `hub_snapshots`, `hub_source_status` and
+`bisq_markets`, and asserts `/api/hub`, `/api/hub/health`,
+`/api/hub/sources/<source>` and `/api/hub/markets?currency=usd&limit=1` against
+that database. Pass `--keep` to retain the temporary database, or `--db <path>`
+to choose one.
+
+Two things about running the Wrangler path locally on Windows:
 
 - **Give the local database a short `--persist-to`.** Miniflare stores it at
   `<persist>/v3/d1/miniflare-D1DatabaseObject/<64 hex>.sqlite-wal`; under a deep
@@ -472,6 +616,90 @@ Two things about running that locally on Windows:
 A dev server left running against the same `--persist-to` can make the next one
 fail with that same `internal error`; stop the old process (its `node.exe`,
 `esbuild.exe` and `workerd.exe` children) before starting another.
+
+#### Scheduled hub capture
+
+`wrangler.jsonc` carries the scheduled trigger for the unified hub:
+
+```jsonc
+"triggers": { "crons": ["*/15 * * * *"] },
+"vars": { "HUB_API_URL": "https://hub.example.com" }
+```
+
+Every fifteen minutes Cloudflare runs the worker's `scheduled()` handler,
+which fetches `${HUB_API_URL}/api/hub` and writes the snapshot to D1: one row in
+`hub_snapshots`, one `hub_source_status` row per source, and one `bisq_markets`
+row per market. `/api/hub` still serves the latest stored snapshot; the cron or
+the authenticated capture route is the only thing that populates it.
+
+`HUB_API_URL` is the public origin of the read-only chain hub server:
+
+```
+node src/cli.ts hub-server --host 0.0.0.0 --port 8700
+```
+
+Put it behind TLS and replace the example origin in `wrangler.jsonc` before
+`npx wrangler deploy`. On Freebuff Sites, set `HUB_API_URL` in Manage site ->
+Variables, not in the manifest: the Sites manifest schema is strict and accepts
+no `triggers` or `vars` fields.
+
+Sites also has no cron field in that manifest. The deployed worker therefore
+exposes an authenticated capture route that runs the same fetch-and-write path:
+
+```sh
+curl --fail-with-body -X POST \
+  -H "authorization: Bearer $HUB_CAPTURE_TOKEN" \
+  -H "content-type: application/json" \
+  --data '{}' \
+  https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site/api/hub/capture
+```
+
+Set `HUB_CAPTURE_TOKEN` as a Sites secret (at least 32 characters; for example
+`openssl rand -hex 32`) and as the GitHub repository secret of the same name.
+The route answers `200` with `{"ok":true,"asOf":"..."}` on a successful
+capture, `401` for a missing or wrong bearer token, `503` when the token,
+`HUB_API_URL`, or `DB` is missing, and `502` when the upstream or the write
+fails. It never returns or logs the token.
+
+`.github/workflows/hub-capture.yaml` runs every fifteen minutes and can be
+started by hand with `gh workflow run hub-capture.yaml`. It defaults to the
+production origin above; set the repository variable `HUB_CAPTURE_URL` to
+override it for another environment. GitHub schedules can be delayed, so the
+workflow is the scheduler, not a guarantee of an exact fifteen-minute cadence.
+
+Do not add `triggers` or `vars` to `build/site-loveriver-entangle.deploy.json`; the deploy
+is rejected. On a Wrangler clone, the `scheduled()` handler still runs from the
+`wrangler.jsonc` cron and does not need the token.
+
+The worker checks do not call the network. They stub `fetch`, exercise both the
+populated `*/15` path and `POST /api/hub/capture` (authorized, unauthorized,
+unconfigured, upstream failure and method refusal), and assert the requested
+URL, the snapshot row, all six source status rows, and both Bisq market rows, so
+a capture that stops writing is a staging failure rather than an empty hub
+later.
+
+#### Admin gate
+
+`POST /api/admin/login`, `GET /api/admin/session` and `POST /api/admin/logout`
+are disabled until the Worker environment has all three secrets below. There is
+no built-in identity or fallback credential; an unset or malformed value answers
+`503` rather than opening the surface.
+
+| Variable | Required | Value |
+|---|---|---|
+| `ADMIN_PASSWORD_HASH` | yes | base64url PBKDF2-SHA256 of the admin password, 100000 iterations, 32-byte key |
+| `ADMIN_PASSWORD_SALT` | yes | base64url random salt, at least 16 bytes |
+| `ADMIN_SESSION_SECRET` | yes | base64url random HMAC key, at least 32 bytes; independent of the password |
+| `ADMIN_SESSION_TTL_SECONDS` | no | session lifetime, 60..86400; default 28800 |
+
+Set them with `npx wrangler secret put <NAME>`, or in the Freebuff Sites
+environment's Secrets panel. Do not put them in `wrangler.jsonc`, a committed
+`.env`, or the repository. The password itself is never stored; only its salted
+hash is compared.
+
+A login sets `__Host-fiatlord_admin`, an `HttpOnly`, `Secure`,
+`SameSite=Strict` cookie signed with `ADMIN_SESSION_SECRET`. Login and logout
+also reject a request whose `Origin` is not this host.
 
 #### Prices: live from CoinSpot, not simulated
 
@@ -620,8 +848,9 @@ build answered. `GET /api/version` does. Production currently answers:
 ```
 
 That is the 30 November 2026 hub build, not current `main`. A host built from
-the source in this checkout answers its own worker id, printed by
-`node build/worker-id.mjs`, with assets `3cf4bdcd06c0` and `db: "bound"`.
+the source in this checkout answers
+`{"ok":true,"worker":"a86f49e2be68","assets":"3cf4bdcd06c0","db":"bound"}`;
+recompute `worker` with `node build/worker-id.mjs` after any edit.
 
 - `worker` is sha256 of `build/site-loveriver-entangle.worker.js` with that value zeroed
   out, so it moves with any edit to the worker and can be recomputed from a
@@ -670,7 +899,8 @@ The warning above has two outcomes, and they are not interchangeable:
 
 The hub's worker source is not in this repository, so nothing here can rebuild
 it: `git checkout` and `build/make_site_loveriver_entangle.py` produce the `main` row, not
-the hub row. A saved copy of the live shell or its `/assets` files is also not
+the hub row. The proxy route alone is not the hub: the 20,756-byte shell and its
+`/assets` bundle are still unrecovered. A saved copy of the live shell or its `/assets` files is also not
 enough, because the worker id is a hash of the worker source they do not
 contain. Restore the deployment, or recover the source or build artifact first.
 
@@ -812,18 +1042,29 @@ POST /repos/emeraldjewels4-rgb/fiatlord/actions/workflows/live-check.yaml/dispat
 
 The workflow file is `.yaml` rather than `.yml` because it was renamed once to
 test whether a fresh path - and therefore a fresh workflow id - would make the
-cron register. It did not.
+cron register. At the time it did not.
 
-The missing cron is repository-wide, not specific to this workflow. A throwaway
+> **Status update (2026-12-03):** GitHub schedule events are firing now. The
+> `live-check` workflow has 18 `schedule` runs from 2026-11-25 through
+> 2026-12-02, the latest at `2026-12-02T18:07:56Z`; 15 succeeded and 3 failed.
+> The cadence is still far below the requested 30 minutes: those 18 runs are
+> roughly three per day, and the newest was 13 hours old when checked. Treat
+> GitHub as a working but delayed scheduler, not a strict 30-minute one. The
+> outage notes below are history; the external dispatch fallback is optional
+> rather than required. The coin-refresh workflow is manual-only and is not on
+> `main` yet.
+
+The earlier missing cron was repository-wide, not specific to this workflow. A throwaway
 `.github/workflows/cron-probe.yaml` containing only `on: schedule: - cron: "*/5
 * * * *"` and one `echo` step was committed and registered as its own workflow
 id 430466537, `active`, at 14:47:46Z. It then produced no run of any event
 across the 14:50Z, 14:55Z, 15:00Z, 15:05Z and 15:10Z ticks (watched to 15:12Z),
 and the repository's `schedule`-event count stayed at zero. A minimal scheduled
 workflow that GitHub accepts and lists as `active` while never firing is not a
-problem with a workflow file, so renaming, editing or re-adding probes tests
-nothing: every scheduled workflow here is affected, and the fix has to be at the
-repository or account level, or by triggering runs from outside GitHub.
+problem with a workflow file, so renaming, editing or re-adding probes tested
+nothing: at the time, every scheduled workflow here was affected, and the fix
+had to be at the repository or account level, or by triggering runs from outside
+GitHub.
 
 What is ruled out, from the repository itself: it is not a fork (`fork: false`,
 `parent: null`), not archived and not disabled, the file sits on the default
@@ -1220,31 +1461,72 @@ A reset costs the carry-over only: live quotes keep working, and
 `?diag=stored` reports `present:false` until the next mirror write.
 
 ### Drift reporting: x10_agent
+### Drift and coin freshness: x10_agent
 
 `x10_agent` **reports drift and never repairs it**. On each scheduled pass its
 `check_drift()` compares every file `x10_deploy` manages with the deployed copy:
-`build/web/*.php`, and the page served at `/`, whose tracked copy is
-`build/web/web9999/index.html` against the host's
+`build/web/*.php`, the shared `build/web/live.js`, and the page served at `/`,
+whose tracked copy is `build/web/web9999/index.html` against the host's
 `public_html/web9999/index.html`. The page is in `x10_deploy.PAGES` precisely
 because `push` used to skip it, so a hand edit on the server left no trace. A
 missing or changed file is a fault: the output says `FAULT ...; no upload`, the
 check returns `False`, and the task exits non-zero.
 
+The same existing scheduled pass reads `/api/web9999/coins.php` and fails when
+the response is not `ok`, has no numeric `read_at`, reports `stale`, or whose
+newest `read_at` is older than 24 hours. It never refreshes the endpoint and
+adds no scheduler. A fault prints `coins : FAULT ...`, makes the pass exit 1,
+and is recorded with the other results in `web9999_agent_log`.
+
 It does not call `x10_deploy.push()`, does not write to `public_html`, and does
-not restore a previous page, API file, or root PHP file. Publishing stays a
-deliberate manual action after reviewing the drift:
+not restore a previous page, shared asset, API file, or root PHP file. Publishing
+stays a deliberate manual action after reviewing the drift:
 
 ```
 $PY x10_deploy.py status
 $PY x10_deploy.py push
 ```
 
+### Live SSE cost bound
+
+`live.php` is a bounded relay, not a true push source: the host's PHP/MySQL
+endpoints cannot notify a reader when data changes. It holds one PHP worker per
+reader for at most **15 seconds** (with a **20-second hard PHP execution cap**),
+serves at most **8 concurrent readers**, and
+allows one upstream read per **10 seconds** across all readers. Readers that
+cannot get the cache lock receive the last snapshot marked stale; they never
+start a second upstream read. A busy stream closes immediately with a 10-second
+retry hint. The browser reconnects with backoff and closes the stream when the
+tab is hidden or offline. The shared client is `/live.js`, loaded by both pages;
+both it and `live.php` are managed by `x10_deploy` and checked for drift.
+
+The relay's self-URL uses a validated `Host`; when that value is loopback,
+private/reserved or single-label, a valid public `X-Forwarded-Host` wins.
+Otherwise `X-Forwarded-Host` is the fallback and `SERVER_NAME` is last.
+`X-Forwarded-Proto` and `X-Forwarded-Port` describe the public scheme and port,
+so an internal proxy name cannot become the API origin. The Host/forwarded cases
+are pinned by
+`python -m unittest database.deploy.test_live_origin` (it needs `php` and skips
+with a reason when the CLI is unavailable).
+
+The lifetime, 8-stream cap, busy retry and shared-upstream read are exercised
+against the real `live.php` over HTTP by a local harness with a fake upstream:
+
+```
+PHP_BIN=/path/to/php python3 -m unittest database.deploy.test_live_sse -v
+```
+
+It takes about 16 seconds because the first case waits for the real 15-second
+rotation, and it skips with a reason when no PHP CLI is available.
+
 ### Patch drafting: x10_ai_review
 
 `x10_ai_review` **only drafts patches**. The nightly task runs
 `build/x10_autoupgrade.cmd`, which invokes `x10_ai.py review`; that writes a
 proposal to `build/ai/patch-*.json` and logs the result in
-`build/ai/upgrade.log`. It applies nothing and uploads nothing.
+`build/ai/upgrade.log`. It applies nothing and uploads nothing. The
+`autoupgrade` in the filename is historical: it selects what to draft, not what
+to publish.
 
 The manual `x10_ai.py apply` path is local-only: it validates a saved patch and
 writes it under `build/web`, with no `public_html` upload, live verification, or

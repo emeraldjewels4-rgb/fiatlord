@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { Chain } from "../src/chain.ts";
 import { configuredFiatVenues, loadConfig } from "../src/config.ts";
 import { generateKeyPair } from "../src/crypto.ts";
 import { fiatPriceSource } from "../src/prices.ts";
@@ -39,7 +40,7 @@ test("the shipped config loads and pins the documented genesis instant", () => {
   const config = loadConfig("chain.config.json", {});
 
   assert.equal(config.chainId, "loveriver-entangle-1");
-  assert.equal(config.genesis.timestamp, 1796083200000);
+  assert.equal(config.genesis.timestamp, 1797076800000);
   assert.equal(config.p2p.port, 20100);
   assert.equal(config.rpc.port, 8545);
   assert.equal(config.mining.enabled, false);
@@ -49,31 +50,65 @@ test("the shipped config loads and pins the documented genesis instant", () => {
   );
 });
 
-test("accepts valid LVR fee and burn addresses", async () => {
+test("null maxSupply removes the cap instead of restoring the default", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    genesis: { maxSupply: null },
+  });
+
+  const config = loadConfig(path, {});
+  assert.equal(config.genesis.maxSupply, undefined);
+});
+
+test("the shipped config keeps the fee wallet while fees are off, and the fork uses it", async () => {
+  const config = loadConfig("chain.config.json", {});
+
+  assert.equal(config.fees.enabled, false, "the protocol fee is off before the fork");
+  assert.equal(config.fees.wallets.nightowl, "flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo");
+
+  config.dataDir = await tempDir();
+  config.p2p.port = 0;
+  config.rpc.port = 0;
+  const chain = await Chain.open(config);
+
+  try {
+    assert.equal(chain.feePolicyAt(172_799), null, "no protocol fee before block 172,800");
+    const policy = chain.feePolicyAt(172_800);
+    if (!policy || policy.mode !== "split") {
+      throw new Error("expected the split fee policy at block 172,800");
+    }
+    assert.equal(policy.treasury, config.fees.wallets.nightowl);
+    assert.equal(policy.minimumFee, 66_000_000n);
+  } finally {
+    await chain.close();
+  }
+});
+
+test("accepts valid NIGHTOWL fee and burn addresses", async () => {
   const address = generateKeyPair().address;
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
     fees: {
       enabled: true,
-      wallets: { lvr: address },
-      burnAddresses: { lvr: address },
+      wallets: { nightowl: address },
+      burnAddresses: { nightowl: address },
     },
   });
 
   const config = loadConfig(path, {});
-  assert.equal(config.fees.wallets.lvr, address);
-  assert.equal(config.fees.burnAddresses.lvr, address);
+  assert.equal(config.fees.wallets.nightowl, address);
+  assert.equal(config.fees.burnAddresses.nightowl, address);
 });
 
-test("rejects an invalid LVR fee wallet even when fees are disabled", async () => {
+test("rejects an invalid NIGHTOWL fee wallet even when fees are disabled", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
-    fees: { wallets: { lvr: `fl${"1".repeat(28)}` } },
+    fees: { wallets: { nightowl: `fl${"1".repeat(28)}` } },
   });
 
   assert.throws(
     () => loadConfig(path, {}),
-    /fees\.wallets\.lvr must be a valid LVR address/,
+    /fees\.wallets\.nightowl must be a valid NIGHTOWL address/,
   );
 });
 
@@ -109,18 +144,18 @@ test("rejects fee policy environment overrides", async () => {
   }
 });
 
-test("rejects an invalid LVR burn address", async () => {
+test("rejects an invalid NIGHTOWL burn address", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
     fees: {
-      wallets: { lvr: generateKeyPair().address },
-      burnAddresses: { lvr: `fl${"1".repeat(28)}` },
+      wallets: { nightowl: generateKeyPair().address },
+      burnAddresses: { nightowl: `fl${"1".repeat(28)}` },
     },
   });
 
   assert.throws(
     () => loadConfig(path, {}),
-    /fees\.burnAddresses\.lvr must be a valid LVR address/,
+    /fees\.burnAddresses\.nightowl must be a valid NIGHTOWL address/,
   );
 });
 
@@ -173,7 +208,7 @@ test("rejects an EVM fee address with a bad checksum", async () => {
 test("rejects mixed-case fee asset keys", async () => {
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
-    fees: { wallets: { LvR: generateKeyPair().address } },
+    fees: { wallets: { NiGhToWl: generateKeyPair().address } },
   });
 
   assert.throws(

@@ -1,7 +1,7 @@
 /**
  * Per-asset fee wallets and the monthly burn.
  *
- * A fee wallet is an ordinary key file plus `asset` and `kind` metadata. LVR
+ * A fee wallet is an ordinary key file plus `asset` and `kind` metadata. NIGHTOWL
  * wallets use the chain's ed25519 format; EVM wallets use an ethers key. The
  * monthly burn sends the whole balance to the configured burn address and,
  * after the transfer confirms, deletes the local key file.
@@ -17,12 +17,18 @@ import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/pro
 import { dirname, resolve } from "node:path";
 import type { ChainConfig } from "./config.ts";
 import { ChainError, errorMessage } from "./errors.ts";
+import { burnAddressFor } from "./fees.ts";
+import {
+  NIGHTOWL_MINIMUM_FEE,
+  nightowlForkHeight,
+  sendFeeAt,
+} from "./nightowl-fork.ts";
 import { createWallet } from "./wallet.ts";
 import type { WalletFile } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
 import { formatAmount, parseAmount } from "./units.ts";
 
-export type FeeWalletKind = "lvr" | "evm";
+export type FeeWalletKind = "nightowl" | "evm";
 
 export interface FeeWalletRecord extends Partial<WalletFile> {
   version: 1;
@@ -51,7 +57,10 @@ export interface CreateFeeWalletOptions {
 export interface BurnOptions {
   rpcUrl: string;
   burnAddress?: string;
-  /** LVR network fee; default 0.001 LVR. */
+  /**
+   * NIGHTOWL network fee; omitted, it follows `sendFeeAt` for the target height
+   * (0.66 NIGHTOWL at and after the fork, 0.001 NIGHTOWL before it).
+   */
   fee?: string;
   /** EVM ERC-20 contract; omit for the native asset. */
   token?: string;
@@ -77,6 +86,9 @@ export interface BurnAllResult {
   ok: boolean;
   result?: BurnResult;
   error?: string;
+  /** True when the asset has no burn address, so there was nothing to do. */
+  skipped?: boolean;
+  reason?: string;
 }
 
 function walletDirectory(config: ChainConfig): string {
@@ -133,21 +145,21 @@ export async function createFeeWallet(
   if (token !== undefined && token.length === 0) {
     throw new ChainError("fee wallet token must be a non-empty EVM address", "bad_token");
   }
-  if (normalized === "lvr" && token !== undefined) {
-    throw new ChainError("LVR fee wallets cannot use an ERC-20 token", "bad_token");
+  if (normalized === "nightowl" && token !== undefined) {
+    throw new ChainError("NIGHTOWL fee wallets cannot use an ERC-20 token", "bad_token");
   }
 
   const path = walletPath(config, normalized);
   await mkdir(dirname(path), { recursive: true });
 
   let record: FeeWalletRecord;
-  if (normalized === "lvr") {
+  if (normalized === "nightowl") {
     const wallet = createWallet();
     record = {
       ...wallet,
       version: 1,
       asset: normalized,
-      kind: "lvr",
+      kind: "nightowl",
     };
   } else {
     const ethers = await import("ethers");
@@ -186,7 +198,7 @@ export async function setFeeWalletToken(
   }
 
   const wallet = await readFeeWallet(config, normalized);
-  if (normalized === "lvr" || wallet.kind !== "evm") {
+  if (normalized === "nightowl" || wallet.kind !== "evm") {
     throw new ChainError(
       `fee wallet ${normalized} is not an EVM wallet; only EVM fee wallets can record an ERC-20 token`,
       "bad_token",
@@ -227,7 +239,7 @@ export async function readFeeWallet(
     throw new ChainError(`fee wallet ${path} is not a JSON object`, "fee_wallet_invalid");
   }
   const record = raw as Partial<FeeWalletRecord>;
-  if (record.kind !== "lvr" && record.kind !== "evm") {
+  if (record.kind !== "nightowl" && record.kind !== "evm") {
     throw new ChainError(`fee wallet ${path} has no valid kind`, "fee_wallet_invalid");
   }
   if (typeof record.privateKey !== "string" || record.privateKey.length === 0) {
@@ -283,7 +295,7 @@ export async function listFeeWallets(config: ChainConfig): Promise<FeeWalletSumm
 }
 
 /**
- * Burn one asset's whole spendable balance. LVR waits for the burn to appear in
+ * Burn one asset's whole spendable balance. NIGHTOWL waits for the burn to appear in
  * a block before deleting the key; EVM waits for a successful receipt. A failed
  * or pending burn never deletes the key.
  */
@@ -302,8 +314,8 @@ export async function burnFeeWallet(
   }
 
   const result =
-    wallet.kind === "lvr"
-      ? await burnLvr(wallet, burnAddress, options)
+    wallet.kind === "nightowl"
+      ? await burnNightowl(wallet, burnAddress, options)
       : await burnEvm(wallet, burnAddress, {
           ...options,
           token: options.token?.trim() || wallet.token,
@@ -331,9 +343,22 @@ export async function burnAllFeeWallets(
   // the same as omitting the flag instead of creating an empty RPC URL.
   const evmRpcUrl = options.evmRpcUrl?.trim() || options.rpcUrl;
   for (const wallet of await listFeeWallets(config)) {
+    // A missing burn address is a deployment choice, not a failure: the timer
+    // skips the asset and stays green until an address is configured.
+    const burnAddress = options.burnAddress ?? burnAddressFor(config.fees, wallet.asset);
+    if (!burnAddress) {
+      out.push({
+        asset: wallet.asset,
+        ok: true,
+        skipped: true,
+        reason: "no burn address configured",
+      });
+      continue;
+    }
     try {
       const result = await burnFeeWallet(config, wallet.asset, {
         ...options,
+        burnAddress,
         // Each EVM wallet knows its own ERC-20 contract. The per-wallet record
         // wins over a global --token so one asset's contract cannot be used
         // for another.
@@ -348,21 +373,38 @@ export async function burnAllFeeWallets(
   return out;
 }
 
-async function burnLvr(
+async function burnNightowl(
   wallet: FeeWalletRecord,
   burnAddress: string,
   options: BurnOptions,
 ): Promise<Omit<BurnResult, "keyDeleted">> {
   const base = options.rpcUrl.replace(/\/+$/, "");
-  const account = await rpcJson<{ balance: string; nonce: number }>(
-    `${base}/api/account/${encodeURIComponent(wallet.address)}`,
-  );
+  const [account, status] = await Promise.all([
+    rpcJson<{ balance: string; nonce: number }>(
+      `${base}/api/account/${encodeURIComponent(wallet.address)}`,
+    ),
+    rpcJson<{ height: number }>(`${base}/api/status`),
+  ]);
   const balance = BigInt(account.balance);
-  const fee = parseAmount(options.fee ?? "0.001");
+  // The burn is a normal transaction, so its default fee has to follow the same
+  // fork rule as `wallet send`: from the fork the fee is the whole protocol fee
+  // and 0.001 NIGHTOWL would be refused by the minimum, so the default becomes that
+  // minimum instead. An explicit --fee below it is named back to the operator.
+  const nextHeight = status.height + 1;
+  const forkActive = nextHeight >= nightowlForkHeight();
+  const fee = options.fee === undefined ? sendFeeAt(nextHeight) : parseAmount(options.fee);
+  if (forkActive && fee < NIGHTOWL_MINIMUM_FEE) {
+    throw new ChainError(
+      `a version-2 fee of ${formatAmount(fee)} NIGHTOWL is below the ` +
+        `${formatAmount(NIGHTOWL_MINIMUM_FEE)} NIGHTOWL minimum; ` +
+        `pass --fee ${formatAmount(NIGHTOWL_MINIMUM_FEE)} or more`,
+      "fee_below_minimum",
+    );
+  }
   const amount = balance - fee;
   if (amount <= 0n) {
     throw new ChainError(
-      `LVR fee wallet ${wallet.address} has ${formatAmount(balance)} LVR; it cannot cover the ${formatAmount(fee)} LVR network fee`,
+      `NIGHTOWL fee wallet ${wallet.address} has ${formatAmount(balance)} NIGHTOWL; it cannot cover the ${formatAmount(fee)} NIGHTOWL network fee`,
       "fee_wallet_empty",
     );
   }
@@ -376,7 +418,7 @@ async function burnLvr(
     body: JSON.stringify(tx),
   });
   if (!accepted.accepted) {
-    throw new ChainError("the node did not accept the LVR burn", "burn_rejected");
+    throw new ChainError("the node did not accept the NIGHTOWL burn", "burn_rejected");
   }
 
   const timeout = options.waitTimeoutMs ?? 120_000;
@@ -389,7 +431,7 @@ async function burnLvr(
     if (status?.inChain) break;
     if (Date.now() >= deadline) {
       throw new ChainError(
-        `LVR burn ${accepted.hash} is still pending; the key was not deleted`,
+        `NIGHTOWL burn ${accepted.hash} is still pending; the key was not deleted`,
         "burn_pending",
       );
     }

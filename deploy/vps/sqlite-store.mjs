@@ -9,7 +9,8 @@
 //   INSERT OR REPLACE INTO price_snapshot (id, fetched_at, prices) VALUES (1, ?, ?)
 //
 // The shim exposes only the D1 surface those statements use: prepare(),
-// bind(), run(), first(). Everything the Worker does with the result -- the
+// bind(), run(), first(), and batch(), which the Worker uses to write several
+// rows at once. Everything the Worker does with the result -- the
 // changes count, the read-after-write confirmation, the five-minute age gate --
 // therefore keeps working unchanged.
 //
@@ -62,6 +63,25 @@ export function openStore(dir) {
     DB: {
       prepare(sql) {
         return new Statement(db, sql);
+      },
+
+      // D1 runs a batch as one transaction and answers one result per statement,
+      // in the order it was given them. The Worker only awaits this call, but
+      // returning the results keeps the shape a D1 client expects.
+      async batch(statements) {
+        const list = Array.isArray(statements) ? statements : [];
+        const results = [];
+        db.exec("BEGIN");
+        try {
+          for (const statement of list) {
+            results.push(await statement.run());
+          }
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+        return results;
       },
     },
     close() {

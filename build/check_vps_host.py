@@ -49,6 +49,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
 STAGE = BUILD / "vps-stage"
 WORKER = BUILD / "site-loveriver-entangle.worker.js"
+# make_vps_bundle ships the esbuild bundle when it exists (the Worker imports
+# @supabase/supabase-js), so the staged copy is compared with that file.
+BUNDLE = BUILD / "site-loveriver-entangle.worker.bundle.js"
+SHIPPED = BUNDLE if BUNDLE.is_file() else WORKER
 WEB = BUILD / "web"
 SERVER = STAGE / "server.mjs"
 TARBALL = BUILD / "loveriver-entangle-vps.tar.gz"
@@ -150,7 +154,7 @@ def check_fresh() -> bool:
     """The built tree must be this checkout's Worker and shell, byte for byte."""
     fresh = True
     pairs = [
-        (WORKER, STAGE / "worker.js", "worker"),
+        (SHIPPED, STAGE / "worker.js", "worker"),
         (WEB / "index.html", STAGE / "public" / "index.html", "shell"),
     ]
     for source, staged, label in pairs:

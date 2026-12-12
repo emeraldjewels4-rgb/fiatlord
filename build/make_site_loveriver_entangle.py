@@ -53,6 +53,7 @@ SOURCE = ROOT / "build" / "web"
 DEST = ROOT / "build" / "site-loveriver-entangle"
 MANIFEST = ROOT / "build" / "site-loveriver-entangle.deploy.json"
 WORKER = ROOT / "build" / "site-loveriver-entangle.worker.js"
+WORKER_BUNDLE = ROOT / "build" / "site-loveriver-entangle.worker.bundle.js"
 WORKER_CHECK = ROOT / "build" / "check_site_worker.mjs"
 ENTRY = "index.html"
 PRICES_ROUTE = "/api/coinspot/prices"
@@ -186,9 +187,9 @@ def route_faults() -> list[str]:
     if module.get("type") != "esm":
         return [f"{MANIFEST.name}: {entry} is {module.get('type')!r}, not esm; {why}"]
     deployed = (MANIFEST.parent / str(module.get("path", ""))).resolve()
-    if deployed != WORKER.resolve():
+    if deployed not in {WORKER.resolve(), WORKER_BUNDLE.resolve()}:
         return [f"{MANIFEST.name}: {entry} deploys {module.get('path')!r}, not "
-                f"{WORKER.name}; {why}"]
+                f"{WORKER.name} or {WORKER_BUNDLE.name}; {why}"]
     return []
 
 

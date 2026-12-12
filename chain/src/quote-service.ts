@@ -1,3 +1,5 @@
+import { assessAudTradeFee } from "./aud-trade-fee.ts";
+import type { AudTradeFee } from "./aud-trade-fee.ts";
 /**
  * The quote desk: one request, every venue that can answer, the best output.
  *
@@ -56,6 +58,8 @@ export interface SourceQuote {
   amountOutHuman: number;
   /** AUD value of the input at the bid, and of the output at the last price */
   valueInAud: number | null;
+  /** Separate AUD assessment; not included in route amounts or collected. */
+  audTradeFee?: AudTradeFee | null;
   valueOutAud: number | null;
   valueInBasis: ValueBasis | null;
   valueOutBasis: ValueBasis | null;
@@ -578,6 +582,12 @@ export class QuoteService {
       };
     }
 
+    for (const quote of quotes) {
+      const cents = quote.valueInAud === null ? NaN : Math.floor(quote.valueInAud * 100);
+      quote.audTradeFee = Number.isSafeInteger(cents) && cents >= 0
+        ? assessAudTradeFee(request.from.symbol, BigInt(cents))
+        : null;
+    }
     const { ranked, best, bestExecutable } = rankQuotes(quotes);
     const priceSources = quotePriceSources({
       book,

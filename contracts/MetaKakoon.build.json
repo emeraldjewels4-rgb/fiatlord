@@ -1,0 +1,20 @@
+{
+  "contract": "MetaKakoon",
+  "source": "contracts/MetaKakoon.sol",
+  "sourceSha256": "0xba1dd450eec12d1d4e09a2417495c4d7047e29e33b65973daf22eef885ddb58a",
+  "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
+  "settings": {
+    "optimizer": false,
+    "optimizerRuns": 200,
+    "evmVersion": "shanghai",
+    "viaIR": false,
+    "metadataBytecodeHash": "ipfs",
+    "remappings": []
+  },
+  "creationBytecodeKeccak256": "0x127e3a73b3d1f68fa8756783883286d28a9c5d85495ef34bb02b3a5ccc7154ca",
+  "runtimeBytecodeKeccak256": "0xf0aeaa29b9088c9cfa72f9dff2e56de5ac6c76a26dfd3a761bf994121930efa0",
+  "creationBytes": 15770,
+  "runtimeBytes": 11223,
+  "warnings": 0,
+  "note": "Keccak-256 over the decoded creation and runtime bytecode, including the CBOR metadata trailer. Any change to source or settings moves both digests, so compare them before relying on a deployment."
+}

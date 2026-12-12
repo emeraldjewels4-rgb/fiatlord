@@ -17,6 +17,7 @@ import type { ChainConfig } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import { errorMessage } from "./errors.ts";
 import { isJsonObject } from "./encoding.ts";
+import { validateEvmTransfer } from "./evm-tx.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
@@ -73,6 +74,7 @@ type Message =
   | { t: "blocks"; blocks: Block[] }
   | { t: "block"; block: Block }
   | { t: "tx"; tx: SignedTx }
+  | { t: "evm-tx"; raw: string }
   | { t: "ping"; at: number }
   | { t: "pong"; at: number }
   | { t: "reject"; reason: string };
@@ -238,6 +240,13 @@ export class P2P {
   broadcastTransaction(tx: SignedTx): void {
     for (const peer of this.connections) {
       if (peer.handshakeDone) this.send(peer, { t: "tx", tx });
+    }
+  }
+
+  /** Passes one accepted raw EVM transfer to every handshaked peer. */
+  broadcastEvmTransaction(raw: string): void {
+    for (const peer of this.connections) {
+      if (peer.handshakeDone) this.send(peer, { t: "evm-tx", raw });
     }
   }
 
@@ -456,6 +465,9 @@ export class P2P {
       case "tx":
         this.handleTransaction(peer, message.tx, true);
         return;
+      case "evm-tx":
+        this.handleEvmTransaction(peer, message.raw, true);
+        return;
       case "status":
         this.noteStatus(peer, message.height, message.work);
         return;
@@ -632,6 +644,7 @@ export class P2P {
     }
 
     this.mempool.removeIncluded(block.transactions);
+    this.mempool.purgeEvm(this.chain.stateView);
     this.log.info("block accepted", { height: block.header.height, hash: blockHash(block.header), from: peer.nodeId });
     this.notePeerTip(peer, block.header.height);
     this.broadcastStatus();
@@ -665,6 +678,35 @@ export class P2P {
     }
   }
 
+  /**
+   * Accepts an EVM transfer relayed by a peer under the same rules as the RPC
+   * endpoint, then passes it on. A peer can send any raw bytes, so every check
+   * runs here before the mempool sees them.
+   */
+  private handleEvmTransaction(peer: Peer, raw: unknown, relay: boolean): void {
+    if (typeof raw !== "string") return;
+
+    try {
+      const transfer = validateEvmTransfer(raw, {
+        chainId: BigInt(this.config.evm.chainId),
+        nextHeight: this.chain.height + 1,
+      });
+      this.mempool.addEvm(transfer, this.chain.stateView);
+    } catch (error) {
+      this.log.debug("peer sent an invalid EVM transfer", {
+        host: peer.host,
+        reason: errorMessage(error),
+      });
+      return;
+    }
+
+    if (relay) {
+      for (const other of this.connections) {
+        if (other !== peer && other.handshakeDone) this.send(other, { t: "evm-tx", raw });
+      }
+    }
+  }
+
   private async acceptBranch(blocks: Block[], peer: Peer): Promise<void> {
     const prevHash = blocks[0]!.header.prevHash;
     if (this.chain.heightOf(prevHash) === undefined) return;
@@ -673,6 +715,7 @@ export class P2P {
       const result = await this.chain.adoptCandidate(prevHash, blocks);
       if (result.adopted) {
         this.mempool.purge(this.chain.stateView);
+        this.mempool.purgeEvm(this.chain.stateView);
         this.log.info("branch adopted", {
           from: peer.nodeId,
           height: result.height,
@@ -712,6 +755,7 @@ export class P2P {
 
         const result = await this.chain.adoptCandidate(prevHash, blocks);
         this.mempool.purge(this.chain.stateView);
+        this.mempool.purgeEvm(this.chain.stateView);
 
         if (!result.adopted) {
           this.log.debug("sync branch not adopted", { from: peer.nodeId, reason: result.reason });

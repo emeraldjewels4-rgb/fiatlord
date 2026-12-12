@@ -13,10 +13,10 @@ import {
   computeMerkleRoot,
   difficultyTargetHex,
   headerHasher,
-  BLOCK_VERSION,
 } from "./block.ts";
+import { blockVersionAt } from "./nightowl-fork.ts";
 import type { Chain } from "./chain.ts";
-import type { Mempool } from "./mempool.ts";
+import type { EvmPendingEntry, Mempool } from "./mempool.ts";
 import { errorMessage } from "./errors.ts";
 import type { Logger } from "./log.ts";
 import { loggerFor } from "./log.ts";
@@ -69,40 +69,52 @@ export class Miner {
     const height = this.chain.height + 1;
     const parent = this.chain.tip;
     const difficulty = this.chain.expectedDifficulty();
-    const reward = blockRewardAt(this.chain.config, height);
+    const reward = blockRewardAt(this.chain.config, height, this.chain.stateView.totalSupply());
 
     const feePolicy = this.chain.feePolicyAt(height);
+    const limit = this.chain.config.mempool.maxBlockTransactions;
     const transactions = this.mempool.selectForBlock(
       this.chain.stateView,
-      this.chain.config.mempool.maxBlockTransactions,
-      feePolicy?.surcharge ?? 0n,
-      feePolicy?.burnAddress,
+      limit,
+      feePolicy,
     );
+    // EVM transfers run after the native transactions. A sender that already
+    // has a native transaction in this block waits for the next one, so every
+    // sender's nonces stay in one order.
+    const evmTransactions = this.mempool.selectEvmForBlock(
+      this.chain.stateView,
+      limit - transactions.length,
+      new Set(transactions.map((tx) => tx.from)),
+    );
+    const feePolicyHash = this.chain.feePolicyHashAt(height);
 
     const timestamp = Math.max(Date.now(), parent.header.timestamp + 1);
     const header: BlockHeader = {
-      version: BLOCK_VERSION,
+      version: blockVersionAt(height),
       chainId: this.chain.config.chainId,
       height,
       prevHash: blockHash(parent.header),
-      merkleRoot: computeMerkleRoot(transactions),
+      merkleRoot: computeMerkleRoot(transactions, evmTransactions.map((entry) => entry.hash.slice(2))),
       stateRoot: ZERO_HASH,
       timestamp,
       difficulty,
       nonce: 0,
       miner: this.address,
+      ...(feePolicyHash === null ? {} : { feePolicyHash }),
     };
 
     let included: SignedTx[] = transactions;
+    let includedEvm: EvmPendingEntry[] = evmTransactions;
     let stateRoot = ZERO_HASH;
     try {
-      stateRoot = this.applyToState(header, included, reward, feePolicy).root();
+      stateRoot = this.applyToState(header, included, includedEvm, reward, feePolicy).root();
     } catch (error) {
       // A transaction became invalid between selection and here; mine an empty block.
       this.log.warn("dropping block transactions", { reason: errorMessage(error) });
       included = [];
+      includedEvm = [];
       header.merkleRoot = computeMerkleRoot([]);
-      stateRoot = this.applyToState(header, included, reward, feePolicy).root();
+      stateRoot = this.applyToState(header, included, includedEvm, reward, feePolicy).root();
     }
     header.stateRoot = stateRoot;
 
@@ -111,17 +123,25 @@ export class Miner {
     for (let nonce = 0; nonce <= NONCE_LIMIT; nonce += 1) {
       if (hash(nonce) < targetHex) {
         header.nonce = nonce;
-        const block: Block = { header, transactions: included };
+        const block: Block = {
+          header,
+          transactions: included,
+          ...(includedEvm.length === 0
+            ? {}
+            : { evmTransactions: includedEvm.map((entry) => entry.raw) }),
+        };
         const result = await this.chain.addBlock(block);
         if (!result.accepted) {
           this.log.warn("mined block rejected", { height, reason: result.reason });
           return null;
         }
         this.mempool.removeIncluded(included);
+        this.mempool.purgeEvm(this.chain.stateView);
         this.log.info("block mined", {
           height,
           hash: blockHash(header),
-          transactions: included.length,
+          transactions: included.length + includedEvm.length,
+          evmTransactions: includedEvm.length,
           difficulty,
         });
         this.onBlock?.(block);
@@ -145,11 +165,18 @@ export class Miner {
   private applyToState(
     header: BlockHeader,
     transactions: readonly SignedTx[],
+    evmTransactions: readonly EvmPendingEntry[],
     reward: bigint,
     feePolicy: FeePolicy | null,
   ): State {
-    const block: Block = { header, transactions: [...transactions] };
-    return this.chain.stateView.applyBlock(block, reward, feePolicy).state;
+    const block: Block = {
+      header,
+      transactions: [...transactions],
+      ...(evmTransactions.length === 0
+        ? {}
+        : { evmTransactions: evmTransactions.map((entry) => entry.raw) }),
+    };
+    return this.chain.stateView.applyBlock(block, reward, feePolicy, evmTransactions).state;
   }
 
   start(): void {

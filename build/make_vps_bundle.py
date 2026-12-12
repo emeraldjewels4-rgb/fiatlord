@@ -31,6 +31,11 @@ SOURCE = ROOT / "deploy" / "vps"
 STAGE = ROOT / "build" / "vps-stage"
 TARBALL = ROOT / "build" / "loveriver-entangle-vps.tar.gz"
 WORKER = ROOT / "build" / "site-loveriver-entangle.worker.js"
+# The Worker imports @supabase/supabase-js, so the host cannot run its source
+# without node_modules. Ship the esbuild bundle `npm run build:worker` writes,
+# which is the same file the Sites manifest deploys.
+WORKER_BUNDLE = ROOT / "build" / "site-loveriver-entangle.worker.bundle.js"
+SHIPPED = WORKER_BUNDLE if WORKER_BUNDLE.is_file() else WORKER
 WEB = ROOT / "build" / "web"
 
 FILES = [
@@ -87,7 +92,7 @@ def main() -> int:
 
     # Copied, not referenced: the VPS must run exactly the file the Sites
     # deployment uploads, and the bundle is the record of which file that was.
-    shutil.copy2(WORKER, STAGE / "worker.js")
+    shutil.copy2(SHIPPED, STAGE / "worker.js")
     shutil.copytree(WEB, STAGE / "public")
 
     index = STAGE / "public" / "index.html"

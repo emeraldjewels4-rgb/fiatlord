@@ -20,3 +20,46 @@ The chain has no runtime dependencies: Node.js 24 runs the TypeScript sources
 directly, and it has its own README, tests and ignore rules. The database tree
 needs MariaDB and Kafka Connect, has not been deployed, and keeps its own
 README and ignore rules.
+
+### Fee-consolidation dry run
+
+```bash
+bun .scripts/apply-receiving-representations.cjs --plan "artifacts/fee-consolidation-plan.json" --workspace-root "."
+```
+
+`--workspace-root` is required in plan mode. Point it at the existing directory
+that contains `.secrets/operator-treasury-fees/`. Each row’s `localKeyFile` is
+resolved relative to that root, not the launch directory or the plan’s parent,
+and must stay inside the wallet-record directory. Relative CLI paths themselves
+are resolved from the launch directory; use absolute paths when launching from
+elsewhere. The updater does not sign or broadcast transactions.
+
+Use `--report-only` separately to generate the representation report in the
+launch directory’s `artifacts/` folder without checking wallets or updating a plan.
+
+#### Unimplemented features
+- AI advisor
+- Binary bytecode scanning
+- Real‑on‑chain balance verification (placeholder only)
+
+### Supabase integration
+
+The dashboard Worker provides `GET /api/supabase/session`. Supply a Supabase
+access token in `Authorization: Bearer <access_token>`; the server validates it
+with Supabase Auth and returns only the verified user ID. This endpoint does not
+create accounts, add a login screen, or change the existing D1/MariaDB storage.
+No Supabase schema is assumed.
+
+Install with `npm ci`. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` from
+Supabase Project Settings → API; `.env.example` documents their names. For local
+Wrangler development, copy the example to the ignored `.dev.vars` file and fill
+in your own project values. In hosting, configure the same names as Worker
+variables/secrets. A service-role key is not needed. Missing configuration returns
+503 for authenticated requests; missing or invalid tokens return 401. Responses
+are private and never cached.
+
+Run `npm run test:supabase` and `node build/check_site_worker.mjs` to verify locally.
+Run `npm run build:worker` before using `build/site-loveriver-entangle.deploy.json`: it now
+uploads the bundled Worker, including the pinned Supabase SDK. Wrangler's normal
+build bundles the source entrypoint automatically. This setup does not deploy or
+contact a live Supabase project until a token is submitted to the endpoint.

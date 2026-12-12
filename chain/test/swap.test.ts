@@ -666,7 +666,7 @@ test("a reverted swap is reported with its hash", async () => {
 });
 
 test("a key file can be raw hex or a JSON privateKey", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "lvr-swap-key-"));
+  const directory = await mkdtemp(join(tmpdir(), "nightowl-swap-key-"));
   try {
     const raw = join(directory, "raw");
     const jsonFile = join(directory, "key.json");

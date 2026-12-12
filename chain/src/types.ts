@@ -34,11 +34,18 @@ export interface BlockHeader {
   nonce: number;
   /** address credited with the block reward and fees */
   miner: string;
+  /** Version-2 blocks commit to the compiled NIGHTOWL fee policy. */
+  feePolicyHash?: string;
 }
 
 export interface Block {
   header: BlockHeader;
   transactions: SignedTx[];
+  /**
+   * Raw signed EVM transfers, hex. Version-3 blocks only. They execute after
+   * `transactions`, in the order written here.
+   */
+  evmTransactions?: string[];
 }
 
 export interface Account {

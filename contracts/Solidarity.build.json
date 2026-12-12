@@ -1,0 +1,20 @@
+{
+  "contract": "Solidarity",
+  "source": "contracts/Solidarity.sol",
+  "sourceSha256": "0xd48b9b2147a84dcb66c92e1da26d701c6d6d73771a4f7bad927b23c2fb5ca192",
+  "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
+  "settings": {
+    "optimizer": false,
+    "optimizerRuns": 200,
+    "evmVersion": "shanghai",
+    "viaIR": false,
+    "metadataBytecodeHash": "ipfs",
+    "remappings": []
+  },
+  "creationBytecodeKeccak256": "0x75b06919d0f40b51c2582210a9399a688743cfc4646732ddc3e2805e364f5b48",
+  "runtimeBytecodeKeccak256": "0x8e9cf929a033fb1f071c99295aba7421c2fcd02c73f1a1fc64e666770411d82c",
+  "creationBytes": 2188,
+  "runtimeBytes": 2159,
+  "warnings": 0,
+  "note": "Keccak-256 over the decoded creation and runtime bytecode, including the CBOR metadata trailer. Any change to source or settings moves both digests, so compare them before relying on a deployment."
+}

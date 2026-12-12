@@ -1,0 +1,19 @@
+#!/bin/sh
+# Pre-commit check: the chain typecheck.
+#
+# Use the TypeScript in chain/node_modules, so the check does not depend on a
+# global tsc, bun or the root node_modules. If the chain dependencies are
+# missing, skip with a clear message: a fresh clone cannot typecheck without
+# them.
+
+ROOT="$(git rev-parse --show-toplevel)"
+TSC="$ROOT/chain/node_modules/.bin/tsc"
+
+if [ ! -x "$TSC" ]; then
+  echo "pre-commit: chain/node_modules/.bin/tsc is missing. Skipped typecheck."
+  echo "pre-commit: run npm ci in chain/ to enable it."
+  exit 0
+fi
+
+cd "$ROOT" || exit 1
+"$TSC" -p chain/tsconfig.json --noEmit

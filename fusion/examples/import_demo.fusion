@@ -1,0 +1,5 @@
+// Imports are resolved relative to this file and inlined at the import site.
+
+import "lib/greeting.fusion"
+
+print(greet("fusion"))

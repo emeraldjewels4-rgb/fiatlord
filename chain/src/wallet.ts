@@ -20,11 +20,28 @@ export interface WalletFile {
   publicKey: string;
   privateKey: string;
   createdAt: string;
+  label?: string;
 }
 
-export function createWallet(): WalletFile {
+// One spelling word per hex digit, in order from 0 through f.
+const keyWords = "alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike november oscar papa".split(" ");
+
+export function publicKeyWords(hex: string): string {
+  if (!/^[0-9a-f]{64}$/i.test(hex)) throw new ChainError("expected a 32-byte public key", "bad_key");
+  return Array.from(hex, digit => keyWords[parseInt(digit, 16)]!).join(" ");
+}
+
+export function walletLabel(label: unknown): string {
+  if (typeof label !== "string" || !/^[A-Za-z0-9][A-Za-z0-9 .'-]{0,63}$/.test(label) || label.trim() !== label) {
+    throw new ChainError("wallet label must be 1–64 printable letters, numbers, spaces, periods, apostrophes or hyphens", "wallet_invalid");
+  }
+  return label;
+}
+
+export function createWallet(label?: string): WalletFile {
   const pair = generateKeyPair();
   return {
+    ...(label === undefined ? {} : { label: walletLabel(label) }),
     version: WALLET_VERSION,
     address: pair.address,
     publicKey: pair.publicKey,
@@ -38,8 +55,9 @@ export function readWallet(path: string): WalletFile {
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(absolute, "utf8"));
-  } catch (error) {
-    throw new ChainError(`cannot read wallet ${absolute}: ${(error as Error).message}`, "wallet_unreadable");
+  } catch {
+    // JSON parser diagnostics can include a fragment of the wallet file.
+    throw new ChainError(`cannot read wallet ${absolute} as JSON`, "wallet_unreadable");
   }
 
   if (typeof raw !== "object" || raw === null) {
@@ -53,17 +71,23 @@ export function readWallet(path: string): WalletFile {
   let publicKey: string;
   try {
     publicKey = publicKeyFromPrivate(wallet.privateKey);
-  } catch (error) {
+  } catch {
     throw new ChainError(
-      `wallet ${absolute} has an unusable private key: ${(error as Error).message}`,
+      `wallet ${absolute} has an unusable private key`,
       "wallet_invalid",
     );
+  }
+
+  if (wallet.publicKey !== undefined && (
+    typeof wallet.publicKey !== "string" || wallet.publicKey.toLowerCase() !== publicKey
+  )) {
+    throw new ChainError(`wallet ${absolute} public key does not match its private key`, "wallet_invalid");
   }
 
   const address = addressFromPublicKey(publicKey);
   if (wallet.address && wallet.address !== address) {
     throw new ChainError(
-      `wallet ${absolute} claims ${wallet.address} but its key controls ${address}`,
+      `wallet ${absolute} address does not match its private key`,
       "wallet_invalid",
     );
   }
@@ -73,6 +97,7 @@ export function readWallet(path: string): WalletFile {
     address,
     publicKey,
     privateKey: wallet.privateKey,
+    ...(wallet.label === undefined ? {} : { label: walletLabel(wallet.label) }),
     createdAt: wallet.createdAt ?? new Date().toISOString(),
   };
 }

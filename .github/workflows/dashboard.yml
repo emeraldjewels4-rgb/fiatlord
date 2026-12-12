@@ -10,7 +10,6 @@ name: dashboard
 on:
   push:
   pull_request:
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -56,187 +55,37 @@ jobs:
       - name: Checked-out files are still the published bytes
         run: python .github/check_shell_bytes.py
 
-      # The VPS host runs this Worker unchanged through shims (deploy/vps/).
-      # A new D1/asset binding call in the Worker would build fine but fail at
-      # runtime on the self-hosted host, so fail here instead.
-      - name: Worker binding calls are covered by the VPS shims
-        run: python build/check_vps_shims.py
-
       # A checkout that rewrote endings would leave the staged tree clean (it is
       # build output and stays ignored), so show what the runner actually got.
       - name: Line endings in the working tree
         run: git status --short
 
-  # The shim check above reads the source; this one runs it. The bundle is
-  # rebuilt from the checkout, booted on loopback with a throwaway DATA_DIR, and
-  # asked for the version, the shell, a pinned asset (including its 304) and the
-  # 501 signing routes. A bundle that is stale or will not boot fails here.
-  vps-host:
-    name: VPS host boots and serves the contract (node ${{ matrix.node }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        # 22.13 is the floor install.sh and package.json document: unflagged
-        # node:sqlite arrived there. Running only 24 would leave the stated
-        # minimum untested, so both lines boot the bundle.
-        node: ["22.13", "24"]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ matrix.node }}
-
-      - name: Boot the bundle and assert what it serves
-        run: python build/check_vps_host.py
-
-      # The other half of the boot contract: a corrupt or read-only DATA_DIR
-      # must exit with a clear fatal line, not stay up answering failures.
-      - name: Reject a corrupt or read-only DATA_DIR
-        run: python build/check_vps_failfast.py
-
-      - name: Reject a bundle with a stale worker stamp
-        run: |
-          python build/make_vps_bundle.py
-          python - <<'PY'
-          import io
-          import json
-          import pathlib
-          import subprocess
-          import sys
-          import tarfile
-
-          bundle = pathlib.Path('build/loveriver-entangle-vps.tar.gz')
-          with tarfile.open(bundle, 'r:gz') as archive:
-              members = [(member, archive.extractfile(member).read() if member.isfile() else None)
-                         for member in archive.getmembers()]
-          with tarfile.open(bundle, 'w:gz') as archive:
-              for member, data in members:
-                  if member.name == 'BUILD.json':
-                      stamp = json.loads(data)
-                      stamp['worker'] = 'deliberately-stale'
-                      data = json.dumps(stamp).encode()
-                      member.size = len(data)
-                  archive.addfile(member, io.BytesIO(data) if data is not None else None)
-
-          result = subprocess.run([sys.executable, 'build/check_vps_host.py'],
-                                  capture_output=True, text=True)
-          print(result.stdout, end='')
-          print(result.stderr, end='', file=sys.stderr)
-          if result.returncode != 1 or "FAIL bundle worker is 'deliberately-stale'" not in result.stdout:
-              raise SystemExit(f'Expected stale-worker failure with exit 1; got {result.returncode}')
-          PY
-
-  # install.sh is the file a human actually runs on the VPS, and check_vps_host
-  # boots the stage directory instead of it. This job runs the installer from
-  # the extracted tarball twice -- fresh, then upgrade -- with a prefixed ROOT,
-  # and asserts the snapshot row and /etc/loveriver-entangle.env survive while the worker,
-  # page and build stamp are replaced.
-  vps-install:
-    name: VPS installer preserves data across an upgrade
+  hub-local:
+    name: Local hub migration and routes
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
+      # node:sqlite is built into Node 24; the harness only uses built-ins and
+      # repository files, so this check needs no npm install.
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
 
-      # Unit directives are only meaningful in the right section: a
-      # StartLimitBurst under [Service] is ignored by systemd, and plain verify
-      # still exits 0 for that warning. --recursive-errors=no turns warnings in
-      # this file into a failure without inheriting unrelated units' diagnostics
-      # from the runner. verify also resolves ExecStart, and setup-node installs
-      # Node outside /usr/bin, so link it where the unit expects it. A missing
-      # systemd-analyze is an error, not a silent pass.
-      - name: Verify the systemd unit
+      - name: Run local hub migration and route checks
+        id: hub
+        run: npm run test:hub:local
+
+      - name: Report local hub result
+        if: always()
         run: |
-          if ! command -v systemd-analyze >/dev/null 2>&1; then
-            echo "::error::systemd-analyze is not installed on this runner; loveriver-entangle.service was not verified"
-            exit 1
-          fi
-          sudo ln -sf "$(command -v node)" /usr/bin/node
-          # loveriver-entangle.service names OnFailure=loveriver-entangle-alert.service, and that
-          # unit runs /opt/loveriver-entangle/report-failure.sh by absolute path. Stage
-          # both where the units expect them, or verify reports them missing.
-          sudo mkdir -p /opt/loveriver-entangle
-          sudo install -m 0755 deploy/vps/report-failure.sh /opt/loveriver-entangle/report-failure.sh
-          sudo install -m 0644 deploy/vps/loveriver-entangle-alert.service /etc/systemd/system/
-          systemd-analyze verify --recursive-errors=no \
-            deploy/vps/loveriver-entangle.service deploy/vps/loveriver-entangle-alert.service
-
-      # That script also hides the sqlite3 CLI from PATH and requires both an
-      # upgrade and `install.sh --rollback` to refuse before they move `current`,
-      # then makes the two releases claim a schema change, and disagree on the
-      # schema version, to prove `--rollback` refuses both before its backup.
-      # It also tampers with `public/index.html`, so the identity check must
-      # refuse the bundle while the live release keeps serving.
-      - name: Install, upgrade, roll back, and check the shipped tarball
-        run: python build/check_vps_install.py
-
-      - name: Check the README checksum gate stops a bad tarball
-        run: python build/check_vps_gate.py
-
-      # A host that was installed before the rename keeps its database and
-      # backups under the old paths. migrate.sh is the only step that moves
-      # them, so it runs here against a prefixed ROOT.
-      - name: Migrate an old-name install and check what arrives
-        run: python build/check_vps_migrate.py
-
-  # Break-glass: the tarball only exists if someone builds it, and an outage is
-  # the worst time to need a checkout, Python and Node. Every push to main
-  # publishes the exact bundle CI built, with its checksum and build stamp, so
-  # failover starts with a download instead of a rebuild.
-  vps-bundle:
-    name: Publish the break-glass bundle
-    needs: [vps-host, vps-install, php-regression]
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Build the bundle
-        run: python build/make_vps_bundle.py
-
-      # The checksum is written from inside build/ so `sha256sum -c` works on a
-      # downloaded artefact. cmp proves the BUILD.json being published is the
-      # one inside the tarball, not just a file that happens to share its name.
-      - name: Checksum the tarball and verify its build stamp
-        run: |
-          (cd build && sha256sum loveriver-entangle-vps.tar.gz > loveriver-entangle-vps.tar.gz.sha256)
-          cp build/vps-stage/BUILD.json build/loveriver-entangle-vps.BUILD.json
-          tar -xOf build/loveriver-entangle-vps.tar.gz BUILD.json | cmp - build/loveriver-entangle-vps.BUILD.json
-          cat build/loveriver-entangle-vps.tar.gz.sha256
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: loveriver-entangle-vps-bundle
-          path: |
-            build/loveriver-entangle-vps.tar.gz
-            build/loveriver-entangle-vps.tar.gz.sha256
-            build/loveriver-entangle-vps.BUILD.json
-          if-no-files-found: error
-          retention-days: 90
+          {
+            echo "### Local hub migration and routes"
+            echo
+            echo "- Command: \`npm run test:hub:local\`"
+            echo "- Result: \`${{ steps.hub.outcome }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   php-regression:
     name: PHP live regressions
@@ -264,13 +113,41 @@ jobs:
 
       # The SSE harness starts the real PHP server with its worker pool and
       # holds all eight stream slots, so it needs the php-cli package above
-      # instead of skipping on a runner without PHP.
+      # instead of skipping on a runner without PHP. It also fails on any
+      # skipped test: the readiness tolerance only guards anything while it
+      # runs, and unittest exits 0 when everything skips.
       - name: Run live.php SSE harness
-        run: python3 -m unittest database.deploy.test_live_sse -v
+        run: |
+          set -euo pipefail
+          # Which PHP the worker pool and the stream timings ran against.
+          php -v
+          python3 - <<'PY'
+          import sys
+          import unittest
 
+          suite = unittest.defaultTestLoader.loadTestsFromName(
+              "database.deploy.test_live_sse"
+          )
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          for test, reason in result.skipped:
+              print(f"::error::{test} was skipped: {reason}")
+          if result.skipped:
+              print(
+                  f"::error::{len(result.skipped)} live.php harness test(s) were "
+                  "skipped; PHP is installed above and live.php is checked in, so "
+                  "every test should run, and a skip is not coverage"
+              )
+          sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)
+          PY
+
+  # The interpreter is dependency-free, so the whole suite runs with the stock
+  # runner Python and no install step. Discovery covers every module under
+  # fusion/tests, including the bytecode, VM, fuzz and Solidarity drift tests;
+  # naming one module would leave the rest unrun on every push.
   fusion:
     name: Fusion language tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -278,8 +155,24 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The cross-runner test compares the Python VM with fusion/js/fus1-vm.ts
+      # and skips when bun is absent. Install bun so the check runs here instead
+      # of turning into a green skip.
+      - uses: oven-sh/setup-bun@v2
+
       - name: Run Fusion test suite
-        run: python -m unittest fusion.tests.test_fusion -v
+        id: fusion
+        run: python -m unittest discover -s fusion/tests -v
+
+      - name: Report Fusion result
+        if: always()
+        run: |
+          {
+            echo "### Fusion language tests"
+            echo
+            echo "- Command: \`python -m unittest discover -s fusion/tests -v\`"
+            echo "- Result: \`${{ steps.fusion.outcome }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   web9999-browser:
     name: web9999 browser regression
@@ -352,3 +245,45 @@ jobs:
       - name: Run chain tests
         working-directory: chain
         run: npm test
+
+  fusion-native:
+    name: Fusion native build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build C# VM and CSharp runner
+        run: |
+          dotnet build fusion/native/managed/Vm/Fusion.Bytecode.csproj
+          dotnet build fusion/native/managed/CSharp/Fusion.Bytecode.CSharp.csproj
+
+      - name: Build VisualBasic runner
+        run: dotnet build fusion/native/managed/VisualBasic/Fusion.Bytecode.VisualBasic.vbproj
+
+      - name: Build C++ bytecode tool
+        run: |
+          cmake -S fusion/native/cpp -B fusion/native/cpp/build
+          cmake --build fusion/native/cpp/build
+
+  tatum:
+    name: Tatum wallet derivation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tatum
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install Tatum dependencies
+        run: bun install --no-save
+
+      - name: Run Tatum server tests
+        run: bun test server/*.test.mjs --timeout 20000

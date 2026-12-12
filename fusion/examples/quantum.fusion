@@ -1,0 +1,31 @@
+// Classical state-vector simulation of a Bell circuit (no quantum hardware).
+// Basis order is |00>, |01>, |10>, |11>, with qubit 0 on the left.
+// H and CNOT preserve real amplitudes, so this circuit needs no complex numbers.
+
+fn hadamard_q0(state) {
+  const scale = 1 / (2 ** 0.5)
+  // Mix amplitudes whose basis states differ only in qubit 0.
+  return [
+    (state[0] + state[2]) * scale,
+    (state[1] + state[3]) * scale,
+    (state[0] - state[2]) * scale,
+    (state[1] - state[3]) * scale,
+  ]
+}
+
+fn cnot_q0_to_q1(state) {
+  // Flip qubit 1 only when qubit 0 is 1: swap |10> and |11>.
+  return [state[0], state[1], state[3], state[2]]
+}
+
+const initial = [1, 0, 0, 0]
+const bell = cnot_q0_to_q1(hadamard_q0(initial))
+const basis = ["00", "01", "10", "11"]
+
+print("Bell-state outcome probabilities (classical simulation):")
+for i in range(len(basis)) {
+  const probability = bell[i] ** 2
+  // Round to the nearest whole percent; no measurement sampling is needed.
+  const percent = int(probability * 100 + 0.5)
+  print(basis[i] + ":", str(percent) + "%")
+}

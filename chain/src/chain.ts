@@ -24,11 +24,14 @@ import {
 import type { ChainConfig } from "./config.ts";
 import { EMPTY_MERKLE_ROOT, ZERO_HASH } from "./crypto.ts";
 import { ChainError, errorMessage } from "./errors.ts";
+import { evmRawHash, validateEvmTransfer } from "./evm-tx.ts";
+import type { EvmTransfer } from "./evm-tx.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { State } from "./state.ts";
 import type { FeePolicy } from "./state.ts";
-import { feeUnits, LVR_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
+import { feeUnits } from "./fees.ts";
+import { nightowlFeePolicy, nightowlForkHeight } from "./nightowl-fork.ts";
 import { DECIMALS } from "./units.ts";
 import { BlockStore } from "./store.ts";
 import { txHash } from "./tx.ts";
@@ -73,6 +76,7 @@ export class Chain {
   private cumulativeWork: bigint[] = [];
   private blockIndex = new Map<string, number>();
   private txLocations = new Map<string, TxLocation>();
+  private evmTxLocations = new Map<string, TxLocation>();
   private state: State = new State();
   private genesisHashValue = ZERO_HASH;
   private closed = false;
@@ -179,12 +183,14 @@ export class Chain {
         validateBlock(block, history, this.config);
         const applied = state.applyBlock(
           block,
-          blockRewardAt(this.config, height),
+          blockRewardAt(this.config, height, state.totalSupply()),
           this.feePolicyAt(height),
+          this.evmTransfersOf(block),
         );
         if (applied.state.root() !== block.header.stateRoot) {
           throw new ChainError(`block store: state root mismatch at height ${height}`, "corrupt_store");
         }
+        this.assertSupplyCap(block, applied.state);
         state = applied.state;
       }
 
@@ -228,18 +234,41 @@ export class Chain {
     return this.state;
   }
 
-  /** The protocol fee in force for a block at `height`; null before activation. */
+  /**
+   * The fee policy in force at `height`.
+   *
+   * At and after the fork the compiled split policy wins regardless of the
+   * legacy fee switch, and its treasury is committed by the v2 header. Before
+   * the fork the old surcharge remains configurable only because historical
+   * blocks already commit to it through their state roots.
+   */
   feePolicyAt(height: number): FeePolicy | null {
     const fees = this.config.fees;
-    if (!fees.enabled || height < LVR_FEE_ACTIVATION_HEIGHT) return null;
-    const wallet = fees.wallets.lvr;
+    if (height >= nightowlForkHeight()) {
+      const treasury = fees.wallets.nightowl;
+      if (!treasury) {
+        throw new ChainError(
+          `block ${height} is at or after the NIGHTOWL fork, but fees.wallets.nightowl is not configured`,
+          "missing_fee_treasury",
+        );
+      }
+      return nightowlFeePolicy(treasury);
+    }
+    if (!fees.enabled || height < fees.activationHeight) return null;
+    const wallet = fees.wallets.nightowl;
     if (!wallet) return null;
     return {
       wallet,
       surcharge: feeUnits(DECIMALS),
-      activationHeight: LVR_FEE_ACTIVATION_HEIGHT,
-      burnAddress: fees.burnAddresses.lvr,
+      activationHeight: fees.activationHeight,
+      burnAddress: fees.burnAddresses.nightowl,
     };
+  }
+
+  /** The v2 policy hash for a block height, or null before the fork. */
+  feePolicyHashAt(height: number): string | null {
+    const policy = this.feePolicyAt(height);
+    return policy?.mode === "split" ? policy.policyHash : null;
   }
 
   get chainId(): string {
@@ -258,6 +287,16 @@ export class Chain {
 
   heightOf(hash: string): number | undefined {
     return this.blockIndex.get(hash);
+  }
+
+  /** A confirmed EVM transfer by its keccak hash, as raw bytes in its block. */
+  evmTransaction(hash: string): { raw: string; block: Block; location: TxLocation } | undefined {
+    const location = this.evmTxLocations.get(hash);
+    if (!location) return undefined;
+    const block = this.blocks[location.height];
+    const raw = block?.evmTransactions?.[location.index];
+    if (!block || raw === undefined) return undefined;
+    return { raw, block, location };
   }
 
   transaction(hash: string): { tx: SignedTx; block: Block; location: TxLocation } | undefined {
@@ -347,10 +386,12 @@ export class Chain {
     }
     let state = State.fromAllocations(this.config.genesis.allocations);
     for (let index = 1; index <= height; index += 1) {
+      const block = this.blocks[index]!;
       state = state.applyBlock(
-        this.blocks[index]!,
-        blockRewardAt(this.config, index),
+        block,
+        blockRewardAt(this.config, index, state.totalSupply()),
         this.feePolicyAt(index),
+        this.evmTransfersOf(block),
       ).state;
     }
     return state;
@@ -369,7 +410,7 @@ export class Chain {
       timestamp: tip.header.timestamp,
       supply: this.state.totalSupply().toString(),
       accounts: this.state.entries().length,
-      pendingReward: blockRewardAt(this.config, this.height + 1).toString(),
+      pendingReward: blockRewardAt(this.config, this.height + 1, this.state.totalSupply()).toString(),
     };
   }
 
@@ -441,12 +482,14 @@ export class Chain {
       validateBlock(block, history, this.config);
       const applied = state.applyBlock(
         block,
-        blockRewardAt(this.config, block.header.height),
+        blockRewardAt(this.config, block.header.height, state.totalSupply()),
         this.feePolicyAt(block.header.height),
+        this.evmTransfersOf(block),
       );
       if (applied.state.root() !== block.header.stateRoot) {
         throw new ChainError(`block ${block.header.height} has a state root that does not match its transactions`, "bad_state_root");
       }
+      this.assertSupplyCap(block, applied.state);
       state = applied.state;
       history.push(block);
       if (history.length > this.historySize) history.shift();
@@ -486,18 +529,32 @@ export class Chain {
       validateBlock(block, this.historyWindow(), this.config);
       const applied = this.state.applyBlock(
         block,
-        blockRewardAt(this.config, block.header.height),
+        blockRewardAt(this.config, block.header.height, this.state.totalSupply()),
         this.feePolicyAt(block.header.height),
+        this.evmTransfersOf(block),
       );
       if (applied.state.root() !== block.header.stateRoot) {
         throw new ChainError("block state root does not match the state it produces", "bad_state_root");
       }
+      this.assertSupplyCap(block, applied.state);
 
       await this.store.append(block);
       this.commit(block, applied.state);
       return { accepted: true, height: block.header.height };
     } catch (error) {
       return { accepted: false, reason: errorMessage(error) };
+    }
+  }
+
+  /** Reject a block whose reward would take total supply past the cap. */
+  private assertSupplyCap(block: Block, state: State): void {
+    const maxSupply = this.config.genesis.maxSupply;
+    if (maxSupply === undefined) return;
+    if (state.totalSupply() > BigInt(maxSupply)) {
+      throw new ChainError(
+        `block ${block.header.height} would take supply past genesis.maxSupply`,
+        "supply_cap",
+      );
     }
   }
 
@@ -534,5 +591,20 @@ export class Chain {
       const hash = txHash(tx);
       this.txLocations.set(hash, { hash, blockHash: blockHash(block.header), height, index });
     });
+    block.evmTransactions?.forEach((raw, index) => {
+      // Stored without 0x, like the native transaction index.
+      const hash = evmRawHash(raw).slice(2);
+      this.evmTxLocations.set(hash, { hash, blockHash: blockHash(block.header), height, index });
+    });
+  }
+
+  /** Decodes the EVM transfers of a block; their order is their execution order. */
+  private evmTransfersOf(block: Block): EvmTransfer[] {
+    return (block.evmTransactions ?? []).map((raw) =>
+      validateEvmTransfer(raw, {
+        chainId: BigInt(this.config.evm.chainId),
+        nextHeight: block.header.height,
+      }),
+    );
   }
 }

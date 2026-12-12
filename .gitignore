@@ -7,6 +7,7 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/CHANGELOG.md
 !/COINS.md
 !/RECOVERY.md
 !/RUNBOOK.md
@@ -16,6 +17,12 @@
 !/package-lock.json
 !/web9999.spec.mjs
 !/mining.spec.mjs
+!/playwright.config.mjs
+
+# Fee-consolidation source only; wallet records, keys and generated plans stay ignored.
+!/.scripts/
+!/.scripts/apply-receiving-representations.cjs
+!/.scripts/readiness.test.cjs
 
 # CI.
 !/.github/
@@ -23,7 +30,12 @@
 !/.github/check_shell_bytes.py
 !/.github/workflows/dashboard.yml
 !/.github/workflows/live-check.yaml
+!/.github/workflows/hub-capture.yaml
 !/.github/workflows/chain-ci.yml
+!/.github/workflows/contracts-ci.yml
+!/.github/workflows/ci.yml
+!/.husky/
+!/.husky/**
 
 # Directories must be unignored before any file inside them can be.
 !/build/
@@ -36,39 +48,17 @@
 
 # Build tooling and the worker.
 !/build/check_live.py
-!/build/check_live_host.py
-!/build/live-host.json
 !/build/check_site_worker.mjs
+!/build/hub_d1_local.mjs
 !/build/make_site_loveriver_entangle.py
 !/build/make_bytecode_panel.py
 !/build/site-loveriver-entangle.deploy.json
 !/build/site-loveriver-entangle.schema.sql
 !/build/site-loveriver-entangle.worker.js
 !/build/worker-id.mjs
-!/build/make_vps_bundle.py
-
-# Self-hosted VPS target: the Node host, its shims and the install files.
-# The bundle itself (build/vps-stage, build/loveriver-entangle-vps.tar.gz) stays ignored.
-!/deploy/
-!/deploy/vps/
-!/deploy/vps/README.md
-!/deploy/vps/assets.mjs
-!/deploy/vps/env.example
-!/deploy/vps/loveriver-entangle-alert.service
-!/deploy/vps/loveriver-entangle.service
-!/deploy/vps/install.sh
-!/deploy/vps/migrate.sh
-!/deploy/vps/report-failure.sh
-!/deploy/vps/nginx.conf
-!/deploy/vps/package.json
-!/deploy/vps/server.mjs
-!/deploy/vps/sqlite-store.mjs
-!/build/check_vps_shims.py
-!/build/check_vps_host.py
-!/build/check_vps_install.py
-!/build/check_vps_failfast.py
-!/build/check_vps_gate.py
-!/build/check_vps_migrate.py
+!/build/check_live_host.py
+!/build/live-host.json
+!/build/site-loveriver-entangle.worker.bundle.js
 
 # Staged site inputs (only what index.html references).
 !/build/web/ads.html
@@ -97,6 +87,7 @@
 # local host, so it belongs with the check rather than with the pipeline tests.
 !/test_check_live_undeployed.py
 !/requirements.txt
+!/pyproject.toml
 
 # The Fusion language: a dependency-free interpreter with its own docs, examples
 # and tests. Python bytecode caches are generated, not source, so they stay out.
@@ -105,15 +96,25 @@
 /fusion/__pycache__/
 /fusion/tests/__pycache__/
 /fusion/**/*.pyc
+/fusion/native/managed/*/bin/
+/fusion/native/managed/*/obj/
 
 # The chain: a self-contained Node project with its own lockfile, tests and
 # deploy files. It has no runtime dependencies, but node_modules, chain data,
 # wallets and logs still stay out of the repo even though the directory is in.
 !/chain/
 !/chain/**
+!/tatum/
+!/tatum/**
+/tatum/node_modules/
+/tatum/data/
+/tatum/*.log
+/tatum/data/
+/tatum/*.log
 /chain/node_modules/
 /chain/data/
 /chain/keys/
+/chain/fee-wallets/
 /chain/deploy/keys/
 /chain/.env
 /chain/*.log
@@ -123,3 +124,41 @@
 # build state out of the repository.
 !/database/
 !/database/**
+
+# The MetaKakoon settlement contract. Source only: compiler output, ABIs and
+# deployment files are build products and stay out. The directory has to be
+# unignored before the file inside it can be.
+!/contracts/
+!/contracts/README.md
+!/contracts/MetaKakoon.sol
+!/contracts/MetaKakoon.build.json
+!/contracts/Solidarity.sol
+!/contracts/Solidarity.build.json
+!/contracts/build.cjs
+!/contracts/build-solidarity.cjs
+!/contracts/package.json
+!/contracts/package-lock.json
+!/contracts/test/
+!/contracts/test/cycle.test.cjs
+!/contracts/test/solidarity.test.cjs
+#!/contracts/cycle.test.cjs
+!/contracts/immut2.js
+!/contracts/immut5.js
+!/contracts/immut8.js
+!/contracts/mutability.js
+# Dependencies are installed, never committed.
+/contracts/node_modules/
+
+# Audit trail: if a new contracts/ source file is added here, add it to the
+# whitelist above too. Any contracts/ source file not listed in the
+# `!/contracts/` lines is silently dropped by the top-level `*` rule and will
+# not reach a clone — the CI step is not the safety net, this file is.
+
+# Audit trail: if a new contracts/ source file is added here, add it to the
+# whitelist above too. Any contracts/ file not listed in the `!/contracts/`
+# whitelist stays silently ignored by the `*` rule and will not reach a clone;
+# this file (not a CI job) is the repo's only contracts/ source safety net.
+
+# Supabase integration sources; local credentials and generated bundles stay ignored.
+!/build/supabase.test.mjs
+!/.env.example

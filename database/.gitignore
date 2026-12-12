@@ -2,3 +2,7 @@
 deploy/secrets.env
 dist/
 node_modules
+
+# Python bytecode (never part of the deposit)
+__pycache__/
+*.pyc

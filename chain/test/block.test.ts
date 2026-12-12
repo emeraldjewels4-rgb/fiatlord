@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   blockHash,
+  blockRewardAt,
   difficultyTargetHex,
   hashMeetsTarget,
   headerHasher,
   nextDifficulty,
 } from "../src/block.ts";
-import { defaultConfig } from "../src/config.ts";
+import { defaultConfig, loadConfig } from "../src/config.ts";
 import { generateKeyPair, sha256Hex } from "../src/crypto.ts";
 import type { Block, BlockHeader } from "../src/types.ts";
 
@@ -51,6 +52,20 @@ test("retargets difficulty without a proportional clamp", () => {
   }
 
   assert.equal(nextDifficulty(history, config), 4_000);
+});
+
+test("pays 1 NIGHTOWL far above the old cap when maxSupply is null", () => {
+  const config = loadConfig("chain.config.json", {});
+  const oldCap = 998_999_999_999_001n * 100_000_000n;
+  const supply = oldCap * 10n;
+
+  assert.equal(config.genesis.maxSupply, undefined, "the launch config has no cap");
+  assert.equal(blockRewardAt(config, 1_000_000, supply), 100_000_000n);
+  assert.equal(
+    blockRewardAt(defaultConfig(), 1_000_000, supply),
+    0n,
+    "the default cap still stops rewards, so the null is what changes this",
+  );
 });
 
 test("comparing hex targets matches comparing big integers", () => {

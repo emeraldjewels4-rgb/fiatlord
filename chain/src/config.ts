@@ -13,6 +13,7 @@ import { resolve } from "node:path";
 import { isAddress } from "ethers";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
+import { NIGHTOWL_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
 import { isUnitString, parseUnits } from "./units.ts";
 
 export interface GenesisAllocation {
@@ -32,8 +33,14 @@ export interface GenesisConfig {
   /** blocks between difficulty adjustments */
   retargetInterval: number;
   minDifficulty: number;
-  /** blocks per reward halving */
+  /** blocks per reward halving; 0 means the reward never halves */
   halvingInterval: number;
+  /**
+   * Total NIGHTOWL that can ever exist, in units. Block rewards stop at this cap.
+   * Defaults to 998,999,999,999,001 NIGHTOWL: 999 wallets at 999,999,999,999 each.
+   * Set it to null in chain.config.json for no cap.
+   */
+  maxSupply?: string;
   allocations: GenesisAllocation[];
 }
 
@@ -57,6 +64,21 @@ export interface RpcConfig {
   mineEnabled: boolean;
 }
 
+/**
+ * Read-only EVM JSON-RPC for wallets. The numeric chain id is a wallet label
+ * and an EIP-155 value only: it is never written into a block, so it cannot
+ * change the chain id `loveriver-entangle-1` or the genesis hash.
+ */
+export interface EvmRpcConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  /** EIP-155 chain id; pick one unused by other networks and never change it. */
+  chainId: number;
+  /** Gas price in wei reported to wallets; it must cover the 0.66 NIGHTOWL minimum at 21000 gas. */
+  gasPrice: string;
+}
+
 export interface MiningConfig {
   enabled: boolean;
   /** base58 private key, or a path to a JSON wallet file */
@@ -69,13 +91,19 @@ export interface MempoolConfig {
 }
 
 /**
- * Fee collection. One receiving wallet per asset. The LVR protocol amount and
+ * Fee collection. One receiving wallet per asset. The NIGHTOWL protocol amount and
  * activation height, and the EVM basis-point rate, are compiled constants in
  * `fees.ts`; only the enabled switch, destinations and wallet directory belong
  * to deployment config.
  */
 export interface FeesConfig {
   enabled: boolean;
+  /**
+   * The height the legacy surcharge starts at. Compiled in `fees.ts` as
+   * NIGHTOWL_FEE_ACTIVATION_HEIGHT and refused from raw config, so it appears here
+   * as a parsed value the fee-policy lookup can read without importing fees.
+   */
+  activationHeight: number;
   /** Receiving address by lower-case asset symbol. */
   wallets: Record<string, string>;
   /** Monthly burn destination by lower-case asset symbol. */
@@ -178,6 +206,7 @@ export interface ChainConfig {
   genesis: GenesisConfig;
   p2p: P2PConfig;
   rpc: RpcConfig;
+  evm: EvmRpcConfig;
   mining: MiningConfig;
   mempool: MempoolConfig;
   fiat: FiatConfig;
@@ -187,7 +216,7 @@ export interface ChainConfig {
 const CHAIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const PEER_PATTERN = /^[A-Za-z0-9._-]+:\d{1,5}$/;
 /** Fee assets that do not use an EVM address. BTC and AUD are disclosure-only. */
-const NON_EVM_FEE_ASSETS = new Set(["lvr", "btc", "aud"]);
+const NON_EVM_FEE_ASSETS = new Set(["nightowl", "btc", "aud"]);
 
 export function defaultConfig(): ChainConfig {
   return {
@@ -196,19 +225,28 @@ export function defaultConfig(): ChainConfig {
     genesis: {
       timestamp: 1796083200000,
       difficulty: 500000,
-      blockReward: "5000000000",
+      blockReward: "100000000",
       blockTimeMs: 15000,
       retargetInterval: 20,
       minDifficulty: 1000,
-      halvingInterval: 2000000,
+      halvingInterval: 0,
+      maxSupply: "99899999999900100000000",
       allocations: [],
     },
     p2p: { host: "0.0.0.0", port: 20100, peers: [], maxPeers: 32, deny: [] },
     rpc: { host: "0.0.0.0", port: 8545, mineEnabled: false },
+    evm: {
+      enabled: false,
+      host: "127.0.0.1",
+      port: 8546,
+      chainId: 7712,
+      gasPrice: "32000000000000",
+    },
     mining: { enabled: false, minerKey: null },
     mempool: { maxTransactions: 5000, maxBlockTransactions: 500 },
     fees: {
       enabled: false,
+      activationHeight: NIGHTOWL_FEE_ACTIVATION_HEIGHT,
       wallets: {},
       burnAddresses: {},
       dir: "./fee-wallets",
@@ -239,6 +277,15 @@ export function defaultConfig(): ChainConfig {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `genesis.maxSupply: null` asks for an uncapped chain. */
+function hasUnlimitedSupply(raw: unknown): boolean {
+  return (
+    isPlainObject(raw) &&
+    isPlainObject(raw.genesis) &&
+    raw.genesis.maxSupply === null
+  );
 }
 
 function mergeConfig(base: unknown, override: unknown): unknown {
@@ -280,6 +327,9 @@ export function loadConfig(
 
   rejectFeePolicyOverrides(raw);
   const merged = mergeConfig(defaultConfig(), raw) as ChainConfig;
+  // The default config carries a cap. A null in the file removes it instead of
+  // letting the default put it back.
+  if (hasUnlimitedSupply(raw)) delete merged.genesis.maxSupply;
   normalizeGenesisTimestamp(merged);
   applyEnvOverrides(merged, env);
   // Validate the user's list before filling the legacy fallback so an explicit
@@ -353,6 +403,14 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
   if (env.CHAIN_RPC_HOST) config.rpc.host = env.CHAIN_RPC_HOST;
   if (env.CHAIN_RPC_PORT) config.rpc.port = readEnvInt("CHAIN_RPC_PORT", env.CHAIN_RPC_PORT);
   if (env.CHAIN_RPC_MINE !== undefined) config.rpc.mineEnabled = env.CHAIN_RPC_MINE === "1" || env.CHAIN_RPC_MINE === "true";
+
+  if (env.CHAIN_EVM_RPC_ENABLED !== undefined) {
+    config.evm.enabled = env.CHAIN_EVM_RPC_ENABLED === "1" || env.CHAIN_EVM_RPC_ENABLED === "true";
+  }
+  if (env.CHAIN_EVM_RPC_HOST) config.evm.host = env.CHAIN_EVM_RPC_HOST;
+  if (env.CHAIN_EVM_RPC_PORT) config.evm.port = readEnvInt("CHAIN_EVM_RPC_PORT", env.CHAIN_EVM_RPC_PORT);
+  if (env.CHAIN_EVM_CHAIN_ID) config.evm.chainId = readEnvInt("CHAIN_EVM_CHAIN_ID", env.CHAIN_EVM_CHAIN_ID);
+  if (env.CHAIN_EVM_GAS_PRICE) config.evm.gasPrice = env.CHAIN_EVM_GAS_PRICE;
 
   if (env.CHAIN_MINE !== undefined) config.mining.enabled = env.CHAIN_MINE === "1" || env.CHAIN_MINE === "true";
   if (env.CHAIN_MINER_KEY !== undefined && env.CHAIN_MINER_KEY !== "") config.mining.minerKey = env.CHAIN_MINER_KEY;
@@ -566,7 +624,7 @@ export function validateConfig(config: ChainConfig): void {
   if (!Number.isInteger(genesis.blockTimeMs) || genesis.blockTimeMs < 1000) fail("genesis.blockTimeMs must be at least 1000");
   if (!Number.isInteger(genesis.retargetInterval) || genesis.retargetInterval < 2) fail("genesis.retargetInterval must be at least 2");
   if (!Number.isInteger(genesis.minDifficulty) || genesis.minDifficulty < 1) fail("genesis.minDifficulty must be at least 1");
-  if (!Number.isInteger(genesis.halvingInterval) || genesis.halvingInterval < 1) fail("genesis.halvingInterval must be at least 1");
+  if (!Number.isInteger(genesis.halvingInterval) || genesis.halvingInterval < 0) fail("genesis.halvingInterval must be 0 or more");
   if (!isUnitString(genesis.blockReward)) fail("genesis.blockReward must be an integer unit string");
 
   if (!Array.isArray(genesis.allocations)) fail("genesis.allocations must be an array");
@@ -580,10 +638,41 @@ export function validateConfig(config: ChainConfig): void {
     seen.add(allocation.address);
   }
 
+  if (genesis.maxSupply !== undefined) {
+    if (!isUnitString(genesis.maxSupply)) fail("genesis.maxSupply must be an integer unit string");
+    const maxSupply = parseUnits(genesis.maxSupply);
+    if (maxSupply <= 0n) fail("genesis.maxSupply must be positive");
+    const allocated = genesis.allocations.reduce((sum, allocation) => sum + parseUnits(allocation.amount), 0n);
+    if (allocated > maxSupply) fail("genesis allocations exceed genesis.maxSupply");
+  }
+
   // Port 0 asks the OS for a free port; useful in tests and for sidecar nodes.
   if (!Number.isInteger(config.p2p.port) || config.p2p.port < 0 || config.p2p.port > 65535) fail("p2p.port must be 0-65535");
   if (!Number.isInteger(config.rpc.port) || config.rpc.port < 0 || config.rpc.port > 65535) fail("rpc.port must be 0-65535");
   if (config.p2p.port !== 0 && config.p2p.port === config.rpc.port) fail("p2p.port and rpc.port must differ");
+
+  if (!isPlainObject(config.evm)) fail("evm must be an object");
+  if (typeof config.evm.enabled !== "boolean") fail("evm.enabled must be a boolean");
+  if (typeof config.evm.host !== "string" || config.evm.host.trim().length === 0) {
+    fail("evm.host must be a non-empty string");
+  }
+  if (!Number.isInteger(config.evm.port) || config.evm.port < 0 || config.evm.port > 65535) {
+    fail("evm.port must be 0-65535");
+  }
+  if (config.evm.port !== 0) {
+    if (config.evm.port === config.rpc.port) fail("evm.port and rpc.port must differ");
+    if (config.evm.port === config.p2p.port) fail("evm.port and p2p.port must differ");
+  }
+  if (
+    !Number.isInteger(config.evm.chainId) ||
+    config.evm.chainId < 1 ||
+    config.evm.chainId > Number.MAX_SAFE_INTEGER
+  ) {
+    fail("evm.chainId must be a positive integer that fits in a JavaScript number");
+  }
+  if (!isUnitString(config.evm.gasPrice) || parseUnits(config.evm.gasPrice) <= 0n) {
+    fail("evm.gasPrice must be a positive integer wei string");
+  }
   if (!Number.isInteger(config.p2p.maxPeers) || config.p2p.maxPeers < 1) fail("p2p.maxPeers must be at least 1");
   if (!Array.isArray(config.p2p.peers)) fail("p2p.peers must be an array");
   for (const peer of config.p2p.peers) {
@@ -609,14 +698,14 @@ export function validateConfig(config: ChainConfig): void {
     if (!isPlainObject(value)) fail(`fees.${field} must be an object`);
     for (const [asset, address] of Object.entries(value)) {
       // Runtime lookup accepts an all-lowercase or all-uppercase key. Reject
-      // mixed case here so a key like `LvR` cannot skip the LVR address check.
+      // mixed case here so a key like `NiGhToWl` cannot skip the NIGHTOWL address check.
       if (!/^(?:[a-z0-9]{1,16}|[A-Z0-9]{1,16})$/.test(asset)) {
         fail(`fees.${field} keys must be lowercase or uppercase asset codes`);
       }
       if (typeof address !== "string" || address.trim().length === 0) {
         fail(`fees.${field}.${asset} must be a non-empty address`);
       }
-      // LVR uses the chain's own address format; BTC and AUD are disclosure-only
+      // NIGHTOWL uses the chain's own address format; BTC and AUD are disclosure-only
       // here. Every other configured fee asset is an EVM asset, so an EVM typo
       // must fail at load time rather than when a swap tries to use it.
       if (!NON_EVM_FEE_ASSETS.has(asset.toLowerCase()) && !isAddress(address)) {
@@ -624,16 +713,16 @@ export function validateConfig(config: ChainConfig): void {
       }
     }
   }
-  const lvrWallet = config.fees.wallets.lvr ?? config.fees.wallets.LVR;
-  if (lvrWallet !== undefined && !isValidAddress(lvrWallet)) {
-    fail("fees.wallets.lvr must be a valid LVR address");
+  const nightowlWallet = config.fees.wallets.nightowl ?? config.fees.wallets.NIGHTOWL;
+  if (nightowlWallet !== undefined && !isValidAddress(nightowlWallet)) {
+    fail("fees.wallets.nightowl must be a valid NIGHTOWL address");
   }
-  if (config.fees.enabled && lvrWallet === undefined) {
-    fail("fees.wallets.lvr is required when fees.enabled is true");
+  if (config.fees.enabled && nightowlWallet === undefined) {
+    fail("fees.wallets.nightowl is required when fees.enabled is true");
   }
-  const lvrBurnAddress = config.fees.burnAddresses.lvr ?? config.fees.burnAddresses.LVR;
-  if (lvrBurnAddress !== undefined && !isValidAddress(lvrBurnAddress)) {
-    fail("fees.burnAddresses.lvr must be a valid LVR address");
+  const nightowlBurnAddress = config.fees.burnAddresses.nightowl ?? config.fees.burnAddresses.NIGHTOWL;
+  if (nightowlBurnAddress !== undefined && !isValidAddress(nightowlBurnAddress)) {
+    fail("fees.burnAddresses.nightowl must be a valid NIGHTOWL address");
   }
 
   if (config.fiat.base !== "AUD") fail("fiat.base must be AUD");
