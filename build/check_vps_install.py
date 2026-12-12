@@ -28,9 +28,15 @@ health check. The last phase runs it anyway with `FORCE_HEALTH=1`, against a
 host booted from the bundle on a port written into `etc/fiatlord.env`. It
 passes only when `install.sh` uses that port and refuses a release whose
 `worker` stamp the answering process does not report. The refusal must also
-put `current` back on the release that ran before the upgrade. A later phase
-hides the `sqlite3` CLI from `PATH` and requires an install over live data to
-exit non-zero without moving `current` or writing a backup.
+put `current` back on the release that ran before the upgrade. Two later phases
+hide the `sqlite3` CLI from `PATH`: an install over live data, and
+`install.sh --rollback`, must both exit non-zero without moving `current` or
+writing a backup. A final rollback phase makes a release report a schema change,
+and then makes the two releases disagree on the schema version: both must be
+refused before the backup and before either link moves. One more phase appends
+a line to `public/index.html`, so `BUILD.json`'s `indexSha256` no longer matches
+it: the install must be refused before anything is written, and the live
+release must still serve its own page.
 """
 
 from __future__ import annotations
@@ -130,6 +136,7 @@ def install(
     force_health: bool = False,
     sqlite3_dir: str | None = None,
     path_override: str | None = None,
+    args: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env["ROOT"] = str(root)
@@ -142,7 +149,7 @@ def install(
     elif sqlite3_dir:
         env["PATH"] = f"{sqlite3_dir}:{env.get('PATH', '')}"
     return subprocess.run(
-        ["bash", str(bundle / "install.sh")],
+        ["bash", str(bundle / "install.sh"), *args],
         cwd=str(bundle),
         env=env,
         capture_output=True,
@@ -315,6 +322,8 @@ def missing_sqlite3_phase(
         fail("missing sqlite3: no current release to keep")
         return
     live = current.resolve()
+    previous = current.parent / "previous"
+    prior_release = previous.resolve() if previous.is_symlink() else None
     backups_before = (
         sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
         if backup_dir.is_dir()
@@ -360,9 +369,253 @@ def missing_sqlite3_phase(
             ok("missing sqlite3: the failed install wrote no backup")
         else:
             fail(f"missing sqlite3: the failed install wrote backups {backups_after}")
+        if prior_release is None:
+            pass
+        elif previous.is_symlink() and previous.resolve() == prior_release:
+            ok("missing sqlite3: the rollback target did not move")
+        else:
+            fail("missing sqlite3: the failed install moved the rollback target")
     finally:
         worker.write_bytes(original_worker)
         stamp_path.write_bytes(original_stamp)
+
+
+def missing_sqlite3_rollback_phase(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    current: pathlib.Path,
+    previous: pathlib.Path,
+    backup_dir: pathlib.Path,
+    shadow_dir: pathlib.Path,
+) -> None:
+    """`install.sh --rollback` takes the same backup first, so the same guard.
+
+    Rollback swaps two symlinks, so a rollback that moved `current` without a
+    backup would leave nobody holding a copy of the data it could not read.
+    The refusal must come before either link moves.
+    """
+    if not current.is_symlink() or not previous.is_symlink():
+        fail("missing sqlite3 rollback: no current/previous pair to roll back")
+        return
+    live = current.resolve()
+    old = previous.resolve()
+    if live == old:
+        fail("missing sqlite3 rollback: current and previous are the same release")
+        return
+    backups_before = (
+        sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+        if backup_dir.is_dir()
+        else []
+    )
+    shadow = sanitized_path_without_sqlite3(shadow_dir)
+    if shadow is None:
+        fail("missing sqlite3 rollback: could not build a PATH without the sqlite3 CLI")
+        return
+
+    done = install(bundle, root, node_bin, path_override=shadow, args=("--rollback",))
+    combined = done.stdout + done.stderr
+    if done.returncode == 0:
+        fail("missing sqlite3 rollback: install.sh --rollback swapped current without a backup")
+        print(tail(combined))
+    elif "sqlite3 is not on PATH" not in combined:
+        fail("missing sqlite3 rollback: the refusal does not name sqlite3")
+        print(tail(combined))
+    elif "rolled back" in combined:
+        fail("missing sqlite3 rollback: install.sh reported a rollback it could not back up")
+        print(tail(combined))
+    else:
+        ok("missing sqlite3 rollback: install.sh --rollback refused the swap")
+
+    if current.is_symlink() and current.resolve() == live:
+        ok("missing sqlite3 rollback: current stayed on the live release")
+    else:
+        fail("missing sqlite3 rollback: current moved even though the rollback failed")
+    if previous.is_symlink() and previous.resolve() == old:
+        ok("missing sqlite3 rollback: previous still names the older release")
+    else:
+        fail("missing sqlite3 rollback: previous moved even though the rollback failed")
+    backups_after = (
+        sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+        if backup_dir.is_dir()
+        else []
+    )
+    if backups_after == backups_before:
+        ok("missing sqlite3 rollback: the failed rollback wrote no backup")
+    else:
+        fail(f"missing sqlite3 rollback: the failed rollback wrote backups {backups_after}")
+
+
+def tampered_shell_phase(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    current: pathlib.Path,
+    releases: pathlib.Path,
+    backup_dir: pathlib.Path,
+    sqlite3_dir: str,
+    data_dir: pathlib.Path,
+) -> None:
+    """A shell that is not the one BUILD.json stamped must not install.
+
+    install.sh compares public/index.html with BUILD.json's indexSha256 before
+    it writes anything. A tampered or half-copied bundle must be refused, and
+    the release that is already live must keep serving its own page.
+    """
+    if not current.is_symlink():
+        fail("tampered shell: no current release to keep serving")
+        return
+    live = current.resolve()
+    live_index = (current / "public" / "index.html").read_bytes()
+    releases_before = sorted(p.name for p in releases.iterdir() if p.is_dir())
+    backups_before = (
+        sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+        if backup_dir.is_dir()
+        else []
+    )
+    shell = bundle / "public" / "index.html"
+    original_shell = shell.read_bytes()
+    try:
+        # One extra comment is enough: the sha256 no longer matches the stamp.
+        with shell.open("ab") as handle:
+            handle.write(b"\n<!-- tampered shell drill -->\n")
+        done = install(bundle, root, node_bin, sqlite3_dir=sqlite3_dir)
+        combined = done.stdout + done.stderr
+        if done.returncode == 0:
+            fail("tampered shell: install.sh installed a page BUILD.json does not stamp")
+            print(tail(combined))
+        elif "does not match public/index.html" not in combined:
+            fail("tampered shell: the refusal does not name the page it compared")
+            print(tail(combined))
+        elif "refusing to install" not in combined:
+            fail("tampered shell: the refusal does not say it stopped")
+            print(tail(combined))
+        else:
+            ok("tampered shell: install.sh refused the mismatched page")
+        if current.is_symlink() and current.resolve() == live:
+            ok("tampered shell: current stayed on the live release")
+        else:
+            fail("tampered shell: current moved even though the install was refused")
+        releases_after = sorted(p.name for p in releases.iterdir() if p.is_dir())
+        if releases_after == releases_before:
+            ok("tampered shell: the refusal created no release")
+        else:
+            fail(f"tampered shell: the refusal changed the releases: {releases_before} -> {releases_after}")
+        backups_after = (
+            sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+            if backup_dir.is_dir()
+            else []
+        )
+        if backups_after == backups_before:
+            ok("tampered shell: the refusal wrote no backup")
+        else:
+            fail(f"tampered shell: the refusal wrote backups {backups_after}")
+        assert_serves(current, data_dir, live_index, "tampered shell")
+    finally:
+        shell.write_bytes(original_shell)
+
+
+def _point_link(link: pathlib.Path, target: pathlib.Path) -> None:
+    """Repoint a symlink with a rename, the way install.sh does."""
+    tmp = link.parent / f".{link.name}.check.{os.getpid()}"
+    os.symlink(target, tmp)
+    os.replace(tmp, link)
+
+
+def rollback_schema_phase(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    current: pathlib.Path,
+    previous: pathlib.Path,
+    sqlite3_dir: str,
+    backup_dir: pathlib.Path,
+) -> None:
+    """`--rollback` must refuse both schema cases before it touches anything.
+
+    Rollback sends the older release at the SQLite file the newer one wrote, so
+    a release that reports a schema change, or two releases that disagree on
+    the schema version, must stop it before the backup and before either
+    symlink moves. Both refusals are exercised with the real sqlite3 CLI on
+    PATH, so only the schema guard can stop them.
+    """
+    if not current.is_symlink() or not previous.is_symlink():
+        fail("rollback schema: no current/previous pair to roll back")
+        return
+    live = current.resolve()
+    old = previous.resolve()
+    if live == old:
+        fail("rollback schema: current and previous are the same release")
+        return
+    current_stamp = live / "BUILD.json"
+    previous_stamp = old / "BUILD.json"
+    if not current_stamp.is_file() or not previous_stamp.is_file():
+        fail("rollback schema: a release has no BUILD.json to edit")
+        return
+    original_current = current_stamp.read_bytes()
+    original_previous = previous_stamp.read_bytes()
+    backups_before = (
+        sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+        if backup_dir.is_dir()
+        else []
+    )
+
+    def write_stamp(path: pathlib.Path, source: bytes, **extra: object) -> None:
+        stamp = json.loads(source)
+        stamp.update(extra)
+        path.write_text(json.dumps(stamp, indent=2) + "\n")
+
+    def attempt(label: str, expected: str) -> None:
+        done = install(
+            bundle, root, node_bin, sqlite3_dir=sqlite3_dir, args=("--rollback",)
+        )
+        combined = done.stdout + done.stderr
+        if done.returncode == 0:
+            fail(f"{label}: install.sh --rollback swapped current")
+            print(tail(combined))
+        elif expected not in combined:
+            fail(f"{label}: the refusal does not say {expected!r}")
+            print(tail(combined))
+        elif "rolled back" in combined:
+            fail(f"{label}: install.sh reported a rollback it must refuse")
+            print(tail(combined))
+        else:
+            ok(f"{label}: install.sh --rollback refused the swap")
+        if (
+            current.is_symlink()
+            and current.resolve() == live
+            and previous.is_symlink()
+            and previous.resolve() == old
+        ):
+            ok(f"{label}: both links stayed put")
+        else:
+            fail(f"{label}: a link moved even though the rollback was refused")
+            if current.is_symlink() and current.resolve() != live:
+                _point_link(current, live)
+            if previous.is_symlink() and previous.resolve() != old:
+                _point_link(previous, old)
+        backups_after = (
+            sorted(p.name for p in backup_dir.glob("fiatlord-*.db"))
+            if backup_dir.is_dir()
+            else []
+        )
+        if backups_after == backups_before:
+            ok(f"{label}: the refused rollback wrote no backup")
+        else:
+            fail(f"{label}: the refused rollback wrote backups {backups_after}")
+
+    try:
+        # 1. Either release reporting a schema change stops the rollback.
+        write_stamp(previous_stamp, original_previous, schemaChanged=True)
+        attempt("rollback schema change", "reports a schema change")
+
+        # 2. Two releases that disagree on the schema version stop it too.
+        write_stamp(current_stamp, original_current, schemaVersion=3)
+        write_stamp(previous_stamp, original_previous, schemaVersion=2)
+        attempt("rollback schema version", "disagree on schema version")
+    finally:
+        current_stamp.write_bytes(original_current)
+        previous_stamp.write_bytes(original_previous)
 
 
 def seed_row(node_bin: str, db: pathlib.Path) -> bool:
@@ -429,7 +682,12 @@ def request(url: str, headers: dict[str, str] | None = None) -> tuple[int | None
         return None, {}, b""
 
 
-def assert_serves(installed: pathlib.Path, data_dir: pathlib.Path, expected: bytes) -> None:
+def assert_serves(
+    installed: pathlib.Path,
+    data_dir: pathlib.Path,
+    expected: bytes,
+    label: str = "failed copy",
+) -> None:
     """Boot the installed host and read /: the previous tree must still serve."""
     port = free_port()
     base = f"http://127.0.0.1:{port}"
@@ -455,19 +713,19 @@ def assert_serves(installed: pathlib.Path, data_dir: pathlib.Path, expected: byt
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 fail(
-                    "failed copy: the installed host exited with "
+                    f"{label}: the installed host exited with "
                     f"{proc.returncode} instead of serving"
                 )
                 return
             status, body = http_get(base + "/")
             if status == 200:
                 if body == expected:
-                    ok("failed copy: the installed host still serves the previous page")
+                    ok(f"{label}: the installed host still serves the previous page")
                 else:
-                    fail("failed copy: the host serves different bytes than the previous tree")
+                    fail(f"{label}: the host serves different bytes than the previous tree")
                 return
             time.sleep(0.2)
-        fail("failed copy: the installed host did not answer within 20s")
+        fail(f"{label}: the installed host did not answer within 20s")
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -1154,6 +1412,47 @@ def main() -> int:
         # database must fail before the switch when the CLI is gone.
         missing_sqlite3_phase(
             bundle, root, node_bin, current, backup_dir, workdir / "bin-no-sqlite3"
+        )
+
+        # --- sqlite3 missing before a rollback -----------------------------
+        # `--rollback` backs up before it swaps the links, so it must refuse the
+        # same way and leave both links where they are.
+        missing_sqlite3_rollback_phase(
+            bundle,
+            root,
+            node_bin,
+            current,
+            installed / "previous",
+            backup_dir,
+            workdir / "bin-no-sqlite3-rollback",
+        )
+
+        # --- schema refusals on rollback ------------------------------------
+        # A schema change, or two releases that disagree on the schema version,
+        # must stop a rollback before the backup and before either link moves.
+        rollback_schema_phase(
+            bundle,
+            root,
+            node_bin,
+            current,
+            installed / "previous",
+            sqlite3_on_path,
+            backup_dir,
+        )
+
+        # --- tampered shell ------------------------------------------------
+        # BUILD.json's indexSha256 must match the shipped page, or the bundle is
+        # corrupt. The refusal must come before anything is written, and the
+        # live release must still answer with its own page.
+        tampered_shell_phase(
+            bundle,
+            root,
+            node_bin,
+            current,
+            releases,
+            backup_dir,
+            sqlite3_on_path,
+            root / "var" / "lib" / "fiatlord",
         )
 
         smoke_installed(

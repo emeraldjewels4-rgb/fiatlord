@@ -425,19 +425,21 @@ fi
 chmod 0755 "$release_dir/install.sh"
 
 # Remember the release we are replacing, so rollback and a failed upgrade can
-# return to it.
+# return to it. The `previous` link is repointed only after the backup
+# succeeds: a refused install must leave the rollback target where it was.
 old_target=""
 if [ -L "$current_link" ]; then
   old_target=$(readlink -f "$current_link" || true)
-  if [ -n "$old_target" ] && [ "$old_target" != "$release_dir" ]; then
-    ln -sfn "$old_target" "$previous_link"
-  fi
 fi
 
 # Back up the live SQLite database before switching current. A failure here
 # leaves the old release running and exits non-zero, so an upgrade never
 # silently overwrites data it could not back up first.
 backup_database
+
+if [ -n "$old_target" ] && [ "$old_target" != "$release_dir" ]; then
+  ln -sfn "$old_target" "$previous_link"
+fi
 
 # Switch current to the new release with a single rename.
 tmp_link="$opt_dir/.current.new.$$"

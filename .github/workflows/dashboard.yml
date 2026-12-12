@@ -163,7 +163,13 @@ jobs:
           sudo ln -sf "$(command -v node)" /usr/bin/node
           systemd-analyze verify --recursive-errors=no deploy/vps/fiatlord.service
 
-      - name: Install, upgrade, and check the shipped tarball
+      # That script also hides the sqlite3 CLI from PATH and requires both an
+      # upgrade and `install.sh --rollback` to refuse before they move `current`,
+      # then makes the two releases claim a schema change, and disagree on the
+      # schema version, to prove `--rollback` refuses both before its backup.
+      # It also tampers with `public/index.html`, so the identity check must
+      # refuse the bundle while the live release keeps serving.
+      - name: Install, upgrade, roll back, and check the shipped tarball
         run: python build/check_vps_install.py
 
       - name: Check the README checksum gate stops a bad tarball
