@@ -11,7 +11,7 @@
   to -DataDir, so a code update with -Force keeps them.
 
 .PARAMETER Branch
-  Git branch to download. Default: freebuff/50facd1f52b532d47537db79.
+  Git branch to download. Default: main.
 
 .PARAMETER InstallDir
   Code folder. Default: C:\loveriver-entangle.
@@ -65,7 +65,7 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$Branch = "freebuff/50facd1f52b532d47537db79",
+  [string]$Branch = "main",
   [string]$InstallDir = "C:\loveriver-entangle",
   [string]$DataDir = "C:\ProgramData\loveriver-entangle",
   [int]$P2PPort = 20100,

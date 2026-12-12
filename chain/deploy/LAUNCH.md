@@ -50,7 +50,7 @@ Run in an elevated PowerShell on a Windows Server VPS:
 
 ```powershell
 $script = "$env:TEMP\nightowl-install.ps1"
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/freebuff/50facd1f52b532d47537db79/chain/deploy/windows/install-service.ps1" -OutFile $script -UseBasicParsing
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/main/chain/deploy/windows/install-service.ps1" -OutFile $script -UseBasicParsing
 powershell -ExecutionPolicy Bypass -File $script -OpenFirewall
 ```
 
@@ -68,7 +68,7 @@ Pass `-Peers <seed-host>:20100` after the seed peer is live. Full steps are in
 **Pending.** Wait until the seed peer line above gives a live address. Replace `<seed-host>` with that address.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/freebuff/50facd1f52b532d47537db79/chain/deploy/bootstrap-vps.sh | REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git BRANCH=freebuff/50facd1f52b532d47537db79 MINER=0 PEERS=<seed-host>:20100 bash
+curl -fsSL https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/main/chain/deploy/bootstrap-vps.sh | REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git BRANCH=main MINER=0 PEERS=<seed-host>:20100 bash
 ```
 
 From source:

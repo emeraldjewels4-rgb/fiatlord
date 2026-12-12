@@ -1151,7 +1151,7 @@ task. The API stays on loopback.
 
 ```powershell
 $script = "$env:TEMP\nightowl-install.ps1"
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/freebuff/50facd1f52b532d47537db79/chain/deploy/windows/install-service.ps1" -OutFile $script -UseBasicParsing
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/main/chain/deploy/windows/install-service.ps1" -OutFile $script -UseBasicParsing
 powershell -ExecutionPolicy Bypass -File $script -OpenFirewall
 ```
 

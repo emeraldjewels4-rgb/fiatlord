@@ -37,14 +37,14 @@ Open an elevated PowerShell window and run:
 
 ```powershell
 $script = "$env:TEMP\nightowl-install.ps1"
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/freebuff/50facd1f52b532d47537db79/chain/deploy/windows/install-service.ps1" -OutFile $script -UseBasicParsing
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/main/chain/deploy/windows/install-service.ps1" -OutFile $script -UseBasicParsing
 powershell -ExecutionPolicy Bypass -File $script -OpenFirewall
 ```
 
 The script:
 
 1. Installs Node.js 24 if it is missing.
-2. Downloads branch `freebuff/50facd1f52b532d47537db79`.
+2. Downloads branch `main`.
 3. Copies the chain code to `C:\loveriver-entangle\chain`.
 4. Creates the data folder `C:\ProgramData\loveriver-entangle`.
 5. Creates the miner wallet at `C:\ProgramData\loveriver-entangle\miner.json`.
@@ -58,7 +58,7 @@ The script:
 
 | Option | Default | Use |
 | --- | --- | --- |
-| `-Branch` | `freebuff/50facd1f52b532d47537db79` | Branch to install |
+| `-Branch` | `main` | Branch to install |
 | `-InstallDir` | `C:\loveriver-entangle` | Code folder |
 | `-DataDir` | `C:\ProgramData\loveriver-entangle` | Data and keys |
 | `-P2PPort` | `20100` | Public peer port |
