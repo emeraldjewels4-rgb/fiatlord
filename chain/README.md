@@ -1145,16 +1145,17 @@ access their files.
 
 ### Windows Server (scheduled task)
 
-No Docker or WSL: an elevated PowerShell installs the node as an at-startup
-scheduled task, generates or keeps the wallet, and keeps the API on loopback.
+No Docker or WSL: an elevated PowerShell installs Node.js 24, downloads the
+branch, creates the miner wallet, and runs the node as an at-startup scheduled
+task. The API stays on loopback.
 
 ```powershell
-git clone https://github.com/emeraldjewels4-rgb/fiatlord.git C:\loveriver-entangle
-cd C:\loveriver-entangle
-powershell -ExecutionPolicy Bypass -File .\chain\deploy\windows\install-service.ps1 -Mine -OpenFirewall
+$script = "$env:TEMP\nightowl-install.ps1"
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/freebuff/50facd1f52b532d47537db79/chain/deploy/windows/install-service.ps1" -OutFile $script -UseBasicParsing
+powershell -ExecutionPolicy Bypass -File $script -OpenFirewall
 ```
 
-Full options, logs, upgrades, NSSM alternative and uninstall steps:
+Options, logs, updates and uninstall steps:
 [`deploy/windows/README.md`](deploy/windows/README.md).
 
 ### Docker
