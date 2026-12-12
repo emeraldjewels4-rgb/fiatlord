@@ -1,4 +1,3 @@
-#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
   Install the NIGHTOWL (Loveriver Entangle) node on a Windows Server VPS.
@@ -42,8 +41,24 @@
 .PARAMETER Force
   Replace an existing code folder. Data and keys are kept.
 
+.PARAMETER Check
+  Check the machine and the branch config, then exit. It does not install,
+  write files, or change the task or firewall. Exit code 0 means ready; 1
+  means a check failed.
+
+.PARAMETER FeeBurnTask
+  Add a monthly task that burns the fee wallets on day 1 at 03:00 server time.
+  The burn deletes each fee-wallet key after a confirmed transfer.
+
+.PARAMETER FeeBurnEvmRpc
+  EVM JSON-RPC endpoint for EVM fee-wallet burns. The default matches the Linux
+  timer. It is used only with -FeeBurnTask.
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -OpenFirewall
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -Check
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -NoMine -Peers 93.127.143.110:20100
@@ -59,14 +74,24 @@ param(
   [switch]$OpenFirewall,
   [string]$Peers = "",
   [string]$FeeWalletKey = "",
-  [switch]$Force
+  [switch]$FeeBurnTask,
+  [string]$FeeBurnEvmRpc = "https://robinhood-mainnet.gateway.tatum.io",
+  [switch]$Force,
+  [switch]$Check
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $TaskName = "LoveriverEntangle"
+$BurnTaskName = "LoveriverEntangleFeeBurn"
 $Repo = "https://github.com/emeraldjewels4-rgb/fiatlord.git"
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+  [Security.Principal.WindowsBuiltInRole]::Administrator
+)
+if (-not $Check -and -not $isAdmin) {
+  throw "Run this script as Administrator."
+}
 
 function Write-Step([string]$Text) {
   Write-Host ""
@@ -87,6 +112,116 @@ function Get-NodeExe {
     }
   }
   return $null
+}
+
+if ($Check) {
+  Write-Step "Preflight check (no changes)"
+  $results = @()
+
+  $results += [pscustomobject]@{
+    Check = "Administrator"
+    Pass = $isAdmin
+    Detail = if ($isAdmin) { "elevated" } else { "run as Administrator" }
+  }
+
+  $nodeExe = Get-NodeExe
+  $results += [pscustomobject]@{
+    Check = "Node.js 24"
+    Pass = [bool]$nodeExe
+    Detail = if ($nodeExe) { "$(& $nodeExe --version) at $nodeExe" } else { "not found; install Node.js 24" }
+  }
+
+  $minFree = 1GB
+  $installRoot = [IO.Path]::GetFullPath($InstallDir)
+  $roots = @([IO.Path]::GetPathRoot($installRoot), [IO.Path]::GetPathRoot("$env:SystemDrive\")) |
+    Select-Object -Unique
+  foreach ($root in $roots) {
+    $device = $root.TrimEnd("\")
+    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$device'" -ErrorAction SilentlyContinue
+    if (-not $disk) {
+      $results += [pscustomobject]@{
+        Check = "Free disk $device"
+        Pass = $false
+        Detail = "drive not found"
+      }
+      continue
+    }
+    $free = [double]$disk.FreeSpace
+    $results += [pscustomobject]@{
+      Check = "Free disk $device"
+      Pass = ($free -ge $minFree)
+      Detail = ("{0:N1} GB free; need {1:N0} GB" -f ($free / 1GB), ($minFree / 1GB))
+    }
+  }
+
+  foreach ($port in @($P2PPort, $RpcPort)) {
+    $listener = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+    if ($listener.Count -gt 0) {
+      $owner = Get-Process -Id $listener[0].OwningProcess -ErrorAction SilentlyContinue
+      $results += [pscustomobject]@{
+        Check = "TCP $port"
+        Pass = $false
+        Detail = "in use by $($owner.ProcessName) (PID $($listener[0].OwningProcess))"
+      }
+    } else {
+      $results += [pscustomobject]@{
+        Check = "TCP $port"
+        Pass = $true
+        Detail = "free"
+      }
+    }
+  }
+
+  $configPath = Join-Path $InstallDir "chain\chain.config.json"
+  try {
+    if (Test-Path $configPath) {
+      $cfg = Get-Content -Path $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    } else {
+      $cfg = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/$Branch/chain/chain.config.json" -UseBasicParsing
+    }
+    $allocations = @($cfg.genesis.allocations)
+    $expectedEach = [decimal]999999999000000000
+    $wrong = @($allocations | Where-Object { [decimal]$_.amount -ne $expectedEach }).Count
+    $unique = @($allocations | ForEach-Object { $_.address } | Sort-Object -Unique).Count
+    $total = [decimal]0
+    foreach ($allocation in $allocations) { $total += [decimal]$allocation.amount }
+    $problems = @()
+    if ($cfg.chainId -ne "loveriver-entangle-1") { $problems += "chain id" }
+    if ($allocations.Count -ne 9999) { $problems += "wallet count" }
+    if ($wrong -ne 0) { $problems += "wallet amount" }
+    if ($unique -ne 9999) { $problems += "duplicate addresses" }
+    if ($null -ne $cfg.genesis.maxSupply) { $problems += "max supply" }
+    if ($cfg.fees.enabled) { $problems += "fees enabled" }
+    if ([string]::IsNullOrWhiteSpace($cfg.fees.wallets.nightowl)) { $problems += "fee wallet" }
+    $detail = "chain $($cfg.chainId); $($allocations.Count) wallets; $unique unique; 999999999 NIGHTOWL each; total $total units; maxSupply $(if ($null -eq $cfg.genesis.maxSupply) { 'none' } else { $cfg.genesis.maxSupply }); fees $(if ($cfg.fees.enabled) { 'on' } else { 'off' })"
+    if ($problems.Count -gt 0) { $detail = "problems: $($problems -join ', '); $detail" }
+    $results += [pscustomobject]@{
+      Check = "chain.config.json"
+      Pass = ($problems.Count -eq 0)
+      Detail = $detail
+    }
+  } catch {
+    $results += [pscustomobject]@{
+      Check = "chain.config.json"
+      Pass = $false
+      Detail = $_.Exception.Message
+    }
+  }
+
+  Write-Host ""
+  foreach ($result in $results) {
+    $color = if ($result.Pass) { "Green" } else { "Red" }
+    $label = if ($result.Pass) { "PASS" } else { "FAIL" }
+    Write-Host ("{0,-20} {1,-4} {2}" -f $result.Check, $label, $result.Detail) -ForegroundColor $color
+  }
+  $failed = @($results | Where-Object { -not $_.Pass }).Count
+  Write-Host ""
+  if ($failed -gt 0) {
+    Write-Host "$failed check(s) failed. Nothing was changed." -ForegroundColor Red
+    exit 1
+  }
+  Write-Host "All checks passed. Nothing was changed." -ForegroundColor Green
+  exit 0
 }
 
 Write-Step "Checking Node.js 24"
@@ -160,7 +295,8 @@ if ($FeeWalletKey -ne "") {
   if (-not (Test-Path $FeeWalletKey)) { throw "Fee wallet key not found: $FeeWalletKey" }
   $feeDest = Join-Path $DataDir "fee-wallets\nightowl.json"
   Copy-Item -Path $FeeWalletKey -Destination $feeDest -Force
-  & icacls.exe $feeDest /inheritance:r /grant:r "SYSTEM:(R)" "Administrators:(F)" | Out-Null
+  # SYSTEM needs Delete as well as Read: the burn removes the key after it confirms.
+  & icacls.exe $feeDest /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
   $feeKey = Get-Content -Path $feeDest -Raw -Encoding UTF8 | ConvertFrom-Json
   if ($feeKey.address -ne $feeAddress) {
     throw "The fee key address $($feeKey.address) does not match the config address $feeAddress."
@@ -240,6 +376,60 @@ if (-not $status) {
   throw "Install finished, but the node is not healthy. See the log above."
 }
 
+if ($FeeBurnTask) {
+  Write-Step "Registering the monthly fee burn"
+  $burnPath = Join-Path $chainDir "burn-fees.cmd"
+  $burnArgs = "--rpc=http://127.0.0.1:$RpcPort"
+  if ($FeeBurnEvmRpc -ne "") { $burnArgs += " --evm-rpc=$FeeBurnEvmRpc" }
+  $burnLines = @(
+    "@echo off",
+    "cd /d `"$chainDir`"",
+    "set `"CHAIN_CONFIG=$configPath`"",
+    "set `"CHAIN_DATA_DIR=$DataDir\data`"",
+    "set `"CHAIN_FEES_DIR=$DataDir\fee-wallets`"",
+    "`"$nodeExe`" src\cli.ts fee-wallet burn-all $burnArgs >> `"$DataDir\logs\fee-burn.log`" 2>&1"
+  )
+  Set-Content -Path $burnPath -Value $burnLines -Encoding ASCII
+
+  $now = Get-Date
+  $start = Get-Date -Year $now.Year -Month $now.Month -Day 1 -Hour 3 -Minute 0 -Second 0
+  if ($start -le $now) { $start = $start.AddMonths(1) }
+
+  $service = New-Object -ComObject "Schedule.Service"
+  $service.Connect()
+  $root = $service.GetFolder("\")
+  $definition = $service.NewTask(0)
+  $definition.RegistrationInfo.Description = "Burn the NIGHTOWL fee wallets monthly. Deletes each key after a confirmed burn."
+  $definition.Principal.UserId = "SYSTEM"
+  $definition.Principal.LogonType = 5
+  $definition.Principal.RunLevel = 1
+
+  $trigger = $definition.Triggers.Create(3)
+  $trigger.DaysOfMonth = 1
+  $trigger.MonthsOfYear = 0x0FFF
+  $trigger.StartBoundary = $start.ToString("yyyy-MM-ddTHH:mm:ss")
+  $trigger.RandomDelay = "PT15M"
+  $trigger.Enabled = $true
+
+  $action = $definition.Actions.Create(0)
+  $action.Path = "cmd.exe"
+  $action.Arguments = "/c `"$burnPath`""
+  $action.WorkingDirectory = $chainDir
+
+  $definition.Settings.Enabled = $true
+  $definition.Settings.StartWhenAvailable = $true
+  $definition.Settings.ExecutionTimeLimit = "PT30M"
+  $definition.Settings.MultipleInstances = 2
+  $definition.Settings.DisallowStartIfOnBatteries = $false
+  $definition.Settings.StopIfGoingOnBatteries = $false
+
+  $root.RegisterTaskDefinition($BurnTaskName, $definition, 6, "SYSTEM", $null, 5, $null) | Out-Null
+  Write-Host "Monthly fee burn task $BurnTaskName is set for day 1 at 03:00."
+  if ($FeeWalletKey -eq "") {
+    Write-Warning "No fee wallet key was installed. The burn task fails until a key is in $DataDir\fee-wallets."
+  }
+}
+
 $miner = Get-Content -Path $minerPath -Raw -Encoding UTF8 | ConvertFrom-Json
 Write-Host ""
 Write-Host "NIGHTOWL node is running." -ForegroundColor Green
@@ -251,6 +441,9 @@ Write-Host "  p2p        $P2PPort (public)"
 Write-Host "  api        http://127.0.0.1:$RpcPort/api/status (loopback only)"
 Write-Host "  data       $DataDir"
 Write-Host "  log        $(Join-Path $DataDir 'logs\node.log')"
+if ($FeeBurnTask) {
+  Write-Host "  burn       $BurnTaskName (day 1, 03:00; logs\fee-burn.log)"
+}
 Write-Host ""
 Write-Host "Back up $(Join-Path $DataDir 'miner.json'). It is the only copy of the node key."
 Write-Host "Open TCP $P2PPort in the VPS provider firewall too, if it has one."

@@ -42,6 +42,8 @@ From block 172,800 the fee is 0.66 NIGHTOWL. It splits 20% to the miner and 80% 
 
 The private key is at `chain/fee-wallets/nightowl.json` on the deploy machine. A copy is outside the repo at `~/nightowl-backups/2026-12-12/nightowl-fee-wallet.json`. Copy it to the server if the monthly burn should run.
 
+On Windows, pass `-FeeBurnTask` to add the monthly task. The burn deletes the fee key after a confirmed transfer.
+
 ## Install on Windows
 
 Run in an elevated PowerShell on a Windows Server VPS:
@@ -51,6 +53,8 @@ $script = "$env:TEMP\nightowl-install.ps1"
 Invoke-WebRequest -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/freebuff/50facd1f52b532d47537db79/chain/deploy/windows/install-service.ps1" -OutFile $script -UseBasicParsing
 powershell -ExecutionPolicy Bypass -File $script -OpenFirewall
 ```
+
+To check the server first, add `-Check`. It changes nothing and exits 0 when the host is ready.
 
 The script installs Node.js 24, creates the miner wallet, opens TCP `20100` in
 Windows Firewall, and starts the node as the task `LoveriverEntangle`. The API

@@ -11,6 +11,26 @@ at-startup scheduled task under `SYSTEM`. No Docker and no WSL are needed.
 - TCP `20100` open in the VPS provider firewall. The script opens Windows
   Firewall only when you pass `-OpenFirewall`.
 
+## Check before you install
+
+`-Check` tests the server and the branch config. It installs nothing and changes no task, firewall rule or file.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File $script -Check
+```
+
+It checks:
+
+- Administrator rights.
+- Node.js 24. It does not install it.
+- At least 1 GB free on the install drive and the system drive.
+- TCP `20100` and `8545` are not in use.
+- `chain.config.json`: chain id, 9,999 unique wallets at 999,999,999 NIGHTOWL each, no supply cap, fees off and a fee wallet.
+
+It reads `InstallDir\chain\chain.config.json` if that file exists. Otherwise it reads the config from the branch.
+
+Each line prints `PASS` or `FAIL`. Exit code 0 means ready. Exit code 1 means a check failed; fix it and run again.
+
 ## Install
 
 Open an elevated PowerShell window and run:
@@ -32,6 +52,7 @@ The script:
 7. Registers the task `LoveriverEntangle` and starts it.
 8. Waits for the API and prints the chain id, height, genesis hash and miner
    address.
+9. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
 
 ## Options
 
@@ -46,7 +67,10 @@ The script:
 | `-OpenFirewall` | off | Add the Windows Firewall rule |
 | `-Peers` | empty | Comma-separated `host:port` seed peers |
 | `-FeeWalletKey` | empty | Path to `nightowl.json` for the fee wallet |
+| `-FeeBurnTask` | off | Add the monthly fee-wallet burn task |
+| `-FeeBurnEvmRpc` | Tatum endpoint | EVM endpoint for EVM fee-wallet burns |
 | `-Force` | off | Replace the code folder, keep data and keys |
+| `-Check` | off | Run the checks and exit; changes nothing |
 
 Example with a seed peer:
 
@@ -73,10 +97,10 @@ The explorer is at `http://127.0.0.1:8545/` on the server.
   the only copy of the node key.
 - Fee wallet key: `C:\ProgramData\loveriver-entangle\fee-wallets\nightowl.json`.
   Install it with `-FeeWalletKey`. Without it the node still receives fees, but
-  the burn cannot sign.
+  the burn cannot sign. The burn deletes this file after a confirmed transfer.
+  Keep a backup.
 
-The install applies `icacls` so only `SYSTEM` can read the keys and only
-`Administrators` can change them.
+The install applies `icacls` so only `SYSTEM` and `Administrators` can read the keys. `SYSTEM` has full control of the fee key because the burn deletes it. The miner key is read-only to `SYSTEM`.
 
 ## Update
 
@@ -89,7 +113,20 @@ powershell -ExecutionPolicy Bypass -File $script -Force
 
 ## Monthly fee burn
 
-The Linux install has a monthly timer. Windows does not create one by default.
+The Linux install enables a timer for day 1 of each month at 03:00 server local time. It catches up after downtime and stops after 30 minutes.
+
+Windows does not add this timer by default. Pass `-FeeBurnTask` to add the matching task:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File $script -FeeBurnTask -FeeWalletKey C:\path\nightowl.json
+```
+
+The task `LoveriverEntangleFeeBurn` runs as `SYSTEM` on day 1 at 03:00 server local time. It catches up after downtime, waits up to 30 minutes, and adds a random delay of up to 15 minutes, like the Linux timer.
+
+The burn sends the whole fee-wallet balance to the configured burn address. **After the transfer confirms, it deletes the fee-wallet key file.** Back up the key before the first run. If there is no burn address, the run skips that asset and keeps the key.
+
+The task writes to `C:\ProgramData\loveriver-entangle\logs\fee-burn.log`.
+
 To burn manually:
 
 ```powershell
@@ -97,13 +134,14 @@ cd C:\loveriver-entangle\chain
 node src\cli.ts fee-wallet burn-all --rpc=http://127.0.0.1:8545
 ```
 
-The burn deletes the fee key after a confirmed transfer. Keep the backup.
+The manual command also deletes the fee key after a confirmed transfer. Keep the backup.
 
 ## Uninstall
 
 ```powershell
 Stop-ScheduledTask -TaskName LoveriverEntangle
 Unregister-ScheduledTask -TaskName LoveriverEntangle -Confirm:$false
+Unregister-ScheduledTask -TaskName LoveriverEntangleFeeBurn -Confirm:$false -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "NIGHTOWL peer 20100"
 ```
 
@@ -118,5 +156,6 @@ after you back up the keys.
 | `EADDRINUSE` | Another process uses port `20100` or `8545` |
 | Peers cannot connect | TCP `20100` in Windows Firewall and the provider firewall |
 | `wallet_unreadable` | The miner key ACL or path in `start-node.cmd` |
-| Wrong chain | The `genesis` hash must be `00000a8fca2c907df59137c72b5025835d78ab52e141a6b58d7e781b5142c7a1` |
+| Wrong chain | The `genesis` hash must be `00000351ee92128c4cbf70b1a53d27247fa503f60d5379e76cbcad233ea18947` |
+| Fee burn fails | `logs\fee-burn.log`; the fee key must be in `fee-wallets`; the API must answer on `8545` |
 | Old data after a genesis change | Stop the task and move `C:\ProgramData\loveriver-entangle\data` aside |
