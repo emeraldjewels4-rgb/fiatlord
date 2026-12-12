@@ -59,6 +59,7 @@ repositories. Treat every external response as untrusted data.
 - `blink.ts` — `BlinkClient`, `createBlinkClient` (read-only Blink GraphQL API, CLI only)
 - `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
 - `dogecoin.ts` — `DogecoinClient`, `createDogecoinClient` (read-only Dogecoin JSON-RPC, CLI only)
+- `bitcoin.ts` — `BitcoinClient`, `createBitcoinClient` (read-only Bitcoin JSON-RPC, CLI only)
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bisq, p2pool, Monero and Blink; CLI only)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
 - `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
@@ -437,6 +438,49 @@ node src/cli.ts dogecoin mempool
 
 `--dogecoin-url` overrides the root for one command. The client sends only the
 methods in the table and never a wallet, send or mining call.
+
+## Bitcoin (read-only)
+
+[Bitcoin](https://bitcoin.org/) is a separate network. This client does not run
+bitcoind, hold a key, sign or submit transactions, mine, or join the Bitcoin
+peer network. It reads public chain and mempool data only, and it is not
+connected to NIGHTOWL or the EVM fee burn.
+
+The default endpoint is Tatum's Bitcoin mainnet gateway. If the gateway asks
+for a key, set `BITCOIN_RPC_API_KEY`; the client sends it as `x-api-key`. Set
+`BITCOIN_RPC_URL` or pass `--bitcoin-url` for your own node or another network.
+
+| Network | JSON-RPC root |
+| --- | --- |
+| Mainnet (default) | `https://bitcoin-mainnet.gateway.tatum.io` |
+| Testnet | `https://bitcoin-testnet.gateway.tatum.io` |
+| Testnet4 | `https://bitcoin-testnet4.gateway.tatum.io` |
+| Signet | `https://bitcoin-signet.gateway.tatum.io` |
+
+```bash
+export BITCOIN_RPC_API_KEY=...  # only if the gateway asks for a key
+node src/cli.ts bitcoin info
+node src/cli.ts bitcoin height
+node src/cli.ts bitcoin block 870000
+node src/cli.ts bitcoin block <64-character block hash>
+node src/cli.ts bitcoin mempool
+
+# Testnet, testnet4 or signet: set the URL from the table.
+export BITCOIN_RPC_URL=https://bitcoin-testnet.gateway.tatum.io
+node src/cli.ts bitcoin height
+```
+
+| Command | RPC method |
+| --- | --- |
+| `info` | `getblockchaininfo` |
+| `height` | `getblockcount` |
+| `block <height>` | `getblockhash`, then `getblock` (verbosity 1) |
+| `block <hash>` | `getblock` (verbosity 1) |
+| `mempool` | `getmempoolinfo` |
+
+`--bitcoin-url` overrides the root for one command. The client sends only the
+methods in the table. It uses the JSON-RPC root; the REST and Electrs endpoints
+are not used.
 
 ## Unified data hub (read-only)
 
