@@ -46,13 +46,14 @@ The script:
 1. Installs Node.js 24 if it is missing.
 2. Downloads branch `main`.
 3. Copies the chain code to `C:\loveriver-entangle\chain`.
-4. Creates the data folder `C:\ProgramData\loveriver-entangle`.
-5. Creates the miner wallet at `C:\ProgramData\loveriver-entangle\miner.json`.
-6. Writes `chain\start-node.cmd` with the node settings.
-7. Registers the task `LoveriverEntangle` and starts it.
-8. Waits for the API and prints the chain id, height, genesis hash and miner
+4. Installs the chain runtime packages with `npm ci --omit=dev`.
+5. Creates the data folder `C:\ProgramData\loveriver-entangle`.
+6. Creates the miner wallet at `C:\ProgramData\loveriver-entangle\miner.json`.
+7. Writes `chain\start-node.cmd` with the node settings.
+8. Registers the task `LoveriverEntangle` and starts it.
+9. Waits for the API and prints the chain id, height, genesis hash and miner
    address.
-9. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
+10. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
 
 ## Options
 

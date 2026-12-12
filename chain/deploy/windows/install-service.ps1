@@ -267,6 +267,20 @@ New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 Copy-Item -Path (Join-Path $source.FullName "chain") -Destination $InstallDir -Recurse -Force
 Remove-Item -Path $temp -Recurse -Force -ErrorAction SilentlyContinue
 
+Write-Step "Installing chain packages"
+$npm = Join-Path (Split-Path $nodeExe) "npm.cmd"
+if (-not (Test-Path $npm)) {
+  $npmCommand = Get-Command npm.cmd -ErrorAction SilentlyContinue
+  if ($npmCommand) { $npm = $npmCommand.Source } else { throw "npm was not found. Reinstall Node.js 24." }
+}
+Push-Location $chainDir
+try {
+  & $npm ci --omit=dev --no-audit --no-fund
+  if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE." }
+} finally {
+  Pop-Location
+}
+
 Write-Step "Preparing data folders"
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $DataDir "data") -Force | Out-Null
@@ -279,6 +293,8 @@ if (-not (Test-Path $minerPath)) {
   Push-Location $chainDir
   try {
     & $nodeExe "src\cli.ts" wallet new --out $minerPath
+    if ($LASTEXITCODE -ne 0) { throw "Wallet creation failed with exit code $LASTEXITCODE." }
+    if (-not (Test-Path $minerPath)) { throw "Wallet creation did not write $minerPath." }
   } finally {
     Pop-Location
   }
@@ -286,6 +302,7 @@ if (-not (Test-Path $minerPath)) {
   Write-Host "Keeping the existing wallet at $minerPath"
 }
 & icacls.exe $minerPath /inheritance:r /grant:r "SYSTEM:(R)" "Administrators:(F)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Could not set permissions on $minerPath (icacls exit $LASTEXITCODE)." }
 
 $configPath = Join-Path $chainDir "chain.config.json"
 $config = Get-Content -Path $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -297,6 +314,7 @@ if ($FeeWalletKey -ne "") {
   Copy-Item -Path $FeeWalletKey -Destination $feeDest -Force
   # SYSTEM needs Delete as well as Read: the burn removes the key after it confirms.
   & icacls.exe $feeDest /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Could not set permissions on $feeDest (icacls exit $LASTEXITCODE)." }
   $feeKey = Get-Content -Path $feeDest -Raw -Encoding UTF8 | ConvertFrom-Json
   if ($feeKey.address -ne $feeAddress) {
     throw "The fee key address $($feeKey.address) does not match the config address $feeAddress."
