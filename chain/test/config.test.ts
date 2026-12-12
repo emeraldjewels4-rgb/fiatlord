@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { Chain } from "../src/chain.ts";
 import { configuredFiatVenues, loadConfig } from "../src/config.ts";
 import { generateKeyPair } from "../src/crypto.ts";
 import { fiatPriceSource } from "../src/prices.ts";
@@ -57,6 +58,30 @@ test("null maxSupply removes the cap instead of restoring the default", async ()
 
   const config = loadConfig(path, {});
   assert.equal(config.genesis.maxSupply, undefined);
+});
+
+test("the shipped config keeps the fee wallet while fees are off, and the fork uses it", async () => {
+  const config = loadConfig("chain.config.json", {});
+
+  assert.equal(config.fees.enabled, false, "the protocol fee is off before the fork");
+  assert.equal(config.fees.wallets.nightowl, "flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo");
+
+  config.dataDir = await tempDir();
+  config.p2p.port = 0;
+  config.rpc.port = 0;
+  const chain = await Chain.open(config);
+
+  try {
+    assert.equal(chain.feePolicyAt(172_799), null, "no protocol fee before block 172,800");
+    const policy = chain.feePolicyAt(172_800);
+    if (!policy || policy.mode !== "split") {
+      throw new Error("expected the split fee policy at block 172,800");
+    }
+    assert.equal(policy.treasury, config.fees.wallets.nightowl);
+    assert.equal(policy.minimumFee, 66_000_000n);
+  } finally {
+    await chain.close();
+  }
 });
 
 test("accepts valid NIGHTOWL fee and burn addresses", async () => {
