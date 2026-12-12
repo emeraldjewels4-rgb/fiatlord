@@ -1032,6 +1032,13 @@ whether it does. `build/check_live.py` asks, and the `live-check` workflow runs
 it every 30 minutes, so a stale deploy or a broken carry is noticed instead of
 discovered by hand during an outage.
 
+A push to `main` also runs it when it touches the check (`.github/workflows/live-check.yaml`,
+`build/check_live.py`, `build/live-host.json`) or anything production runs
+(`build/site-loveriver-entangle.worker.js`, its `.worker.bundle.js`, the deploy
+manifest, the schema, `build/worker-id.mjs`) or the page under `build/web`. Those
+are the pushes that can leave the host behind, so they are the ones that start a
+check without anyone asking.
+
 Trigger it by hand with `gh workflow run live-check.yaml`, or from
 Actions -> live-check -> "Run workflow". The API equivalent names the same file:
 

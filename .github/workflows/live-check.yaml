@@ -19,8 +19,11 @@ name: live-check
 #     any other branch);
 #   - by hand: Actions -> live-check -> "Run workflow" (workflow_dispatch), or
 #     `gh workflow run live-check.yaml`;
-#   - on any push that touches this file or the check itself, so a change to
-#     the check is exercised at once instead of at the next tick.
+#   - on any push that touches this file, the check, or anything production
+#     runs: the worker and its bundle, the deploy manifest, the schema, the
+#     live-host file, the worker-id script, or the page under build/web. A
+#     change to the check is exercised at once instead of at the next tick, and
+#     a worker or page change is checked against the host as soon as it lands.
 #
 # The file is .yaml, not .yml, because it was renamed once on the theory that a
 # fresh path (and so a fresh workflow id) would make the cron register. That did
@@ -39,8 +42,19 @@ on:
   push:
     branches: [main]
     paths:
+      # The check and the file it reads.
       - .github/workflows/live-check.yaml
       - build/check_live.py
+      - build/live-host.json
+      # What production runs. A change here is what a stale deploy looks like,
+      # so these are the pushes worth checking against the host.
+      - build/site-loveriver-entangle.worker.js
+      - build/site-loveriver-entangle.worker.bundle.js
+      - build/site-loveriver-entangle.deploy.json
+      - build/site-loveriver-entangle.schema.sql
+      - build/worker-id.mjs
+      # The page, and the files it serves.
+      - build/web/**
 
 permissions:
   contents: read
