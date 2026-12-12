@@ -64,7 +64,7 @@ import urllib.error
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-DEFAULT_URL = "https://fiatlord-live-crypto-dashboard-9jx1bv.freebuff.site"
+DEFAULT_URL = "https://loveriver-entangle-dashboard-u777fu.freebuff.site"
 # Python's own user agent is refused at the edge, so say what this actually is.
 USER_AGENT = "curl/8.0 (loveriver-entangle live check)"
 TIMEOUT = 20
