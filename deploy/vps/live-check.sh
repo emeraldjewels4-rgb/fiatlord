@@ -10,7 +10,10 @@
 #
 #   1. Runs build/check_live.py from a checkout of main. That compares the host with
 #      the repository, not with itself: /api/version must name the worker this
-#      checkout stamps, and the cold read must come back from storage. Exit 0 and
+#      checkout stamps, and the cold read must come back from storage. On this host
+#      it also checks free disk space, the size of prices.sqlite and its WAL, and
+#      the age of the newest backup, so a full disk is caught before the price
+#      writes stop. Exit 0 and
 #      exit 3 pass - 3 means the host is behind main, or is the documented
 #      production exception, which is a warning and not a failure. Exit 1 records a
 #      failure with report-failure.sh, so the next look at the box finds it.
@@ -277,7 +280,12 @@ fi
 #    documented production exception, and its storage checks still passed. The
 #    output is kept so the two warnings can be told apart afterwards.
 check_out=$(mktemp 2>/dev/null) || check_out="/tmp/live-check.$$"
-"$python" "$src/build/check_live.py" >"$check_out" 2>&1
+"$python" "$src/build/check_live.py" \
+  --data-dir "$data_dir" \
+  --backup-dir "${LIVE_CHECK_BACKUP_DIR:-$here/backups}" \
+  --min-free-mb "${LIVE_CHECK_MIN_FREE_MB:-512}" \
+  --max-db-mb "${LIVE_CHECK_MAX_DB_MB:-2048}" \
+  --max-backup-hours "${LIVE_CHECK_MAX_BACKUP_HOURS:-48}" >"$check_out" 2>&1
 status=$?
 cat "$check_out" 2>/dev/null
 case $status in

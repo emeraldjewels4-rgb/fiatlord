@@ -1058,7 +1058,9 @@ That script:
    (`git fetch` then `reset --hard`, or a clone on the first run);
 2. runs `build/check_live.py` from that checkout, so the answer compares the host
    with the repository and not with itself; exit 3 (behind, or the documented
-   exception) is a warning;
+   exception) is a warning. It passes `--data-dir` and `--backup-dir`, so the run
+   also asserts free space on the data filesystem, the size of `prices.sqlite`
+   plus its WAL, and the age of the newest backup;
 3. when the host fails the check, records it with `report-failure.sh` - the same
    `/var/lib/loveriver-entangle/FAILED` marker a failed deploy leaves - and clears
    that marker on the next pass;
@@ -1200,6 +1202,18 @@ sudo env PATH=/tmp/stub3:$PATH LOVERIVER_ENTANGLE_DATA_DIR=/tmp/lc \
 That one sends the message and writes the markers under `/tmp/lc`, so the real
 `/var/lib/loveriver-entangle` is left alone. Run it once more and it sends nothing,
 because that spell of being behind was already reported.
+
+The last three are what a full disk announces first. SQLite cannot write the
+snapshot once the filesystem is full, so the prices stop moving while every route
+still answers 200 and the HTTP checks would pass. The timer therefore calls the
+check with `--data-dir $DATA_DIR` and `--backup-dir` (default the `backups`
+directory beside `live-check.sh`), and the limits come from
+`LIVE_CHECK_MIN_FREE_MB` (512), `LIVE_CHECK_MAX_DB_MB` (2048) and
+`LIVE_CHECK_MAX_BACKUP_HOURS` (48) in the env file. Each run prints the measured
+numbers, so the journal shows how close the box is to the limit and not only that
+today it was fine. A missing backup or a data directory with nothing in it yet is a
+`skip` line, not a failure: a fresh install has neither. CI passes no `--data-dir`,
+so it reports the same three as skipped.
 
 Look at it, or run it now:
 

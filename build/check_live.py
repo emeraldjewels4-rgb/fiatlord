@@ -43,10 +43,27 @@ the check exits 3 only after the database binding, prices and cold read have
 still been checked. Its worker id alone is not enough - a different page served
 under that worker is not the documented build and stays a failure.
 
+Over HTTP a host cannot show how much room it has left, and a full disk is how a
+working host stops working: SQLite cannot write the snapshot, so the prices stop
+moving while every route still answers 200. With `--data-dir` the check runs on the
+host itself and also asserts:
+
+4. the filesystem under the data directory has at least `--min-free-mb` free;
+5. `prices.sqlite` plus its write-ahead log stay under `--max-db-mb`, so a growing
+   WAL - checkpoints that stopped completing - is caught before writes fail;
+6. the newest `loveriver-entangle-*.db` in `--backup-dir` is at most
+   `--max-backup-hours` old, so backups that quietly stopped being taken surface.
+
+Those three are the timer's job, not CI's: CI has no data directory, passes no
+`--data-dir`, and skips them with a line saying so. A missing backup file or an
+empty data directory is a skip, not a failure - a fresh install has neither yet.
+
 This file is one of the two push paths in .github/workflows/live-check.yaml, so an edit here starts a run.
 
     python build/check_live.py                      # the production host
     python build/check_live.py --url http://127.0.0.1:8787
+    sudo python3 build/check_live.py --data-dir /var/lib/loveriver-entangle \
+        --backup-dir /opt/loveriver-entangle/backups   # on the host, adds the disk checks
 
 Exit codes: 0 every check answered as expected, 1 a check failed, 2 usage,
             3 the host is healthy but does not run this checkout's build: an
@@ -57,6 +74,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -216,12 +234,80 @@ def local_worker_id() -> str:
     return value
 
 
+MB = 1024 * 1024
+
+
+def check_local(args) -> None:
+    """The facts only the host can answer: room left, a bounded database, backups.
+
+    Skipped by CI, which passes no --data-dir. Each number is printed even when it
+    passes, so the journal of a scheduled run says how close the host is to the
+    edge instead of only saying that today it was fine.
+    """
+    data = pathlib.Path(args.data_dir)
+    print()
+    print("local  " + str(data))
+
+    probe = data
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        stats = os.statvfs(str(probe))
+    except OSError as error:
+        check("the data filesystem can be measured", False, str(error))
+    else:
+        free_mb = stats.f_bavail * stats.f_frsize / MB
+        total_mb = stats.f_blocks * stats.f_frsize / MB
+        print("disk   %.0f MB free of %.0f MB (%s)" % (free_mb, total_mb, probe))
+        check("the data filesystem has at least %d MB free" % args.min_free_mb,
+              free_mb >= args.min_free_mb,
+              "%.0f MB free, below %d MB" % (free_mb, args.min_free_mb))
+
+    database = data / "prices.sqlite"
+    if not database.is_file():
+        print("skip   no prices.sqlite in %s yet" % data)
+    else:
+        wal = data / "prices.sqlite-wal"
+        db_mb = database.stat().st_size / MB
+        wal_mb = wal.stat().st_size / MB if wal.is_file() else 0.0
+        print("db     prices.sqlite %.1f MB, wal %.1f MB" % (db_mb, wal_mb))
+        check("prices.sqlite and its WAL are at most %d MB" % args.max_db_mb,
+              db_mb + wal_mb <= args.max_db_mb,
+              "%.1f MB, above %d MB" % (db_mb + wal_mb, args.max_db_mb))
+
+    if not args.backup_dir:
+        print("skip   no --backup-dir, so the backup age was not checked")
+        return
+    backups = pathlib.Path(args.backup_dir)
+    files = sorted(backups.glob("loveriver-entangle-*.db")) if backups.is_dir() else []
+    if not files:
+        print("skip   no database backup in %s yet" % backups)
+        return
+    newest = max(files, key=lambda path: path.stat().st_mtime)
+    age_hours = (time.time() - newest.stat().st_mtime) / 3600
+    print("backup %s, %.1f h old" % (newest.name, age_hours))
+    check("the newest database backup is at most %d h old" % args.max_backup_hours,
+          age_hours <= args.max_backup_hours,
+          "%.1f h old, above %d h" % (age_hours, args.max_backup_hours))
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description="Check the deployed dashboard against this checkout.",
     )
     parser.add_argument("--url", default=DEFAULT_URL,
                         help="host to check (default: the production site)")
+    parser.add_argument("--data-dir", default=None,
+                        help="the host's data directory; passing it also checks free "
+                             "disk, database size and backup age (default: skip those)")
+    parser.add_argument("--backup-dir", default=None,
+                        help="where install.sh keeps the database backups")
+    parser.add_argument("--min-free-mb", type=int, default=512,
+                        help="free space the data filesystem must have (default 512)")
+    parser.add_argument("--max-db-mb", type=int, default=2048,
+                        help="largest allowed prices.sqlite plus its WAL (default 2048)")
+    parser.add_argument("--max-backup-hours", type=int, default=48,
+                        help="oldest allowed backup age in hours (default 48)")
     args = parser.parse_args(argv)
     base = args.url.rstrip("/")
 
@@ -354,6 +440,10 @@ def main(argv: list[str]) -> int:
           repr(cold.get("prices"))[:120])
     check("cold read found a row", (cold.get("stored") or {}).get("present") is True,
           repr(cold.get("stored")))
+
+    # 4. The host's own disk, only when this runs on the host that holds it.
+    if args.data_dir:
+        check_local(args)
 
     print()
     if failures:
