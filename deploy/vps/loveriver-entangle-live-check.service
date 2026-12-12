@@ -19,6 +19,12 @@ Wants=network-online.target
 # stopped box is noticed.
 [Service]
 Type=oneshot
+# A run takes about five seconds, and the timer starts the next one only after this
+# exits. A hung network, a wedged git or a stuck disk read must therefore cost one
+# run, not all of them: systemd kills the run after this, the unit shows as failed
+# in `systemctl --failed`, and the timer moves on. The script bounds its own git
+# calls and the dispatch as well; this is the last line of defence.
+TimeoutStartSec=15min
 EnvironmentFile=-/etc/loveriver-entangle.env
 ExecStart=/opt/loveriver-entangle/live-check.sh
 

@@ -55,8 +55,14 @@
 # touch it and a rollback does not remove it. It is shallow: the check walks the
 # commits that touched the worker source, which is a short list.
 #
-# Needs git, python3, node and curl on the host. Nothing here writes outside the
-# checkout and the data directory.
+# Needs git, python3, node, curl and timeout on the host. Nothing here writes
+# outside the checkout and the data directory.
+#
+# Every call that touches the network has a deadline. The timer starts the next run
+# only after this one exits, so one call that hangs on a broken network would stop
+# every run after it and the box would go quiet - the failure the heartbeat is for.
+# The git calls get LIVE_CHECK_GIT_TIMEOUT (120 s) and the dispatch gets 30 s, and
+# the unit itself carries a TimeoutStartSec as the last line of defence.
 set -u
 
 src=${LIVE_CHECK_SRC:-/opt/loveriver-entangle/check-src}
@@ -71,6 +77,7 @@ problem_marker="$data_dir/LIVE-CHECK-PROBLEM"
 webhook=${LIVE_CHECK_SLACK_WEBHOOK:-}
 heartbeat=${LIVE_CHECK_HEARTBEAT_URL:-}
 behind_hours=${LIVE_CHECK_BEHIND_HOURS:-3}
+git_timeout=${LIVE_CHECK_GIT_TIMEOUT:-120}
 behind_state="$data_dir/LIVE-CHECK-BEHIND"
 behind_alerted="$data_dir/LIVE-CHECK-BEHIND-ALERTED"
 alert_failed_marker="$data_dir/LIVE-CHECK-ALERT-FAILED"
@@ -257,20 +264,37 @@ case ${1:-} in
     ;;
 esac
 
-for tool in git "$python" node; do
+for tool in git timeout "$python" node; do
   command -v "$tool" >/dev/null 2>&1 || problem "$tool is not installed, so the check did not run"
 done
 
-# 1. A checkout of main, shallow enough for the worker history walk.
+# 1. A checkout of main, shallow enough for the worker history walk. `timeout`
+#    stops a fetch or clone that hangs, so this run fails and the next one starts
+#    on time instead of waiting here for ever.
 if [ -d "$src/.git" ]; then
-  git -C "$src" fetch --quiet --depth 100 origin "$branch" \
-    || problem "cannot fetch $branch from $repo, so the check did not run"
+  timeout "$git_timeout" git -C "$src" fetch --quiet --depth 100 origin "$branch"
+  code=$?
+  if [ "$code" -ne 0 ]; then
+    case $code in
+      # 124 is timeout's own status when it stops the call, and 137 is a SIGKILL
+      # after it. Only those two mean the limit was reached; a DNS failure, a
+      # refused key or a missing branch are git's own status and keep their reason.
+      124|137) problem "cannot fetch $branch from $repo: it did not answer within $git_timeout s, so the check did not run" ;;
+      *) problem "cannot fetch $branch from $repo (git exited $code), so the check did not run" ;;
+    esac
+  fi
   git -C "$src" reset --quiet --hard FETCH_HEAD \
     || problem "cannot reset $src to origin/$branch, so the check did not run"
 else
   mkdir -p "$(dirname "$src")" || problem "cannot create $(dirname "$src")"
-  git clone --quiet --depth 100 --branch "$branch" "$repo" "$src" \
-    || problem "cannot clone $repo, so the check did not run"
+  timeout "$git_timeout" git clone --quiet --depth 100 --branch "$branch" "$repo" "$src"
+  code=$?
+  if [ "$code" -ne 0 ]; then
+    case $code in
+      124|137) problem "cannot clone $repo: it did not answer within $git_timeout s, so the check did not run" ;;
+      *) problem "cannot clone $repo (git exited $code), so the check did not run" ;;
+    esac
+  fi
 fi
 
 # 2. The check itself. 3 is a warning: the host is behind main, or it is the
@@ -324,7 +348,7 @@ if [ -z "$token" ]; then
 fi
 command -v curl >/dev/null 2>&1 || problem "curl is not installed, so the dispatch was not sent"
 url=https://api.github.com/repos/emeraldjewels4-rgb/fiatlord/actions/workflows/live-check.yaml/dispatches
-code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+code=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST \
   -H "Authorization: Bearer $token" \
   -H "Accept: application/vnd.github+json" \
   -H "X-GitHub-Api-Version: 2022-11-28" \

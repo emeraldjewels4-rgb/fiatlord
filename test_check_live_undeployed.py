@@ -209,6 +209,93 @@ def test_a_backup_that_cannot_restore_fails_the_local_checks():
         assert "restores and its price row reads back" in out, out
 
 
+def test_a_hung_git_call_ends_one_run_instead_of_stopping_them_all():
+    """A network that hangs costs one run, not every run after it.
+
+    The timer starts the next run only after this one exits, so a git call with no
+    deadline would hold the timer for ever and the box would go quiet. `timeout`
+    ends the call, the run exits 2, and the next timer tick runs normally.
+    """
+    import os
+    import stat
+    import tempfile
+    import time
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        data = root / "data"
+        data.mkdir()
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        # A git that never answers, the way a broken network behaves.
+        stuck = fake_bin / "git"
+        stuck.write_text("#!/bin/sh\nexec sleep 60\n")
+        stuck.chmod(stuck.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+        env = dict(os.environ)
+        env.update({
+            "PATH": str(fake_bin) + os.pathsep + env["PATH"],
+            "LIVE_CHECK_SRC": str(root / "check-src"),
+            "LIVE_CHECK_REPO": "https://example.invalid/fiatlord.git",
+            "LIVE_CHECK_GIT_TIMEOUT": "1",
+            "LOVERIVER_ENTANGLE_DATA_DIR": str(data),
+            "LIVE_CHECK_SLACK_WEBHOOK": "",
+            "LIVE_CHECK_HEARTBEAT_URL": "",
+            "LIVE_CHECK_DISPATCH_TOKEN": "",
+        })
+        started = time.monotonic()
+        done = subprocess.run(["/bin/sh", str(ROOT / "deploy" / "vps" / "live-check.sh")],
+                              cwd=str(ROOT), capture_output=True, text=True,
+                              timeout=90, env=env)
+        elapsed = time.monotonic() - started
+        out = done.stdout + done.stderr
+        assert done.returncode == 2, "expected a problem exit, got %d:\n%s" % (
+            done.returncode, out)
+        assert "did not answer within 1 s" in out, out
+        assert elapsed < 20, "the run waited %.0f s on a hung git" % elapsed
+        # A hung network is not a host failure: it goes to the problem marker.
+        assert (data / "LIVE-CHECK-PROBLEM").is_file(), out
+        assert not (data / "FAILED").exists(), out
+
+
+def test_a_git_failure_that_did_not_hit_the_limit_keeps_its_own_reason():
+    """A DNS or key failure is not a time limit, and the message must not say it was."""
+    import os
+    import stat
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        data = root / "data"
+        data.mkdir()
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        # git's own status for a fetch that cannot resolve or authenticate.
+        broken = fake_bin / "git"
+        broken.write_text("#!/bin/sh\nexit 128\n")
+        broken.chmod(broken.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+        env = dict(os.environ)
+        env.update({
+            "PATH": str(fake_bin) + os.pathsep + env["PATH"],
+            "LIVE_CHECK_SRC": str(root / "check-src"),
+            "LIVE_CHECK_REPO": "https://example.invalid/fiatlord.git",
+            "LIVE_CHECK_GIT_TIMEOUT": "120",
+            "LOVERIVER_ENTANGLE_DATA_DIR": str(data),
+            "LIVE_CHECK_SLACK_WEBHOOK": "",
+            "LIVE_CHECK_HEARTBEAT_URL": "",
+            "LIVE_CHECK_DISPATCH_TOKEN": "",
+        })
+        done = subprocess.run(["/bin/sh", str(ROOT / "deploy" / "vps" / "live-check.sh")],
+                              cwd=str(ROOT), capture_output=True, text=True,
+                              timeout=90, env=env)
+        out = done.stdout + done.stderr
+        assert done.returncode == 2, "expected a problem exit, got %d:\n%s" % (
+            done.returncode, out)
+        assert "git exited 128" in out, out
+        assert "within" not in out, out
+
+
 def test_a_backup_written_under_a_temporary_name_is_never_read_half_made():
     """install.sh's write-then-rename leaves nothing half-made under the backup name.
 

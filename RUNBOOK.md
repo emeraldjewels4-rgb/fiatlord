@@ -1052,6 +1052,17 @@ POST /repos/emeraldjewels4-rgb/fiatlord/actions/workflows/live-check.yaml/dispat
 GitHub's schedule is best-effort and delivers only a small fraction of its ticks,
 so the host asks itself. `deploy/vps/loveriver-entangle-live-check.timer` runs
 `/opt/loveriver-entangle/live-check.sh` every 30 minutes, and 5 minutes after boot.
+
+Every call that touches the network has a deadline: `git fetch` and `git clone`
+get `LIVE_CHECK_GIT_TIMEOUT` (120 s), the dispatch gets 30 s, and the unit carries
+`TimeoutStartSec=15min`. The timer starts the next run only after this one exits,
+so without those limits one call that hangs on a broken network would hold every
+later run and the box would go quiet. A git call that hits its limit exits 2 with
+`did not answer within 120 s` in the reason; any other git failure keeps its own
+status, as in `cannot clone <url> (git exited 128)`, because a DNS or key problem is
+not a slow network. Both show in `live-check.log` as a problem, not as a host
+failure.
+
 That script:
 
 1. keeps a shallow checkout of `main` in `/opt/loveriver-entangle/check-src`
