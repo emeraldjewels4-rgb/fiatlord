@@ -134,8 +134,17 @@ def run_check(version: dict, *, prices_ok: bool = True, cold_ok: bool = True) ->
         server.server_close()
 
 
-def run_local_check(data: pathlib.Path, backups: pathlib.Path) -> tuple[int, str]:
-    """Run the real check against the local host, with the host's own disk checks."""
+def run_local_check(data: pathlib.Path, backups: pathlib.Path,
+                    timer: tuple[str, str] | None = None,
+                    mirror: pathlib.Path | None = None) -> tuple[int, str]:
+    """Run the real check against the local host, with the host's own disk checks.
+
+    `timer` is (UnitFileState, ActiveState) for a fake `systemctl` that answers the
+    one question the check asks, so the timer check runs without systemd. None
+    leaves the timer out of the run, as a CI runner does.
+    """
+    import os
+
     Host.version = {"ok": True, "worker": KNOWN_WORKER, "assets": KNOWN_ASSETS, "db": "bound"}
     Host.prices_ok = True
     Host.cold_ok = True
@@ -143,11 +152,25 @@ def run_local_check(data: pathlib.Path, backups: pathlib.Path) -> tuple[int, str
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         url = "http://127.0.0.1:%d" % server.server_address[1]
-        done = subprocess.run(
-            [sys.executable, str(ROOT / "build" / "check_live.py"), "--url", url,
-             "--data-dir", str(data), "--backup-dir", str(backups), "--min-free-mb", "1"],
-            cwd=str(ROOT), capture_output=True, text=True, timeout=180,
-        )
+        command = [sys.executable, str(ROOT / "build" / "check_live.py"), "--url", url,
+                   "--data-dir", str(data), "--backup-dir", str(backups),
+                   "--min-free-mb", "1"]
+        if mirror is not None:
+            command += ["--mirror-dir", str(mirror)]
+        env = None
+        if timer is not None:
+            state, active = timer
+            fake_bin = pathlib.Path(data).parent / "bin"
+            fake_bin.mkdir(exist_ok=True)
+            systemctl = fake_bin / "systemctl"
+            systemctl.write_text(
+                f"#!/bin/sh\nprintf 'UnitFileState=%s\\nActiveState=%s\\n' '{state}' '{active}'\n")
+            systemctl.chmod(0o755)
+            command += ["--timer-unit", "loveriver-entangle-live-check.timer"]
+            env = dict(os.environ)
+            env["PATH"] = str(fake_bin) + os.pathsep + env["PATH"]
+        done = subprocess.run(command, cwd=str(ROOT), capture_output=True, text=True,
+                              timeout=180, env=env)
         return done.returncode, done.stdout + done.stderr
     finally:
         server.shutdown()
@@ -405,6 +428,140 @@ def test_a_backup_without_its_price_row_fails_the_local_checks():
         assert "no row with id = 1" in out, out
 
 
+def test_a_mirror_that_stopped_updating_fails_the_local_checks():
+    """A local backup that keeps being taken says nothing about the off-box copy.
+
+    install.sh copies with `cp -p`, so a mirror file keeps the backup's own time. A
+    share that stopped taking copies shows an old newest file while the local
+    directory stays fresh, and that is the failure the age check must name.
+    """
+    import os
+    import tempfile
+    import time
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        mirror = pathlib.Path(tmp) / "mirror"
+        for path in (data, backups, mirror):
+            path.mkdir()
+        quote = '{"btc": {"last": 100000.0}}'
+        write_backup(backups / "loveriver-entangle-20261212T120000.db", quote)
+        stale = mirror / "loveriver-entangle-20261205T060000.db"
+        write_backup(stale, quote)
+        week_ago = time.time() - 7 * 24 * 3600
+        os.utime(stale, (week_ago, week_ago))
+
+        rc, out = run_local_check(data, backups, mirror=mirror)
+        assert rc == 1, "expected a failure, got exit %d:\n%s" % (rc, out)
+        assert "mirror loveriver-entangle-20261205T060000.db, 168.0 h old" in out, out
+        assert "the newest file in the mirror is at most 48 h old" in out, out
+        # One failure only: the local backup taken now is still good.
+        assert "1 check(s) failed" in out, out
+        assert "ok   the newest database backup is at most 48 h old" in out, out
+
+
+def test_a_missing_mirror_directory_fails_the_local_checks():
+    """An unmounted share is a failure, the same way install.sh treats it."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        write_backup(backups / "loveriver-entangle-20261212T120000.db",
+                     '{"btc": {"last": 100000.0}}')
+
+        rc, out = run_local_check(data, backups, mirror=pathlib.Path(tmp) / "mirror")
+        assert rc == 1, "expected a failure, got exit %d:\n%s" % (rc, out)
+        assert "the off-box copy directory is there" in out, out
+        assert "BACKUP_COPY_DIR names" in out, out
+
+
+def test_a_current_mirror_keeps_the_local_checks_green():
+    """The mirror is checked, not assumed broken: a fresh copy passes as well."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        mirror = pathlib.Path(tmp) / "mirror"
+        for path in (data, backups, mirror):
+            path.mkdir()
+        quote = '{"btc": {"last": 100000.0}}'
+        write_backup(backups / "loveriver-entangle-20261212T120000.db", quote)
+        write_backup(mirror / "loveriver-entangle-20261212T120000.db", quote)
+
+        rc, out = run_local_check(data, backups, mirror=mirror)
+        assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
+        assert "check(s) failed" not in out, out
+        assert out.count("restore loveriver-entangle-") == 2, (
+            "both the local backup and the mirror should be restored:\n" + out)
+
+
+def test_a_disabled_timer_fails_the_local_checks():
+    """A timer that starts nothing is a failure, not the silence it looks like.
+
+    Disabling the timer stops every run, so the box would go quiet and only the
+    outside heartbeat would notice. The one run that does happen - by hand, or after
+    the schedule is restored - must not print a green pass.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        write_backup(backups / "loveriver-entangle-20261212T060000.db",
+                     '{"btc": {"last": 100000.0}}')
+        rc, out = run_local_check(data, backups, timer=("disabled", "inactive"))
+        assert rc == 1, "expected a failure, got exit %d:\n%s" % (rc, out)
+        assert "is disabled and inactive" in out, out
+        assert "the timer that starts this check is enabled and waiting" in out, out
+
+
+def test_a_removed_timer_fails_the_local_checks():
+    """A deleted unit file has no enabled state at all, and that is a failure too."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        write_backup(backups / "loveriver-entangle-20261212T060000.db",
+                     '{"btc": {"last": 100000.0}}')
+        rc, out = run_local_check(data, backups, timer=("", "inactive"))
+        assert rc == 1, "expected a failure, got exit %d:\n%s" % (rc, out)
+        assert "is no unit file and inactive" in out, out
+
+
+def test_an_enabled_timer_keeps_the_local_checks_green():
+    """The check does not invent a failure: enabled and waiting passes."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "data"
+        backups = pathlib.Path(tmp) / "backups"
+        data.mkdir()
+        backups.mkdir()
+        write_backup(backups / "loveriver-entangle-20261212T060000.db",
+                     '{"btc": {"last": 100000.0}}')
+        rc, out = run_local_check(data, backups, timer=("enabled", "active"))
+        assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
+        assert "is enabled and active" in out, out
+        assert "check(s) failed" not in out, out
+
+
+def test_the_host_run_passes_the_timer_unit_to_the_check():
+    """The check above only runs on the box when live-check.sh names the unit."""
+    script = (ROOT / "deploy" / "vps" / "live-check.sh").read_text(encoding="utf-8")
+    assert '--timer-unit "$timer_unit"' in script, script[:200]
+    assert "LIVE_CHECK_TIMER_UNIT-loveriver-entangle-live-check.timer" in script
+
+
 def test_older_build_without_its_binding_stays_a_failure():
     """An ancestor worker id does not excuse a missing database binding."""
     sha, worker = ancestor_builds()[0]
@@ -488,6 +645,13 @@ if __name__ == "__main__":
         test_a_backup_that_restores_passes_the_local_checks()
         test_a_backup_that_cannot_restore_fails_the_local_checks()
         test_a_backup_without_its_price_row_fails_the_local_checks()
+        test_a_mirror_that_stopped_updating_fails_the_local_checks()
+        test_a_missing_mirror_directory_fails_the_local_checks()
+        test_a_current_mirror_keeps_the_local_checks_green()
+        test_a_disabled_timer_fails_the_local_checks()
+        test_a_removed_timer_fails_the_local_checks()
+        test_an_enabled_timer_keeps_the_local_checks_green()
+        test_the_host_run_passes_the_timer_unit_to_the_check()
     except SkipTest as skipped:
         print("skipped: " + str(skipped))
     else:

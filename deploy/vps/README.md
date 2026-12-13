@@ -313,6 +313,12 @@ before it switches `current`, so the live release keeps serving and the next
 run still tries to copy. Clear the key, or unmount, only when you accept
 local-only backups again.
 
+Every live check reads the newest file in that mirror too: its age, that it
+restores, and the age of the prices inside it. A share that stopped taking copies
+is then a failure, not a healthy silence; a mirror that is not mounted is a failure
+of its own. The check takes the directory from `BACKUP_COPY_DIR`, so nothing else
+has to be set.
+
 The mirror is not pruned: `install.sh` deletes old backups in
 `/opt/loveriver-entangle/backups` only. Remove old files on the mirror with your own
 retention, or let the share's snapshot policy do it.

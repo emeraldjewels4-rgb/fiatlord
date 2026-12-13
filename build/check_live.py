@@ -352,8 +352,74 @@ def read_price_row(database: pathlib.Path) -> tuple[bool, str, object]:
     return True, "%d quote(s) at %s" % (len(carried), fetched_at), fetched_at
 
 
+def timer_state(unit: str) -> tuple[bool, str]:
+    """Is the timer that starts this check enabled and waiting?
+
+    A disabled, masked or removed timer starts nothing, so a run that would report
+    it never starts. This run can: it happened while the schedule was off, and a
+    green pass would say the box is watched when it is not. One query asks for both
+    facts, so a missing unit and a stopped one are read the same way.
+    """
+    try:
+        done = subprocess.run(
+            ["systemctl", "show", "-p", "UnitFileState", "-p", "ActiveState", unit],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, "cannot ask systemctl about %s (%s)" % (unit, error)
+    fields = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+    state = (fields.get("UnitFileState") or "").strip() or "no unit file"
+    active = (fields.get("ActiveState") or "").strip() or "unknown"
+    return (state == "enabled" and active == "active",
+            "%s is %s and %s" % (unit, state, active))
+
+
+def check_backup_set(directory: pathlib.Path, subject: str, restore_subject: str,
+                     that: str, label: str, args) -> None:
+    """Age, restore and price age for the newest file in one backup directory.
+
+    The local backups and the off-box copy get the same three checks, because a copy
+    that stopped updating is exactly as useless as a local backup that did: both are
+    whole files that say nothing about the last hour. `label` starts the printed
+    line; the other three phrases name the checks and what they are about.
+    """
+    files = sorted(directory.glob("loveriver-entangle-*.db")) if directory.is_dir() else []
+    if not files:
+        print("skip   no database backup in %s yet" % directory)
+        return
+    newest = max(files, key=lambda path: path.stat().st_mtime)
+    age_hours = (time.time() - newest.stat().st_mtime) / 3600
+    print("%s %s, %.1f h old" % (label, newest.name, age_hours))
+    check("%s is at most %d h old" % (subject, args.max_backup_hours),
+          age_hours <= args.max_backup_hours,
+          "%.1f h old, above %d h" % (age_hours, args.max_backup_hours))
+
+    # Restore it, because an age only says a file is there. It is read where it lies,
+    # so a nearly full disk is not asked for room it does not have. install.sh renames
+    # a finished backup into this name, so the file is whole when it is opened.
+    restored_ok, detail, elapsed, fetched_at = restore_price_row(newest, args.restore_timeout)
+    print("restore %s (%.1f MB) -> %s, %.0f ms" % (
+        newest.name, newest.stat().st_size / MB,
+        detail if restored_ok else "failed", elapsed * 1000))
+    check("%s restores and its price row reads back" % restore_subject, restored_ok, detail)
+    if not restored_ok:
+        return
+
+    # A row is not enough: the prices inside it must be recent. A backup that is a
+    # day old but carries week-old prices would otherwise pass, and that is the
+    # shape of a host whose price writes stopped while its files kept changing.
+    price_age = price_age_hours(fetched_at)
+    if price_age is None:
+        check("the prices in %s are at most %d h old" % (that, args.max_backup_hours),
+              False, "fetched_at is %r, which is not a time" % (str(fetched_at)[:40],))
+        return
+    print("prices %.1f h old (fetched_at %s)" % (price_age, fetched_at))
+    check("the prices in %s are at most %d h old" % (that, args.max_backup_hours),
+          price_age <= args.max_backup_hours,
+          "the prices are %.1f h old, above %d h" % (price_age, args.max_backup_hours))
+
+
 def check_local(args) -> None:
-    """The facts only the host can answer: room left, a bounded database, backups.
+    """The facts only the host can answer: the timer, room, database size, backups.
 
     Skipped by CI, which passes no --data-dir. Each number is printed even when it
     passes, so the journal of a scheduled run says how close the host is to the
@@ -362,6 +428,16 @@ def check_local(args) -> None:
     data = pathlib.Path(args.data_dir)
     print()
     print("local  " + str(data))
+
+    # The timer first: it is what makes every other number below repeat, and a
+    # schedule that was switched off is the one fact a single run can still see.
+    if args.timer_unit:
+        timer_ok, timer_detail = timer_state(args.timer_unit)
+        print("timer  " + timer_detail)
+        check("the timer that starts this check is enabled and waiting",
+              timer_ok, timer_detail)
+    else:
+        print("skip   no --timer-unit, so the timer was not checked")
 
     probe = data
     while not probe.exists() and probe != probe.parent:
@@ -390,44 +466,27 @@ def check_local(args) -> None:
               db_mb + wal_mb <= args.max_db_mb,
               "%.1f MB, above %d MB" % (db_mb + wal_mb, args.max_db_mb))
 
-    if not args.backup_dir:
+    if args.backup_dir:
+        check_backup_set(pathlib.Path(args.backup_dir),
+                         "the newest database backup", "the newest backup",
+                         "that backup", "backup", args)
+    else:
         print("skip   no --backup-dir, so the backup age was not checked")
-        return
-    backups = pathlib.Path(args.backup_dir)
-    files = sorted(backups.glob("loveriver-entangle-*.db")) if backups.is_dir() else []
-    if not files:
-        print("skip   no database backup in %s yet" % backups)
-        return
-    newest = max(files, key=lambda path: path.stat().st_mtime)
-    age_hours = (time.time() - newest.stat().st_mtime) / 3600
-    print("backup %s, %.1f h old" % (newest.name, age_hours))
-    check("the newest database backup is at most %d h old" % args.max_backup_hours,
-          age_hours <= args.max_backup_hours,
-          "%.1f h old, above %d h" % (age_hours, args.max_backup_hours))
 
-    # Restore it, because an age only says a file is there. It is read where it lies,
-    # so a nearly full disk is not asked for room it does not have. install.sh renames
-    # a finished backup into this name, so the file is whole when it is opened.
-    restored_ok, detail, elapsed, fetched_at = restore_price_row(newest, args.restore_timeout)
-    print("restore %s (%.1f MB) -> %s, %.0f ms" % (
-        newest.name, newest.stat().st_size / MB,
-        detail if restored_ok else "failed", elapsed * 1000))
-    check("the newest backup restores and its price row reads back", restored_ok, detail)
-    if not restored_ok:
+    # The off-box copy, when one is configured. install.sh refuses to switch while
+    # the directory is missing, so a run that finds it gone is looking at a share that
+    # was unmounted after the last install: a failure, not a skip.
+    if not args.mirror_dir:
+        print("skip   no --mirror-dir, so the off-box copy was not checked")
         return
+    mirror = pathlib.Path(args.mirror_dir)
+    if not mirror.is_dir():
+        check("the off-box copy directory is there", False,
+              "BACKUP_COPY_DIR names %s, but that is not a directory" % mirror)
+        return
+    check_backup_set(mirror, "the newest file in the mirror",
+                     "the newest file in the mirror", "that mirror file", "mirror", args)
 
-    # A row is not enough: the prices inside it must be recent. A backup that is a
-    # day old but carries week-old prices would otherwise pass, and that is the
-    # shape of a host whose price writes stopped while its files kept changing.
-    price_age = price_age_hours(fetched_at)
-    if price_age is None:
-        check("the prices in that backup are at most %d h old" % args.max_backup_hours,
-              False, "fetched_at is %r, which is not a time" % (str(fetched_at)[:40],))
-        return
-    print("prices %.1f h old (fetched_at %s)" % (price_age, fetched_at))
-    check("the prices in that backup are at most %d h old" % args.max_backup_hours,
-          price_age <= args.max_backup_hours,
-          "the prices are %.1f h old, above %d h" % (price_age, args.max_backup_hours))
 
 
 def main(argv: list[str]) -> int:
@@ -450,6 +509,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--restore-timeout", type=float, default=20.0,
                         help="seconds the backup restore may take before it is "
                              "reported as a failure (default 20)")
+    parser.add_argument("--mirror-dir", default=None,
+                        help="BACKUP_COPY_DIR, the off-box copy; its newest file is "
+                             "checked for age, restore and price age (default: not checked)")
+    parser.add_argument("--timer-unit", default=None,
+                        help="systemd timer that starts this check; it must be "
+                             "enabled and active (default: not checked)")
     args = parser.parse_args(argv)
     base = args.url.rstrip("/")
 

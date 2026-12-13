@@ -78,6 +78,10 @@ webhook=${LIVE_CHECK_SLACK_WEBHOOK:-}
 heartbeat=${LIVE_CHECK_HEARTBEAT_URL:-}
 behind_hours=${LIVE_CHECK_BEHIND_HOURS:-3}
 git_timeout=${LIVE_CHECK_GIT_TIMEOUT:-120}
+# The timer that starts this run. The check reads its state, so a schedule that was
+# disabled or removed is not a green pass by the one run that still happened.
+# Set LIVE_CHECK_TIMER_UNIT empty to skip that check.
+timer_unit=${LIVE_CHECK_TIMER_UNIT-loveriver-entangle-live-check.timer}
 behind_state="$data_dir/LIVE-CHECK-BEHIND"
 behind_alerted="$data_dir/LIVE-CHECK-BEHIND-ALERTED"
 alert_failed_marker="$data_dir/LIVE-CHECK-ALERT-FAILED"
@@ -306,10 +310,12 @@ trap 'rm -f "$check_out" 2>/dev/null || true' 0
 "$python" "$src/build/check_live.py" \
   --data-dir "$data_dir" \
   --backup-dir "${LIVE_CHECK_BACKUP_DIR:-$here/backups}" \
+  --mirror-dir "${BACKUP_COPY_DIR:-}" \
   --min-free-mb "${LIVE_CHECK_MIN_FREE_MB:-512}" \
   --max-db-mb "${LIVE_CHECK_MAX_DB_MB:-2048}" \
   --max-backup-hours "${LIVE_CHECK_MAX_BACKUP_HOURS:-48}" \
-  --restore-timeout "${LIVE_CHECK_RESTORE_TIMEOUT:-20}" >"$check_out" 2>&1
+  --restore-timeout "${LIVE_CHECK_RESTORE_TIMEOUT:-20}" \
+  --timer-unit "$timer_unit" >"$check_out" 2>&1
 status=$?
 cat "$check_out" 2>/dev/null
 case $status in

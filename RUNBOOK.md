@@ -1063,6 +1063,12 @@ status, as in `cannot clone <url> (git exited 128)`, because a DNS or key proble
 not a slow network. Both show in `live-check.log` as a problem, not as a host
 failure.
 
+Disabling or removing the timer stops every run, so only the outside heartbeat
+notices. A run that does happen - by hand, or after the schedule is put back -
+reads the unit's own state and fails when it is not `enabled` and `active`, the
+same way it fails on a backup that is too old. `LIVE_CHECK_TIMER_UNIT` names
+another unit; an empty value skips that check.
+
 That script:
 
 1. keeps a shallow checkout of `main` in `/opt/loveriver-entangle/check-src`
@@ -1070,8 +1076,9 @@ That script:
 2. runs `build/check_live.py` from that checkout, so the answer compares the host
    with the repository and not with itself; exit 3 (behind) and exit 4 (the
    documented exception) are warnings. It passes `--data-dir` and `--backup-dir`, so the run
-   also asserts free space on the data filesystem, the size of `prices.sqlite`
-   plus its WAL, the age of the newest backup, and that the newest backup restores;
+   also asserts that the timer that started it is enabled and waiting, free space
+   on the data filesystem, the size of `prices.sqlite` plus its WAL, the age of the
+   newest backup, and that the newest backup restores;
 3. when the host fails the check, records it with `report-failure.sh` - the same
    `/var/lib/loveriver-entangle/FAILED` marker a failed deploy leaves - and clears
    that marker on the next pass;
@@ -1164,17 +1171,42 @@ report per run - for example Healthchecks.io. Each finished check calls it:
 
 To set it up:
 
-1. make a check at the service with a period of 30 minutes and a grace of about
-   1 hour, and copy its ping URL;
+1. make a check at the service. Name it `loveriver-entangle live check`, use the
+   simple schedule, set Period `30 minutes` and Grace Time `1 hour`, and add the
+   email address and the Slack channel that should hear about a silent box.
+   Healthchecks.io is the service `env.example` names; any service with one ping
+   URL and a `/fail` suffix works the same way. Copy the check's ping URL. It looks
+   like `https://hc-ping.com/9c4a1e9f-...`, one code for that check. Paste only the
+   base URL: the script adds `/fail` itself;
 2. add `LIVE_CHECK_HEARTBEAT_URL=<ping url>` to `/etc/loveriver-entangle.env`, and
-   keep that file at `0640 root:loveriver-entangle`;
-3. run `sudo /opt/loveriver-entangle/live-check.sh --ping`. It sends one report and
-   prints `heartbeat sent (pass)`. Look at the service and confirm the check shows
-   as up within a minute. A full `sudo /opt/loveriver-entangle/live-check.sh` sends
-   the same report after a real check;
+   keep that file at `0640 root:loveriver-entangle`. The unit reads the file at each
+   start, so a new URL needs no restart;
+3. test it. `live-check.sh` reads its settings from the environment only, so a run
+   by hand has to load the file first. Otherwise it says
+   `LIVE_CHECK_HEARTBEAT_URL is not set`:
+
+   ```
+   sudo sh -c 'set -a; . /etc/loveriver-entangle.env; set +a;
+     /opt/loveriver-entangle/live-check.sh --ping'
+   ```
+
+   It prints `live-check: heartbeat sent (pass)`, and the check shows Up with one
+   event. Then send the signal a failure sends, and watch the alert arrive:
+
+   ```
+   sudo sh -c 'set -a; . /etc/loveriver-entangle.env; set +a;
+     curl -fsS -m 10 "$LIVE_CHECK_HEARTBEAT_URL/fail"'
+   ```
+
+   The check shows Down and the service alerts. `--ping` again puts it back Up, and
+   the service sends its recovery message. A full
+   `sudo /opt/loveriver-entangle/live-check.sh` sends the same report after a real
+   check;
 4. test the silence: `sudo systemctl stop loveriver-entangle-live-check.timer`,
-   wait one grace period, and confirm the service sends its alert. Then run
-   `sudo systemctl start loveriver-entangle-live-check.timer` again.
+   wait one period plus the grace (90 minutes), and confirm the service sends its
+   alert. Then run `sudo systemctl start loveriver-entangle-live-check.timer`
+   again. No run happens while the timer is stopped, so this is the only test of
+   the thing the heartbeat exists for.
 
 The heartbeat goes out as soon as the check finishes, before the GitHub dispatch,
 so a refused dispatch token does not make a healthy host look silent.
@@ -1225,8 +1257,9 @@ because that spell of being behind was already reported.
 The last three are what a full disk announces first. SQLite cannot write the
 snapshot once the filesystem is full, so the prices stop moving while every route
 still answers 200 and the HTTP checks would pass. The timer therefore calls the
-check with `--data-dir $DATA_DIR` and `--backup-dir` (default the `backups`
-directory beside `live-check.sh`), and the limits come from
+check with `--data-dir $DATA_DIR`, `--backup-dir` (default the `backups`
+directory beside `live-check.sh`) and `--mirror-dir $BACKUP_COPY_DIR` when that key
+is set, and the limits come from
 `LIVE_CHECK_MIN_FREE_MB` (512), `LIVE_CHECK_MAX_DB_MB` (2048) and
 `LIVE_CHECK_MAX_BACKUP_HOURS` (48) in the env file. Each run prints the measured
 numbers, so the journal shows how close the box is to the limit and not only that
