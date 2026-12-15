@@ -40,6 +40,100 @@ Every node must use this `chain.config.json`.
 | 8545/tcp | API and explorer | Loopback only |
 | 8546/tcp | EVM JSON-RPC | Off |
 
+## Seed host commands (main 3c9c8ea)
+
+Do not run the start command until the preflight passes. Do not start a public
+node on a host without an inbound TCP `20100` route.
+
+### 1. Clean checkout
+
+```bash
+git clone https://github.com/emeraldjewels4-rgb/fiatlord.git
+cd fiatlord
+git checkout 3c9c8ea
+cd chain
+npm ci --omit=dev --no-audit --no-fund
+node --version   # must be 24 or newer
+```
+
+### 2. Firewall
+
+```bash
+sudo ufw default deny incoming
+sudo ufw allow 22/tcp
+sudo ufw allow 20100/tcp
+sudo ufw deny 8545/tcp
+sudo ufw --force enable
+sudo ufw status
+```
+
+Open TCP `20100` in the VPS provider firewall. Do not open TCP `8545`. If
+the host uses nftables or iptables instead of ufw, add the same TCP `20100`
+allow rule there and leave `8545` closed.
+
+### 3. Miner
+
+```bash
+sudo install -d -m 0750 -o loveriver-entangle -g loveriver-entangle /etc/loveriver-entangle /var/lib/loveriver-entangle
+sudo -u loveriver-entangle node /opt/loveriver-entangle/chain/src/cli.ts wallet new \
+  --out /etc/loveriver-entangle/miner.json --label seed
+sudo chmod 600 /etc/loveriver-entangle/miner.json
+sudo -u loveriver-entangle node /opt/loveriver-entangle/chain/src/cli.ts wallet show \
+  --key /etc/loveriver-entangle/miner.json
+```
+
+Back up the miner key. Do not commit it. The address printed here is the value
+for the `Miner address` line after the node starts.
+
+### 4. Preflight (no node start, no API check)
+
+```bash
+sudo MINER_KEY=/etc/loveriver-entangle/miner.json \
+  bash /opt/loveriver-entangle/chain/deploy/seed-preflight.sh
+```
+
+It checks commit `3c9c8ea`, the 12:00 genesis hash, Node.js 24, the miner key,
+free ports and firewall visibility. It does not check a running API. It fails
+if TCP `20100` or `8545` is in use, so stop any old node first. A pass covers
+the host only; the node is not started or checked. Fix every `FAIL` line. The
+cloud firewall must be checked separately.
+
+### 5. Start the seed
+
+```bash
+sudo -u loveriver-entangle env \
+  CHAIN_DATA_DIR=/var/lib/loveriver-entangle \
+  CHAIN_RPC_HOST=127.0.0.1 \
+  CHAIN_MINE=1 \
+  CHAIN_MINER_KEY=/etc/loveriver-entangle/miner.json \
+  /usr/bin/node /opt/loveriver-entangle/chain/src/cli.ts mine \
+  --key /etc/loveriver-entangle/miner.json
+```
+
+This command listens on public TCP `20100`. The API stays on
+`127.0.0.1:8545`. Do not start it until the preflight passes.
+
+### 6. API and mining check (post-start)
+
+Run this only after step 5 starts the node from this checkout. This is the
+only mode that reads the running API and mining state.
+
+```bash
+sudo MINER_KEY=/etc/loveriver-entangle/miner.json \
+  bash /opt/loveriver-entangle/chain/deploy/seed-preflight.sh --post-start
+```
+
+Expected: chain id `loveriver-entangle-1`, genesis hash `000002b0…`, a rising
+height and `miner.running: true`. You can also inspect the raw responses:
+
+```bash
+curl -fsS http://127.0.0.1:8545/api/status | jq '{chainId,height,genesisHash,peers}'
+curl -fsS http://127.0.0.1:8545/api/mining | jq '{miner,chain}'
+```
+
+Fill the seed peer as `<public-ip>:20100`, the miner address from `/api/mining`,
+and the API result in this file only after these commands answer.
+
 ## Fee wallet
 
 The fee wallet address is set in `chain.config.json`, but the protocol fee is off until block 172,800. Before that height a transfer pays only the network fee, 0.001 NIGHTOWL by default.
