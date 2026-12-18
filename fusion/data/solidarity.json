@@ -27,9 +27,11 @@
     {
       "name": "bytsical",
       "value": "1"
-    },
+    }
+  ],
+  "decimals": [
     {
-      "name": "2.5",
+      "name": "two point five",
       "value": "2.5"
     },
     {
@@ -37,15 +39,15 @@
       "value": "3.141592653589793"
     },
     {
-      "name": "10.5",
+      "name": "ten point five",
       "value": "10.5"
     },
     {
-      "name": "100.5 percent",
+      "name": "one hundred point five percent",
       "value": "1.005"
     },
     {
-      "name": "3.35",
+      "name": "three point three five",
       "value": "3.35"
     }
   ],

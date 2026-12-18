@@ -46,6 +46,9 @@ function expectedText() {
     .map((digits, i) => `${NUMBER_SYMBOLS[i]} = ${digits}`)
     .join(' ');
   const shapes = data.shapes.join(' = ');
+  const decimals = (data.decimals || [])
+    .flatMap((item) => [item.name, item.value])
+    .join(' = ');
   const lexicon = [
     ...data.units.flatMap((unit) => [unit.name, unit.value]),
     ...data.lexicon.flat()
@@ -54,8 +57,9 @@ function expectedText() {
     data,
     numbers,
     shapes,
+    decimals,
     lexicon,
-    glossary: `${numbers} ${shapes} ${lexicon}`
+    glossary: `${numbers} ${shapes} ${decimals} ${lexicon}`
   };
 }
 
@@ -84,9 +88,10 @@ async function main() {
     // section that changed instead of only the whole string.
     assert.equal(await contract.NUMBERS(), expected.numbers, 'NUMBERS must match the data file');
     assert.equal(await contract.SHAPES(), expected.shapes, 'SHAPES must match the data file');
+    assert.equal(await contract.DECIMALS(), expected.decimals, 'DECIMALS must match the data file');
     assert.equal(await contract.LEXICON(), expected.lexicon, 'LEXICON must match the data file');
-    assert.equal(glossary, [expected.numbers, expected.shapes, expected.lexicon].join(' '),
-      'glossary() must join the three constants with one space');
+    assert.equal(glossary, [expected.numbers, expected.shapes, expected.decimals, expected.lexicon].join(' '),
+      'glossary() must join the four constants with one space');
     assert.equal(await contract.solidarity(), expected.data.core, 'solidarity() must return the core line');
     assert.equal(await contract.VERSION(), String(expected.data.version), 'VERSION must match the data file');
 
@@ -95,7 +100,7 @@ async function main() {
     assert.ok(glossary.includes('currency by trade of the mind'), 'glossary() must include the last term');
 
     console.log(`ok 1 - deployed Solidarity returns glossary() of ${glossary.length} characters`);
-    console.log('ok 2 - NUMBERS, SHAPES, LEXICON, VERSION and solidarity() match the data file');
+    console.log('ok 2 - NUMBERS, SHAPES, DECIMALS, LEXICON, VERSION and solidarity() match the data file');
     console.log('\n2 passed');
   } finally {
     rpc.destroy();
