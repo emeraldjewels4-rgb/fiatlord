@@ -40,7 +40,7 @@ jobs:
           set -o pipefail
           REPO_ROOT=$(git rev-parse --show-toplevel)
           missing=0
-          for p in MetaKakoon.sol MetaKakoon.build.json Solidarity.sol Solidarity.build.json build.cjs build-solidarity.cjs package.json package-lock.json test/cycle.test.cjs test/solidarity.test.cjs; do
+          for p in MetaKakoon.sol MetaKakoon.build.json Solidarity.sol Solidarity.build.json NightOwlBridge.sol NightOwlBridge.build.json build.cjs build-solidarity.cjs build-nightowl-bridge.cjs deploy-nightowl-bridge.cjs package.json package-lock.json test/cycle.test.cjs test/solidarity.test.cjs test/nightowl-bridge.test.cjs test/deploy-nightowl-bridge.test.cjs test/nightowl-bridge-build.test.cjs; do
             rel="contracts/$p"
             if [ ! -e "$REPO_ROOT/$rel" ]; then
               echo "MISSING: $rel"; missing=1; continue
@@ -77,6 +77,10 @@ jobs:
         id: solidarity_hashes
         run: npm run check:solidarity
 
+      - name: Recorded NightOwlBridge bytecode hashes still match
+        id: nightowl_bridge_hashes
+        run: npm run check:nightowl-bridge
+
       # npm test exits non-zero on the first failed assertion, which fails the
       # step and therefore the check.
       - name: Run MetaKakoon cycle tests
@@ -93,6 +97,8 @@ jobs:
             echo "- Result: \`${{ steps.hashes.outcome }}\`"
             echo "- Command: \`npm run check:solidarity\` in \`contracts/\`"
             echo "- Result: \`${{ steps.solidarity_hashes.outcome }}\`"
+            echo "- Command: \`npm run check:nightowl-bridge\` in \`contracts/\`"
+            echo "- Result: \`${{ steps.nightowl_bridge_hashes.outcome }}\`"
             echo "- Command: \`npm test\` in \`contracts/\`"
             echo "- Result: \`${{ steps.cycle.outcome }}\`"
           } >> "$GITHUB_STEP_SUMMARY"

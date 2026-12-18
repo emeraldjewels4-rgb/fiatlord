@@ -33,24 +33,58 @@ generated text.
 
 ## NightOwlBridge testnet deployment
 
-`deploy-nightowl-bridge.cjs` compiles `NightOwlBridge.sol`, checks the RPC
-chain, deploys the contract and reads the validator set back. It refuses known
-mainnet chain ids.
+`deploy-nightowl-bridge.cjs` checks the build against the pinned
+`NightOwlBridge.build.json` record, checks the RPC chain against an explicit
+allowlisted testnet chain id, compiles `NightOwlBridge.sol`, deploys the
+contract and reads the validator set back. After deployment it checks that the
+on-chain runtime bytecode hash matches the pinned build record. It refuses
+mainnet and unknown chain ids.
+
+Check the pinned build record first:
 
 ```bash
 cd contracts
 npm ci
+npm run check:nightowl-bridge
+```
+
+Compile and check the record without RPC access or a key:
+
+```bash
+npm run deploy:nightowl-bridge -- --compile-only
+```
+
+Validate the config, RPC chain and build without sending a transaction:
+
+```bash
 TESTNET_RPC_URL=https://sepolia.example.test \
 DEPLOYER_PRIVATE_KEY=0x... \
-npm run deploy:nightowl-bridge -- \
+npm run deploy:nightowl-bridge -- --dry-run --chain-id 11155111 \
+  --validators 0x1111111111111111111111111111111111111111,0x2222222222222222222222222222222222222222 \
+  --threshold 2
+```
+
+Deploy after the dry run:
+
+```bash
+TESTNET_RPC_URL=https://sepolia.example.test \
+DEPLOYER_PRIVATE_KEY=0x... \
+npm run deploy:nightowl-bridge -- --chain-id 11155111 \
   --validators 0x1111111111111111111111111111111111111111,0x2222222222222222222222222222222222222222 \
   --threshold 2
 ```
 
 The validator addresses must be sorted from lowest to highest. The script
 rejects an invalid address, a duplicate, the zero address, an unsorted list,
-a threshold outside `1..validators.length`, a malformed key, a non-HTTP RPC URL
-and a known mainnet. Add `--chain-id` to require an exact testnet.
+a threshold outside `1..validators.length`, a malformed key, a non-HTTP RPC URL,
+a mainnet chain id and an unknown chain id. Set `--chain-id` or
+`TESTNET_CHAIN_ID` on every deploy or dry run. Known testnets include Sepolia
+(`11155111`), Holesky (`17000`), Hoodi (`560048`), Base Sepolia (`84532`),
+Arbitrum Sepolia (`421614`), Optimism Sepolia (`11155420`), Polygon Amoy
+(`80002`), BSC Testnet (`97`) and Avalanche Fuji (`43113`).
+
+After a source edit, run `npm run build:nightowl-bridge` and review the diff to
+`NightOwlBridge.build.json` before deployment.
 
 ## Tests
 

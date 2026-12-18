@@ -135,19 +135,27 @@ add to the config, not every chain that exists.
 
 ## Deploy and run
 
-1. Deploy `NightOwlBridge.sol` to a testnet with the deploy script. It takes a
-   sorted validator list and a threshold, rejects bad input and refuses known
-   mainnets:
+1. Deploy `NightOwlBridge.sol` to a testnet with the deploy script. It requires
+   an explicit allowlisted testnet chain id, checks the pinned
+   `NightOwlBridge.build.json` build record, takes a sorted validator list and
+   a threshold, rejects bad input, refuses mainnet and unknown chain ids, and
+   checks the deployed runtime bytecode hash against the pinned record:
 
    ```bash
    cd contracts
+   npm run deploy:nightowl-bridge -- --compile-only
    TESTNET_RPC_URL=https://... DEPLOYER_PRIVATE_KEY=0x... \
-     npm run deploy:nightowl-bridge -- \
+     npm run deploy:nightowl-bridge -- --dry-run --chain-id 11155111 \
+       --validators 0x...,0x...,0x... --threshold 2
+   TESTNET_RPC_URL=https://... DEPLOYER_PRIVATE_KEY=0x... \
+     npm run deploy:nightowl-bridge -- --chain-id 11155111 \
        --validators 0x...,0x...,0x... --threshold 2
    ```
 
-   The constructor requires ascending addresses; the service and tests sort
-   them.
+   `--compile-only` checks the build with no RPC access or key. `--dry-run`
+   checks the full config, RPC chain and build without sending a transaction.
+   You can set `TESTNET_CHAIN_ID` instead of `--chain-id`. The constructor
+   requires ascending addresses; the service and tests sort them.
 2. Put the contract address, chain id, a funded relayer key and the threshold
    signer endpoint in the service's secret store. Never commit keys.
 3. Wire the four adapters:
