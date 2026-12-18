@@ -99,6 +99,13 @@ class SolidarityTest(unittest.TestCase):
     def test_glossary_data_has_no_duplicate_units_or_lexicon_groups(self) -> None:
         data = generator.load()
 
+        symbols = [item["symbol"] for item in data["numbers"]]
+        self.assertEqual(
+            len(symbols),
+            len(set(symbols)),
+            "duplicate number symbols in fusion/data/solidarity.json",
+        )
+
         unit_names = [unit["name"] for unit in data["units"]]
         self.assertEqual(
             len(unit_names),
@@ -129,14 +136,45 @@ class SolidarityTest(unittest.TestCase):
             "repeated lexicon term across groups in fusion/data/solidarity.json",
         )
 
-    def test_generator_rejects_more_numbers_than_symbols(self) -> None:
+    def test_generator_rejects_bad_number_entries(self) -> None:
         data = generator.load()
-        data["numbers"] = data["numbers"] + ["0"] * (
-            len(generator.NUMBER_SYMBOLS) - len(data["numbers"]) + 1
-        )
+        data["numbers"][0]["symbol"] = "a"
         with self.assertRaises(ValueError) as context:
             generator.validate(data)
-        self.assertIn("more than", str(context.exception))
+        self.assertIn("unknown number symbol", str(context.exception))
+
+        data = generator.load()
+        data["numbers"][1]["symbol"] = data["numbers"][0]["symbol"]
+        with self.assertRaises(ValueError) as context:
+            generator.validate(data)
+        self.assertIn("duplicate number symbol", str(context.exception))
+
+        data = generator.load()
+        data["numbers"][0]["value"] = "12x"
+        with self.assertRaises(ValueError) as context:
+            generator.validate(data)
+        self.assertIn("digit string", str(context.exception))
+
+        data = generator.load()
+        data["numbers"][0] = {"symbol": "⁰"}
+        with self.assertRaises(ValueError) as context:
+            generator.validate(data)
+        self.assertIn("exactly 'symbol' and 'value'", str(context.exception))
+
+    def test_generator_rejects_bad_decimal_values_and_names(self) -> None:
+        for value in ("", "abc", "1e5", "NaN", "Infinity", "2.5.1"):
+            data = generator.load()
+            data["decimals"][0]["value"] = value
+            with self.assertRaises(ValueError) as context:
+                generator.validate(data)
+            self.assertIn("decimal value", str(context.exception))
+
+        for name in ("", "  pi", "pi ", "pi = 3", "two\nlines"):
+            data = generator.load()
+            data["decimals"][0]["name"] = name
+            with self.assertRaises(ValueError) as context:
+                generator.validate(data)
+            self.assertIn("name", str(context.exception))
 
     def test_generator_rejects_duplicate_decimal_names(self) -> None:
         data = generator.load()

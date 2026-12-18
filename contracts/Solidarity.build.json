@@ -1,7 +1,7 @@
 {
   "contract": "Solidarity",
   "source": "contracts/Solidarity.sol",
-  "sourceSha256": "0xd14d162d82613f17383f61262fdc7c45d45f651ac9a3fcf849590f6cf9f7981f",
+  "sourceSha256": "0xd41c18a0d17fd39a7b9b78d7580b74193806fb01e9787f91a4f6142e6378cab6",
   "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
   "settings": {
     "optimizer": false,
@@ -11,10 +11,10 @@
     "metadataBytecodeHash": "ipfs",
     "remappings": []
   },
-  "creationBytecodeKeccak256": "0xf2ad6623b6fa108edc7498ee7c08eb7ec0b2398b59393d4c0e4e95781479c286",
-  "runtimeBytecodeKeccak256": "0x47a8f9701f7f417cbe3bed9c57d9807f7c49bf3d13e503e153092f3a8ccb0e11",
-  "creationBytes": 2485,
-  "runtimeBytes": 2456,
+  "creationBytecodeKeccak256": "0x6523efe3fee13a009f88793856641ef99759e060cb83a41a4eee8cbaef3b4312",
+  "runtimeBytecodeKeccak256": "0xcec7b2685ca0dfb0c865d93b057d79a0cc9cbc444b3b6bf067fee81aeb147462",
+  "creationBytes": 17147,
+  "runtimeBytes": 17118,
   "warnings": 0,
   "note": "Keccak-256 over the decoded creation and runtime bytecode, including the CBOR metadata trailer. Any change to source or settings moves both digests, so compare them before relying on a deployment."
 }

@@ -69,14 +69,25 @@ SUBSCRIPT_DIGITS = {
     "₅": "5", "₆": "6", "₇": "7", "₈": "8", "₉": "9",
 }
 UNICODE_DIGITS = {**SUPERSCRIPT_DIGITS, **SUBSCRIPT_DIGITS}
+ASCII_DIGITS = set("0123456789")
+DIGIT_CHARS = ASCII_DIGITS | set(UNICODE_DIGITS)
 
 
 def _is_digit(char: str) -> bool:
-    return bool(char) and (char.isdecimal() or char in UNICODE_DIGITS)
+    return bool(char) and char in DIGIT_CHARS
 
 
-def _normalize_digits(text: str) -> str:
-    return "".join(UNICODE_DIGITS.get(char, char) for char in text)
+def normalize_digits(text: str) -> str:
+    """Normalise accepted digits to ASCII and reject other decimal digits."""
+    chars: list[str] = []
+    for char in text:
+        if char in UNICODE_DIGITS:
+            chars.append(UNICODE_DIGITS[char])
+        elif char.isdecimal() and char not in ASCII_DIGITS:
+            raise ValueError(f"unsupported digit {char!r}")
+        else:
+            chars.append(char)
+    return "".join(chars)
 
 
 @dataclass(frozen=True)
@@ -165,7 +176,7 @@ class Lexer:
         start = self.pos
         line, column = self.line, self.column
 
-        if self._peek() == "0" and self._peek(1) and self._peek(1) in "xX":
+        if normalize_digits(self._peek()) == "0" and self._peek(1) and self._peek(1) in "xX":
             self._advance()
             self._advance()
             if not (
@@ -178,7 +189,7 @@ class Lexer:
             ):
                 self._advance()
             text = self.source[start:self.pos]
-            return Token("NUMBER", int(_normalize_digits(text), 16), line, column)
+            return Token("NUMBER", int(normalize_digits(text), 16), line, column)
 
         while _is_digit(self._peek()):
             self._advance()
@@ -201,7 +212,7 @@ class Lexer:
                 self._advance()
 
         text = self.source[start:self.pos]
-        normalized = _normalize_digits(text)
+        normalized = normalize_digits(text)
         try:
             value = float(normalized) if is_float else int(normalized)
         except ValueError:
