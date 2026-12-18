@@ -9,6 +9,8 @@ contract RealityMine {
     uint256 public constant INFLATION_BPS_PER_YEAR = 100; // 1.00% per year
     uint256 public constant INFLATION_YEARS = 1000;
     uint256 public constant BPS = 10_000;
+    // 1 + 1% * 1000 years = 11.
+    uint256 public constant INFLATION_FACTOR = 1 + (INFLATION_BPS_PER_YEAR * INFLATION_YEARS) / BPS;
 
     mapping(address => uint256) public mined;
     uint256 public totalMined;
@@ -23,8 +25,9 @@ contract RealityMine {
     }
 
     /// @notice Return amount after 1000 years of simple 1% yearly inflation.
-    /// @dev Linear, not compounded: amount + amount * 100 * 1000 / 10000.
+    /// @dev Linear, not compounded: amount * 11. It reverts when amount is above
+    ///      floor((2^256 - 1) / 11), because the result does not fit in uint256.
     function inflatedAfter1000Years(uint256 amount) external pure returns (uint256) {
-        return amount + (amount * INFLATION_BPS_PER_YEAR * INFLATION_YEARS) / BPS;
+        return amount * INFLATION_FACTOR;
     }
 }

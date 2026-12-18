@@ -43,14 +43,24 @@ async function main() {
 
     assert.equal(await contract.INFLATION_BPS_PER_YEAR(), 100n);
     assert.equal(await contract.INFLATION_YEARS(), 1000n);
+    assert.equal(await contract.INFLATION_FACTOR(), 11n);
     assert.equal(await contract.inflatedAfter1000Years(0), 0n);
     assert.equal(await contract.inflatedAfter1000Years(1), 11n);
     assert.equal(await contract.inflatedAfter1000Years(100), 1100n);
     assert.equal(await contract.inflatedAfter1000Years(10n ** 18n), 11n * 10n ** 18n);
 
+    const maxAmount = (2n ** 256n - 1n) / 11n;
+    assert.equal(await contract.inflatedAfter1000Years(maxAmount), maxAmount * 11n);
+    await assert.rejects(
+      () => contract.inflatedAfter1000Years(maxAmount + 1n),
+      /reverted/,
+      'amount above floor((2^256 - 1) / 11) must revert',
+    );
+
     console.log('ok 1 - mine() updates per-address and total counts');
     console.log('ok 2 - inflatedAfter1000Years() returns 11x for simple 1% yearly inflation');
-    console.log('\n2 passed');
+    console.log('ok 3 - inflatedAfter1000Years() works up to floor((2^256 - 1) / 11) and reverts above');
+    console.log('\n3 passed');
   } finally {
     rpc.destroy();
     await provider.disconnect();

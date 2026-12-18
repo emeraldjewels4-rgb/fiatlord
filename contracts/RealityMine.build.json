@@ -1,7 +1,7 @@
 {
   "contract": "RealityMine",
   "source": "contracts/RealityMine.sol",
-  "sourceSha256": "0x0e10d1f5d8c4fe7ce59b9ff345f5ca73bd1c999df7494e414cb01dcb505f99fa",
+  "sourceSha256": "0x9c554092d72250c16afeb13dc40b3001efb1b8bea5a4ef0548872c9e5bd2ad3c",
   "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
   "settings": {
     "optimizer": false,
@@ -11,10 +11,10 @@
     "metadataBytecodeHash": "ipfs",
     "remappings": []
   },
-  "creationBytecodeKeccak256": "0xbe9ef9d34abf26c1fc8e0793d99621d5ed018ce73a13cec8eddb3723821fdea0",
-  "runtimeBytecodeKeccak256": "0x3565156a4bcfa4cdf88a438e806189822b1873f5d91355e71f96b258ca759da9",
-  "creationBytes": 1358,
-  "runtimeBytes": 1329,
+  "creationBytecodeKeccak256": "0xd8e971f5b1baceefc252bff6e2a10b5d480da7e92fca2512b9612f2c7186d8ff",
+  "runtimeBytecodeKeccak256": "0xd332ac27ce3d6b51dea70d943c508501d9449533d7f277a932bc8b71f58544a0",
+  "creationBytes": 1443,
+  "runtimeBytes": 1414,
   "warnings": 0,
   "note": "Keccak-256 over the decoded creation and runtime bytecode, including the CBOR metadata trailer. Any change to source or settings moves both digests, so compare them before relying on a deployment."
 }
