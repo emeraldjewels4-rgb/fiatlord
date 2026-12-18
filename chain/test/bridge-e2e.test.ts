@@ -106,7 +106,7 @@ test("bridge ends with a deposit mint and a burn release", { timeout: 120_000 },
     const validators = validatorWallets.map((wallet) => wallet.address);
     const evmRecipient = new Wallet(accounts[4]!.key, provider);
     const factory = new ContractFactory(abi, bytecode, owner);
-    const bridge = await factory.deploy(validators, 2);
+    const bridge = await factory.deploy(owner.address, validators, 2);
     await bridge.waitForDeployment();
     const bridgeAddress = await bridge.getAddress();
     const evmChainId = (await provider.getNetwork()).chainId;

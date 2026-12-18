@@ -25,6 +25,7 @@ contract NightOwlBridge {
         0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
 
     address public owner;
+    address public pendingOwner;
     bool public paused;
     uint256 public threshold;
 
@@ -40,10 +41,12 @@ contract NightOwlBridge {
 
     event Transfer(address indexed from, address indexed to, uint256 value);
     event Approval(address indexed owner, address indexed spender, uint256 value);
-    event Mint(address indexed to, uint256 amount8, uint256 nonce, bytes32 digest);
+    event Mint(address indexed to, uint256 amount8, uint256 nonce, uint256 deadline, bytes32 digest);
     event Burn(address indexed from, uint256 amount8, string loveriverRecipient);
     event ValidatorSet(address[] validators, uint256 threshold);
     event Paused(bool paused);
+    event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
     modifier onlyOwner() {
         require(msg.sender == owner, "not owner");
@@ -55,13 +58,18 @@ contract NightOwlBridge {
         _;
     }
 
-    constructor(address[] memory initialValidators, uint256 initialThreshold) {
+    constructor(
+        address initialOwner,
+        address[] memory initialValidators,
+        uint256 initialThreshold
+    ) {
+        require(initialOwner != address(0), "zero owner");
         require(initialValidators.length > 0, "no validators");
         require(
             initialThreshold > 0 && initialThreshold <= initialValidators.length,
             "bad threshold"
         );
-        owner = msg.sender;
+        owner = initialOwner;
         _setValidators(initialValidators, initialThreshold);
     }
 
@@ -70,20 +78,24 @@ contract NightOwlBridge {
     /// @param nonce The Loveriver transaction hash as an integer. It makes the
     ///        digest unique even when two deposits have the same recipient and
     ///        amount.
+    /// @param deadline The last block timestamp, in seconds, when this mint is
+    ///        valid.
     /// @param signatures Validator signatures over the mint digest, sorted by
     ///        signer address in ascending order.
     function mint(
         address to,
         uint256 amount8,
         uint256 nonce,
+        uint256 deadline,
         bytes[] calldata signatures
     ) external whenNotPaused {
         require(to != address(0), "zero recipient");
         require(amount8 > 0, "zero amount");
+        require(block.timestamp <= deadline, "mint expired");
         require(signatures.length >= threshold, "not enough signatures");
 
         bytes32 digest = keccak256(
-            abi.encode(block.chainid, address(this), to, amount8, nonce, "mint")
+            abi.encode(block.chainid, address(this), to, amount8, nonce, deadline, "mint")
         );
         _verifySignatures(digest, signatures);
         // Verify before marking, or an invalid call could consume the digest
@@ -92,7 +104,7 @@ contract NightOwlBridge {
         usedMints[digest] = true;
 
         _mint(to, amount8 * UNIT_SCALE);
-        emit Mint(to, amount8, nonce, digest);
+        emit Mint(to, amount8, nonce, deadline, digest);
     }
 
     /// @notice Burn wrapped NIGHTOWL and ask the validators for a release.
@@ -132,6 +144,23 @@ contract NightOwlBridge {
         }
         _transfer(from, to, value);
         return true;
+    }
+
+    /// @notice Start a two-step transfer of contract ownership.
+    /// @param nextOwner The address that must call acceptOwnership.
+    function transferOwnership(address nextOwner) external onlyOwner {
+        require(nextOwner != address(0), "zero owner");
+        pendingOwner = nextOwner;
+        emit OwnershipTransferStarted(owner, nextOwner);
+    }
+
+    /// @notice Accept ownership after the current owner starts a transfer.
+    function acceptOwnership() external {
+        require(msg.sender == pendingOwner, "not pending owner");
+        address previous = owner;
+        owner = msg.sender;
+        pendingOwner = address(0);
+        emit OwnershipTransferred(previous, msg.sender);
     }
 
     /// @notice Replace the validator set and threshold. Use a multisig owner in

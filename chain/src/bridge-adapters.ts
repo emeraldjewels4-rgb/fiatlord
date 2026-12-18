@@ -22,7 +22,7 @@ import { ChainError } from "./errors.ts";
 import { createTransaction } from "./tx.ts";
 
 const BRIDGE_ABI = [
-  "function mint(address to, uint256 amount8, uint256 nonce, bytes[] signatures)",
+  "function mint(address to, uint256 amount8, uint256 nonce, uint256 deadline, bytes[] signatures)",
   "function burn(uint256 amount8, string loveriverRecipient)",
   "function balanceOf(address owner) view returns (uint256)",
   "event Burn(address indexed from, uint256 amount8, string loveriverRecipient)",
@@ -52,6 +52,7 @@ export class JsonRpcEvmBridge implements EvmMinter {
       auth.recipient,
       auth.amount8,
       auth.nonce,
+      auth.deadline,
       signatures,
     );
     if (this.waitForReceipt) await tx.wait(1);

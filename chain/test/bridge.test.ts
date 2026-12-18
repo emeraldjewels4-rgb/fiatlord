@@ -50,6 +50,7 @@ test("mint signatures need the threshold, sorted unique validators", async () =>
     recipient: Wallet.createRandom().address,
     amount8: 1_500_000_000n,
     nonce: 42n,
+    deadline: BigInt(Math.floor(Date.now() / 1000)) + 3600n,
   };
   const signatures = await signMint(auth, signers.slice(0, 2));
   verifyMintSignatures(auth, signatures, validators, 2);
@@ -69,6 +70,16 @@ test("mint signatures need the threshold, sorted unique validators", async () =>
   assert.throws(
     () => verifyMintSignatures({ ...auth, chainId: 1n }, signatures, validators, 2),
     /not a validator/,
+  );
+  assert.throws(
+    () => verifyMintSignatures({ ...auth, deadline: auth.deadline + 1n }, signatures, validators, 2),
+    /not a validator/,
+  );
+  const expiredAuth = { ...auth, deadline: 1n };
+  const expiredSignatures = await signMint(expiredAuth, signers.slice(0, 2));
+  assert.throws(
+    () => verifyMintSignatures(expiredAuth, expiredSignatures, validators, 2),
+    /expired/,
   );
   assert.throws(
     () => verifyMintSignatures(auth, [signatures[0]!], validators, 3),
@@ -128,6 +139,7 @@ test("the service mints and releases once per chain transaction", async () => {
     chains: { "8453": { bridge } },
     validators,
     threshold: 2,
+    mintTtlSeconds: 120,
     signer: {
       async sign(digest) {
         return signDigest(digest, signers.slice(0, 2));
@@ -154,9 +166,14 @@ test("the service mints and releases once per chain transaction", async () => {
     amount8: 1_000n,
     memo: bridgeDepositMemo(8453n, recipient),
   };
+  const timeBefore = BigInt(Math.floor(Date.now() / 1000));
   const first = await service.handleDeposit(deposit);
+  const timeAfter = BigInt(Math.floor(Date.now() / 1000));
   assert.equal(first, `0x${"cd".repeat(32)}`);
   assert.equal(mints.length, 1);
+  const minted = mints[0] as { auth: { deadline: bigint } };
+  assert.ok(minted.auth.deadline >= timeBefore + 120n);
+  assert.ok(minted.auth.deadline <= timeAfter + 120n);
   assert.equal(await service.handleDeposit(deposit), null);
   assert.equal(mints.length, 1);
 

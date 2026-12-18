@@ -40,11 +40,11 @@ function sortedValidators(validators, addresses) {
     .sort((a, b) => (a.address.toLowerCase() < b.address.toLowerCase() ? -1 : 1));
 }
 
-function mintDigest(chainId, bridge, recipient, amount8, nonce) {
+function mintDigest(chainId, bridge, recipient, amount8, nonce, deadline) {
   return ethers.keccak256(
     ethers.AbiCoder.defaultAbiCoder().encode(
-      ['uint256', 'address', 'address', 'uint256', 'uint256', 'string'],
-      [chainId, bridge, recipient, amount8, nonce, 'mint'],
+      ['uint256', 'address', 'address', 'uint256', 'uint256', 'uint256', 'string'],
+      [chainId, bridge, recipient, amount8, nonce, deadline, 'mint'],
     ),
   );
 }
@@ -83,34 +83,85 @@ async function main() {
   const addresses = entries.map(([address]) => ethers.getAddress(address));
   const senders = signers.map((signer) => new ethers.NonceManager(signer));
   const owner = senders[0];
+  const deployer = senders[6];
+  const nextOwner = senders[7];
   const validatorSigners = signers.slice(1, 4);
   const validators = sortedValidators(validatorSigners, addresses.slice(1, 4));
   const recipient = addresses[4];
 
   const { abi, bytecode } = compile();
-  const factory = new ethers.ContractFactory(abi, bytecode, owner);
+  const factory = new ethers.ContractFactory(abi, bytecode, deployer);
   const bridge = await factory.deploy(
+    addresses[0],
     validators.map((validator) => validator.address),
     2,
   );
   await bridge.waitForDeployment();
+  assert.equal(await bridge.owner(), addresses[0]);
+
+  // The deployer is not the owner when the constructor names another owner.
+  await expectRevert(
+    () => bridge.connect(deployer).setPaused.staticCall(true),
+    'not owner',
+  );
+  await (await bridge.connect(owner).setPaused(true)).wait();
+  assert.equal(await bridge.paused(), true);
+  await (await bridge.connect(owner).setPaused(false)).wait();
+  assert.equal(await bridge.paused(), false);
 
   const chainId = (await rpc.getNetwork()).chainId;
   const bridgeAddress = await bridge.getAddress();
   const amount8 = 1_500_000_000n; // 15 NIGHTOWL
+  const latestBlock = await rpc.getBlock('latest');
+  assert.ok(latestBlock, 'latest block is missing');
+  const latestTimestamp = BigInt(latestBlock.timestamp);
+  const deadline = latestTimestamp + 3600n;
+  const expiredDeadline = latestTimestamp > 1n ? latestTimestamp - 1n : 1n;
   const nonce = 42n;
-  const digest = mintDigest(chainId, bridgeAddress, recipient, amount8, nonce);
+  const digest = mintDigest(
+    chainId,
+    bridgeAddress,
+    recipient,
+    amount8,
+    nonce,
+    deadline,
+  );
 
   // Two sorted validator signatures mint the wrapped amount at 18 decimals.
   const signatures = await signSorted(digest, validators.slice(0, 2));
-  await (await bridge.connect(owner).mint(recipient, amount8, nonce, signatures)).wait();
+  await (
+    await bridge.connect(owner).mint(recipient, amount8, nonce, deadline, signatures)
+  ).wait();
   assert.equal(await bridge.balanceOf(recipient), amount8 * UNIT_SCALE);
   assert.equal(await bridge.totalSupply(), amount8 * UNIT_SCALE);
 
   // A used digest cannot mint again.
   await expectRevert(
-    () => bridge.mint.staticCall(recipient, amount8, nonce, signatures),
+    () => bridge.mint.staticCall(recipient, amount8, nonce, deadline, signatures),
     'mint already used',
+  );
+
+  // Signatures for an expired deadline are refused.
+  const expiredNonce = 46n;
+  const expiredDigest = mintDigest(
+    chainId,
+    bridgeAddress,
+    recipient,
+    amount8,
+    expiredNonce,
+    expiredDeadline,
+  );
+  const expiredSignatures = await signSorted(expiredDigest, validators.slice(0, 2));
+  await expectRevert(
+    () =>
+      bridge.mint.staticCall(
+        recipient,
+        amount8,
+        expiredNonce,
+        expiredDeadline,
+        expiredSignatures,
+      ),
+    'mint expired',
   );
 
   // One signature is below the threshold.
@@ -121,6 +172,7 @@ async function main() {
         recipient,
         amount8,
         belowNonce,
+        deadline,
         [signatures[0]],
       ),
     'not enough signatures',
@@ -134,6 +186,7 @@ async function main() {
     recipient,
     amount8,
     outsiderNonce,
+    deadline,
   );
   const outsiderSignature = await signers[5].signMessage(ethers.getBytes(outsiderDigest));
   const validatorSignature = await validators[0].signer.signMessage(
@@ -146,7 +199,7 @@ async function main() {
     .sort((a, b) => (a.address.toLowerCase() < b.address.toLowerCase() ? -1 : 1))
     .map((entry) => entry.signature);
   await expectRevert(
-    () => bridge.mint.staticCall(recipient, amount8, outsiderNonce, outsiderPair),
+    () => bridge.mint.staticCall(recipient, amount8, outsiderNonce, deadline, outsiderPair),
     'not a validator',
   );
 
@@ -158,10 +211,11 @@ async function main() {
     recipient,
     amount8,
     reversedNonce,
+    deadline,
   );
   const reversed = await signSorted(reversedDigest, [...validators.slice(0, 2)].reverse());
   await expectRevert(
-    () => bridge.mint.staticCall(recipient, amount8, reversedNonce, reversed),
+    () => bridge.mint.staticCall(recipient, amount8, reversedNonce, deadline, reversed),
     'signatures not sorted',
   );
 
@@ -189,6 +243,34 @@ async function main() {
   assert.equal(burnLog.args.loveriverRecipient, LOVERIVER_RECIPIENT);
   assert.equal(await bridge.balanceOf(recipient), 0n);
   assert.equal(await bridge.totalSupply(), 0n);
+
+  // Ownership transfer is two-step and the old owner loses control after it.
+  await expectRevert(
+    () => bridge.connect(deployer).transferOwnership.staticCall(addresses[7]),
+    'not owner',
+  );
+  await expectRevert(
+    () => bridge.connect(owner).transferOwnership.staticCall(ethers.ZeroAddress),
+    'zero owner',
+  );
+  await (await bridge.connect(owner).transferOwnership(addresses[7])).wait();
+  assert.equal(await bridge.owner(), addresses[0]);
+  assert.equal(await bridge.pendingOwner(), addresses[7]);
+  await expectRevert(
+    () => bridge.connect(deployer).acceptOwnership.staticCall(),
+    'not pending owner',
+  );
+  await (await bridge.connect(nextOwner).acceptOwnership()).wait();
+  assert.equal(await bridge.owner(), addresses[7]);
+  assert.equal(await bridge.pendingOwner(), ethers.ZeroAddress);
+  await expectRevert(
+    () => bridge.connect(owner).setPaused.staticCall(true),
+    'not owner',
+  );
+  await (await bridge.connect(nextOwner).setPaused(true)).wait();
+  assert.equal(await bridge.paused(), true);
+  await (await bridge.connect(nextOwner).setPaused(false)).wait();
+  assert.equal(await bridge.paused(), false);
 
   console.log('NightOwlBridge: all checks passed');
 }

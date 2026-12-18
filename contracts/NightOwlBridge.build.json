@@ -1,7 +1,7 @@
 {
   "contract": "NightOwlBridge",
   "source": "contracts/NightOwlBridge.sol",
-  "sourceSha256": "0xbe13d27526991e38be7c95afc51384ac31903b077832be66609dcb122f989ba6",
+  "sourceSha256": "0x9774144533a37ebf29a2812a0a0b9f7d9999117c8a87db0dd2f1da57efa6728e",
   "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
   "settings": {
     "optimizer": false,
@@ -11,10 +11,10 @@
     "metadataBytecodeHash": "ipfs",
     "remappings": []
   },
-  "creationBytecodeKeccak256": "0xe65629cf076b7c2f440f3467afc1bf75f8bdf0c6dd0413275ebb523c58d9b2fa",
-  "runtimeBytecodeKeccak256": "0x389c1c5bbd04667b9dba51cf929c671ce3334fac231b4348506b97fbab34d9d6",
-  "creationBytes": 14766,
-  "runtimeBytes": 11855,
+  "creationBytecodeKeccak256": "0x98a91a8c5a7b05af5b5a94614e7c481116d78a8186cb79892ad445dc86305347",
+  "runtimeBytecodeKeccak256": "0x281ef3dccdcad9ed5dded6ea257adf0cb2560728c66f74a34dedfdad1866a901",
+  "creationBytes": 16420,
+  "runtimeBytes": 13265,
   "warnings": 0,
   "note": "Keccak-256 over the decoded creation and runtime bytecode, including the CBOR metadata trailer. Any change to source or settings moves both digests, so compare them before relying on a deployment."
 }

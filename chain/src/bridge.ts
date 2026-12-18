@@ -27,6 +27,7 @@ import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
 
 export const BRIDGE_MEMO_PREFIX = "bridge";
+export const DEFAULT_MINT_TTL_SECONDS = 300;
 const TX_HASH = /^0x[0-9a-f]{64}$/i;
 const DEPOSIT_MEMO = /^bridge:(\d+):(0x[0-9a-f]{40})$/i;
 
@@ -43,6 +44,8 @@ export interface MintAuthorization {
   recipient: string;
   amount8: bigint;
   nonce: bigint;
+  /** Last block timestamp, in seconds, when the mint is valid. */
+  deadline: bigint;
 }
 
 export interface ReleaseAuthorization {
@@ -157,6 +160,9 @@ export function mintDigest(auth: MintAuthorization): string {
   if (auth.chainId <= 0n) throw new ChainError("bridge chain id must be positive", "bridge_config");
   assertAmount(auth.amount8);
   if (auth.nonce < 0n) throw new ChainError("bridge nonce cannot be negative", "bridge_nonce");
+  if (auth.deadline <= 0n) {
+    throw new ChainError("bridge mint deadline must be positive", "bridge_deadline");
+  }
   if (
     !isAddress(auth.bridge) ||
     !isAddress(auth.recipient) ||
@@ -167,13 +173,14 @@ export function mintDigest(auth: MintAuthorization): string {
   }
   return keccak256(
     AbiCoder.defaultAbiCoder().encode(
-      ["uint256", "address", "address", "uint256", "uint256", "string"],
+      ["uint256", "address", "address", "uint256", "uint256", "uint256", "string"],
       [
         auth.chainId,
         getAddress(auth.bridge),
         getAddress(auth.recipient),
         auth.amount8,
         auth.nonce,
+        auth.deadline,
         "mint",
       ],
     ),
@@ -308,6 +315,9 @@ export function verifyMintSignatures(
   validators: readonly string[],
   threshold: number,
 ): void {
+  if (auth.deadline < BigInt(Math.floor(Date.now() / 1000))) {
+    throw new ChainError("bridge mint authorization has expired", "bridge_mint_expired");
+  }
   verifySignatures(mintDigest(auth), signatures, validators, threshold);
 }
 
@@ -327,6 +337,8 @@ export interface BridgeServiceOptions {
   chains: Record<string, BridgeChain>;
   validators: string[];
   threshold: number;
+  /** Seconds until a signed mint expires. Default: 300. */
+  mintTtlSeconds?: number;
   /** A threshold signer service, not a collection of all validator keys. */
   signer: BridgeSigningService;
   store: BridgeStore;
@@ -345,6 +357,7 @@ export class BridgeService {
   private readonly chains: Record<string, BridgeChain>;
   private readonly validators: string[];
   private readonly threshold: number;
+  private readonly mintTtlSeconds: number;
   private readonly signer: BridgeSigningService;
   private readonly store: BridgeStore;
   private readonly evm: EvmMinter;
@@ -364,6 +377,10 @@ export class BridgeService {
     if (options.threshold > validators.length) {
       throw new ChainError("bridge threshold is larger than the validator set", "bridge_config");
     }
+    const mintTtlSeconds = options.mintTtlSeconds ?? DEFAULT_MINT_TTL_SECONDS;
+    if (!Number.isInteger(mintTtlSeconds) || mintTtlSeconds < 1) {
+      throw new ChainError("bridge mint TTL must be a positive integer", "bridge_config");
+    }
     if (Object.keys(options.chains).length === 0) {
       throw new ChainError("at least one bridge chain is required", "bridge_config");
     }
@@ -380,6 +397,7 @@ export class BridgeService {
     this.chains = options.chains;
     this.validators = validators;
     this.threshold = options.threshold;
+    this.mintTtlSeconds = mintTtlSeconds;
     this.signer = options.signer;
     this.store = options.store;
     this.evm = options.evm;
@@ -408,6 +426,7 @@ export class BridgeService {
       recipient,
       amount8: deposit.amount8,
       nonce: BigInt(txHash),
+      deadline: BigInt(Math.floor(Date.now() / 1000)) + BigInt(this.mintTtlSeconds),
     };
     const signatures = await this.signer.sign(mintDigest(auth));
     verifyMintSignatures(auth, signatures, this.validators, this.threshold);
