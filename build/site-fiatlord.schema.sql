@@ -17,6 +17,21 @@ CREATE TABLE IF NOT EXISTS price_snapshot (
   prices TEXT NOT NULL
 );
 
+-- Shared per-client rate limit for POST /api/ai/advisor. One row per client
+-- records the start of its current window and the questions used in it.
+CREATE TABLE IF NOT EXISTS ai_advisor_rate (
+  client TEXT PRIMARY KEY,
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL
+);
+
+-- Shared daily budget for POST /api/ai/advisor. One row per UTC day, so many
+-- visitors cannot spend the whole AI key.
+CREATE TABLE IF NOT EXISTS ai_advisor_budget (
+  day TEXT PRIMARY KEY,
+  count INTEGER NOT NULL
+);
+
 -- Unified data-hub snapshots. The raw payload is the source of truth for the
 -- read-only /api/hub routes; the projection tables make the page's filters and
 -- source-health strip cheap without scanning the JSON on every request.

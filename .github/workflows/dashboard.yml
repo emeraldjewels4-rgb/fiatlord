@@ -86,6 +86,9 @@ jobs:
         id: hub
         run: npm run test:hub:local
 
+      - name: Run advisor SQL against real SQLite
+        run: npm run test:advisor:sqlite
+
       - name: Report local hub result
         if: always()
         run: |

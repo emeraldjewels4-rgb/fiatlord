@@ -72,12 +72,28 @@ health to an OpenAI-compatible chat-completions API and returns
 Optional `AI_API_BASE` (default `https://api.openai.com/v1`) and `AI_MODEL`
 (default `gpt-4o-mini`) select the provider and model. Without `AI_API_KEY` the
 route returns 503 and the page says the advisor is not configured. Questions are
-limited to 1,000 characters, and the key is never returned or logged. Each
+limited to 1,000 characters, and the key is never returned or logged. The
+advisor uses live prices from Worker memory, or the recent D1 price snapshot
+when memory is empty. Each
 visitor can ask up to 10 questions per minute; further requests return 429 with
-`Retry-After` and a plain error sentence. The limit is kept in Worker memory and
-is an abuse guard, not a durable billing control.
+`Retry-After` and a plain error sentence. The shared counter is stored in D1
+(`ai_advisor_rate`, included in `build/site-fiatlord.schema.sql`) and updated and
+read in one statement, so a new Worker isolate keeps the same limit and two
+requests cannot both pass on the same count. The row is keyed by an HMAC-SHA-256
+hash of the client IP, not the raw IP. Set `AI_RATE_SALT` as a Worker secret for
+your own salt; if it is unset, a fixed fallback salt is used so the shared
+counter still works across isolates. The Worker also keeps a shared daily budget
+in D1 (`ai_advisor_budget`, one row per UTC day) so many IPs cannot spend the
+whole key. The default limit is 200 requests per day; set `AI_DAILY_BUDGET` to a
+positive whole number to change it. Over the budget the route returns 429 with
+the error "The AI advisor has reached its daily budget. Try again tomorrow
+(UTC).", plus `retryAfter`, `resetsAt`, and a `Retry-After` header. If D1 is unbound or
+fails, the Worker falls back to in-memory counters for that isolate. This is an
+abuse guard, not a durable billing control.
 
 The page polls `GET /api/version` every five minutes and when the tab becomes
 visible. When the Worker or page hash changes after a new deployment, the page
 reloads to show the new interface. Run `node build/check_site_worker.mjs` to
-verify the advisor and version routes locally.
+verify the advisor and version routes locally, and
+`npm run test:advisor:sqlite` to run the advisor rate-limit and budget SQL
+against real `node:sqlite`.

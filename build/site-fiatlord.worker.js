@@ -54,6 +54,16 @@ const SNAPSHOT_READ = "SELECT fetched_at, prices FROM price_snapshot WHERE id = 
 // and needs nothing from the engine beyond a primary key.
 const SNAPSHOT_WRITE =
   "INSERT OR REPLACE INTO price_snapshot (id, fetched_at, prices) VALUES (1, ?, ?)";
+// Shared advisor rate-limit rows. One row per client records the start of its
+// current window and how many questions it has used in that window.
+const AI_RATE_CREATE =
+  "CREATE TABLE IF NOT EXISTS ai_advisor_rate " +
+  "(client TEXT PRIMARY KEY, window_start INTEGER NOT NULL, count INTEGER NOT NULL)";
+// Shared daily advisor budget. One row per UTC day so many visitors cannot
+// spend the whole AI key.
+const AI_BUDGET_CREATE =
+  "CREATE TABLE IF NOT EXISTS ai_advisor_budget " +
+  "(day TEXT PRIMARY KEY, count INTEGER NOT NULL)";
 
 // Created once per isolate, by the first mirror, and only there: the read path
 // must not pay for a table creation it is about to query anyway. Reset on
@@ -249,7 +259,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "05853568d404";
+const WORKER_ID = "674076196012";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -295,6 +305,8 @@ function sameSecret(left, right) {
 // statement is IF NOT EXISTS, which is what makes a second run a no-op.
 export const HUB_SCHEMA = [
   SNAPSHOT_CREATE,
+  AI_RATE_CREATE,
+  AI_BUDGET_CREATE,
   "CREATE TABLE IF NOT EXISTS hub_snapshots " +
     "(id TEXT PRIMARY KEY, as_of TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS idx_hub_snapshots_as_of ON hub_snapshots (as_of DESC)",
@@ -939,7 +951,7 @@ async function hubMigrateRoute(request, env) {
   try {
     const rows = await env.DB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN " +
-        "('price_snapshot','hub_snapshots','hub_source_status','bisq_markets','hub_events') ORDER BY name",
+        "('price_snapshot','ai_advisor_rate','ai_advisor_budget','hub_snapshots','hub_source_status','bisq_markets','hub_events') ORDER BY name",
     ).all();
     answer.tables = (rows?.results || []).map((row) => String(row.name));
   } catch {
@@ -1098,7 +1110,10 @@ const AI_ANSWER_MAX_CHARS = 4000;
 // simple abuse guard, not a durable billing control.
 const AI_RATE_LIMIT_MAX = 10;
 const AI_RATE_LIMIT_WINDOW_MS = 60_000;
+const AI_RATE_SALT_DEFAULT = "fiatlord-ai-rate-v1";
+const AI_DAILY_BUDGET_DEFAULT = 200;
 const advisorHits = new Map();
+let advisorBudgetMemory = { day: null, count: 0 };
 
 function advisorClient(request) {
   const direct = request.headers.get("cf-connecting-ip");
@@ -1108,6 +1123,63 @@ function advisorClient(request) {
     return forwarded.split(",")[0].trim() || "unknown";
   }
   return "unknown";
+}
+
+// The database never needs the visitor's IP address, only a stable key for the
+// same person across isolates. HMAC with the deployment salt keeps the raw IP
+// out of D1 while still giving every isolate the same key.
+async function advisorClientKey(request, env) {
+  const ip = advisorClient(request);
+  const configured = typeof env?.AI_RATE_SALT === "string" ? env.AI_RATE_SALT.trim() : "";
+  const salt = configured || AI_RATE_SALT_DEFAULT;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    HUB_UTF8.encode(salt),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, HUB_UTF8.encode(ip));
+  return [...new Uint8Array(signature)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// D1 copy of the same limit. The upsert increments the row and returns the new
+// count in one statement, so two isolates answering the same visitor cannot
+// both read the old count and let the 10th and 11th requests through.
+const AI_RATE_UPSERT =
+  "INSERT INTO ai_advisor_rate (client, window_start, count) VALUES (?, ?, 1) " +
+  "ON CONFLICT(client) DO UPDATE SET " +
+  "count = CASE WHEN excluded.window_start - ai_advisor_rate.window_start >= ? " +
+  "THEN 1 ELSE ai_advisor_rate.count + 1 END, " +
+  "window_start = CASE WHEN excluded.window_start - ai_advisor_rate.window_start >= ? " +
+  "THEN excluded.window_start ELSE ai_advisor_rate.window_start END " +
+  "RETURNING count, window_start";
+let aiRateSchemaReady = null;
+function aiRateSchema(db) {
+  if (!aiRateSchemaReady) {
+    aiRateSchemaReady = db.prepare(AI_RATE_CREATE).run().catch((error) => {
+      aiRateSchemaReady = null;
+      throw error;
+    });
+  }
+  return aiRateSchemaReady;
+}
+
+async function advisorSharedLimited(db, client, now) {
+  await aiRateSchema(db);
+  const row = await db.prepare(AI_RATE_UPSERT)
+    .bind(client, now, AI_RATE_LIMIT_WINDOW_MS, AI_RATE_LIMIT_WINDOW_MS)
+    .first();
+  const count = Number(row?.count);
+  const windowStart = Number(row?.window_start);
+  if (!Number.isFinite(count) || !Number.isFinite(windowStart)) {
+    throw new Error("rate row unreadable");
+  }
+  if (count > AI_RATE_LIMIT_MAX) {
+    const waitMs = Math.max(1_000, windowStart + AI_RATE_LIMIT_WINDOW_MS - now);
+    return Math.ceil(waitMs / 1000);
+  }
+  return 0;
 }
 
 // Returns 0 when the request is allowed, or the seconds to wait when it is not.
@@ -1130,6 +1202,44 @@ function advisorLimited(client, now) {
   return 0;
 }
 
+// One statement increments the UTC day's shared counter and returns the new
+// count, so concurrent requests from different IPs cannot all pass on the same
+// remaining budget.
+const AI_BUDGET_UPSERT =
+  "INSERT INTO ai_advisor_budget (day, count) VALUES (?, 1) " +
+  "ON CONFLICT(day) DO UPDATE SET count = ai_advisor_budget.count + 1 " +
+  "RETURNING count";
+let aiBudgetSchemaReady = null;
+function aiBudgetSchema(db) {
+  if (!aiBudgetSchemaReady) {
+    aiBudgetSchemaReady = db.prepare(AI_BUDGET_CREATE).run().catch((error) => {
+      aiBudgetSchemaReady = null;
+      throw error;
+    });
+  }
+  return aiBudgetSchemaReady;
+}
+
+async function advisorSharedBudget(db, day) {
+  await aiBudgetSchema(db);
+  const row = await db.prepare(AI_BUDGET_UPSERT).bind(day).first();
+  const count = Number(row?.count);
+  if (!Number.isFinite(count)) throw new Error("budget row unreadable");
+  return count;
+}
+
+function advisorMemoryBudget(day) {
+  if (advisorBudgetMemory.day !== day) advisorBudgetMemory = { day, count: 0 };
+  advisorBudgetMemory.count += 1;
+  return advisorBudgetMemory.count;
+}
+
+function aiDailyBudget(env) {
+  const raw = env?.AI_DAILY_BUDGET;
+  const parsed = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : AI_DAILY_BUDGET_DEFAULT;
+}
+
 function aiSettings(env) {
   const key = typeof env?.AI_API_KEY === "string" ? env.AI_API_KEY.trim() : "";
   const configuredBase = typeof env?.AI_API_BASE === "string" ? env.AI_API_BASE.trim() : "";
@@ -1143,9 +1253,14 @@ function aiSettings(env) {
 
 async function advisorContext(env) {
   const context = { site: "FiatLord dashboard" };
-  if (lastSnapshot) {
-    context.prices = lastSnapshot.prices;
-    context.pricesFetchedAt = new Date(lastSnapshot.fetchedAt).toISOString();
+  // A fresh isolate starts with no prices in memory. Read the recent snapshot
+  // from D1 so the advisor can still answer price questions after a restart.
+  const snapshot = lastSnapshot || (env?.DB ? await readSnapshot(env.DB) : null);
+  if (snapshot) {
+    context.prices = snapshot.prices;
+    context.pricesFetchedAt = new Date(snapshot.fetchedAt).toISOString();
+  } else {
+    context.prices = "unavailable";
   }
   const hub = await latestHub(env?.DB);
   if (hub.state === "present") {
@@ -1164,13 +1279,6 @@ async function aiAdvisorRoute(request, env) {
   const cfg = aiSettings(env);
   if (!cfg.key) {
     return json({ ok: false, error: "AI advisor is not configured" }, 503);
-  }
-  const waitSeconds = advisorLimited(advisorClient(request), Date.now());
-  if (waitSeconds > 0) {
-    const error = `Too many AI advisor requests. Try again in ${waitSeconds} seconds.`;
-    return json({ ok: false, error, retryAfter: waitSeconds }, 429, {
-      "retry-after": String(waitSeconds),
-    });
   }
   if (declaredTooLarge(request, AI_BODY_MAX_BYTES)) {
     return json({ ok: false, error: "request body is too large" }, 413);
@@ -1191,6 +1299,53 @@ async function aiAdvisorRoute(request, env) {
     return json(
       { ok: false, error: `question must be ${AI_QUESTION_MAX_CHARS} characters or fewer` },
       400,
+    );
+  }
+
+  const now = Date.now();
+  const client = await advisorClientKey(request, env);
+  let waitSeconds = 0;
+  if (env?.DB) {
+    try {
+      waitSeconds = await advisorSharedLimited(env.DB, client, now);
+    } catch {
+      // A missing or broken database must not disable the limit entirely.
+      waitSeconds = advisorLimited(client, now);
+    }
+  } else {
+    waitSeconds = advisorLimited(client, now);
+  }
+  if (waitSeconds > 0) {
+    const error = `Too many AI advisor requests. Try again in ${waitSeconds} seconds.`;
+    return json({ ok: false, error, retryAfter: waitSeconds }, 429, {
+      "retry-after": String(waitSeconds),
+    });
+  }
+
+  const day = new Date(now).toISOString().slice(0, 10);
+  const budgetLimit = aiDailyBudget(env);
+  let usedToday = 0;
+  if (env?.DB) {
+    try {
+      usedToday = await advisorSharedBudget(env.DB, day);
+    } catch {
+      usedToday = advisorMemoryBudget(day);
+    }
+  } else {
+    usedToday = advisorMemoryBudget(day);
+  }
+  if (usedToday > budgetLimit) {
+    const resetMs = Date.parse(`${day}T00:00:00.000Z`) + 86_400_000;
+    const retryAfter = Math.max(1, Math.ceil((resetMs - now) / 1000));
+    return json(
+      {
+        ok: false,
+        error: "The AI advisor has reached its daily budget. Try again tomorrow (UTC).",
+        retryAfter,
+        resetsAt: new Date(resetMs).toISOString(),
+      },
+      429,
+      { "retry-after": String(retryAfter) },
     );
   }
 

@@ -47,6 +47,7 @@
 !/build/web/live.php
 
 # Build tooling and the worker.
+!/build/ai-advisor-sqlite.test.mjs
 !/build/check_live.py
 !/build/check_site_worker.mjs
 !/build/hub_d1_local.mjs

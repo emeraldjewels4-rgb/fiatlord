@@ -12,6 +12,7 @@
     "test:web": "playwright test web9999.spec.mjs mining.spec.mjs",
     "db:hub:local": "node build/hub_d1_local.mjs migrate",
     "test:hub:local": "node build/hub_d1_local.mjs test",
+    "test:advisor:sqlite": "node --test build/ai-advisor-sqlite.test.mjs",
     "build:worker": "node build/worker-id.mjs --check && esbuild build/site-fiatlord.worker.js --bundle --format=esm --platform=browser --target=es2022 --outfile=build/site-fiatlord.worker.bundle.js",
     "test:supabase": "node --test build/supabase.test.mjs",
     "prepare": "husky",

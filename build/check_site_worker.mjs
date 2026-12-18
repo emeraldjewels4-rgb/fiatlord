@@ -19,7 +19,7 @@
 // Nothing here touches the network or the project files beyond importing the
 // worker.
 
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { computeWorkerId } from "./worker-id.mjs";
@@ -120,9 +120,9 @@ function storage(row = null) {
 // A tiny D1 stand-in for the hub tables. It records every statement and returns
 // the configured hub row from the latest-snapshot query; writes are accepted so
 // the scheduled capture can be exercised without a database.
-function hubStorage(row = null) {
+function hubStorage(row = null, priceRow = null) {
   const calls = [];
-  const state = { row, batches: 0 };
+  const state = { row, priceRow, batches: 0, rates: new Map(), budget: new Map() };
   const db = {
     prepare(sql) {
       const call = { sql, args: null };
@@ -133,10 +133,36 @@ function hubStorage(row = null) {
           return statement;
         },
         async run() {
+          if (/INSERT INTO ai_advisor_rate/.test(sql) && call.args) {
+            const [client, now, windowMs] = call.args;
+            const current = state.rates.get(client);
+            if (!current || now - current.window_start >= windowMs) {
+              state.rates.set(client, { window_start: now, count: 1 });
+            } else {
+              current.count += 1;
+            }
+          }
           return { success: true, meta: { changes: 1 } };
         },
         async first() {
-          return /FROM hub_snapshots/.test(sql) ? state.row : null;
+          if (/FROM price_snapshot/.test(sql)) return state.priceRow;
+          if (/INSERT INTO ai_advisor_rate/.test(sql) && /RETURNING count, window_start/.test(sql) && call.args) {
+            const [client, now, windowMs] = call.args;
+            const current = state.rates.get(client);
+            const row = !current || now - current.window_start >= windowMs
+              ? { window_start: now, count: 1 }
+              : { window_start: current.window_start, count: current.count + 1 };
+            state.rates.set(client, row);
+            return { ...row };
+          }
+          if (/INSERT INTO ai_advisor_budget/.test(sql) && /RETURNING count/.test(sql) && call.args) {
+            const day = String(call.args[0]);
+            const count = (state.budget.get(day) || 0) + 1;
+            state.budget.set(day, count);
+            return { count };
+          }
+          if (/FROM hub_snapshots/.test(sql)) return state.row;
+          return null;
         },
       };
       return statement;
@@ -2076,6 +2102,301 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
     });
     eq("advisor rate limit resets after a minute", after.response.status, 200);
     eq("advisor rate limit allows upstream again after reset", upstream.length, 12);
+  } finally {
+    restore();
+    fakeNow = null;
+  }
+}
+
+{
+  // The shared counter lives in D1, so a fresh isolate (worker2) still sees the
+  // requests another isolate (worker1) already allowed for the same visitor.
+  fakeNow = realNow();
+  const store = hubStorage(null);
+  const env = { ...host({}), DB: store.db, AI_API_KEY: "test-ai-key", AI_RATE_SALT: "test-rate-salt" };
+  const headers = { "cf-connecting-ip": "192.0.2.44" };
+  const upstream = [];
+  const restore = fetching(async () => {
+    upstream.push(1);
+    return ticker({ choices: [{ message: { content: "Shared answer." } }] });
+  });
+  try {
+    const worker1 = await load();
+    for (let index = 0; index < 10; index += 1) {
+      const ok = await call(worker1, "/api/ai/advisor", {
+        method: "POST",
+        env,
+        headers,
+        body: { question: `Shared question ${index}` },
+      });
+      eq(`advisor shared limit allows request ${index + 1}`, ok.response.status, 200);
+    }
+    eq("advisor shared limit spends one upstream call per allowed request", upstream.length, 10);
+    check("advisor shared limit creates its table",
+      store.calls.some((call) => /CREATE TABLE IF NOT EXISTS ai_advisor_rate/.test(call.sql)),
+      JSON.stringify(store.calls.map((call) => call.sql)));
+    check("advisor shared limit updates and reads in one statement",
+      store.calls.some((call) => /INSERT INTO ai_advisor_rate/.test(call.sql) &&
+        /RETURNING count, window_start/.test(call.sql)) &&
+        !store.calls.some((call) => /SELECT count, window_start FROM ai_advisor_rate/.test(call.sql)),
+      JSON.stringify(store.calls.map((call) => call.sql)));
+    const clientHash = createHmac("sha256", "test-rate-salt").update("192.0.2.44").digest("hex");
+    check("advisor shared limit stores the salted client hash",
+      store.state.rates.has(clientHash),
+      JSON.stringify([...store.state.rates.keys()]));
+    check("advisor shared limit does not store the raw IP",
+      !store.state.rates.has("192.0.2.44") &&
+        store.calls.every((call) => !JSON.stringify(call.args || []).includes("192.0.2.44")),
+      JSON.stringify(store.calls.map((call) => call.args)));
+
+    // A second load has empty module memory but shares the same database.
+    const worker2 = await load();
+    const limited = await call(worker2, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers,
+      body: { question: "One more from a new isolate" },
+    });
+    const limitedBody = jsonBody("advisor shared rate limited", limited.response, limited.body);
+    eq("advisor shared limit answers 429 from a new isolate", limited.response.status, 429);
+    check("advisor shared limit 429 is JSON", isJson(limited.response),
+      limited.response.headers.get("content-type"));
+    eq("advisor shared limit 429 cache", limited.response.headers.get("cache-control"), "no-store");
+    eq("advisor shared limit 429 ok", limitedBody.ok, false);
+    eq("advisor shared limit 429 error reads plainly", limitedBody.error,
+      "Too many AI advisor requests. Try again in 60 seconds.");
+    eq("advisor shared limit 429 retryAfter", limitedBody.retryAfter, 60);
+    eq("advisor shared limit 429 Retry-After header",
+      limited.response.headers.get("retry-after"), "60");
+    eq("advisor shared limit 429 does not call upstream", upstream.length, 10);
+
+    const other = await call(worker2, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers: { "cf-connecting-ip": "192.0.2.45" },
+      body: { question: "Another visitor" },
+    });
+    eq("advisor shared limit separates visitors", other.response.status, 200);
+    const otherHash = createHmac("sha256", "test-rate-salt").update("192.0.2.45").digest("hex");
+    check("advisor shared limit stores a different hash for another visitor",
+      otherHash !== clientHash && store.state.rates.has(otherHash) &&
+        !store.state.rates.has("192.0.2.45"),
+      JSON.stringify([...store.state.rates.keys()]));
+
+    fakeNow += 60_000;
+    const after = await call(worker2, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers,
+      body: { question: "After the shared window" },
+    });
+    eq("advisor shared limit resets after a minute", after.response.status, 200);
+    eq("advisor shared limit calls upstream again after reset", upstream.length, 12);
+  } finally {
+    restore();
+    fakeNow = null;
+  }
+}
+
+{
+  // When the database is unavailable the route still limits the visitor in
+  // memory rather than letting the AI key be spent without a cap.
+  fakeNow = realNow();
+  const worker = await load();
+  const brokenDb = { prepare() { throw new Error("no such binding"); } };
+  const env = { ...host({}), DB: brokenDb, AI_API_KEY: "test-ai-key" };
+  const headers = { "cf-connecting-ip": "198.51.100.77" };
+  const restore = fetching(async () => ticker({ choices: [{ message: { content: "Fallback answer." } }] }));
+  try {
+    for (let index = 0; index < 10; index += 1) {
+      const ok = await call(worker, "/api/ai/advisor", {
+        method: "POST",
+        env,
+        headers,
+        body: { question: `Fallback question ${index}` },
+      });
+      eq(`advisor broken DB fallback allows request ${index + 1}`, ok.response.status, 200);
+    }
+    const limited = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers,
+      body: { question: "Fallback limit" },
+    });
+    eq("advisor broken DB fallback still answers 429", limited.response.status, 429);
+    eq("advisor broken DB fallback keeps the clear error",
+      jsonBody("advisor broken DB", limited.response, limited.body).error,
+      "Too many AI advisor requests. Try again in 60 seconds.");
+  } finally {
+    restore();
+    fakeNow = null;
+  }
+}
+
+{
+  // A fresh isolate has empty Worker memory but can still use the recent price
+  // snapshot stored in D1 by an earlier isolate.
+  fakeNow = realNow();
+  const priceRow = {
+    fetched_at: fakeNow - 30_000,
+    prices: JSON.stringify({ btc: { last: 91000, bid: 90900, ask: 91100 } }),
+  };
+  const store = hubStorage({
+    id: "snap-1",
+    as_of: HUB_SNAPSHOT.asOf,
+    payload_json: JSON.stringify(HUB_SNAPSHOT),
+  }, priceRow);
+  const env = { ...host({}), DB: store.db, AI_API_KEY: "test-ai-key", AI_RATE_SALT: "test-rate-salt" };
+  const upstream = [];
+  const restore = fetching(async (url, init) => {
+    upstream.push({ url: String(url), init });
+    return ticker({ choices: [{ message: { content: "Stored price answer." } }] });
+  });
+  try {
+    const worker = await load();
+    const res = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers: { "cf-connecting-ip": "203.0.113.30" },
+      body: { question: "What is the BTC price?" },
+    });
+    const body = jsonBody("advisor cold isolate", res.response, res.body);
+    eq("advisor cold isolate status", res.response.status, 200);
+    eq("advisor cold isolate answer", body.answer, "Stored price answer.");
+    check("advisor cold isolate reads the price snapshot from D1",
+      store.calls.some((call) => /SELECT fetched_at, prices FROM price_snapshot/.test(call.sql)),
+      JSON.stringify(store.calls.map((call) => call.sql)));
+    const sent = JSON.parse(upstream[0]?.init?.body ?? "{}");
+    const context = String(sent.messages?.[1]?.content ?? "");
+    check("advisor cold isolate sends the stored price",
+      context.includes('"btc"') && context.includes("91000"), context);
+    check("advisor cold isolate sends the stored price time",
+      context.includes(new Date(priceRow.fetched_at).toISOString()), context);
+    check("advisor cold isolate sends the hub snapshot time",
+      context.includes(HUB_SNAPSHOT.asOf), context);
+    check("advisor cold isolate does not write the price snapshot",
+      !store.calls.some((call) => /INSERT (OR REPLACE )?INTO price_snapshot/.test(call.sql)),
+      JSON.stringify(store.calls.map((call) => call.sql)));
+  } finally {
+    restore();
+    fakeNow = null;
+  }
+}
+
+{
+  // A stored row past the five-minute window is stale and must not be sent as
+  // current prices, even on a cold isolate.
+  fakeNow = realNow();
+  const staleRow = {
+    fetched_at: fakeNow - 10 * 60_000,
+    prices: JSON.stringify({ btc: { last: 77000 } }),
+  };
+  const store = hubStorage(null, staleRow);
+  const env = { ...host({}), DB: store.db, AI_API_KEY: "test-ai-key", AI_RATE_SALT: "test-rate-salt" };
+  const upstream = [];
+  const restore = fetching(async (url, init) => {
+    upstream.push({ url: String(url), init });
+    return ticker({ choices: [{ message: { content: "No current price." } }] });
+  });
+  try {
+    const worker = await load();
+    const res = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers: { "cf-connecting-ip": "203.0.113.31" },
+      body: { question: "What is the BTC price?" },
+    });
+    eq("advisor cold isolate ignores an expired price row", res.response.status, 200);
+    check("advisor cold isolate still reads the price snapshot",
+      store.calls.some((call) => /SELECT fetched_at, prices FROM price_snapshot/.test(call.sql)),
+      JSON.stringify(store.calls.map((call) => call.sql)));
+    const sent = JSON.parse(upstream[0]?.init?.body ?? "{}");
+    const context = String(sent.messages?.[1]?.content ?? "");
+    check("advisor cold isolate does not send an expired price",
+      !context.includes("77000") && context.includes("unavailable"), context);
+  } finally {
+    restore();
+    fakeNow = null;
+  }
+}
+
+{
+  fakeNow = Date.UTC(2026, 11, 18, 12, 0, 0);
+  const store = hubStorage(null);
+  const env = {
+    ...host({}),
+    DB: store.db,
+    AI_API_KEY: "test-ai-key",
+    AI_RATE_SALT: "test-rate-salt",
+    AI_DAILY_BUDGET: "2",
+  };
+  const upstream = [];
+  const restore = fetching(async () => {
+    upstream.push(1);
+    return ticker({ choices: [{ message: { content: "Budget answer." } }] });
+  });
+  try {
+    const worker = await load();
+
+    const invalid = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers: { "cf-connecting-ip": "203.0.113.20" },
+      body: { question: "" },
+    });
+    eq("advisor daily budget ignores invalid requests", invalid.response.status, 400);
+
+    for (const [index, ip] of ["203.0.113.20", "203.0.113.21"].entries()) {
+      const ok = await call(worker, "/api/ai/advisor", {
+        method: "POST",
+        env,
+        headers: { "cf-connecting-ip": ip },
+        body: { question: `Budget question ${index}` },
+      });
+      eq(`advisor daily budget allows visitor ${index + 1}`, ok.response.status, 200);
+    }
+    eq("advisor daily budget spends one upstream call per allowed request", upstream.length, 2);
+    check("advisor daily budget creates its table",
+      store.calls.some((call) => /CREATE TABLE IF NOT EXISTS ai_advisor_budget/.test(call.sql)),
+      JSON.stringify(store.calls.map((call) => call.sql)));
+    check("advisor daily budget updates and reads in one statement",
+      store.calls.some((call) => /INSERT INTO ai_advisor_budget/.test(call.sql) &&
+        /RETURNING count/.test(call.sql)) &&
+        !store.calls.some((call) => /SELECT count FROM ai_advisor_budget/.test(call.sql)),
+      JSON.stringify(store.calls.map((call) => call.sql)));
+
+    const limited = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers: { "cf-connecting-ip": "203.0.113.22" },
+      body: { question: "A third visitor" },
+    });
+    const limitedBody = jsonBody("advisor daily budget", limited.response, limited.body);
+    eq("advisor daily budget answers 429 for a new IP", limited.response.status, 429);
+    check("advisor daily budget 429 is JSON", isJson(limited.response),
+      limited.response.headers.get("content-type"));
+    eq("advisor daily budget 429 cache", limited.response.headers.get("cache-control"), "no-store");
+    eq("advisor daily budget 429 ok", limitedBody.ok, false);
+    eq("advisor daily budget 429 error reads plainly", limitedBody.error,
+      "The AI advisor has reached its daily budget. Try again tomorrow (UTC).");
+    eq("advisor daily budget 429 retryAfter", limitedBody.retryAfter, 43_200);
+    eq("advisor daily budget 429 resetsAt", limitedBody.resetsAt,
+      "2026-12-19T00:00:00.000Z");
+    eq("advisor daily budget 429 Retry-After header",
+      limited.response.headers.get("retry-after"), "43200");
+    eq("advisor daily budget 429 does not call upstream", upstream.length, 2);
+    check("advisor daily budget shares the day count", store.state.budget.get("2026-12-18") === 3,
+      JSON.stringify([...store.state.budget]));
+
+    fakeNow += 86_400_000;
+    const nextDay = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers: { "cf-connecting-ip": "203.0.113.22" },
+      body: { question: "Next UTC day" },
+    });
+    eq("advisor daily budget resets on the next UTC day", nextDay.response.status, 200);
+    eq("advisor daily budget calls upstream again on the next day", upstream.length, 3);
   } finally {
     restore();
     fakeNow = null;
