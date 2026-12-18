@@ -60,6 +60,7 @@ repositories. Treat every external response as untrusted data.
 - `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
 - `dogecoin.ts` — `DogecoinClient`, `createDogecoinClient` (read-only Dogecoin JSON-RPC, CLI only)
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bisq, p2pool, Monero and Blink; CLI only)
+- `drughub-signer.ts` — `DrughubSigner`, `loadDrughubSigner` (loads Drughub `index.csv` keys and signs or sends by label; keys stay private)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
 - `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
 - `upgrade-planner.ts` — `parseUpgradeManifest`, `planUpgrades`, `renderFusionPolicy`, `UPGRADE_BOUNDARY` (height-gated schedule and empty automatic-update boundary; never applies)

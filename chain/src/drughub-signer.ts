@@ -1,0 +1,604 @@
+/**
+ * Local signer for the Drughub wallet set.
+ *
+ * Reads `index.csv`, loads every NIGHTOWL and EVM key file it names, and checks
+ * each key against the public addresses in the table. Callers choose a wallet
+ * by its label (`operator-01`, `admin-01`, `user-00001`, `faucet`, and so on)
+ * to sign or send a transfer. Private keys stay inside this module: no method
+ * or error message returns them.
+ */
+
+import { readFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { keccak_256 } from "@noble/hashes/sha3";
+import { ChainError, errorMessage } from "./errors.ts";
+import { chainAddressOfEthAddress, isEthAddress } from "./evm-address.ts";
+import { EVM_CHAIN_ID, EVM_GAS_PRICE, TRANSFER_GAS, signEvmTransaction } from "./evm-tx.ts";
+import { jsonObject } from "./fetch.ts";
+import { sendFeeAt } from "./nightowl-fork.ts";
+import { createTransaction } from "./tx.ts";
+import type { SignedTx } from "./types.ts";
+import { readWallet } from "./wallet.ts";
+
+const CHAIN_DIR = fileURLToPath(new URL("..", import.meta.url));
+const REPO_DIR = resolve(CHAIN_DIR, "..");
+
+/** The Drughub index written by `scripts/generate-drughub-wallets.mjs`. */
+export const DEFAULT_DRUGHUB_INDEX = join(CHAIN_DIR, "keys", "generated", "drughub", "index.csv");
+
+const REQUIRED_COLUMNS = [
+  "role",
+  "label",
+  "nightowl_address",
+  "nightowl_file",
+  "evm_address",
+  "evm_file",
+  "evm_chain_address",
+  "amount_nightowl",
+] as const;
+
+type RequiredColumn = (typeof REQUIRED_COLUMNS)[number];
+
+const EVM_KEY_PATTERN = /^0x[0-9a-fA-F]{64}$/;
+const HASH_PATTERN = /^0x[0-9a-fA-F]{64}$/;
+const QUANTITY_PATTERN = /^0x[0-9a-fA-F]+$/;
+const REQUEST_TIMEOUT_MS = 30_000;
+
+/** Public metadata for one indexed wallet. It never includes a key. */
+export interface DrughubWalletInfo {
+  role: string;
+  label: string;
+  nightowlAddress: string;
+  evmAddress: string;
+  evmChainAddress: string;
+  amountNightowl: string | null;
+}
+
+export interface DrughubSignerOptions {
+  /** Default: `chain/keys/generated/drughub/index.csv`. */
+  indexPath?: string;
+  /** Base directory for the paths in the CSV. Default: the repository root. */
+  baseDir?: string;
+  /** NIGHTOWL node RPC for `sendNightowl`. Default: `http://127.0.0.1:8545`. */
+  rpcUrl?: string;
+  /** EVM JSON-RPC for `sendEvm`. Default: `http://127.0.0.1:8546`. */
+  evmRpcUrl?: string;
+}
+
+export interface NightowlSignInput {
+  to: string;
+  amount: bigint;
+  fee: bigint;
+  nonce: number;
+  memo?: string;
+  timestamp?: number;
+}
+
+export interface NightowlSendInput {
+  to: string;
+  amount: bigint;
+  /** Default: the standard send fee for the next block height. */
+  fee?: bigint;
+  /** Default: the next nonce from the node's account endpoint. */
+  nonce?: number;
+  memo?: string;
+  timestamp?: number;
+  rpcUrl?: string;
+}
+
+export interface NightowlSendResult {
+  label: string;
+  role: string;
+  from: string;
+  to: string;
+  amount: string;
+  fee: string;
+  nonce: number;
+  hash: string;
+}
+
+export interface EvmSignInput {
+  to: string;
+  /** wei */
+  value: bigint;
+  nonce: bigint | number;
+  chainId?: bigint | number;
+  gasPrice?: bigint;
+  gasLimit?: bigint;
+}
+
+export interface EvmSendInput {
+  to: string;
+  /** wei */
+  value: bigint;
+  nonce?: bigint | number;
+  chainId?: bigint | number;
+  gasPrice?: bigint;
+  gasLimit?: bigint;
+  rpcUrl?: string;
+}
+
+export interface EvmSendResult {
+  label: string;
+  role: string;
+  from: string;
+  to: string;
+  value: string;
+  nonce: string;
+  chainId: string;
+  hash: string;
+}
+
+interface IndexRow {
+  role: string;
+  label: string;
+  nightowlAddress: string;
+  nightowlFile: string;
+  evmAddress: string;
+  evmFile: string;
+  evmChainAddress: string;
+  amountNightowl: string;
+}
+
+interface LoadedWallet {
+  info: DrughubWalletInfo;
+  nightowlKey: string;
+  evmKey: string;
+}
+
+function parseCsvLine(line: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index]!;
+    if (character === '"') {
+      if (quoted && line[index + 1] === '"') {
+        cell += '"';
+        index += 1;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (character === "," && !quoted) {
+      cells.push(cell);
+      cell = "";
+    } else {
+      cell += character;
+    }
+  }
+  if (quoted) {
+    throw new ChainError("Drughub index has an unclosed quote", "drughub_index_invalid");
+  }
+  cells.push(cell);
+  return cells;
+}
+
+function parseIndex(text: string): IndexRow[] {
+  const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  const header = lines.shift();
+  if (!header) {
+    throw new ChainError("Drughub index is empty", "drughub_index_invalid");
+  }
+
+  const columns = new Map<string, number>();
+  for (const [index, rawName] of parseCsvLine(header).entries()) {
+    columns.set((index === 0 ? rawName.replace(/^\uFEFF/, "") : rawName).trim(), index);
+  }
+  for (const column of REQUIRED_COLUMNS) {
+    if (!columns.has(column)) {
+      throw new ChainError(`Drughub index is missing column ${column}`, "drughub_index_invalid");
+    }
+  }
+
+  return lines.map((line, rowIndex) => {
+    const cells = parseCsvLine(line);
+    const cell = (column: RequiredColumn): string =>
+      (cells[columns.get(column)!] ?? "").trim();
+    const row: IndexRow = {
+      role: cell("role"),
+      label: cell("label"),
+      nightowlAddress: cell("nightowl_address"),
+      nightowlFile: cell("nightowl_file"),
+      evmAddress: cell("evm_address"),
+      evmFile: cell("evm_file"),
+      evmChainAddress: cell("evm_chain_address"),
+      amountNightowl: cell("amount_nightowl"),
+    };
+    if (
+      !row.role ||
+      !row.label ||
+      !row.nightowlAddress ||
+      !row.nightowlFile ||
+      !row.evmAddress ||
+      !row.evmFile ||
+      !row.evmChainAddress
+    ) {
+      throw new ChainError(`Drughub index line ${rowIndex + 2} is incomplete`, "drughub_index_invalid");
+    }
+    return row;
+  });
+}
+
+function resolveWalletPath(baseDir: string, file: string): string {
+  return isAbsolute(file) ? file : resolve(baseDir, file);
+}
+
+function evmAddressFromPrivateKey(privateKey: string): string {
+  const bytes = Buffer.from(privateKey.slice(2), "hex");
+  const publicKey = secp256k1.getPublicKey(bytes, false).subarray(1);
+  const digest = keccak_256(publicKey);
+  return `0x${Buffer.from(digest.subarray(digest.length - 20)).toString("hex")}`;
+}
+
+function loadEvmKey(path: string, label: string): string {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    throw new ChainError(`cannot read EVM wallet for ${label} at ${path}`, "drughub_wallet_invalid");
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    // Do not repeat parser text: it can contain a fragment of the key file.
+    throw new ChainError(
+      `cannot read EVM wallet for ${label} at ${path} as JSON`,
+      "drughub_wallet_invalid",
+    );
+  }
+
+  const key = jsonObject(raw)?.privateKey;
+  if (typeof key !== "string" || !EVM_KEY_PATTERN.test(key)) {
+    throw new ChainError(
+      `EVM wallet for ${label} at ${path} has no valid privateKey`,
+      "drughub_wallet_invalid",
+    );
+  }
+  return key;
+}
+
+function normalizeRpcUrl(value: string, name: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new ChainError(`${name} ${JSON.stringify(value)} is not a URL`, "bad_url");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ChainError(`${name} must be http(s)`, "bad_url");
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+async function requestJson(
+  url: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string } = {},
+): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: init.method ?? "GET",
+      headers: { accept: "application/json", ...(init.headers ?? {}) },
+      ...(init.body === undefined ? {} : { body: init.body }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw new ChainError(`request to ${url} failed: ${errorMessage(error)}`, "rpc_unavailable");
+  }
+
+  const text = await response.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new ChainError(`request to ${url} returned non-JSON`, "rpc_error");
+  }
+  if (!response.ok) {
+    const detail = jsonObject(body)?.error;
+    throw new ChainError(
+      typeof detail === "string" ? detail : `request to ${url} failed with HTTP ${response.status}`,
+      "rpc_error",
+    );
+  }
+  return body;
+}
+
+async function evmRpcCall(
+  url: string,
+  method: string,
+  params: unknown[],
+): Promise<unknown> {
+  const body = await requestJson(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const root = jsonObject(body);
+  if (!root) {
+    throw new ChainError(`EVM RPC answered ${method} with a non-object`, "rpc_error");
+  }
+  if (root.error !== undefined) {
+    const detail = jsonObject(root.error);
+    const message =
+      typeof detail?.message === "string" ? detail.message : `EVM RPC refused ${method}`;
+    throw new ChainError(message, "rpc_error");
+  }
+  return root.result;
+}
+
+function parseQuantity(value: unknown, field: string): bigint {
+  if (typeof value !== "string" || !QUANTITY_PATTERN.test(value)) {
+    throw new ChainError(`EVM RPC returned an invalid ${field}`, "rpc_error");
+  }
+  return BigInt(value);
+}
+
+/**
+ * Holds the loaded Drughub keys and signs or sends transfers by wallet label.
+ * All lookups and results expose public addresses only.
+ */
+export class DrughubSigner {
+  readonly indexPath: string;
+  readonly #wallets: Map<string, LoadedWallet>;
+  readonly #rpcUrl: string;
+  readonly #evmRpcUrl: string;
+
+  constructor(
+    indexPath: string,
+    wallets: Map<string, LoadedWallet>,
+    options: DrughubSignerOptions,
+  ) {
+    this.indexPath = indexPath;
+    this.#wallets = wallets;
+    this.#rpcUrl = normalizeRpcUrl(options.rpcUrl ?? "http://127.0.0.1:8545", "RPC URL");
+    this.#evmRpcUrl = normalizeRpcUrl(options.evmRpcUrl ?? "http://127.0.0.1:8546", "EVM RPC URL");
+  }
+
+  get size(): number {
+    return this.#wallets.size;
+  }
+
+  /** Public metadata for every wallet, in index.csv order. */
+  list(): DrughubWalletInfo[] {
+    return [...this.#wallets.values()].map((entry) => ({ ...entry.info }));
+  }
+
+  get(label: string): DrughubWalletInfo {
+    return { ...this.#require(label).info };
+  }
+
+  #require(label: string): LoadedWallet {
+    const entry = this.#wallets.get(label);
+    if (!entry) {
+      throw new ChainError(
+        `unknown Drughub wallet label ${JSON.stringify(label)}`,
+        "wallet_not_found",
+      );
+    }
+    return entry;
+  }
+
+  signNightowl(label: string, input: NightowlSignInput): SignedTx {
+    const entry = this.#require(label);
+    return createTransaction(
+      {
+        to: input.to,
+        amount: input.amount,
+        fee: input.fee,
+        nonce: input.nonce,
+        ...(input.memo === undefined ? {} : { memo: input.memo }),
+        ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
+      },
+      entry.nightowlKey,
+    );
+  }
+
+  async sendNightowl(label: string, input: NightowlSendInput): Promise<NightowlSendResult> {
+    const entry = this.#require(label);
+    const base = normalizeRpcUrl(input.rpcUrl ?? this.#rpcUrl, "RPC URL");
+    const [accountBody, statusBody] = await Promise.all([
+      requestJson(`${base}/api/account/${encodeURIComponent(entry.info.nightowlAddress)}`),
+      requestJson(`${base}/api/status`),
+    ]);
+    const account = jsonObject(accountBody);
+    const status = jsonObject(statusBody);
+    if (
+      !account ||
+      typeof account.nonce !== "number" ||
+      !Number.isInteger(account.nonce) ||
+      account.nonce < 0 ||
+      typeof status?.height !== "number" ||
+      !Number.isInteger(status.height) ||
+      status.height < 0
+    ) {
+      throw new ChainError("node returned an invalid account or status response", "rpc_error");
+    }
+
+    const nonce = input.nonce ?? account.nonce;
+    const fee = input.fee ?? sendFeeAt(status.height + 1);
+    const tx = this.signNightowl(label, {
+      to: input.to,
+      amount: input.amount,
+      fee,
+      nonce,
+      ...(input.memo === undefined ? {} : { memo: input.memo }),
+      ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
+    });
+    const accepted = jsonObject(
+      await requestJson(`${base}/api/tx`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(tx),
+      }),
+    );
+    if (!accepted || accepted.accepted !== true || typeof accepted.hash !== "string") {
+      throw new ChainError("node did not accept the NIGHTOWL transfer", "tx_rejected");
+    }
+
+    return {
+      label,
+      role: entry.info.role,
+      from: entry.info.nightowlAddress,
+      to: input.to,
+      amount: input.amount.toString(),
+      fee: fee.toString(),
+      nonce,
+      hash: accepted.hash,
+    };
+  }
+
+  signEvm(label: string, input: EvmSignInput): string {
+    const entry = this.#require(label);
+    return signEvmTransaction(
+      {
+        type: "legacy",
+        chainId: BigInt(input.chainId ?? EVM_CHAIN_ID),
+        nonce: BigInt(input.nonce),
+        to: input.to,
+        value: input.value,
+        gasLimit: input.gasLimit ?? TRANSFER_GAS,
+        gasPrice: input.gasPrice ?? EVM_GAS_PRICE,
+      },
+      entry.evmKey.slice(2),
+    );
+  }
+
+  async sendEvm(label: string, input: EvmSendInput): Promise<EvmSendResult> {
+    const entry = this.#require(label);
+    const url = normalizeRpcUrl(input.rpcUrl ?? this.#evmRpcUrl, "EVM RPC URL");
+    const chainId =
+      input.chainId === undefined
+        ? parseQuantity(await evmRpcCall(url, "eth_chainId", []), "chain id")
+        : BigInt(input.chainId);
+    const nonce =
+      input.nonce === undefined
+        ? parseQuantity(
+            await evmRpcCall(url, "eth_getTransactionCount", [entry.info.evmAddress, "pending"]),
+            "nonce",
+          )
+        : BigInt(input.nonce);
+    const gasPrice =
+      input.gasPrice ?? parseQuantity(await evmRpcCall(url, "eth_gasPrice", []), "gas price");
+
+    const raw = this.signEvm(label, {
+      to: input.to,
+      value: input.value,
+      nonce,
+      chainId,
+      gasPrice,
+      ...(input.gasLimit === undefined ? {} : { gasLimit: input.gasLimit }),
+    });
+    const hash = await evmRpcCall(url, "eth_sendRawTransaction", [raw]);
+    if (typeof hash !== "string" || !HASH_PATTERN.test(hash)) {
+      throw new ChainError("EVM RPC returned an invalid transaction hash", "rpc_error");
+    }
+
+    return {
+      label,
+      role: entry.info.role,
+      from: entry.info.evmAddress,
+      to: input.to,
+      value: input.value.toString(),
+      nonce: nonce.toString(),
+      chainId: chainId.toString(),
+      hash,
+    };
+  }
+}
+
+/**
+ * Reads one Drughub `index.csv`, loads every NIGHTOWL and EVM key file, and
+ * verifies each key against the CSV addresses and the EVM chain address.
+ */
+export function loadDrughubSigner(options: DrughubSignerOptions = {}): DrughubSigner {
+  const indexPath = resolve(options.indexPath ?? DEFAULT_DRUGHUB_INDEX);
+  const baseDir = resolve(options.baseDir ?? REPO_DIR);
+
+  let text: string;
+  try {
+    text = readFileSync(indexPath, "utf8");
+  } catch {
+    throw new ChainError(`cannot read Drughub index ${indexPath}`, "drughub_index_invalid");
+  }
+
+  const rows = parseIndex(text);
+  if (rows.length === 0) {
+    throw new ChainError(`Drughub index ${indexPath} has no wallet rows`, "drughub_index_invalid");
+  }
+
+  const wallets = new Map<string, LoadedWallet>();
+  for (const row of rows) {
+    if (wallets.has(row.label)) {
+      throw new ChainError(
+        `duplicate Drughub wallet label ${JSON.stringify(row.label)}`,
+        "drughub_index_invalid",
+      );
+    }
+
+    let nightowl;
+    try {
+      nightowl = readWallet(resolveWalletPath(baseDir, row.nightowlFile));
+    } catch (error) {
+      throw new ChainError(
+        `Drughub wallet ${row.label} cannot load its NIGHTOWL key: ${errorMessage(error)}`,
+        "drughub_wallet_invalid",
+      );
+    }
+    if (nightowl.address !== row.nightowlAddress) {
+      throw new ChainError(
+        `Drughub wallet ${row.label} NIGHTOWL address does not match its key`,
+        "drughub_wallet_invalid",
+      );
+    }
+
+    if (!isEthAddress(row.evmAddress)) {
+      throw new ChainError(
+        `Drughub wallet ${row.label} EVM address is not valid`,
+        "drughub_wallet_invalid",
+      );
+    }
+    const evmKey = loadEvmKey(resolveWalletPath(baseDir, row.evmFile), row.label);
+    let evmAddress: string;
+    try {
+      evmAddress = evmAddressFromPrivateKey(evmKey);
+    } catch {
+      throw new ChainError(
+        `Drughub wallet ${row.label} has an unusable EVM key`,
+        "drughub_wallet_invalid",
+      );
+    }
+    if (evmAddress !== row.evmAddress.toLowerCase()) {
+      throw new ChainError(
+        `Drughub wallet ${row.label} EVM address does not match its key`,
+        "drughub_wallet_invalid",
+      );
+    }
+
+    const evmChainAddress = chainAddressOfEthAddress(row.evmAddress);
+    if (evmChainAddress !== row.evmChainAddress) {
+      throw new ChainError(
+        `Drughub wallet ${row.label} EVM chain address does not match its EVM address`,
+        "drughub_wallet_invalid",
+      );
+    }
+
+    wallets.set(row.label, {
+      info: {
+        role: row.role,
+        label: row.label,
+        nightowlAddress: nightowl.address,
+        evmAddress: row.evmAddress,
+        evmChainAddress,
+        amountNightowl: row.amountNightowl.length === 0 ? null : row.amountNightowl,
+      },
+      nightowlKey: nightowl.privateKey,
+      evmKey,
+    });
+  }
+
+  return new DrughubSigner(indexPath, wallets, options);
+}
