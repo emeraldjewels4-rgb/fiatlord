@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Preflight for the NIGHTOWL seed host at main commit 3c9c8ea.
+# Preflight for the NIGHTOWL seed host. The checkout must contain the chain
+# files from main commit 3c9c8ea. Run this script from a main checkout; do not
+# copy it into an older checkout.
 #
 # This script makes no firewall changes and does not start a node. The default
 # preflight checks the checkout, genesis config, dependencies, miner key,
@@ -53,8 +55,15 @@ section "checkout"
 commit="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
 if [[ "$commit" == "$EXPECTED_COMMIT" ]]; then
   pass "HEAD is 3c9c8ea"
+elif [[ -n "$commit" ]] && git -C "$REPO_ROOT" cat-file -e "${EXPECTED_COMMIT}^{commit}" 2>/dev/null; then
+  mapfile -t launch_paths < <(git -C "$REPO_ROOT" ls-tree -r --name-only "$EXPECTED_COMMIT" -- chain | awk '$0 !~ /^chain\/deploy\//')
+  if [[ ${#launch_paths[@]} -gt 0 ]] && git -C "$REPO_ROOT" diff --quiet "$EXPECTED_COMMIT" "$commit" -- "${launch_paths[@]}"; then
+    pass "chain files match 3c9c8ea (HEAD is ${commit:0:7})"
+  else
+    fail "chain files differ from ${EXPECTED_COMMIT} (3c9c8ea); HEAD is ${commit:0:7}"
+  fi
 else
-  fail "HEAD is '${commit:-unknown}', expected ${EXPECTED_COMMIT} (3c9c8ea)"
+  fail "HEAD is '${commit:-unknown}', expected ${EXPECTED_COMMIT} (3c9c8ea) or a main commit with the same chain files"
 fi
 if [[ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no)" ]]; then
   warn "tracked files are modified; use a clean checkout for launch"
