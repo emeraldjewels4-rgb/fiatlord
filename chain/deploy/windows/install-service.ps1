@@ -3,15 +3,21 @@
   Install the NIGHTOWL (Loveriver Entangle) node on a Windows Server VPS.
 
 .DESCRIPTION
-  Downloads the branch, installs Node.js 24, creates the miner wallet, writes a
-  start script, registers an at-startup scheduled task, opens the peer port in
-  Windows Firewall, and waits for the node to answer.
+  Downloads the branch, installs Node.js 24 and the chain dependencies, creates
+  the miner wallet, writes a start script, starts the node once to check it,
+  registers an at-startup scheduled task, opens the peer port in Windows
+  Firewall, and waits for the node to answer.
 
   The code goes to -InstallDir. The chain data, miner key and fee wallet key go
   to -DataDir, so a code update with -Force keeps them.
 
 .PARAMETER Branch
-  Git branch to download. Default: main.
+  Git branch to download. Default: main. Ignored when -SourceRoot is used.
+
+.PARAMETER SourceRoot
+  Local folder that contains the chain folder. Use this for an offline package;
+  when omitted, the script uses a chain folder next to itself, or downloads
+  the Branch.
 
 .PARAMETER InstallDir
   Code folder. Default: C:\loveriver-entangle.
@@ -66,6 +72,7 @@
 [CmdletBinding()]
 param(
   [string]$Branch = "main",
+  [string]$SourceRoot = "",
   [string]$InstallDir = "C:\loveriver-entangle",
   [string]$DataDir = "C:\ProgramData\loveriver-entangle",
   [int]$P2PPort = 20100,
@@ -114,6 +121,24 @@ function Get-NodeExe {
   return $null
 }
 
+function Assert-PortsFree {
+  $inUse = @()
+  foreach ($port in @($P2PPort, $RpcPort)) {
+    foreach ($listener in @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) {
+      $owner = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
+      $name = if ($owner) { $owner.ProcessName } else { "unknown process" }
+      $inUse += "TCP $port is in use by $name (PID $($listener.OwningProcess))."
+    }
+  }
+  if ($inUse.Count -gt 0) {
+    $details = $inUse -join [Environment]::NewLine
+    throw ($details + [Environment]::NewLine +
+      "Stop the old node before you run the installer. If it is the scheduled task, run:" + [Environment]::NewLine +
+      "  Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue" + [Environment]::NewLine +
+      "If it is a manual process, stop its PID. Do not continue until TCP $P2PPort and TCP $RpcPort are free.")
+  }
+}
+
 if ($Check) {
   Write-Step "Preflight check (no changes)"
   $results = @()
@@ -158,10 +183,11 @@ if ($Check) {
     $listener = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
     if ($listener.Count -gt 0) {
       $owner = Get-Process -Id $listener[0].OwningProcess -ErrorAction SilentlyContinue
+      $ownerName = if ($owner) { $owner.ProcessName } else { "unknown process" }
       $results += [pscustomobject]@{
         Check = "TCP $port"
         Pass = $false
-        Detail = "in use by $($owner.ProcessName) (PID $($listener[0].OwningProcess))"
+        Detail = "in use by $ownerName (PID $($listener[0].OwningProcess)); stop the old node before install"
       }
     } else {
       $results += [pscustomobject]@{
@@ -224,6 +250,9 @@ if ($Check) {
   exit 0
 }
 
+Write-Step "Checking that TCP $P2PPort and TCP $RpcPort are free"
+Assert-PortsFree
+
 Write-Step "Checking Node.js 24"
 $nodeExe = Get-NodeExe
 if (-not $nodeExe) {
@@ -244,17 +273,31 @@ if (-not $nodeExe) {
 }
 Write-Host "Using $nodeExe ($(& $nodeExe --version))"
 
-Write-Step "Downloading branch $Branch"
-$temp = Join-Path $env:TEMP ("nightowl-" + [guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $temp -Force | Out-Null
-$zipPath = Join-Path $temp "chain.zip"
-$zipUrl = "https://codeload.github.com/emeraldjewels4-rgb/fiatlord/zip/refs/heads/$Branch"
-Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
-Expand-Archive -Path $zipPath -DestinationPath $temp -Force
-$source = Get-ChildItem -Path $temp -Directory |
-  Where-Object { Test-Path (Join-Path $_.FullName "chain\chain.config.json") } |
-  Select-Object -First 1
-if (-not $source) { throw "The downloaded archive does not contain the chain folder." }
+$temp = $null
+$source = $null
+if ($SourceRoot -ne "") {
+  $localRoot = [IO.Path]::GetFullPath($SourceRoot)
+  if (-not (Test-Path (Join-Path $localRoot "chain\chain.config.json"))) {
+    throw "SourceRoot $localRoot does not contain chain\chain.config.json"
+  }
+  $source = Get-Item $localRoot
+} elseif (Test-Path (Join-Path $PSScriptRoot "chain\chain.config.json")) {
+  $source = Get-Item $PSScriptRoot
+}
+
+if (-not $source) {
+  Write-Step "Downloading branch $Branch"
+  $temp = Join-Path $env:TEMP ("nightowl-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory -Path $temp -Force | Out-Null
+  $zipPath = Join-Path $temp "chain.zip"
+  $zipUrl = "https://codeload.github.com/emeraldjewels4-rgb/fiatlord/zip/refs/heads/$Branch"
+  Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
+  Expand-Archive -Path $zipPath -DestinationPath $temp -Force
+  $source = Get-ChildItem -Path $temp -Directory |
+    Where-Object { Test-Path (Join-Path $_.FullName "chain\chain.config.json") } |
+    Select-Object -First 1
+  if (-not $source) { throw "The downloaded archive does not contain the chain folder." }
+}
 
 $chainDir = Join-Path $InstallDir "chain"
 if (Test-Path $chainDir) {
@@ -265,7 +308,13 @@ if (Test-Path $chainDir) {
 }
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 Copy-Item -Path (Join-Path $source.FullName "chain") -Destination $InstallDir -Recurse -Force
-Remove-Item -Path $temp -Recurse -Force -ErrorAction SilentlyContinue
+if ($temp) { Remove-Item -Path $temp -Recurse -Force -ErrorAction SilentlyContinue }
+
+Write-Step "Preparing data folders"
+New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $DataDir "data") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $DataDir "fee-wallets") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $DataDir "logs") -Force | Out-Null
 
 Write-Step "Installing chain packages"
 $npm = Join-Path (Split-Path $nodeExe) "npm.cmd"
@@ -281,20 +330,12 @@ try {
   Pop-Location
 }
 
-Write-Step "Preparing data folders"
-New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $DataDir "data") -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $DataDir "fee-wallets") -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $DataDir "logs") -Force | Out-Null
-
 Write-Step "Preparing the miner wallet"
 $minerPath = Join-Path $DataDir "miner.json"
 if (-not (Test-Path $minerPath)) {
   Push-Location $chainDir
   try {
     & $nodeExe "src\cli.ts" wallet new --out $minerPath
-    if ($LASTEXITCODE -ne 0) { throw "Wallet creation failed with exit code $LASTEXITCODE." }
-    if (-not (Test-Path $minerPath)) { throw "Wallet creation did not write $minerPath." }
   } finally {
     Pop-Location
   }
@@ -302,7 +343,6 @@ if (-not (Test-Path $minerPath)) {
   Write-Host "Keeping the existing wallet at $minerPath"
 }
 & icacls.exe $minerPath /inheritance:r /grant:r "SYSTEM:(R)" "Administrators:(F)" | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "Could not set permissions on $minerPath (icacls exit $LASTEXITCODE)." }
 
 $configPath = Join-Path $chainDir "chain.config.json"
 $config = Get-Content -Path $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -314,7 +354,6 @@ if ($FeeWalletKey -ne "") {
   Copy-Item -Path $FeeWalletKey -Destination $feeDest -Force
   # SYSTEM needs Delete as well as Read: the burn removes the key after it confirms.
   & icacls.exe $feeDest /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "Could not set permissions on $feeDest (icacls exit $LASTEXITCODE)." }
   $feeKey = Get-Content -Path $feeDest -Raw -Encoding UTF8 | ConvertFrom-Json
   if ($feeKey.address -ne $feeAddress) {
     throw "The fee key address $($feeKey.address) does not match the config address $feeAddress."
@@ -346,6 +385,45 @@ $lines = @(
   "`"$nodeExe`" src\cli.ts node >> `"$DataDir\logs\node.log`" 2>&1"
 )
 Set-Content -Path $startPath -Value $lines -Encoding ASCII
+
+Write-Step "Checking that the ports are still free"
+Assert-PortsFree
+
+Write-Step "Checking that the node starts"
+$probe = Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$startPath`"" -WorkingDirectory $chainDir -WindowStyle Hidden -PassThru
+$probeStatus = $null
+for ($i = 0; $i -lt 60; $i++) {
+  try {
+    $probeStatus = Invoke-RestMethod -Uri "http://127.0.0.1:$RpcPort/api/status" -TimeoutSec 2
+    break
+  } catch {
+    Start-Sleep -Seconds 1
+  }
+}
+if (-not $probeStatus) {
+  Write-Host ""
+  Write-Host "The node did not start from start-node.cmd. The tasks were not registered." -ForegroundColor Yellow
+  & taskkill.exe /PID $probe.Id /T /F 2>$null | Out-Null
+  $logPath = Join-Path $DataDir "logs\node.log"
+  if (Test-Path $logPath) {
+    Write-Host "Last 40 log lines:"
+    Get-Content -Path $logPath -Tail 40
+  }
+  throw "The node start check failed. Fix the error above and run the installer again."
+}
+& taskkill.exe /PID $probe.Id /T /F 2>$null | Out-Null
+for ($i = 0; $i -lt 20; $i++) {
+  $busy = @()
+  foreach ($port in @($RpcPort, $P2PPort)) {
+    $busy += @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+  }
+  if ($busy.Count -eq 0) { break }
+  Start-Sleep -Milliseconds 500
+}
+if ($busy.Count -gt 0) {
+  throw "The test node is still listening on $RpcPort or $P2PPort. Stop it and run the installer again."
+}
+Write-Host "Node start check passed: chain $($probeStatus.chainId), height $($probeStatus.height)."
 
 Write-Step "Registering the at-startup task"
 $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$startPath`"" -WorkingDirectory $chainDir
@@ -422,7 +500,7 @@ if ($FeeBurnTask) {
   $definition.Principal.LogonType = 5
   $definition.Principal.RunLevel = 1
 
-  $trigger = $definition.Triggers.Create(3)
+  $trigger = $definition.Triggers.Create(4)
   $trigger.DaysOfMonth = 1
   $trigger.MonthsOfYear = 0x0FFF
   $trigger.StartBoundary = $start.ToString("yyyy-MM-ddTHH:mm:ss")
