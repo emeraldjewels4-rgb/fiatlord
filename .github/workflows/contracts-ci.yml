@@ -7,7 +7,23 @@ name: contracts
 
 on:
   push:
+    paths:
+      - 'contracts/**'
+      - 'fusion/data/solidarity.json'
+      - 'fusion/tools/generate_solidarity.py'
+      - 'fusion/examples/solidarity.fusion'
+      - '.github/workflows/contracts-ci.yml'
   pull_request:
+    paths:
+      - 'contracts/**'
+      - 'fusion/data/solidarity.json'
+      - 'fusion/tools/generate_solidarity.py'
+      - 'fusion/examples/solidarity.fusion'
+      - '.github/workflows/contracts-ci.yml'
+
+concurrency:
+  group: contracts-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
