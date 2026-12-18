@@ -60,6 +60,23 @@ function record() {
   });
 }
 
+function verifySolidarityRecord(fresh = record()) {
+  return verifyRecord({
+    recordPath: RECORD,
+    contract: 'Solidarity',
+    buildCommand: 'npm run build:solidarity',
+    fresh,
+  });
+}
+
+function compileVerified() {
+  const fresh = record();
+  const committed = verifySolidarityRecord(fresh);
+  const source = fs.readFileSync(SOURCE, 'utf8');
+  const { creation, runtime } = compile(source);
+  return { creation, runtime, record: committed };
+}
+
 function main() {
   const check = process.argv.includes('--check');
   const fresh = record();
@@ -73,12 +90,7 @@ function main() {
     return;
   }
 
-  verifyRecord({
-    recordPath: RECORD,
-    contract: 'Solidarity',
-    buildCommand: 'npm run build:solidarity',
-    fresh,
-  });
+  verifySolidarityRecord(fresh);
 
   console.log('recorded build matches');
   console.log(`  ${fresh.creationBytecodeKeccak256}`);
@@ -95,6 +107,11 @@ if (require.main === module) {
 }
 
 module.exports = {
+  SOURCE,
+  RECORD,
   compile,
   countWarnings,
+  record,
+  verifySolidarityRecord,
+  compileVerified,
 };

@@ -137,3 +137,33 @@ jobs:
 
       - name: Fail if generated files drifted from the data file
         run: git diff --exit-code -- contracts/Solidarity.sol fusion/examples/solidarity.fusion
+
+  fusion-tests:
+    name: Fusion Python tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      # The cross-runner test compares the Python VM with fusion/js/fus1-vm.ts
+      # and skips when bun is absent. Install bun so the check runs here instead
+      # of turning into a green skip.
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Run Fusion test suite
+        id: fusion
+        run: python -m unittest discover -s fusion/tests -v
+
+      - name: Report Fusion test results
+        if: always()
+        run: |
+          {
+            echo "### Fusion Python tests"
+            echo
+            echo "- Command: \`python -m unittest discover -s fusion/tests -v\`"
+            echo "- Result: \`${{ steps.fusion.outcome }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -13,8 +13,8 @@ deployed.
 and runtime bytecode hashes. After changing `RealityMine.sol`, run
 `npm run build:reality-mine` in `contracts/` and review the record diff.
 `npm run check:reality-mine` fails when the source or recorded hashes drift,
-and runs the RealityMine build-record tests. CI runs it as a separate step;
-`npm test` does not repeat that build-record check.
+and runs the RealityMine build-record tests. CI runs it as a separate step,
+and `npm test` runs it through the `pretest` hook.
 
 ## Solidarity glossary
 
@@ -265,9 +265,10 @@ After a source edit, run `npm run build:nightowl-bridge` and review the diff to
 
 ## Tests
 
-Run `npm ci` once, then `npm test`. It runs the MetaKakoon cycle tests, the
-Solidarity runtime test, the RealityMine runtime tests, the NightOwlBridge
-contract test, the deploy script input, record, verify and source publication
-tests, and the CI coverage and guard failure tests. The build-record checks run
-through the `check:*` scripts and CI runs them as separate steps; `npm test`
-does not repeat the NightOwlBridge or RealityMine build-record checks.
+Run `npm ci` once, then `npm test`. The `pretest` hook first checks the build
+records for MetaKakoon, Solidarity, NightOwlBridge and RealityMine. Then the
+test script runs the MetaKakoon cycle tests, the Solidarity runtime test, the
+RealityMine runtime tests, the NightOwlBridge contract test, the deploy script
+input, record, verify and source publication tests, and the CI coverage and
+guard failure tests. CI also runs the build-record `check:*` scripts as
+separate steps.
