@@ -561,6 +561,14 @@ expired `ai_advisor_rate` rows and `ai_advisor_budget` rows from earlier UTC
 days, so the advisor tables do not grow without limit. `/api/hub` still serves the latest stored snapshot; the cron or
 the authenticated capture route is the only thing that populates it.
 
+Hub read responses (`/api/hub`, `/api/hub/snapshot`, `/api/hub/health`,
+`/api/hub/sources/<source>` and `/api/hub/markets`) include `age` and `stale`.
+`age` is whole seconds since the stored snapshot time (`as_of`, or `created_at`
+when `as_of` is unreadable), and is never below zero. `stale` is `true` when
+the snapshot is more than 30 minutes old (`HUB_STALE_AFTER_MS`) or its time is
+unreadable. Old data is still served with HTTP 200 so callers can show it and
+mark it stale.
+
 `HUB_API_URL` is the public origin of the read-only chain hub server:
 
 ```
@@ -605,7 +613,9 @@ populated `*/15` path and `POST /api/hub/capture` (authorized, unauthorized,
 unconfigured, upstream failure and method refusal), and assert the requested
 URL, the snapshot row, all six source status rows, and both Bisq market rows, so
 a capture that stops writing is a staging failure rather than an empty hub
-later.
+later. They also check fresh and old stored snapshots on the hub routes: the
+age in seconds, `stale: false` for a fresh snapshot, `stale: true` after 30
+minutes, and the `created_at` fallback when `as_of` is unreadable.
 
 #### Admin gate
 

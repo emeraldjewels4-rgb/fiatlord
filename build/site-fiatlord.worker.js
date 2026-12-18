@@ -259,7 +259,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "b0b54390eb45";
+const WORKER_ID = "fd068b377d17";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -279,9 +279,12 @@ const HUB_MIGRATE_PATH = "/api/hub/migrate";
 const HUB_MIGRATE_MAX_BYTES = 1024 * 1024;
 const HUB_CAPTURE_MIN_TOKEN_CHARS = 32;
 const HUB_AS_OF_MAX_FUTURE_MS = 5 * 60_000;
+// The hub capture runs every 15 minutes. Two missed runs puts the stored
+// snapshot at more than 30 minutes old, so it is marked stale from then on.
+const HUB_STALE_AFTER_MS = 30 * 60_000;
 const HUB_SOURCES = ["bitcoin", "bisq", "p2pool", "ord", "monero", "blink"];
 const HUB_LATEST_SQL =
-  "SELECT id, as_of, payload_json FROM hub_snapshots ORDER BY as_of DESC, created_at DESC LIMIT 1";
+  "SELECT id, as_of, payload_json, created_at FROM hub_snapshots ORDER BY as_of DESC, created_at DESC LIMIT 1";
 const HUB_UTF8 = new TextEncoder();
 
 // Constant-time compare: a wrong token must not be narrowed by timing.
@@ -687,10 +690,33 @@ async function latestHub(db) {
         || typeof snapshot.sources !== "object") {
       return { state: "unreadable" };
     }
-    return { state: "present", snapshot, asOf: String(row.as_of || snapshot.asOf) };
+    const asOf = typeof row.as_of === "string" && row.as_of
+      ? row.as_of
+      : (typeof snapshot.asOf === "string" ? snapshot.asOf : "");
+    const storedAt = typeof row.created_at === "string" ? row.created_at : "";
+    return { state: "present", snapshot, asOf, storedAt };
   } catch (error) {
     return { state: "failed", error: message(error) };
   }
+}
+
+// The stored snapshot time is the row's as_of. If that is missing or unreadable,
+// fall back to the row's created_at, then the payload's asOf.
+function hubSnapshotTime(read) {
+  for (const value of [read?.asOf, read?.storedAt, read?.snapshot?.asOf]) {
+    if (typeof value !== "string" || value.length === 0 || value.length > 64) continue;
+    if (Number.isFinite(Date.parse(value))) return value;
+  }
+  return null;
+}
+
+// Age is whole seconds since the stored snapshot time, never below zero.
+// A snapshot is stale when it is more than 30 minutes old or has no valid time.
+function hubFreshness(read, now = Date.now()) {
+  const time = hubSnapshotTime(read);
+  if (time === null) return { age: null, stale: true };
+  const ageMs = Math.max(0, now - Date.parse(time));
+  return { age: Math.floor(ageMs / 1000), stale: ageMs > HUB_STALE_AFTER_MS };
 }
 
 function hubUnavailable(read) {
@@ -711,16 +737,17 @@ async function hubRoute(request, env, path) {
   const read = await latestHub(env?.DB);
   if (read.state !== "present") return hubUnavailable(read);
   const snapshot = read.snapshot;
+  const freshness = hubFreshness(read);
 
   // /api/hub/snapshot is the same answer under the name the runbook and the
   // 502 that an empty database produces both use; /api/hub stays the documented
   // path the page reads.
   if (path === HUB_PATH || path === `${HUB_PATH}/snapshot`) {
-    return json(snapshot);
+    return json({ ...snapshot, ...freshness });
   }
 
   if (path === `${HUB_PATH}/health`) {
-    return json(hubHealth(snapshot));
+    return json({ ...hubHealth(snapshot), ...freshness });
   }
 
   const sourceMatch = /^\/api\/hub\/sources\/([^/]+)$/.exec(path);
@@ -735,8 +762,10 @@ async function hubRoute(request, env, path) {
       return json({ ok: false, error: "unknown hub source" }, 404);
     }
     const result = snapshot.sources[source];
-    if (!result) return json({ ok: false, error: "source was not present" }, 502);
-    return json(result);
+    if (!result) {
+      return json({ ok: false, error: "source was not present", ...freshness }, 502);
+    }
+    return json({ ...result, ...freshness });
   }
 
   if (path === `${HUB_PATH}/markets`) {
@@ -744,11 +773,14 @@ async function hubRoute(request, env, path) {
     const rawLimit = Number(url.searchParams.get("limit") || 25);
     const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : 25;
     const bisq = snapshot.sources.bisq;
-    if (!bisq) return json({ ok: false, error: "Bisq source was not present" }, 502);
+    if (!bisq) {
+      return json({ ok: false, error: "Bisq source was not present", ...freshness }, 502);
+    }
     if (bisq.ok !== true) {
       return json({
         ok: false,
         asOf: String(snapshot.asOf),
+        ...freshness,
         error: hubError(bisq.error),
         latencyMs: Number(bisq.latencyMs) || 0,
       });
@@ -761,6 +793,7 @@ async function hubRoute(request, env, path) {
     return json({
       ok: true,
       asOf: String(snapshot.asOf),
+      ...freshness,
       currency,
       limit,
       markets,

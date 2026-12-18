@@ -1524,6 +1524,106 @@ const HUB_SNAPSHOT = {
   eq("hub POST allow", post.response.headers.get("allow"), "GET, HEAD");
 }
 
+{
+  // Fresh and old snapshots: age is whole seconds since the stored snapshot
+  // time, and stale turns true after 30 minutes without a new capture.
+  const now = "2026-12-18T12:00:00.000Z";
+  fakeNow = Date.parse(now);
+  try {
+    const worker = await load();
+    const freshSnapshot = { ...HUB_SNAPSHOT, asOf: "2026-12-18T11:55:00.000Z" };
+    const freshStore = hubStorage({
+      id: "snap-fresh",
+      as_of: freshSnapshot.asOf,
+      payload_json: JSON.stringify(freshSnapshot),
+      created_at: "2026-12-18T11:55:10.000Z",
+    });
+    const freshEnv = { ...host({}), DB: freshStore.db };
+
+    const freshHub = await call(worker, "/api/hub", { env: freshEnv });
+    const freshHubBody = jsonBody("fresh hub", freshHub.response, freshHub.body);
+    eq("fresh hub age", freshHubBody.age, 300);
+    eq("fresh hub stale", freshHubBody.stale, false);
+    check("hub query reads the stored snapshot time",
+      freshStore.calls.some((call) => /SELECT .*as_of.*created_at.* FROM hub_snapshots/.test(call.sql)),
+      JSON.stringify(freshStore.calls.map((call) => call.sql)));
+
+    const freshSnapshotRoute = await call(worker, "/api/hub/snapshot", { env: freshEnv });
+    const freshSnapshotBody = jsonBody("fresh snapshot route", freshSnapshotRoute.response, freshSnapshotRoute.body);
+    eq("fresh snapshot route age", freshSnapshotBody.age, 300);
+    eq("fresh snapshot route stale", freshSnapshotBody.stale, false);
+
+    const freshHealth = await call(worker, "/api/hub/health", { env: freshEnv });
+    const freshHealthBody = jsonBody("fresh hub health", freshHealth.response, freshHealth.body);
+    eq("fresh health age", freshHealthBody.age, 300);
+    eq("fresh health stale", freshHealthBody.stale, false);
+
+    const freshSource = await call(worker, "/api/hub/sources/bitcoin", { env: freshEnv });
+    const freshSourceBody = jsonBody("fresh hub source", freshSource.response, freshSource.body);
+    eq("fresh source age", freshSourceBody.age, 300);
+    eq("fresh source stale", freshSourceBody.stale, false);
+
+    const freshMarkets = await call(worker, "/api/hub/markets?currency=usd&limit=1", { env: freshEnv });
+    const freshMarketsBody = jsonBody("fresh hub markets", freshMarkets.response, freshMarkets.body);
+    eq("fresh markets age", freshMarketsBody.age, 300);
+    eq("fresh markets stale", freshMarketsBody.stale, false);
+
+    const oldSnapshot = { ...HUB_SNAPSHOT, asOf: "2026-12-18T10:00:00.000Z" };
+    const oldEnv = {
+      ...host({}),
+      DB: hubStorage({
+        id: "snap-old",
+        as_of: oldSnapshot.asOf,
+        payload_json: JSON.stringify(oldSnapshot),
+        created_at: "2026-12-18T10:00:05.000Z",
+      }).db,
+    };
+    const oldHub = await call(worker, "/api/hub", { env: oldEnv });
+    const oldHubBody = jsonBody("old hub", oldHub.response, oldHub.body);
+    eq("old hub status", oldHub.response.status, 200);
+    eq("old hub age", oldHubBody.age, 7200);
+    eq("old hub stale", oldHubBody.stale, true);
+
+    const oldSnapshotRoute = await call(worker, "/api/hub/snapshot", { env: oldEnv });
+    const oldSnapshotBody = jsonBody("old snapshot route", oldSnapshotRoute.response, oldSnapshotRoute.body);
+    eq("old snapshot route age", oldSnapshotBody.age, 7200);
+    eq("old snapshot route stale", oldSnapshotBody.stale, true);
+
+    const oldHealth = await call(worker, "/api/hub/health", { env: oldEnv });
+    const oldHealthBody = jsonBody("old hub health", oldHealth.response, oldHealth.body);
+    eq("old health age", oldHealthBody.age, 7200);
+    eq("old health stale", oldHealthBody.stale, true);
+
+    const oldSource = await call(worker, "/api/hub/sources/bitcoin", { env: oldEnv });
+    const oldSourceBody = jsonBody("old hub source", oldSource.response, oldSource.body);
+    eq("old source age", oldSourceBody.age, 7200);
+    eq("old source stale", oldSourceBody.stale, true);
+
+    const oldMarkets = await call(worker, "/api/hub/markets?currency=usd&limit=1", { env: oldEnv });
+    const oldMarketsBody = jsonBody("old hub markets", oldMarkets.response, oldMarkets.body);
+    eq("old markets age", oldMarketsBody.age, 7200);
+    eq("old markets stale", oldMarketsBody.stale, true);
+
+    // A row without a usable as_of falls back to its stored created_at time.
+    const fallbackSnapshot = { ...HUB_SNAPSHOT, asOf: "not-a-time" };
+    const fallbackEnv = {
+      ...host({}),
+      DB: hubStorage({
+        id: "snap-fallback",
+        as_of: "",
+        payload_json: JSON.stringify(fallbackSnapshot),
+        created_at: "2026-12-18T11:50:00.000Z",
+      }).db,
+    };
+    const fallbackHub = await call(worker, "/api/hub", { env: fallbackEnv });
+    const fallbackBody = jsonBody("fallback hub", fallbackHub.response, fallbackHub.body);
+    eq("fallback hub age uses created_at", fallbackBody.age, 600);
+    eq("fallback hub stale", fallbackBody.stale, false);
+  } finally {
+    fakeNow = null;
+  }
+}
+
 const HUB_CAPTURE_TOKEN = "a".repeat(64);
 
 {

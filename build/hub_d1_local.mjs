@@ -247,6 +247,8 @@ async function test(pathInput) {
     assert.equal(hub.response.status, 200);
     assert.equal(hub.body.asOf, SNAPSHOT.asOf);
     assert.equal(hub.body.sources.bitcoin.data.tip.height, 840_000);
+    assert.equal(hub.body.stale, true, "the old stored snapshot must be marked stale");
+    assert.ok(Number.isInteger(hub.body.age) && hub.body.age >= 0, "hub age must be whole seconds");
 
     const health = await call(worker, binding, "/api/hub/health");
     assert.equal(health.response.status, 200);
