@@ -51,6 +51,31 @@ const SNAPSHOT: HubSnapshot = {
       latencyMs: 7,
     },
     monero: { ok: true, data: { height: 3_000_000 }, latencyMs: 3 },
+    moneroBlockchair: {
+      ok: true,
+      data: {
+        ok: true,
+        source: "blockchair",
+        symbol: "XMR",
+        name: "Monero",
+        ts: 1797614376,
+        stale: false,
+        coin: { price: 363.46, market_cap_usd: 6849584474 },
+        chain: {
+          height: 3830762,
+          best_block_height: 3830761,
+          transactions: 66605029,
+          mempool_transactions: 62,
+          mempool_bytes: 130629000,
+          difficulty: 758341626217,
+          hashrate_24h: 6319513551,
+          circulation_xmr: 18845631.389131,
+          circulation_piconero: "18845631389131000000",
+        },
+        upstream: { api_version: "2.0.95-ie" },
+      },
+      latencyMs: 4,
+    },
     blink: { ok: true, data: { price: 1 }, latencyMs: 2 },
   },
 };
@@ -150,7 +175,7 @@ test("MemoryStore keeps the latest snapshot, health and bounded markets", async 
 
   assert.deepEqual(await store.latestSnapshot(), SNAPSHOT);
   const health = await store.sourceHealth();
-  assert.equal(health.length, 4);
+  assert.equal(health.length, 5);
   assert.equal(health.find((row) => row.source === "p2pool")?.ok, false);
 
   const usd = await store.markets({ currency: "usd" });
@@ -171,7 +196,7 @@ test("D1Store writes statuses and markets in one batch", async () => {
   await store.saveSnapshot(SNAPSHOT);
 
   assert.equal(db.batches.length, 1);
-  assert.equal(db.batches[0]?.length, 1 + 4 + 2);
+  assert.equal(db.batches[0]?.length, 1 + 5 + 2);
   assert.deepEqual(await store.latestSnapshot(), SNAPSHOT);
   assert.equal((await store.sourceHealth())[0]?.source, "bisq");
   assert.equal((await store.markets({ currency: "usd" }))[0]?.quote, "USD");
@@ -183,7 +208,7 @@ test("MySqlStore writes snapshot rows and reads projections", async () => {
   await store.saveSnapshot(SNAPSHOT);
 
   assert.equal(client.executed[0]?.sql.startsWith("INSERT INTO hub_snapshots"), true);
-  assert.equal(client.executed.filter((row) => row.sql.includes("hub_source_status")).length, 5);
+  assert.equal(client.executed.filter((row) => row.sql.includes("hub_source_status")).length, 6);
   assert.equal((await store.latestSnapshot())?.asOf, SNAPSHOT.asOf);
   assert.equal((await store.markets({ currency: "usd" }))[0]?.market, "btc_usd");
 });

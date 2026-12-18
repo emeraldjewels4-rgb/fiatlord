@@ -16,6 +16,17 @@ and runtime bytecode hashes. After changing `RealityMine.sol`, run
 and runs the RealityMine build-record tests. CI runs it as a separate step,
 and `npm test` runs it through the `pretest` hook.
 
+`MoneroEvaluation.sol` stores Monero circulating-supply readings copied from
+Blockchair (`chain.circulation_xmr`, converted to piconero) and evaluates
+inflation or deflation over time. Inputs are previous and current piconero
+supply; outputs are the signed piconero change, signed basis points truncated
+toward zero, and direction (`Unchanged`, `Inflation`, `Deflation`). Only the
+deployer can append readings, timestamps must increase, heights must not
+decrease, and supply must be greater than zero. It moves no funds.
+`MoneroEvaluation.build.json` pins its build. After changing
+`MoneroEvaluation.sol`, run `npm run build:monero-evaluation`; check it with
+`npm run check:monero-evaluation`.
+
 ## Solidarity glossary
 
 `fusion/data/solidarity.json` is the only source for the glossary text.
@@ -266,9 +277,10 @@ After a source edit, run `npm run build:nightowl-bridge` and review the diff to
 ## Tests
 
 Run `npm ci` once, then `npm test`. The `pretest` hook first checks the build
-records for MetaKakoon, Solidarity, NightOwlBridge and RealityMine. Then the
-test script runs the MetaKakoon cycle tests, the Solidarity runtime test, the
-RealityMine runtime tests, the NightOwlBridge contract test, the deploy script
+records for MetaKakoon, Solidarity, NightOwlBridge, RealityMine and
+MoneroEvaluation. Then the test script runs the MetaKakoon cycle tests, the
+Solidarity runtime test, the RealityMine and MoneroEvaluation runtime tests,
+the NightOwlBridge contract test, the deploy script
 input, record, verify and source publication tests, and the CI coverage and
 guard failure tests. CI also runs the build-record `check:*` scripts as
 separate steps.

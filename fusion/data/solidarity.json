@@ -193,6 +193,14 @@
       "inflation",
       "invested",
       "now"
+    ],
+    [
+      "monero",
+      "blockchair",
+      "drughub",
+      "deflation",
+      "monero circulating supply",
+      "monero evaluated for inflation and deflation by all the drug trade on the drughub"
     ]
   ],
   "core": "life = love = trade = fiat"

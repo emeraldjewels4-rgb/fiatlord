@@ -20,6 +20,14 @@ import { startHubServer } from "./hub-server.ts";
 import { scanLoveriverEntangle } from "./loveriver-scan.ts";
 import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
 import { MemoryStore } from "./hub-store.ts";
+import {
+  createMoneroBlockchairClient,
+  evaluateMoneroSupply,
+  latestHistoryEvaluation,
+  readSupplyHistory,
+  recordMoneroSupply,
+  xmrToPiconero,
+} from "./monero-blockchair.ts";
 import { createMoneroDaemonClient } from "./monero.ts";
 import { createDogecoinClient } from "./dogecoin.ts";
 import { createP2PoolClient } from "./p2pool.ts";
@@ -87,6 +95,9 @@ Commands:
   monero fees                   Monero per-byte fee estimate.
   monero mempool                Monero mempool statistics.
   monero peers                  Monero known peers.
+  monero-blockchair stats       Latest Monero reading from the web9999 Blockchair endpoint.
+  monero-blockchair record      Record the latest supply reading and evaluate it.
+  monero-blockchair evaluate    Measure supply inflation or deflation from two readings.
   dogecoin info                 Dogecoin chain, height and sync state.
   dogecoin height               Dogecoin block count.
   dogecoin block <id>           Dogecoin block by height or hash.
@@ -145,6 +156,10 @@ Options:
   --p2pool-url <url>   p2pool web root (default: http://127.0.0.1:9332).
   --blink-url <url>    Blink GraphQL endpoint (default: https://api.blink.sv/graphql).
   --monero-url <url>   Monero daemon root (default: http://127.0.0.1:18081).
+  --monero-blockchair-url <url> Monero Blockchair stats URL (default: web9999 endpoint).
+  --history <path>     Monero supply history file (default: keys/generated/monero-supply-history.json).
+  --previous <xmr>     Earlier circulating supply for monero-blockchair evaluate.
+  --current <xmr>      Later circulating supply for monero-blockchair evaluate.
   --dogecoin-url <url> Dogecoin RPC root (default: https://dogecoin-mainnet.gateway.tatum.io).
   --limit <n>          Row limit for bisq, blink or p2pool queries.
   --cursor <cursor>    Continue blink transactions after pageInfo.endCursor.
@@ -198,7 +213,7 @@ Environment:
   CHAIN_FEES_ENABLED, CHAIN_FEES_DIR, CHAIN_FEES_WALLETS (JSON object),
   CHAIN_FEES_BURN_ADDRESSES (JSON object),
   BLINK_API_KEY, BLINK_API_URL,
-  MONERO_RPC_URL,
+  MONERO_RPC_URL, MONERO_BLOCKCHAIR_URL, MONERO_BLOCKCHAIR_HISTORY,
   DOGECOIN_RPC_URL,
   BISQ_MARKETS_URL, P2POOL_URL, BRIDGE_STORE_PATH
 `;
@@ -870,6 +885,77 @@ async function monero(flags: Map<string, string>, positional: string[]): Promise
   await writeJsonOutput(result, flags);
 }
 
+async function moneroBlockchair(
+  flags: Map<string, string>,
+  positional: string[],
+): Promise<void> {
+  const action = positional[0] ?? "stats";
+  const url = flags.get("monero-blockchair-url");
+  const client = createMoneroBlockchairClient(process.env, {
+    url: url && url !== "true" ? url : undefined,
+  });
+  const rawHistory = flags.get("history");
+  const historyPath = rawHistory && rawHistory !== "true"
+    ? rawHistory
+    : process.env.MONERO_BLOCKCHAIR_HISTORY ?? "keys/generated/monero-supply-history.json";
+
+  if (action === "stats") {
+    await writeJsonOutput(await client.stats(), flags);
+    return;
+  }
+  if (action === "record") {
+    const reading = await client.stats();
+    const record = await recordMoneroSupply(historyPath, reading);
+    await writeJsonOutput(
+      {
+        reading,
+        recorded: record.recorded,
+        samples: record.history.samples.length,
+        history: resolve(historyPath),
+        evaluation: record.evaluation,
+      },
+      flags,
+    );
+    return;
+  }
+  if (action === "evaluate") {
+    const previous = flags.get("previous");
+    const current = flags.get("current");
+    const hasPrevious = previous !== undefined;
+    const hasCurrent = current !== undefined;
+    if (hasPrevious !== hasCurrent) {
+      throw new ChainError("--previous and --current must be given together", "bad_flag");
+    }
+    if (hasPrevious && hasCurrent) {
+      if (previous === "true" || current === "true") {
+        throw new ChainError("--previous and --current require values", "bad_flag");
+      }
+      await writeJsonOutput(
+        evaluateMoneroSupply(xmrToPiconero(previous!), xmrToPiconero(current!)),
+        flags,
+      );
+      return;
+    }
+    const history = await readSupplyHistory(historyPath);
+    const evaluation = latestHistoryEvaluation(history);
+    if (!evaluation) {
+      throw new ChainError(
+        `Monero supply history ${resolve(historyPath)} has fewer than two samples; record again later`,
+        "monero_history_insufficient",
+      );
+    }
+    await writeJsonOutput(
+      { history: resolve(historyPath), samples: history.samples.length, evaluation },
+      flags,
+    );
+    return;
+  }
+  throw new ChainError(
+    "usage: monero-blockchair stats|record [--history path]|evaluate [--history path|--previous xmr --current xmr]",
+    "bad_command",
+  );
+}
+
 async function dogecoin(flags: Map<string, string>, positional: string[]): Promise<void> {
   const action = positional[0];
   const subject = positional[1];
@@ -1198,6 +1284,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "monero":
       await monero(args.flags, args.positional);
+      return;
+    case "monero-blockchair":
+      await moneroBlockchair(args.flags, args.positional);
       return;
     case "dogecoin":
       await dogecoin(args.flags, args.positional);

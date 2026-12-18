@@ -13,6 +13,8 @@ import { createBisqMarketsClient } from "./bisq-markets.ts";
 import type { BisqMarketSummary, BisqMarketsClient } from "./bisq-markets.ts";
 import { createBlinkClient } from "./blink.ts";
 import type { BlinkClient } from "./blink.ts";
+import { createMoneroBlockchairClient } from "./monero-blockchair.ts";
+import type { MoneroBlockchairClient, MoneroBlockchairStats } from "./monero-blockchair.ts";
 import { createMoneroDaemonClient } from "./monero.ts";
 import type { MoneroDaemonClient } from "./monero.ts";
 import { createP2PoolClient } from "./p2pool.ts";
@@ -22,6 +24,7 @@ export interface HubClients {
   bisq: Pick<BisqMarketsClient, "overview">;
   p2pool: Pick<P2PoolClient, "globalStats">;
   monero: Pick<MoneroDaemonClient, "info">;
+  moneroBlockchair: Pick<MoneroBlockchairClient, "stats">;
   blink: Pick<BlinkClient, "price">;
 }
 
@@ -33,6 +36,7 @@ export interface HubSourceResults {
   bisq: HubResult<BisqMarketSummary[]>;
   p2pool: HubResult<JsonValue>;
   monero: HubResult<JsonValue>;
+  moneroBlockchair: HubResult<MoneroBlockchairStats>;
   blink: HubResult<JsonValue>;
 }
 
@@ -52,6 +56,7 @@ const HUB_SOURCE_KEYS: Record<HubSourceName, true> = {
   bisq: true,
   p2pool: true,
   monero: true,
+  moneroBlockchair: true,
   blink: true,
 };
 
@@ -76,6 +81,8 @@ export class DataHub {
       bisq: options.clients?.bisq ?? createBisqMarketsClient(),
       p2pool: options.clients?.p2pool ?? createP2PoolClient(),
       monero: options.clients?.monero ?? createMoneroDaemonClient(),
+      moneroBlockchair:
+        options.clients?.moneroBlockchair ?? createMoneroBlockchairClient(),
       blink: options.clients?.blink ?? createBlinkClient(),
     };
     this.bisqLimit = options.bisqLimit;
@@ -88,6 +95,8 @@ export class DataHub {
         ),
       p2pool: (signal) => capture(() => this.clients.p2pool.globalStats(signal), signal),
       monero: (signal) => capture(() => this.clients.monero.info(signal), signal),
+      moneroBlockchair: (signal) =>
+        capture(() => this.clients.moneroBlockchair.stats(signal), signal),
       blink: (signal) => capture(() => this.clients.blink.price("USD", signal), signal),
     };
   }
@@ -106,16 +115,17 @@ export class DataHub {
   /** Capture every source in parallel, preserving success and failure separately. */
   async snapshot(signal?: AbortSignal): Promise<HubSnapshot> {
     throwIfAborted(signal);
-    const [bisq, p2pool, monero, blink] = await Promise.all([
+    const [bisq, p2pool, monero, moneroBlockchair, blink] = await Promise.all([
       this.captures.bisq(signal),
       this.captures.p2pool(signal),
       this.captures.monero(signal),
+      this.captures.moneroBlockchair(signal),
       this.captures.blink(signal),
     ]);
     throwIfAborted(signal);
     return {
       asOf: this.now().toISOString(),
-      sources: { bisq, p2pool, monero, blink },
+      sources: { bisq, p2pool, monero, moneroBlockchair, blink },
     };
   }
 }
@@ -128,6 +138,8 @@ export function createDataHub(
     bisq: options.clients?.bisq ?? createBisqMarketsClient(env),
     p2pool: options.clients?.p2pool ?? createP2PoolClient(env),
     monero: options.clients?.monero ?? createMoneroDaemonClient(env),
+    moneroBlockchair:
+      options.clients?.moneroBlockchair ?? createMoneroBlockchairClient(env),
     blink: options.clients?.blink ?? createBlinkClient(env),
   };
   return new DataHub({ ...options, clients });

@@ -131,10 +131,13 @@
 !/contracts/NightOwlBridge.build.json
 !/contracts/RealityMine.sol
 !/contracts/RealityMine.build.json
+!/contracts/MoneroEvaluation.sol
+!/contracts/MoneroEvaluation.build.json
 !/contracts/build.cjs
 !/contracts/build-solidarity.cjs
 !/contracts/build-nightowl-bridge.cjs
 !/contracts/build-reality-mine.cjs
+!/contracts/build-monero-evaluation.cjs
 !/contracts/build-record.cjs
 !/contracts/deploy-nightowl-bridge.cjs
 !/contracts/package.json
@@ -144,11 +147,13 @@
 !/contracts/checks/nightowl-bridge-build.test.cjs
 !/contracts/checks/reality-mine-build.test.cjs
 !/contracts/checks/solidarity-build.test.cjs
+!/contracts/checks/monero-evaluation-build.test.cjs
 !/contracts/test/
 !/contracts/test/cycle.test.cjs
 !/contracts/test/nightowl-bridge.test.cjs
 !/contracts/test/deploy-nightowl-bridge.test.cjs
 !/contracts/test/reality-mine.test.cjs
+!/contracts/test/monero-evaluation.test.cjs
 !/contracts/test/build-record.test.cjs
 !/contracts/test/ci-coverage.test.cjs
 !/contracts/test/guard-failure.test.cjs

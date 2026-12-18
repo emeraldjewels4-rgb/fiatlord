@@ -32,7 +32,7 @@ contract Solidarity {
 
     string public constant DECIMALS = "two point five = 2.5 = pi = 3.141592653589793 = ten point five = 10.5 = one hundred point five percent = 1.005 = three point three five = 3.35";
 
-    string public constant LEXICON = "byte = 01 = bit = 0 or 1 = bytsical = 1 = particle = molecule = lovebyte = lovebit = lovebytsical = loverox = life = forever = infinity = unlimited = limitless = limitlessly = eternal = harmony = financial institute of augmented trade = evaluation = appraisal = currency = harvest = mining = collecting = farming = appraised = evaluated = food = harvesting = chemistry = cooking = molecules = combustion = conversion = particles = medicine = family = man = women = mutation = evolution = beautiful = human = living forever = plant the seed = watch to grow = learn to grow = learning = currency by trade of the mind = lucy = nightowl = drugempire = negatives = positives = beauty = loved ones = lots of positives = reality fart = gas = inflation = invested = now";
+    string public constant LEXICON = "byte = 01 = bit = 0 or 1 = bytsical = 1 = particle = molecule = lovebyte = lovebit = lovebytsical = loverox = life = forever = infinity = unlimited = limitless = limitlessly = eternal = harmony = financial institute of augmented trade = evaluation = appraisal = currency = harvest = mining = collecting = farming = appraised = evaluated = food = harvesting = chemistry = cooking = molecules = combustion = conversion = particles = medicine = family = man = women = mutation = evolution = beautiful = human = living forever = plant the seed = watch to grow = learn to grow = learning = currency by trade of the mind = lucy = nightowl = drugempire = negatives = positives = beauty = loved ones = lots of positives = reality fart = gas = inflation = invested = now = monero = blockchair = drughub = deflation = monero circulating supply = monero evaluated for inflation and deflation by all the drug trade on the drughub";
 
     /// @notice The full glossary, in the order it was recorded.
     function glossary() external pure returns (string memory) {
@@ -111,7 +111,7 @@ contract Solidarity {
 
     /// @notice Lexicon groups, in the same order as the groups in LEXICON.
     function lexiconGroups() external pure returns (string[][] memory groups) {
-        groups = new string[][](11);
+        groups = new string[][](12);
         groups[0] = new string[](6);
         groups[0][0] = "particle";
         groups[0][1] = "molecule";
@@ -182,5 +182,12 @@ contract Solidarity {
         groups[10][2] = "inflation";
         groups[10][3] = "invested";
         groups[10][4] = "now";
+        groups[11] = new string[](6);
+        groups[11][0] = "monero";
+        groups[11][1] = "blockchair";
+        groups[11][2] = "drughub";
+        groups[11][3] = "deflation";
+        groups[11][4] = "monero circulating supply";
+        groups[11][5] = "monero evaluated for inflation and deflation by all the drug trade on the drughub";
     }
 }

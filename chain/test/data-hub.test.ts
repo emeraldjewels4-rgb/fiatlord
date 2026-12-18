@@ -2,13 +2,37 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DataHub } from "../src/data-hub.ts";
 import type { HubClients } from "../src/data-hub.ts";
+import type { MoneroBlockchairStats } from "../src/monero-blockchair.ts";
 import { ChainError } from "../src/errors.ts";
+
+const BLOCKCHAIR_STATS: MoneroBlockchairStats = {
+  ok: true,
+  source: "blockchair",
+  symbol: "XMR",
+  name: "Monero",
+  ts: 1797614376,
+  stale: false,
+  coin: { price: 363.46, market_cap_usd: 6849584474 },
+  chain: {
+    height: 3830762,
+    best_block_height: 3830761,
+    transactions: 66605029,
+    mempool_transactions: 62,
+    mempool_bytes: 130629000,
+    difficulty: 758341626217,
+    hashrate_24h: 6319513551,
+    circulation_xmr: 18845631.389131,
+    circulation_piconero: "18845631389131000000",
+  },
+  upstream: { api_version: "2.0.95-ie" },
+};
 
 function clients(overrides: Partial<HubClients> = {}): HubClients {
   return {
     bisq: { overview: async () => [] },
     p2pool: { globalStats: async () => ({ pool: 1 }) },
     monero: { info: async () => ({ height: 3_000_000 }) },
+    moneroBlockchair: { stats: async () => BLOCKCHAIR_STATS },
     blink: { price: async () => ({ price: 1 }) },
     ...overrides,
   };
@@ -36,6 +60,7 @@ test("DataHub captures every source in one snapshot", async () => {
   assert.equal(snapshot.sources.bisq.ok, true);
   assert.equal(snapshot.sources.p2pool.ok, true);
   assert.equal(snapshot.sources.monero.ok, true);
+  assert.equal(snapshot.sources.moneroBlockchair.ok, true);
   assert.equal(snapshot.sources.blink.ok, true);
 });
 
@@ -59,6 +84,12 @@ test("captureSource contacts only the requested source", async () => {
         info: async () => {
           called.push("monero");
           return { height: 3_000_000 };
+        },
+      },
+      moneroBlockchair: {
+        stats: async () => {
+          called.push("moneroBlockchair");
+          return BLOCKCHAIR_STATS;
         },
       },
       blink: {
@@ -111,6 +142,7 @@ test("one failed source does not hide the others", async () => {
   }
   assert.equal(snapshot.sources.bisq.ok, true);
   assert.equal(snapshot.sources.monero.ok, true);
+  assert.equal(snapshot.sources.moneroBlockchair.ok, true);
 });
 
 test("aborting a snapshot cancels every source request", async () => {
@@ -127,13 +159,14 @@ test("aborting a snapshot cancels every source request", async () => {
       bisq: { overview: (options) => waitForAbort(options?.signal) },
       p2pool: { globalStats: (signal) => waitForAbort(signal) },
       monero: { info: (signal) => waitForAbort(signal) },
+      moneroBlockchair: { stats: (signal) => waitForAbort(signal) },
       blink: { price: (_currency, signal) => waitForAbort(signal) },
     },
   });
 
   const snapshot = hub.snapshot(controller.signal);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(signals.length, 4);
+  assert.equal(signals.length, 5);
 
   const reason = new ChainError("snapshot cancelled", "aborted");
   controller.abort(reason);

@@ -1,0 +1,20 @@
+{
+  "contract": "MoneroEvaluation",
+  "source": "contracts/MoneroEvaluation.sol",
+  "sourceSha256": "0xd50261cf93a8b1e7204a4a1cdc5750f75ca66f2f68c8f1fa4115a4b2cf657293",
+  "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
+  "settings": {
+    "optimizer": false,
+    "optimizerRuns": 200,
+    "evmVersion": "shanghai",
+    "viaIR": false,
+    "metadataBytecodeHash": "ipfs",
+    "remappings": []
+  },
+  "creationBytecodeKeccak256": "0xa2d3ce9210d0074dd51d861139dc5cb03abd89c7eb42238c40cae573e208ad1d",
+  "runtimeBytecodeKeccak256": "0x936c32cf07eea80d33cd4abf55a4ea00e67f1dcd5879e8efa20958e122aaade2",
+  "creationBytes": 4240,
+  "runtimeBytes": 4141,
+  "warnings": 0,
+  "note": "Keccak-256 over the decoded creation and runtime bytecode, including the CBOR metadata trailer. Any change to source or settings moves both digests, so compare them before relying on a deployment."
+}

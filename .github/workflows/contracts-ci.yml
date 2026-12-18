@@ -95,6 +95,10 @@ jobs:
         id: reality_mine_hashes
         run: npm run check:reality-mine
 
+      - name: Recorded MoneroEvaluation bytecode hashes still match
+        id: monero_evaluation_hashes
+        run: npm run check:monero-evaluation
+
       # npm test exits non-zero on the first failed assertion, which fails the
       # step and therefore the check.
       - name: Run contract tests
@@ -117,6 +121,8 @@ jobs:
             echo "- Result: \`${{ steps.nightowl_bridge_hashes.outcome }}\`"
             echo "- Command: \`npm run check:reality-mine\` in \`contracts/\`"
             echo "- Result: \`${{ steps.reality_mine_hashes.outcome }}\`"
+            echo "- Command: \`npm run check:monero-evaluation\` in \`contracts/\`"
+            echo "- Result: \`${{ steps.monero_evaluation_hashes.outcome }}\`"
             echo "- Command: \`npm test\` in \`contracts/\`"
             echo "- Result: \`${{ steps.contract_tests.outcome }}\`"
           } >> "$GITHUB_STEP_SUMMARY"

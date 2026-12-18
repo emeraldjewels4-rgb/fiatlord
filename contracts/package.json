@@ -13,8 +13,10 @@
     "check:nightowl-bridge": "node build-nightowl-bridge.cjs --check && node checks/nightowl-bridge-build.test.cjs",
     "build:reality-mine": "node build-reality-mine.cjs",
     "check:reality-mine": "node build-reality-mine.cjs --check && node checks/reality-mine-build.test.cjs",
-    "pretest": "npm run check && npm run check:solidarity && npm run check:nightowl-bridge && npm run check:reality-mine",
-    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs && node test/reality-mine.test.cjs && node test/nightowl-bridge.test.cjs && node test/nightowl-bridge-properties.test.cjs && node test/deploy-nightowl-bridge.test.cjs && node test/build-record.test.cjs && node test/contract-doc-comments.test.cjs && node test/ci-coverage.test.cjs && node test/guard-failure.test.cjs",
+    "build:monero-evaluation": "node build-monero-evaluation.cjs",
+    "check:monero-evaluation": "node build-monero-evaluation.cjs --check && node checks/monero-evaluation-build.test.cjs",
+    "pretest": "npm run check && npm run check:solidarity && npm run check:nightowl-bridge && npm run check:reality-mine && npm run check:monero-evaluation",
+    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs && node test/reality-mine.test.cjs && node test/monero-evaluation.test.cjs && node test/nightowl-bridge.test.cjs && node test/nightowl-bridge-properties.test.cjs && node test/deploy-nightowl-bridge.test.cjs && node test/build-record.test.cjs && node test/contract-doc-comments.test.cjs && node test/ci-coverage.test.cjs && node test/guard-failure.test.cjs",
     "deploy:nightowl-bridge": "node deploy-nightowl-bridge.cjs",
     "verify:nightowl-bridge": "node deploy-nightowl-bridge.cjs --verify"
   },
