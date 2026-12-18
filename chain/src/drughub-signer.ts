@@ -20,6 +20,7 @@ import { jsonObject } from "./fetch.ts";
 import { sendFeeAt } from "./nightowl-fork.ts";
 import { createTransaction } from "./tx.ts";
 import type { SignedTx } from "./types.ts";
+import { formatAmount, parseAmount } from "./units.ts";
 import { readWallet } from "./wallet.ts";
 
 const CHAIN_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -76,6 +77,25 @@ export interface DrughubBalance {
   evmChainAddress: string;
   /** chain units (8 decimals), as returned by the node */
   evmChainBalance: string;
+}
+
+export interface DrughubBalanceMismatch {
+  label: string;
+  role: string;
+  addressType: "nightowl" | "evmChain";
+  address: string;
+  /** Expected NIGHTOWL amount from index.csv. */
+  expected: string;
+  /** Actual NIGHTOWL balance from the node. */
+  actual: string;
+  expectedUnits: string;
+  actualUnits: string;
+}
+
+export interface DrughubBalanceCheckResult {
+  checked: number;
+  skipped: number;
+  mismatches: DrughubBalanceMismatch[];
 }
 
 export interface NightowlSignInput {
@@ -422,6 +442,44 @@ export class DrughubSigner {
       result.push(await fetchBalances(base, entry.info));
     }
     return result;
+  }
+
+  /** Compare every indexed wallet with the amount_nightowl column. */
+  async checkBalances(options: { rpcUrl?: string } = {}): Promise<DrughubBalanceCheckResult> {
+    const base = normalizeRpcUrl(options.rpcUrl ?? this.#rpcUrl, "RPC URL");
+    const mismatches: DrughubBalanceMismatch[] = [];
+    let checked = 0;
+    let skipped = 0;
+    for (const entry of this.#wallets.values()) {
+      const info = entry.info;
+      if (info.amountNightowl === null) {
+        skipped += 1;
+        continue;
+      }
+      const balances = await fetchBalances(base, info);
+      checked += 1;
+      const expectedUnits = parseAmount(info.amountNightowl);
+      const comparisons = [
+        ["nightowl", info.nightowlAddress, balances.nightowlBalance],
+        ["evmChain", info.evmChainAddress, balances.evmChainBalance],
+      ] as const;
+      for (const [addressType, address, actualRaw] of comparisons) {
+        const actualUnits = BigInt(actualRaw);
+        if (actualUnits !== expectedUnits) {
+          mismatches.push({
+            label: info.label,
+            role: info.role,
+            addressType,
+            address,
+            expected: info.amountNightowl,
+            actual: formatAmount(actualUnits),
+            expectedUnits: expectedUnits.toString(),
+            actualUnits: actualUnits.toString(),
+          });
+        }
+      }
+    }
+    return { checked, skipped, mismatches };
   }
 
   #require(label: string): LoadedWallet {

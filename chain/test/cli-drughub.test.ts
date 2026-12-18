@@ -203,6 +203,45 @@ test("drughub send --asset evm sends by label without printing keys", async (t) 
   }
 });
 
+test("drughub balance prints one wallet's NIGHTOWL and EVM chain address balance", async (t) => {
+  const index = await makeIndex(t);
+  const miner = generateKeyPair();
+  const config = await testConfig({ mining: { enabled: false, minerKey: miner.privateKey } });
+  const node = await startNode({ config, mine: false, log: silentLogger });
+  t.after(() => node.stop());
+
+  const evmChainAddress = chainAddressOfEthAddress(index.evm.address);
+  node.chain.stateView.credit(index.nightowl.address, 1_000_000_000n);
+  node.chain.stateView.credit(evmChainAddress, 200_000_000n);
+
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [
+      "src/cli.ts",
+      "drughub",
+      "balance",
+      "operator-01",
+      "--index",
+      index.indexPath,
+      "--rpc",
+      `http://127.0.0.1:${node.ports.rpc}`,
+    ],
+    { cwd: CHAIN_DIR },
+  );
+
+  assert.deepEqual(JSON.parse(stdout), {
+    label: "operator-01",
+    role: "operators",
+    nightowlAddress: index.nightowl.address,
+    nightowlBalance: "1000000000",
+    evmChainAddress,
+    evmChainBalance: "200000000",
+  });
+  for (const secret of index.secrets) {
+    assert.equal(stdout.includes(secret), false, "CLI output must not include a key");
+  }
+});
+
 test("drughub balances prints every indexed wallet and EVM chain address balance", async (t) => {
   const index = await makeIndex(t);
   const miner = generateKeyPair();
@@ -238,6 +277,104 @@ test("drughub balances prints every indexed wallet and EVM chain address balance
   for (const secret of index.secrets) {
     assert.equal(stdout.includes(secret), false, "CLI output must not include a key");
   }
+});
+
+test("drughub balances --check reports matching balances", async (t) => {
+  const index = await makeIndex(t);
+  const miner = generateKeyPair();
+  const config = await testConfig({ mining: { enabled: false, minerKey: miner.privateKey } });
+  const node = await startNode({ config, mine: false, log: silentLogger });
+  t.after(() => node.stop());
+
+  const evmChainAddress = chainAddressOfEthAddress(index.evm.address);
+  node.chain.stateView.credit(index.nightowl.address, 10_000_000_000n);
+  node.chain.stateView.credit(evmChainAddress, 10_000_000_000n);
+
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [
+      "src/cli.ts",
+      "drughub",
+      "balances",
+      "--check",
+      "--index",
+      index.indexPath,
+      "--rpc",
+      `http://127.0.0.1:${node.ports.rpc}`,
+    ],
+    { cwd: CHAIN_DIR },
+  );
+
+  assert.deepEqual(JSON.parse(stdout), { checked: 1, skipped: 0, mismatches: [] });
+  for (const secret of index.secrets) {
+    assert.equal(stdout.includes(secret), false, "CLI output must not include a key");
+  }
+});
+
+test("drughub balances --check reports mismatches and exits 1", async (t) => {
+  const index = await makeIndex(t);
+  const miner = generateKeyPair();
+  const config = await testConfig({ mining: { enabled: false, minerKey: miner.privateKey } });
+  const node = await startNode({ config, mine: false, log: silentLogger });
+  t.after(() => node.stop());
+
+  const evmChainAddress = chainAddressOfEthAddress(index.evm.address);
+  node.chain.stateView.credit(index.nightowl.address, 1_000_000_000n);
+  node.chain.stateView.credit(evmChainAddress, 200_000_000n);
+
+  await assert.rejects(
+    execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "drughub",
+        "balances",
+        "--check",
+        "--index",
+        index.indexPath,
+        "--rpc",
+        `http://127.0.0.1:${node.ports.rpc}`,
+      ],
+      { cwd: CHAIN_DIR },
+    ),
+    (error: Error & { code?: number; stdout?: string; stderr?: string }) => {
+      assert.equal(error.code, 1);
+      const report = JSON.parse(error.stdout ?? "") as {
+        checked: number;
+        skipped: number;
+        mismatches: Array<Record<string, unknown>>;
+      };
+      assert.equal(report.checked, 1);
+      assert.equal(report.skipped, 0);
+      assert.deepEqual(report.mismatches, [
+        {
+          label: "operator-01",
+          role: "operators",
+          addressType: "nightowl",
+          address: index.nightowl.address,
+          expected: "100",
+          actual: "10",
+          expectedUnits: "10000000000",
+          actualUnits: "1000000000",
+        },
+        {
+          label: "operator-01",
+          role: "operators",
+          addressType: "evmChain",
+          address: evmChainAddress,
+          expected: "100",
+          actual: "2",
+          expectedUnits: "10000000000",
+          actualUnits: "200000000",
+        },
+      ]);
+      for (const secret of index.secrets) {
+        assert.equal((error.stdout ?? "").includes(secret), false, "CLI output must not include a key");
+        assert.equal((error.stderr ?? "").includes(secret), false, "errors must not include a key");
+      }
+      return true;
+    },
+  );
 });
 
 test("drughub send refuses an unknown label without printing keys", async (t) => {

@@ -81,7 +81,8 @@ Commands:
   wallet balance       Print the balance of a wallet file.
   wallet send          Sign and broadcast a transfer.
   drughub send <label> Send NIGHTOWL transfer by label (optional --asset evm).
-  drughub balances     Print NIGHTOWL balances for every Drughub wallet and EVM chain address.
+  drughub balance <label> Print one Drughub wallet's NIGHTOWL and EVM chain address balances.
+  drughub balances     Print NIGHTOWL balances for every Drughub wallet and EVM chain address (--check compares index amounts).
   fee-wallet new       Create a fee wallet for one asset.
   fee-wallet list      List fee wallets without private keys.
   fee-wallet show      Show one fee wallet address.
@@ -143,7 +144,7 @@ Options:
   --label <name>       Local public-key label for wallet new or show.
   --key <path>         Wallet file, for mine/wallet/send.
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
-  --out <path>         Where to write output (wallet new, hub, upgrade plan, drughub balances).
+  --out <path>         Where to write output (wallet new, hub, upgrade plan, drughub balance, drughub balances).
   --to <address>       Recipient address for wallet send or drughub send.
   --amount <n>         NIGHTOWL for wallet send or drughub send; integer units for quote.
   --fee <decimal>      Fee in NIGHTOWL (default: 0.001, or the 0.66 NIGHTOWL protocol fee at
@@ -151,6 +152,7 @@ Options:
   --asset <code>       Asset for fee-wallet new/show/set-token/burn, or drughub send (default nightowl; or evm).
   --nonce <n>          Optional nonce for drughub send.
   --index <path>       Drughub index.csv (default: keys/generated/drughub/index.csv).
+  --check              With drughub balances, compare balances with index.csv amounts.
   --burn-address <a>   Override fees.burnAddresses for a fee-wallet burn.
   --keep-key           Keep the fee wallet key after a successful burn.
   --token <addr>       ERC-20 contract for an EVM fee wallet (new/set-token/burn).
@@ -206,10 +208,17 @@ Drughub send usage:
   drughub send operator-01 --to <fl...> --amount 1
   drughub send operator-01 --asset evm --to <0x...> --amount 1
 
+Drughub balance usage:
+  drughub balance operator-01 --rpc http://127.0.0.1:8545
+
+Drughub balance prints one JSON object with the wallet addresses and balances.
+
 Drughub balances usage:
   drughub balances --rpc http://127.0.0.1:8545
+  drughub balances --check --rpc http://127.0.0.1:8545
 
 Drughub balances prints a JSON array with one row per indexed wallet.
+With --check, it prints a JSON report with mismatches and exits 1 if any exist.
 
 Drughub send uses decimal NIGHTOWL for both assets; an EVM transfer converts
 1 NIGHTOWL to 10^18 wei. Private keys stay in the local wallet files.
@@ -642,6 +651,18 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
 async function drughub(flags: Map<string, string>, positional: readonly string[]): Promise<void> {
   const action = positional[0] ?? "send";
   const index = optionalFlagValue(flags, "index");
+  if (action === "balance") {
+    if (positional.length !== 2) {
+      throw new ChainError("usage: drughub balance <label> [--rpc <url>] [--index <path>]", "bad_command");
+    }
+    const label = requirePositional(positional[1], "Drughub wallet label");
+    const signer = loadDrughubSigner({
+      ...(index === undefined ? {} : { indexPath: index }),
+      rpcUrl: rpcBase(flags),
+    });
+    await writeJsonOutput(await signer.balance(label), flags);
+    return;
+  }
   if (action === "balances") {
     if (positional.length > 1) {
       throw new ChainError("usage: drughub balances [--rpc <url>] [--index <path>]", "bad_command");
@@ -650,6 +671,12 @@ async function drughub(flags: Map<string, string>, positional: readonly string[]
       ...(index === undefined ? {} : { indexPath: index }),
       rpcUrl: rpcBase(flags),
     });
+    if (flags.get("check") === "true") {
+      const result = await signer.checkBalances();
+      await writeJsonOutput(result, flags);
+      if (result.mismatches.length > 0) process.exitCode = 1;
+      return;
+    }
     await writeJsonOutput(await signer.balances(), flags);
     return;
   }
