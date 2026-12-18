@@ -21,6 +21,14 @@ const NOTE =
   'metadata trailer. Any change to source or settings moves both digests, so compare ' +
   'them before relying on a deployment.';
 
+function checkRuntimeSize(runtimeBytes) {
+  if (runtimeBytes > MAX_RUNTIME_BYTES) {
+    throw new Error(
+      `runtime bytecode is ${runtimeBytes} bytes, above the EIP-170 limit of ${MAX_RUNTIME_BYTES}`,
+    );
+  }
+}
+
 function compileSource() {
   const source = fs.readFileSync(SOURCE, 'utf8');
   const input = {
@@ -45,12 +53,11 @@ function compileSource() {
   const runtime = compiled.evm.deployedBytecode.object;
   if (!creation || !runtime) throw new Error('compiler returned no bytecode');
   const runtimeBytes = runtime.length / 2;
-  if (runtimeBytes > MAX_RUNTIME_BYTES) {
-    throw new Error(
-      `runtime bytecode is ${runtimeBytes} bytes, above the EIP-170 limit of ${MAX_RUNTIME_BYTES}`,
-    );
-  }
-  return { source, compiled, creation, runtime, warnings: (out.errors || []).length };
+  checkRuntimeSize(runtimeBytes);
+  const warnings = (out.errors || []).filter(
+    (diagnostic) => diagnostic.severity === 'warning',
+  ).length;
+  return { source, compiled, creation, runtime, warnings };
 }
 
 function makeRecordFrom({ source, compiled, creation, runtime, warnings }) {
@@ -146,6 +153,8 @@ if (require.main === module) {
 module.exports = {
   SOURCE,
   RECORD,
+  MAX_RUNTIME_BYTES,
+  checkRuntimeSize,
   compileSource,
   record,
   verifyRecord,

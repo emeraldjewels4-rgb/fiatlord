@@ -4,6 +4,8 @@ const fs = require("node:fs");
 const { keccak256 } = require("ethers");
 const {
   RECORD,
+  MAX_RUNTIME_BYTES,
+  checkRuntimeSize,
   compileVerified,
   record,
   verifyRecord,
@@ -38,5 +40,13 @@ test("the pinned RealityMine build record check rejects drift", () => {
         runtimeBytecodeKeccak256: `0x${"0".repeat(64)}`,
       }),
     /does not match this source/,
+  );
+});
+
+test("the RealityMine build rejects runtime bytecode above the EIP-170 limit", () => {
+  assert.doesNotThrow(() => checkRuntimeSize(MAX_RUNTIME_BYTES));
+  assert.throws(
+    () => checkRuntimeSize(MAX_RUNTIME_BYTES + 1),
+    /runtime bytecode is 24577 bytes, above the EIP-170 limit of 24576/,
   );
 });
