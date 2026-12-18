@@ -35,7 +35,7 @@ Every node must use this `chain.config.json`.
 | 8545/tcp | API and explorer | Loopback only |
 | 8546/tcp | EVM JSON-RPC | Off |
 
-## Seed host commands (main 3c9c8ea)
+## Seed host commands (chain code at 3c9c8ea)
 
 Do not run the start command until the preflight passes. Do not start a public
 node on a host without an inbound TCP `20100` route.
@@ -45,7 +45,8 @@ node on a host without an inbound TCP `20100` route.
 ```bash
 git clone https://github.com/emeraldjewels4-rgb/fiatlord.git
 cd fiatlord
-git checkout 3c9c8ea
+git checkout main
+git pull --ff-only
 cd chain
 npm ci --omit=dev --no-audit --no-fund
 node --version   # must be 24 or newer
@@ -87,11 +88,12 @@ sudo MINER_KEY=/etc/loveriver-entangle/miner.json \
   bash /opt/loveriver-entangle/chain/deploy/seed-preflight.sh
 ```
 
-It checks commit `3c9c8ea`, the 12:00 genesis hash, Node.js 24, the miner key,
-free ports and firewall visibility. It does not check a running API. It fails
-if TCP `20100` or `8545` is in use, so stop any old node first. A pass covers
-the host only; the node is not started or checked. Fix every `FAIL` line. The
-cloud firewall must be checked separately.
+It checks that the chain files match commit `3c9c8ea`, the 12:00 genesis hash,
+Node.js 24, the miner key, free ports and firewall visibility. Run it from this
+checkout; do not copy it into an older checkout. It does not check a running
+API. It fails if TCP `20100` or `8545` is in use, so stop any old node first. A
+pass covers the host only; the node is not started or checked. Fix every `FAIL`
+line. The cloud firewall must be checked separately.
 
 ### 5. Start the seed
 
