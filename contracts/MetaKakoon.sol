@@ -49,17 +49,12 @@ contract MetaKakoon {
     ///      plan's supply ceiling. The constructor still mints the full MAX_SUPPLY up front,
     ///      constructor, and there is no headroom after construction.
     ///
-    ///      Recorded build (rebuilt 2026-12-07 against the plan cap 9,999,999,999 ZPC): source SHA-256 `0x12e1b6c5d1dfc560a809b546ad747e92710dca2246ff906ab5fbff116454081a`;
-    ///      creation bytecode Keccak-256 `0xc2a303afb5555be8233af4a6cec111b56565f1dd160ff2dc0eb59ff1f3cf2631` (15,770 bytes);
-    ///      runtime bytecode Keccak-256 `0x116fbc1e056a448e6b4cdc3d5c8498195cdba9136bcb594512b31fd551c7971c` (11,223 bytes);
-    ///      both over the decoded bytecode including the CBOR metadata trailer. Any change to source or settings moves both.
-    ///
-    ///      NOTE: The hashes in this doc comment are informational only and are NOT authoritative. They were captured at
-    ///      one rebuild and may drift from `MetaKakoon.build.json` as the file is edited. The authoritative recorded hashes
-    ///      live in `MetaKakoon.build.json`, which the CI build step regenerates from `build.cjs`; the plan's Phase 3 gate
-    ///      compares a deployment against the hashes in that JSON, not against these literal doc-comment strings. Do not
-    ///      rely on these literal hashes from the doc comment, and never patch the doc comment to "match" a rebuilt file
-    ///      unless you are also updating `MetaKakoon.build.json` at the same time.
+    ///      The build record is `MetaKakoon.build.json`. It holds the source
+    ///      SHA-256, the creation and runtime bytecode Keccak-256 hashes, the byte
+    ///      counts and the compiler settings. Any change to source or settings
+    ///      moves the hashes. `build.cjs` regenerates the record with `npm run
+    ///      build`, and `npm run check` fails when the record and source drift.
+    ///      That JSON file is the only build record; do not copy its hashes here.
     uint256 public constant MAX_SUPPLY = 9_999_999_999 * 1e18;
 
     uint16 public constant FEE_BPS = 500;

@@ -1,7 +1,7 @@
 {
   "contract": "MetaKakoon",
   "source": "contracts/MetaKakoon.sol",
-  "sourceSha256": "0xe436ac3925d65da969e1661cbcdb64305119f393f13a5e45ef245b0d84b2fbc9",
+  "sourceSha256": "0x53ee66a7f979574e92462de2e2541b95db564ccd53274e8efa4d916c86046bf1",
   "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
   "settings": {
     "optimizer": false,
@@ -11,8 +11,8 @@
     "metadataBytecodeHash": "ipfs",
     "remappings": []
   },
-  "creationBytecodeKeccak256": "0xd3ddd4b525797f3eff98f5535f3678cce888ccc09bbf7ae1348f32cd1231552f",
-  "runtimeBytecodeKeccak256": "0x4830336b067066a34cf067a521df9dcaa9570d3bc43927eeeacda815e2701c67",
+  "creationBytecodeKeccak256": "0x5ae7443b0dc6bf927e67da4e3e5cb0f356325db12c7b487157d1a4d532a9a1c9",
+  "runtimeBytecodeKeccak256": "0x62be05155fc40c0032019af18b0a326d7cbbfd6c5dd5f931df37c8f0e522c246",
   "creationBytes": 15770,
   "runtimeBytes": 11223,
   "warnings": 0,
