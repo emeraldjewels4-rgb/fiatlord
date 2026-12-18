@@ -37,7 +37,7 @@ from .ast_nodes import (
     While,
 )
 from .errors import FusionRuntimeError
-from .lexer import Lexer
+from .lexer import Lexer, normalize_digits
 from .parser import Parser
 
 
@@ -623,7 +623,7 @@ class Interpreter:
                 if isinstance(value, (int, float)):
                     return int(value)
                 if isinstance(value, str):
-                    return int(value.strip(), 10)
+                    return int(normalize_digits(value.strip()), 10)
             except (ValueError, OverflowError):
                 pass
             raise FusionRuntimeError(f"cannot convert {type_name(value)} to an integer")
@@ -637,7 +637,7 @@ class Interpreter:
                 if isinstance(value, (int, float)):
                     return float(value)
                 if isinstance(value, str):
-                    return float(value.strip())
+                    return float(normalize_digits(value.strip()))
             except (ValueError, OverflowError):
                 pass
             raise FusionRuntimeError(f"cannot convert {type_name(value)} to a number")

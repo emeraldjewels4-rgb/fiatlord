@@ -9,6 +9,12 @@ of the glossary.
 `Solidarity.sol` is generated from it and exposes `VERSION`, `NUMBERS`,
 `SHAPES`, `DECIMALS` and `LEXICON`. Do not edit the constants by hand.
 
+For callers that do not want to split the ` = ` text, the contract also has
+structured getters: `numberEntries()` returns `(symbol, value)` pairs,
+`decimalEntries()` and `unitEntries()` return `(name, value)` pairs,
+`shapeEntries()` returns an array of names, and `lexiconGroups()` returns an
+array of term groups. The order matches the text constants.
+
 After a change to the data file, run both commands:
 
 ```bash
