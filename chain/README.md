@@ -124,7 +124,10 @@ node src/cli.ts status
 - **Genesis.** Block 0 is derived from `chain.config.json`: chain id, timestamp
   (ISO-8601 or epoch milliseconds), difficulty, reward schedule and allocations.
   Every node must share it byte for byte; a node refuses to start against a data
-  directory from another genesis.
+  directory from another genesis. If you change genesis parameters, stop the
+  node, delete its data directory (default `./data`, or `CHAIN_DATA_DIR`), and
+  start it again to create the new genesis block. Keep wallet keys outside the
+  data directory.
 - **Block hash.** SHA-256 over the canonical header. A block is valid when its
   hash is numerically below `2^256 / difficulty`.
 - **Difficulty.** Retargets every `genesis.retargetInterval` blocks from the

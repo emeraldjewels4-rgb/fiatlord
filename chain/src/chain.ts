@@ -158,7 +158,7 @@ export class Chain {
 
     if (!expectedHeader) {
       throw new ChainError(
-        "genesis block does not match this config: every node on a chain must share its genesis parameters",
+        `genesis block does not match this config: every node on a chain must share its genesis parameters; stop the node, delete its data directory (${this.config.dataDir}), then start again`,
         "genesis_mismatch",
       );
     }
