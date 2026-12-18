@@ -24,12 +24,23 @@ It checks:
 - Administrator rights.
 - Node.js 24. It does not install it.
 - At least 1 GB free on the install drive and the system drive.
-- TCP `20100` and `8545` are not in use.
+- TCP `20100` and `8545` are not in use. The installer itself stops with an error when either port is busy.
 - `chain.config.json`: chain id, 9,999 unique wallets at 999,999,999 NIGHTOWL each, no supply cap, fees off and a fee wallet.
 
 It reads `InstallDir\chain\chain.config.json` if that file exists. Otherwise it reads the config from the branch.
 
 Each line prints `PASS` or `FAIL`. Exit code 0 means ready. Exit code 1 means a check failed; fix it and run again.
+
+## Stop the old node first
+
+The installer will not start while TCP `20100` or `8545` is in use. Stop the old node first, or the installer may see the old API and report a false success.
+
+```powershell
+Stop-ScheduledTask -TaskName LoveriverEntangle -ErrorAction SilentlyContinue
+Get-NetTCPConnection -State Listen -LocalPort 20100,8545 -ErrorAction SilentlyContinue
+```
+
+The second command must print nothing before you continue. If it prints a PID, stop that process or ask the operator who owns it to stop it.
 
 ## Install
 
@@ -46,20 +57,22 @@ The script:
 1. Installs Node.js 24 if it is missing.
 2. Downloads branch `main`.
 3. Copies the chain code to `C:\loveriver-entangle\chain`.
-4. Installs the chain runtime packages with `npm ci --omit=dev`.
-5. Creates the data folder `C:\ProgramData\loveriver-entangle`.
+4. Creates the data folder `C:\ProgramData\loveriver-entangle`.
+5. Installs the chain dependencies with `npm ci`.
 6. Creates the miner wallet at `C:\ProgramData\loveriver-entangle\miner.json`.
 7. Writes `chain\start-node.cmd` with the node settings.
-8. Registers the task `LoveriverEntangle` and starts it.
-9. Waits for the API and prints the chain id, height, genesis hash and miner
+8. Starts the node once and checks the API. If it fails, no task is registered.
+9. Registers the task `LoveriverEntangle` and starts it.
+10. Waits for the API and prints the chain id, height, genesis hash and miner
    address.
-10. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
+11. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
 
 ## Options
 
 | Option | Default | Use |
 | --- | --- | --- |
-| `-Branch` | `main` | Branch to install |
+| `-Branch` | `main` | Branch to install when no local source is present |
+| `-SourceRoot` | auto | Parent folder of `chain`; the packaged installer sets this |
 | `-InstallDir` | `C:\loveriver-entangle` | Code folder |
 | `-DataDir` | `C:\ProgramData\loveriver-entangle` | Data and keys |
 | `-P2PPort` | `20100` | Public peer port |

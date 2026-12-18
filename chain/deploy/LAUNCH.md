@@ -148,6 +148,15 @@ On Windows, pass `-FeeBurnTask` to add the monthly task. The burn deletes the fe
 
 ## Install on Windows
 
+Stop the old node first. The installer refuses to start when TCP `20100` or `8545` is already in use, so an old process cannot make the launch look ready.
+
+```powershell
+Stop-ScheduledTask -TaskName LoveriverEntangle -ErrorAction SilentlyContinue
+Get-NetTCPConnection -State Listen -LocalPort 20100,8545 -ErrorAction SilentlyContinue
+```
+
+The second command must print nothing. If it prints a PID, stop that process before you continue.
+
 Run in an elevated PowerShell on a Windows Server VPS:
 
 ```powershell
@@ -156,7 +165,7 @@ Invoke-WebRequest -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fia
 powershell -ExecutionPolicy Bypass -File $script -OpenFirewall
 ```
 
-To check the server first, add `-Check`. It changes nothing and exits 0 when the host is ready.
+To check the server first, add `-Check`. It changes nothing, fails when TCP `20100` or `8545` is in use, and exits 0 only when the host is ready.
 
 The script installs Node.js 24, creates the miner wallet, opens TCP `20100` in
 Windows Firewall, and starts the node as the task `LoveriverEntangle`. The API
