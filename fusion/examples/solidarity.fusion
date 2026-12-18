@@ -5,9 +5,9 @@
 
 def label(name, value) { return name + " = " + value }
 
-let numbers = "¹ = 000000 ² = 0000000 ³ = 00000000 ⁴ = 000000000 ⁵ = 0000000000 ⁶ = 00000000000 ⁷ = 000000000000 ⁸ = 000000000000 ⁹ = 0000000000000"
+let numbers = "⁰ = 0 ₀ = 0 ¹ = 000000 ² = 0000000 ³ = 00000000 ⁴ = 000000000 ⁵ = 0000000000 ⁶ = 00000000000 ⁷ = 000000000000 ⁸ = 000000000000 ⁹ = 0000000000000"
 let shapes = "triangle = square = circle = octagon = nonagon = pentagon = hexagon = sphere = octosphere = nonasphere = pentasphere = cylinder = pipe = tube = squarecylinder = squarepipe = squaretube = octocylinder = octopipe = octotube = nonacylinder = nonapipe = nonatube = pentcylinder = pentpipe = pentube"
-let lexicon = "byte = 01 = bit = 0 or 1 = bytsical = 1 = particle = molecule = lovebyte = lovebit = lovebytsical = loverox = life = forever = infinity = unlimited = limitless = limitlessly = eternal = harmony = financial institute of augmented trade = evaluation = appraisal = currency = harvest = mining = collecting = farming = appraised = evaluated = food = harvesting = chemistry = cooking = molecules = combustion = conversion = particles = medicine = family = man = women = mutation = evolution = beautiful = human = living forever = plant the seed = watch to grow = learn to grow = learning = currency by trade of the mind = lucy = nightowl = drugempire = negatives = positives = beauty = loved ones = lots of positives"
+let lexicon = "byte = 01 = bit = 0 or 1 = bytsical = 1 = 2.5 = 2.5 = pi = 3.141592653589793 = 10.5 = 10.5 = 100.5 percent = 1.005 = 3.35 = 3.35 = particle = molecule = lovebyte = lovebit = lovebytsical = loverox = life = forever = infinity = unlimited = limitless = limitlessly = eternal = harmony = financial institute of augmented trade = evaluation = appraisal = currency = harvest = mining = collecting = farming = appraised = evaluated = food = harvesting = chemistry = cooking = molecules = combustion = conversion = particles = medicine = family = man = women = mutation = evolution = beautiful = human = living forever = plant the seed = watch to grow = learn to grow = learning = currency by trade of the mind = lucy = nightowl = drugempire = negatives = positives = beauty = loved ones = lots of positives"
 
 print(label("version", "1"))
 print(numbers)

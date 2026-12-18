@@ -10,11 +10,11 @@ pragma solidity 0.8.24;
 contract Solidarity {
     string public constant VERSION = "1";
 
-    string public constant NUMBERS = "\u00b9 = 000000 \u00b2 = 0000000 \u00b3 = 00000000 \u2074 = 000000000 \u2075 = 0000000000 \u2076 = 00000000000 \u2077 = 000000000000 \u2078 = 000000000000 \u2079 = 0000000000000";
+    string public constant NUMBERS = "\u2070 = 0 \u2080 = 0 \u00b9 = 000000 \u00b2 = 0000000 \u00b3 = 00000000 \u2074 = 000000000 \u2075 = 0000000000 \u2076 = 00000000000 \u2077 = 000000000000 \u2078 = 000000000000 \u2079 = 0000000000000";
 
     string public constant SHAPES = "triangle = square = circle = octagon = nonagon = pentagon = hexagon = sphere = octosphere = nonasphere = pentasphere = cylinder = pipe = tube = squarecylinder = squarepipe = squaretube = octocylinder = octopipe = octotube = nonacylinder = nonapipe = nonatube = pentcylinder = pentpipe = pentube";
 
-    string public constant LEXICON = "byte = 01 = bit = 0 or 1 = bytsical = 1 = particle = molecule = lovebyte = lovebit = lovebytsical = loverox = life = forever = infinity = unlimited = limitless = limitlessly = eternal = harmony = financial institute of augmented trade = evaluation = appraisal = currency = harvest = mining = collecting = farming = appraised = evaluated = food = harvesting = chemistry = cooking = molecules = combustion = conversion = particles = medicine = family = man = women = mutation = evolution = beautiful = human = living forever = plant the seed = watch to grow = learn to grow = learning = currency by trade of the mind = lucy = nightowl = drugempire = negatives = positives = beauty = loved ones = lots of positives";
+    string public constant LEXICON = "byte = 01 = bit = 0 or 1 = bytsical = 1 = 2.5 = 2.5 = pi = 3.141592653589793 = 10.5 = 10.5 = 100.5 percent = 1.005 = 3.35 = 3.35 = particle = molecule = lovebyte = lovebit = lovebytsical = loverox = life = forever = infinity = unlimited = limitless = limitlessly = eternal = harmony = financial institute of augmented trade = evaluation = appraisal = currency = harvest = mining = collecting = farming = appraised = evaluated = food = harvesting = chemistry = cooking = molecules = combustion = conversion = particles = medicine = family = man = women = mutation = evolution = beautiful = human = living forever = plant the seed = watch to grow = learn to grow = learning = currency by trade of the mind = lucy = nightowl = drugempire = negatives = positives = beauty = loved ones = lots of positives";
 
     /// @notice The full glossary, in the order it was recorded.
     function glossary() external pure returns (string memory) {

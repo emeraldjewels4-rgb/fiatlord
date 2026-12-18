@@ -18,8 +18,8 @@ const solc = require('solc');
 const DATA = path.resolve(__dirname, '../../fusion/data/solidarity.json');
 const SOURCE = path.resolve(__dirname, '../Solidarity.sol');
 
-// Same mapping the generator uses: one superscript per entry in data.numbers.
-const SUPERSCRIPTS = '¹²³⁴⁵⁶⁷⁸⁹';
+// Same symbol order the generator uses: ⁰, ₀, then ¹..⁹ for data.numbers.
+const NUMBER_SYMBOLS = '⁰₀¹²³⁴⁵⁶⁷⁸⁹';
 
 function compile() {
   const source = fs.readFileSync(SOURCE, 'utf8');
@@ -43,7 +43,7 @@ function compile() {
 function expectedText() {
   const data = JSON.parse(fs.readFileSync(DATA, 'utf8'));
   const numbers = data.numbers
-    .map((digits, i) => `${SUPERSCRIPTS[i]} = ${digits}`)
+    .map((digits, i) => `${NUMBER_SYMBOLS[i]} = ${digits}`)
     .join(' ');
   const shapes = data.shapes.join(' = ');
   const lexicon = [
