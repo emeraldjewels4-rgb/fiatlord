@@ -8,6 +8,7 @@
 // or a real release; those are service-side paths.
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const ganache = require('ganache');
@@ -16,6 +17,29 @@ const solc = require('solc');
 
 const UNIT_SCALE = 10n ** 10n;
 const LOVERIVER_RECIPIENT = 'flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo';
+const LOVERIVER_BODY = '54f5bc5112ae5ab2da7c83766055959b73d5809e';
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+function base58Encode(bytes) {
+  let zeros = 0;
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros += 1;
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  let encoded = '';
+  while (value > 0n) {
+    encoded = BASE58_ALPHABET[Number(value % 58n)] + encoded;
+    value /= 58n;
+  }
+  return '1'.repeat(zeros) + encoded;
+}
+
+function loveriverAddress(bodyHex, version = 0x46) {
+  const body = Buffer.from(bodyHex, 'hex');
+  assert.equal(body.length, 20);
+  const payload = Buffer.concat([Buffer.from([version]), body]);
+  const checksum = crypto.createHash('sha256').update(payload).digest().subarray(0, 4);
+  return 'fl' + base58Encode(Buffer.concat([payload, checksum]));
+}
 
 function compile() {
   const source = fs.readFileSync(path.resolve(__dirname, '../NightOwlBridge.sol'), 'utf8');
@@ -219,11 +243,25 @@ async function main() {
     'signatures not sorted',
   );
 
-  // A malformed Loveriver recipient is refused before any burn.
-  await expectRevert(
-    () => bridge.connect(senders[4]).burn.staticCall(amount8, 'bad'),
-    'bad recipient',
-  );
+  // Bad Loveriver recipients are refused, including a full-length address
+  // with the wrong checksum, before the wrapped balance is burned.
+  assert.equal(loveriverAddress(LOVERIVER_BODY), LOVERIVER_RECIPIENT);
+  const badRecipients = [
+    'bad',
+    `${LOVERIVER_RECIPIENT.slice(0, -1)}p`, // valid base58, wrong checksum
+    `${LOVERIVER_RECIPIENT.slice(0, -1)}0`, // invalid base58 character
+    `fx${LOVERIVER_RECIPIENT.slice(2)}`, // wrong prefix
+    loveriverAddress(LOVERIVER_BODY, 0x47), // valid checksum, wrong version
+    `${LOVERIVER_RECIPIENT}1`, // wrong length
+  ];
+  const balanceBeforeBadBurns = await bridge.balanceOf(recipient);
+  for (const badRecipient of badRecipients) {
+    await expectRevert(
+      () => bridge.connect(senders[4]).burn.staticCall(amount8, badRecipient),
+      'bad recipient',
+    );
+  }
+  assert.equal(await bridge.balanceOf(recipient), balanceBeforeBadBurns);
 
   // Burning emits the release request and clears the wrapped balance.
   const burnTx = await bridge.connect(senders[4]).burn(amount8, LOVERIVER_RECIPIENT);

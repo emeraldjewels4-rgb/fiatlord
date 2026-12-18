@@ -12,6 +12,7 @@
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { bridgeServiceStatus } from "./bridge-status.ts";
 import { createBisqMarketsClient } from "./bisq-markets.ts";
 import { createBlinkClient } from "./blink.ts";
 import { createDataHub } from "./data-hub.ts";
@@ -115,6 +116,8 @@ Commands:
 
   upgrade plan                 Evaluate an upgrade manifest; plan/export only, never applies or activates.
   upgrade plan --fusion        Emit the plan as a declarative Fusion policy.
+  bridge status                List reserved bridge replay keys and stuck mint or release items.
+  bridge reconcile             Read-only alias for bridge status; sends no transaction.
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
@@ -162,6 +165,7 @@ Options:
   --evm-rpc <url>      EVM JSON-RPC endpoint for swap.
   --height <n>         Height for upgrade plan.
   --manifest <path>    Upgrade manifest for upgrade plan.
+  --store <path>       Bridge replay store for bridge status/reconcile. Env: BRIDGE_STORE_PATH.
   --activated <ids>    Comma-separated release ids already applied.
   --broadcast          Send the swap; without it the transactions are only signed.
   --no-approve         Refuse an ERC-20 approval instead of preparing it.
@@ -196,7 +200,7 @@ Environment:
   BLINK_API_KEY, BLINK_API_URL,
   MONERO_RPC_URL,
   DOGECOIN_RPC_URL,
-  BISQ_MARKETS_URL, P2POOL_URL
+  BISQ_MARKETS_URL, P2POOL_URL, BRIDGE_STORE_PATH
 `;
 
 interface ParsedArgs {
@@ -1094,6 +1098,21 @@ async function upgrade(flags: Map<string, string>, positional: string[]): Promis
   await writeJsonOutput(plan, flags);
 }
 
+async function bridge(flags: Map<string, string>, positional: readonly string[]): Promise<void> {
+  const action = positional[0] ?? "status";
+  if ((action !== "status" && action !== "reconcile") || positional.length > 1) {
+    throw new ChainError(
+      "usage: bridge status|reconcile --store <path> [--out <path>]",
+      "bad_command",
+    );
+  }
+  const storePath = flags.get("store") ?? process.env.BRIDGE_STORE_PATH;
+  if (!storePath || storePath === "true") {
+    throw new ChainError("--store is required (or BRIDGE_STORE_PATH)", "missing_flag");
+  }
+  await writeJsonOutput(bridgeServiceStatus(storePath), flags);
+}
+
 async function runHubServer(flags: Map<string, string>): Promise<void> {
   const port = flags.get("port") ? Number(flags.get("port")) : 8700;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -1192,6 +1211,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "upgrade":
       await upgrade(args.flags, args.positional);
+      return;
+    case "bridge":
+      await bridge(args.flags, args.positional);
       return;
     case "hub-server":
       await runHubServer(args.flags);

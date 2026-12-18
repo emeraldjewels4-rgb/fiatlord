@@ -224,3 +224,99 @@ test("the service mints and releases once per chain transaction", async () => {
     /configured bridge/,
   );
 });
+
+test("the service rejects a validator or threshold mismatch before reserving or minting", async () => {
+  const signers = wallets(3);
+  const validators = signers
+    .map((signer) => signer.address)
+    .sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+  const bridge = Wallet.createRandom().address;
+  const recipient = Wallet.createRandom().address;
+  const deposit = {
+    txHash: `0x${"11".repeat(32)}`,
+    to: LOVERIVER_DEPOSIT,
+    amount8: 1_000n,
+    memo: bridgeDepositMemo(8453n, recipient),
+  };
+  let onChainConfig: { validators: string[]; threshold: bigint } = {
+    validators,
+    threshold: 2n,
+  };
+  let readError: Error | null = null;
+  let reservations = 0;
+  let signatures = 0;
+  let mints = 0;
+  const service = new BridgeService({
+    loveriverChainId: LOVERIVER_CHAIN,
+    depositAddress: LOVERIVER_DEPOSIT,
+    chains: { "8453": { bridge } },
+    validators,
+    threshold: 2,
+    signer: {
+      async sign(digest) {
+        signatures += 1;
+        return signDigest(digest, signers.slice(0, 2));
+      },
+    },
+    store: {
+      reserve() {
+        reservations += 1;
+        return true;
+      },
+    },
+    evm: {
+      async mint() {
+        mints += 1;
+        return `0x${"cd".repeat(32)}`;
+      },
+      async readConfig(chainId, contract) {
+        assert.equal(chainId, 8453n);
+        assert.equal(contract.toLowerCase(), bridge.toLowerCase());
+        if (readError) throw readError;
+        return onChainConfig;
+      },
+    },
+    loveriver: {
+      async release() {
+        throw new Error("unexpected release");
+      },
+    },
+  });
+
+  onChainConfig = {
+    validators: [validators[0]!, Wallet.createRandom().address, validators[2]!],
+    threshold: 2n,
+  };
+  await assert.rejects(
+    () => service.handleDeposit(deposit),
+    /validators .* do not match the deployed contract/,
+  );
+  assert.equal(reservations, 0);
+  assert.equal(signatures, 0);
+  assert.equal(mints, 0);
+
+  onChainConfig = { validators, threshold: 3n };
+  await assert.rejects(
+    () => service.handleDeposit(deposit),
+    /threshold 2 does not match deployed contract threshold 3/,
+  );
+  assert.equal(reservations, 0);
+  assert.equal(signatures, 0);
+  assert.equal(mints, 0);
+
+  onChainConfig = { validators, threshold: 2n };
+  readError = new Error("RPC down");
+  await assert.rejects(
+    () => service.handleDeposit(deposit),
+    /cannot read deployed bridge config for chain 8453: RPC down/,
+  );
+  assert.equal(reservations, 0);
+  assert.equal(signatures, 0);
+  assert.equal(mints, 0);
+
+  readError = null;
+  assert.equal(await service.handleDeposit(deposit), `0x${"cd".repeat(32)}`);
+  assert.equal(reservations, 1);
+  assert.equal(signatures, 1);
+  assert.equal(mints, 1);
+});

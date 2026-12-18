@@ -9,6 +9,7 @@
 import { Contract, type EventLog, type Provider, type Signer } from "ethers";
 import {
   parseBridgeDepositMemo,
+  type BridgeContractConfig,
   type BridgeDeposit,
   type BridgeService,
   type EvmMinter,
@@ -25,6 +26,8 @@ const BRIDGE_ABI = [
   "function mint(address to, uint256 amount8, uint256 nonce, uint256 deadline, bytes[] signatures)",
   "function burn(uint256 amount8, string loveriverRecipient)",
   "function balanceOf(address owner) view returns (uint256)",
+  "function threshold() view returns (uint256)",
+  "function validators(uint256) view returns (address)",
   "event Burn(address indexed from, uint256 amount8, string loveriverRecipient)",
 ];
 
@@ -36,16 +39,71 @@ export interface JsonRpcEvmBridgeOptions {
   waitForReceipt?: boolean;
 }
 
-/** Sends the contract mint and burn calls. */
+/** Sends the contract mint and burn calls and reads its validator config. */
 export class JsonRpcEvmBridge implements EvmMinter {
   private readonly contract: Contract;
+  private readonly bridge: string;
+  private readonly provider: Provider;
 
   constructor(options: JsonRpcEvmBridgeOptions) {
     this.contract = new Contract(options.bridge, BRIDGE_ABI, options.signer);
+    this.bridge = options.bridge;
+    this.provider = options.provider;
     this.waitForReceipt = options.waitForReceipt ?? true;
   }
 
   private readonly waitForReceipt: boolean;
+
+  async readConfig(chainId: bigint, bridge: string): Promise<BridgeContractConfig> {
+    if (bridge.toLowerCase() !== this.bridge.toLowerCase()) {
+      throw new ChainError(
+        `bridge contract ${bridge} does not match configured bridge ${this.bridge}`,
+        "bridge_config",
+      );
+    }
+    const network = await this.provider.getNetwork();
+    if (network.chainId !== chainId) {
+      throw new ChainError(
+        `bridge contract chain ${network.chainId} does not match configured chain ${chainId}`,
+        "bridge_config",
+      );
+    }
+
+    let threshold: bigint;
+    try {
+      threshold = (await this.contract.getFunction("threshold").staticCall()) as bigint;
+    } catch (error) {
+      throw new ChainError(
+        `cannot read deployed bridge threshold: ${error instanceof Error ? error.message : String(error)}`,
+        "bridge_config",
+      );
+    }
+
+    const validators: string[] = [];
+    for (let index = 0; ; index += 1) {
+      try {
+        const validator = (await this.contract
+          .getFunction("validators")
+          .staticCall(index)) as string;
+        validators.push(validator);
+      } catch (error) {
+        if (
+          index > 0 &&
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          (error as { code?: unknown }).code === "CALL_EXCEPTION"
+        ) {
+          break;
+        }
+        throw new ChainError(
+          `cannot read deployed bridge validator ${index}: ${error instanceof Error ? error.message : String(error)}`,
+          "bridge_config",
+        );
+      }
+    }
+    return { validators, threshold };
+  }
 
   async mint(auth: MintAuthorization, signatures: string[]): Promise<string> {
     const tx = await this.contract.getFunction("mint")(

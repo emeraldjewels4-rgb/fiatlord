@@ -21,6 +21,7 @@ contract NightOwlBridge {
 
     /// @dev 1 NIGHTOWL is 10^8 units; the wrapped coin has 18 decimals.
     uint256 public constant UNIT_SCALE = 10 ** 10;
+    uint256 private constant LOVERIVER_ADDRESS_VERSION = 0x46;
     uint256 private constant SECP256K1N_HALF =
         0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
 
@@ -110,7 +111,7 @@ contract NightOwlBridge {
     /// @notice Burn wrapped NIGHTOWL and ask the validators for a release.
     /// @param amount8 The amount in 8-decimal NIGHTOWL units.
     /// @param loveriverRecipient The `fl...` address that should receive the
-    ///        native coin on Loveriver.
+    ///        native coin on Loveriver. It must have a valid base58 checksum.
     function burn(uint256 amount8, string calldata loveriverRecipient)
         external
         whenNotPaused
@@ -237,8 +238,51 @@ contract NightOwlBridge {
 
     function _isLoveriverRecipient(string calldata recipient) private pure returns (bool) {
         bytes calldata data = bytes(recipient);
-        if (data.length < 30 || data.length > 42) return false;
-        return uint8(data[0]) == 0x66 && uint8(data[1]) == 0x6c;
+        if (data.length != 36) return false;
+        if (uint8(data[0]) != 0x66 || uint8(data[1]) != 0x6c) return false;
+
+        uint256 value = 0;
+        for (uint256 i = 2; i < data.length; i++) {
+            uint256 digit = _base58Digit(uint8(data[i]));
+            if (digit >= 58) return false;
+            value = value * 58 + digit;
+        }
+
+        // The decoded payload is 25 bytes: version 0x46, 20-byte address body
+        // and a 4-byte SHA-256 checksum of the first 21 bytes.
+        if ((value >> 192) != LOVERIVER_ADDRESS_VERSION) return false;
+
+        bytes memory payload = new bytes(21);
+        uint256 shifted = value >> 32;
+        for (uint256 i = 21; i > 0; i--) {
+            payload[i - 1] = bytes1(uint8(shifted));
+            shifted >>= 8;
+        }
+        return
+            uint32(uint256(sha256(payload)) >> 224) ==
+            uint32(value);
+    }
+
+    function _base58Digit(uint8 character) private pure returns (uint256) {
+        if (character >= 0x31 && character <= 0x39) {
+            return uint256(character) - 0x31;
+        }
+        if (character >= 0x41 && character <= 0x48) {
+            return uint256(character) - 0x41 + 9;
+        }
+        if (character >= 0x4a && character <= 0x4e) {
+            return uint256(character) - 0x4a + 17;
+        }
+        if (character >= 0x50 && character <= 0x5a) {
+            return uint256(character) - 0x50 + 22;
+        }
+        if (character >= 0x61 && character <= 0x6b) {
+            return uint256(character) - 0x61 + 33;
+        }
+        if (character >= 0x6d && character <= 0x7a) {
+            return uint256(character) - 0x6d + 44;
+        }
+        return 58;
     }
 
     function _transfer(address from, address to, uint256 value) internal {

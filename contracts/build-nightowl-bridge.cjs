@@ -53,6 +53,28 @@ function compileSource() {
   return { source, compiled, creation, runtime, warnings: (out.errors || []).length };
 }
 
+function verificationInput(source, record) {
+  return {
+    language: 'Solidity',
+    sources: { 'NightOwlBridge.sol': { content: source } },
+    settings: {
+      optimizer: {
+        enabled: Boolean(record.settings.optimizer),
+        runs: record.settings.optimizerRuns,
+      },
+      evmVersion: record.settings.evmVersion,
+      viaIR: Boolean(record.settings.viaIR),
+      metadata: { bytecodeHash: record.settings.metadataBytecodeHash },
+      remappings: record.settings.remappings || [],
+      outputSelection: {
+        '*': {
+          '*': ['evm.bytecode.object', 'evm.deployedBytecode.object', 'metadata', 'abi'],
+        },
+      },
+    },
+  };
+}
+
 function makeRecordFrom({ source, compiled, creation, runtime, warnings }) {
   const metadata = JSON.parse(compiled.metadata);
   const compiler = solc.version();
@@ -150,4 +172,5 @@ module.exports = {
   record,
   verifyRecord,
   compileVerified,
+  verificationInput,
 };

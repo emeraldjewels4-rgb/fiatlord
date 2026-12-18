@@ -1306,7 +1306,7 @@ const CHECKED_TICKER = {
 {
   const bundle = "console.log('bundle');\n";
   const env = host({
-    "/assets/index-87a7946b18f5.js": {
+    "/assets/index-cb7e60f392d3.js": {
       body: bundle,
       headers: {
         "content-type": "text/javascript; charset=utf-8",
@@ -1315,7 +1315,7 @@ const CHECKED_TICKER = {
     },
   });
   const worker = await load();
-  const { response, body } = await call(worker, "/assets/index-87a7946b18f5.js", { env });
+  const { response, body } = await call(worker, "/assets/index-cb7e60f392d3.js", { env });
 
   eq("asset status", response.status, 200);
   eq("asset cache", response.headers.get("cache-control"), IMMUTABLE);

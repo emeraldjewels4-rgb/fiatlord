@@ -1219,8 +1219,15 @@ included. The patch is three expressions and nothing else:
 - The chip renders a third state, `Carried prices`, with the row's age and `not
   live`, in sky where live is emerald and simulated is amber.
 
-That is the whole UI change; no other bytes differ. The patched file is
-`assets/index-87a7946b18f5.js`, named by the first 12 hex of the sha256 of its
+The bundle was patched again for the LoveWeb network list: the built-in
+`LoveWebConnection` chain (`0x1237`) is named `LoveWeb Entangle` and uses
+`NIGHTOWL` as its native currency symbol, and the custom network cap is 5,000
+so all chains from a network source can load. The shell adds a hub with the
+LoveWebConnection link, live source checks, and `Load all sources`, which
+fetches the configured API feed and `chainid.network` and saves every usable
+chain in `localStorage["fiatlord_networks_v1"]` for the dashboard to read.
+The patched file is
+`assets/index-cb7e60f392d3.js`, named by the first 12 hex of the sha256 of its
 own bytes rather than by Vite's hash -- the file is not a build output, so the
 name says what it is and still matches the bytes. `.github/check_shell_bytes.py`
 and `build/check_site_worker.mjs` name the current bundle: an intended change to
@@ -1229,7 +1236,7 @@ both checks.
 
 | file | bytes | sha256 |
 | --- | --- | --- |
-| `assets/index-87a7946b18f5.js` | 974,646 | `87a7946b18f59404ff97c7cb594b66fffa9d9f34c763afa6056fb7e0bea3de7f` |
+| `assets/index-cb7e60f392d3.js` | 974,652 | `cb7e60f392d322e2fd814fa15281fdef5de7c4304a209c5f8f0cd3e569aba0b2` |
 | `assets/index-6o21nwvo.css` | 77,158 | `7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0` |
 
 The CSS name is the one the shell asked for; the JS name is not. Treat both as

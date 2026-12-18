@@ -24,7 +24,7 @@ import {
   verifyMessage,
 } from "ethers";
 import { isValidAddress } from "./crypto.ts";
-import { ChainError } from "./errors.ts";
+import { ChainError, errorMessage } from "./errors.ts";
 
 export const BRIDGE_MEMO_PREFIX = "bridge";
 export const DEFAULT_MINT_TTL_SECONDS = 300;
@@ -77,8 +77,19 @@ export interface BridgeSigningService {
   sign(digest: string): Promise<string[]>;
 }
 
+export interface BridgeContractConfig {
+  validators: string[];
+  threshold: bigint | number;
+}
+
+export interface BridgeContractConfigReader {
+  readConfig(chainId: bigint, bridge: string): Promise<BridgeContractConfig>;
+}
+
 export interface EvmMinter {
   mint(auth: MintAuthorization, signatures: string[]): Promise<string>;
+  /** Optional contract state reader used before a mint is signed or sent. */
+  readConfig?(chainId: bigint, bridge: string): Promise<BridgeContractConfig>;
 }
 
 export interface LoveriverReleaser {
@@ -343,6 +354,8 @@ export interface BridgeServiceOptions {
   signer: BridgeSigningService;
   store: BridgeStore;
   evm: EvmMinter;
+  /** Reads the deployed validator list and threshold. Defaults to evm.readConfig. */
+  contractConfig?: BridgeContractConfigReader;
   loveriver: LoveriverReleaser;
 }
 
@@ -361,6 +374,7 @@ export class BridgeService {
   private readonly signer: BridgeSigningService;
   private readonly store: BridgeStore;
   private readonly evm: EvmMinter;
+  private readonly contractConfig: BridgeContractConfigReader | null;
   private readonly loveriver: LoveriverReleaser;
 
   constructor(options: BridgeServiceOptions) {
@@ -401,7 +415,77 @@ export class BridgeService {
     this.signer = options.signer;
     this.store = options.store;
     this.evm = options.evm;
+    this.contractConfig =
+      options.contractConfig ??
+      (typeof options.evm.readConfig === "function"
+        ? { readConfig: options.evm.readConfig.bind(options.evm) }
+        : null);
     this.loveriver = options.loveriver;
+  }
+
+  /**
+   * Compare the service validator set and threshold with the deployed bridge.
+   * A mismatch fails before a mint reserves a replay key, signs or sends.
+   */
+  async checkContractConfig(chainId: bigint | number): Promise<void> {
+    const id = BigInt(chainId);
+    const chain = this.chains[id.toString()];
+    if (!chain) {
+      throw new ChainError(`bridge chain ${id} is not configured`, "bridge_chain");
+    }
+    if (!this.contractConfig) return;
+
+    let onChain: BridgeContractConfig;
+    try {
+      onChain = await this.contractConfig.readConfig(id, chain.bridge);
+    } catch (error) {
+      throw new ChainError(
+        `cannot read deployed bridge config for chain ${id}: ${errorMessage(error)}`,
+        "bridge_config",
+      );
+    }
+
+    let onChainValidators: string[];
+    try {
+      if (!Array.isArray(onChain.validators)) {
+        throw new Error("validators is not an array");
+      }
+      onChainValidators = onChain.validators.map((validator) => {
+        if (!isAddress(validator)) throw new Error(`invalid validator ${String(validator)}`);
+        return getAddress(validator);
+      });
+    } catch (error) {
+      throw new ChainError(
+        `deployed bridge config for chain ${id} has an invalid validator list: ${errorMessage(error)}`,
+        "bridge_config",
+      );
+    }
+    if (
+      onChainValidators.length !== this.validators.length ||
+      onChainValidators.some((validator, index) => validator !== this.validators[index])
+    ) {
+      throw new ChainError(
+        `bridge validators for chain ${id} do not match the deployed contract: ` +
+          `service [${this.validators.join(",")}], contract [${onChainValidators.join(",")}]`,
+        "bridge_config",
+      );
+    }
+
+    let onChainThreshold: bigint;
+    try {
+      onChainThreshold = BigInt(onChain.threshold);
+    } catch (error) {
+      throw new ChainError(
+        `deployed bridge config for chain ${id} has an invalid threshold: ${errorMessage(error)}`,
+        "bridge_config",
+      );
+    }
+    if (onChainThreshold !== BigInt(this.threshold)) {
+      throw new ChainError(
+        `bridge threshold ${this.threshold} does not match deployed contract threshold ${onChainThreshold} on chain ${id}`,
+        "bridge_config",
+      );
+    }
   }
 
   /** Return null when this deposit was already processed. */
@@ -416,6 +500,8 @@ export class BridgeService {
     if (!chain) {
       throw new ChainError(`bridge chain ${chainId} is not configured`, "bridge_chain");
     }
+
+    await this.checkContractConfig(chainId);
 
     const key = `mint:${chainId.toString()}:${txHash}`;
     if (!this.store.reserve(key)) return null;

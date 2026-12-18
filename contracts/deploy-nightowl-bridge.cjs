@@ -15,14 +15,21 @@
 // pinned build record, compiles the contract, deploys it, checks the on-chain
 // runtime bytecode hash, reads the deployed owner, validator set and threshold
 // back, and saves the deployment record.
+// Set DEPLOYER_PRIVATE_KEY in the environment. Do not pass --private-key on
+// the command line; it is visible in shell history and process lists. The
+// script warns when --private-key is used.
 // Use --compile-only to check the build without RPC access, --dry-run to check
 // the config, RPC chain and build and simulate the deployment with a gas
 // estimate and balance check without sending a transaction, or --verify to
 // recheck an existing deployment against its record and the service config.
+// Add --publish-source to a deploy to publish the source and compiler settings
+// to Sourcify or an Etherscan-compatible block explorer and wait until the
+// published source matches the deployed bytecode.
 
 const fs = require("node:fs");
 const path = require("node:path");
 const {
+  AbiCoder,
   Contract,
   ContractFactory,
   JsonRpcProvider,
@@ -31,20 +38,23 @@ const {
   isAddress,
   keccak256,
 } = require("ethers");
-const { compileVerified } = require("./build-nightowl-bridge.cjs");
+const { compileVerified, verificationInput } = require("./build-nightowl-bridge.cjs");
 
 const USAGE = `Usage:
   node deploy-nightowl-bridge.cjs --compile-only
   node deploy-nightowl-bridge.cjs --dry-run --chain-id <id> --owner <address> --validators <address,address,...> --threshold <n> [options]
   node deploy-nightowl-bridge.cjs --chain-id <id> --owner <address> --validators <address,address,...> --threshold <n> --record <path> [options]
   node deploy-nightowl-bridge.cjs --verify --record <path> --service-config <path> [--expected-owner <address>] [options]
+  node deploy-nightowl-bridge.cjs --transfer-ownership <newOwner> --record <path> [options]
+  node deploy-nightowl-bridge.cjs --accept-ownership --record <path> [options]
 
 Options:
   --rpc-url <url>         EVM testnet JSON-RPC URL. Env: TESTNET_RPC_URL
-  --private-key <key>     Deployer key. Env: DEPLOYER_PRIVATE_KEY
+  --private-key <key>     Deployer key; leaks through shell history and process lists. Prefer env: DEPLOYER_PRIVATE_KEY
   --owner <address>       Contract owner address (required; may be a multisig)
   --validators <list>     Sorted, comma-separated validator addresses
-  --threshold <n>         Signature threshold, 1 to validator count
+  --threshold <n>         Signature threshold, 2 to validator count (1 needs --allow-threshold-one)
+  --allow-threshold-one   Accept a weak 1-of-N threshold; deploy and dry-run only
   --chain-id <id>         Required allowlisted testnet chain id. Env: TESTNET_CHAIN_ID
   --confirmations <n>     Blocks to wait after deployment (default: 1)
   --record <path>         Deployment record to write on deploy or read with --verify
@@ -53,13 +63,29 @@ Options:
   --compile-only          Compile and check the pinned build record; no RPC or key needed
   --dry-run               Check config, simulate deploy, estimate gas and check balance; no transaction
   --verify                Recheck a deployment against --record and --service-config
+  --transfer-ownership <address> Start ownership transfer to a new owner (current owner key)
+  --accept-ownership      Accept ownership as the pending owner (pending owner key)
+  --publish-source        After deploy, publish the source and wait for a confirmed match
+  --source-verifier <name> Sourcify or Etherscan-compatible explorer API (default: sourcify). Env: SOURCE_VERIFIER
+  --sourcify-url <url>    Sourcify server URL (default: https://sourcify.dev/server). Env: SOURCIFY_API_URL
+  --explorer-api-url <url> Explorer API URL (default: https://api.etherscan.io/v2/api). Env: EXPLORER_API_URL
+  --explorer-api-key <key> Explorer API key. Env: ETHERSCAN_API_KEY or EXPLORER_API_KEY
+  --source-verify-timeout <seconds> Match wait limit (default: 180). Env: SOURCE_VERIFY_TIMEOUT
   --help                  Show this text
 
 The owner must be a nonzero address. It does not have to be the deployer.
-The validator list must be sorted from lowest to highest address. Deploy and
-dry-run require an explicit testnet chain id. Verify reads the chain id from the
-record. This script is for testnets only. It does not accept a mainnet chain id
-or an unknown chain id.`;
+The validator list must be sorted from lowest to highest address. A threshold
+of 1 is weak; deploy and dry-run reject it unless you also pass
+--allow-threshold-one. Deploy and dry-run require an explicit testnet chain id.
+Verify and the ownership commands read the chain id from the record. The
+ownership commands use the key of the current owner to start a transfer and
+the key of the pending owner to accept it. Both update the deployment record.
+This script is for testnets only. It does not accept a mainnet chain id or an
+unknown chain id. Source verification is optional and needs --publish-source.
+It cannot be combined with --compile-only, --dry-run or --verify.
+Use DEPLOYER_PRIVATE_KEY in the environment. --private-key is kept for
+compatibility and prints a warning because it can leak through shell history
+and process lists.`;
 
 const KNOWN_MAINNETS = new Set([
   1n, 10n, 56n, 100n, 137n, 250n, 324n, 1101n, 5000n, 8453n, 42161n, 43114n,
@@ -90,6 +116,14 @@ const KNOWN_TESTNETS = new Map([
   [168587773n, "Blast Sepolia"],
 ]);
 
+const PUBLISH_SOURCE_OPTIONS = [
+  "source-verifier",
+  "sourcify-url",
+  "explorer-api-url",
+  "explorer-api-key",
+  "source-verify-timeout",
+];
+
 const VALUE_OPTIONS = [
   "rpc-url",
   "private-key",
@@ -101,14 +135,49 @@ const VALUE_OPTIONS = [
   "record",
   "service-config",
   "expected-owner",
+  "transfer-ownership",
+  ...PUBLISH_SOURCE_OPTIONS,
 ];
 
-const BOOLEAN_OPTIONS = ["compile-only", "dry-run", "verify"];
+const BOOLEAN_OPTIONS = [
+  "compile-only",
+  "dry-run",
+  "verify",
+  "publish-source",
+  "allow-threshold-one",
+  "accept-ownership",
+];
 const HASH_PATTERN = /^0x[0-9a-fA-F]{64}$/;
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+const DEFAULT_SOURCIFY_URL = "https://sourcify.dev/server";
+const DEFAULT_EXPLORER_API_URL = "https://api.etherscan.io/v2/api";
+const DEFAULT_SOURCE_VERIFY_TIMEOUT_SECONDS = 180;
+const SOURCIFY_MATCHES = new Set(["match", "exact_match"]);
+const EXPLORER_PAGE_BASES = new Map([
+  ["11155111", "https://sepolia.etherscan.io"],
+  ["17000", "https://holesky.etherscan.io"],
+  ["560048", "https://hoodi.etherscan.io"],
+  ["5", "https://goerli.etherscan.io"],
+  ["97", "https://testnet.bscscan.com"],
+  ["80002", "https://amoy.polygonscan.com"],
+  ["421614", "https://sepolia.arbiscan.io"],
+  ["11155420", "https://sepolia-optimism.etherscan.io"],
+  ["84532", "https://sepolia.basescan.org"],
+  ["43113", "https://testnet.snowtrace.io"],
+  ["534351", "https://sepolia.scrollscan.com"],
+  ["59141", "https://sepolia.lineascan.build"],
+]);
 const BRIDGE_READ_ABI = [
   "function owner() view returns (address)",
+  "function pendingOwner() view returns (address)",
   "function threshold() view returns (uint256)",
   "function validators(uint256) view returns (address)",
+];
+const BRIDGE_OWNERSHIP_ABI = [
+  "function owner() view returns (address)",
+  "function pendingOwner() view returns (address)",
+  "function transferOwnership(address nextOwner)",
+  "function acceptOwnership()",
 ];
 
 class UsageError extends Error {}
@@ -160,6 +229,29 @@ function parseUrl(value) {
     throw usageError("--rpc-url must use http or https");
   }
   return url.toString();
+}
+
+function parseApiUrl(value, option) {
+  let url;
+  try {
+    url = new URL(String(value).trim());
+  } catch {
+    throw usageError(`${option} is not a valid URL`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw usageError(`${option} must use http or https`);
+  }
+  if (url.search || url.hash) {
+    throw usageError(`${option} must not have a query or hash`);
+  }
+  return url.toString().replace(/\/+$/, "");
+}
+
+function parseSourceVerifier(value) {
+  const raw = String(value).trim().toLowerCase();
+  if (raw === "sourcify") return "sourcify";
+  if (raw === "etherscan" || raw === "explorer") return "etherscan";
+  throw usageError("--source-verifier must be sourcify or etherscan");
 }
 
 function parseKey(value) {
@@ -238,23 +330,62 @@ function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const compileOnly = parsed.values.get("compile-only") === true;
   const dryRun = parsed.values.get("dry-run") === true;
   const verify = parsed.values.get("verify") === true;
+  const publishSource = parsed.values.get("publish-source") === true;
+  const allowThresholdOne = parsed.values.get("allow-threshold-one") === true;
+  const transferOwnership = parsed.values.has("transfer-ownership");
+  const acceptOwnership = parsed.values.get("accept-ownership") === true;
+  const ownershipMode = transferOwnership || acceptOwnership;
+  if (transferOwnership && acceptOwnership) {
+    throw usageError("Use either --transfer-ownership or --accept-ownership, not both");
+  }
+  if (ownershipMode && (compileOnly || dryRun || verify)) {
+    throw usageError(
+      "Ownership commands cannot be combined with --compile-only, --dry-run or --verify",
+    );
+  }
+  if (ownershipMode && publishSource) {
+    throw usageError("--publish-source is only for deploy");
+  }
+  if (ownershipMode && allowThresholdOne) {
+    throw usageError("--allow-threshold-one is only for deploy");
+  }
   if (compileOnly && dryRun) {
     throw usageError("Use either --compile-only or --dry-run, not both");
   }
   if (verify && (compileOnly || dryRun)) {
     throw usageError("--verify cannot be combined with --compile-only or --dry-run");
   }
+  if (publishSource && dryRun) {
+    throw usageError("--publish-source cannot be combined with --dry-run");
+  }
+  if (publishSource && verify) {
+    throw usageError("--publish-source is only for deploy");
+  }
   if (compileOnly) {
     const conflict = VALUE_OPTIONS.find((name) => parsed.values.has(name));
     if (conflict) {
       throw usageError(`--compile-only cannot be combined with --${conflict}`);
     }
+    if (publishSource) {
+      throw usageError("--compile-only cannot be combined with --publish-source");
+    }
+    if (allowThresholdOne) {
+      throw usageError("--compile-only cannot be combined with --allow-threshold-one");
+    }
     return { help: false, mode: "compile-only", compileOnly: true, dryRun: false };
   }
 
   if (verify) {
-    const conflict = ["private-key", "owner", "validators", "threshold", "chain-id", "confirmations"]
-      .find((name) => parsed.values.has(name));
+    const conflict = [
+      "private-key",
+      "owner",
+      "validators",
+      "threshold",
+      "chain-id",
+      "confirmations",
+      "allow-threshold-one",
+      ...PUBLISH_SOURCE_OPTIONS,
+    ].find((name) => parsed.values.has(name));
     if (conflict) {
       throw usageError(`--verify cannot be combined with --${conflict}`);
     }
@@ -284,13 +415,109 @@ function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const rpcValue = parsed.values.get("rpc-url") ?? env.TESTNET_RPC_URL;
   if (!rpcValue) throw usageError("Missing --rpc-url (or TESTNET_RPC_URL)");
   const keyValue = parsed.values.get("private-key") ?? env.DEPLOYER_PRIVATE_KEY;
-  if (!keyValue) throw usageError("Missing --private-key (or DEPLOYER_PRIVATE_KEY)");
+  if (!keyValue) {
+    throw usageError(
+      "Missing --private-key (or DEPLOYER_PRIVATE_KEY); prefer DEPLOYER_PRIVATE_KEY in the environment",
+    );
+  }
+  if (ownershipMode) {
+    const conflict = [
+      "owner",
+      "validators",
+      "threshold",
+      "chain-id",
+      "service-config",
+      "expected-owner",
+      ...PUBLISH_SOURCE_OPTIONS,
+    ].find((name) => parsed.values.has(name));
+    if (conflict) {
+      throw usageError(`Ownership commands cannot be combined with --${conflict}`);
+    }
+    const recordValue = parsed.values.get("record");
+    if (!recordValue) throw usageError("Missing --record");
+    const confirmationsValue = parsed.values.get("confirmations") ?? "1";
+    const confirmations = parseInteger("confirmations", confirmationsValue, 1);
+    const nextOwner = transferOwnership
+      ? parseOwner(parsed.values.get("transfer-ownership"), "--transfer-ownership")
+      : null;
+    return {
+      help: false,
+      mode: transferOwnership ? "transfer-ownership" : "accept-ownership",
+      compileOnly: false,
+      dryRun: false,
+      verify: false,
+      rpcUrl: parseUrl(String(rpcValue)),
+      privateKey: parseKey(keyValue),
+      recordPath: String(recordValue),
+      confirmations,
+      nextOwner,
+    };
+  }
   const serviceConfigValue = parsed.values.get("service-config");
   if (serviceConfigValue) {
     throw usageError("--service-config is only for --verify");
   }
   if (parsed.values.has("expected-owner")) {
     throw usageError("--expected-owner is only for --verify");
+  }
+  const sourceOption = PUBLISH_SOURCE_OPTIONS.find((name) => parsed.values.has(name));
+  if (!publishSource && sourceOption) {
+    throw usageError(`--${sourceOption} requires --publish-source`);
+  }
+  let sourceVerification = null;
+  if (publishSource) {
+    const verifierValue =
+      parsed.values.get("source-verifier") ?? env.SOURCE_VERIFIER ?? "sourcify";
+    const provider = parseSourceVerifier(verifierValue);
+    if (
+      provider === "sourcify" &&
+      (parsed.values.has("explorer-api-url") || parsed.values.has("explorer-api-key"))
+    ) {
+      throw usageError(
+        "--explorer-api-url and --explorer-api-key require --source-verifier etherscan",
+      );
+    }
+    if (provider === "etherscan" && parsed.values.has("sourcify-url")) {
+      throw usageError("--sourcify-url is only for --source-verifier sourcify");
+    }
+    const timeoutValue =
+      parsed.values.get("source-verify-timeout") ??
+      env.SOURCE_VERIFY_TIMEOUT ??
+      String(DEFAULT_SOURCE_VERIFY_TIMEOUT_SECONDS);
+    const timeoutSeconds = parseInteger("source-verify-timeout", timeoutValue, 1);
+    if (timeoutSeconds > 3600) {
+      throw usageError("--source-verify-timeout must be at most 3600 seconds");
+    }
+    if (provider === "sourcify") {
+      sourceVerification = {
+        provider,
+        apiUrl: parseApiUrl(
+          parsed.values.get("sourcify-url") ?? env.SOURCIFY_API_URL ?? DEFAULT_SOURCIFY_URL,
+          "--sourcify-url",
+        ),
+        apiKey: null,
+        timeoutMs: timeoutSeconds * 1000,
+      };
+    } else {
+      const keyValue =
+        parsed.values.get("explorer-api-key") ?? env.EXPLORER_API_KEY ?? env.ETHERSCAN_API_KEY;
+      if (keyValue === undefined || String(keyValue).trim() === "") {
+        throw usageError(
+          "Missing --explorer-api-key (or ETHERSCAN_API_KEY) for --source-verifier etherscan",
+        );
+      }
+      sourceVerification = {
+        provider,
+        apiUrl: parseApiUrl(
+          parsed.values.get("explorer-api-url") ??
+            env.EXPLORER_API_URL ??
+            DEFAULT_EXPLORER_API_URL,
+          "--explorer-api-url",
+        ),
+        apiKey: String(keyValue).trim(),
+        timeoutMs: timeoutSeconds * 1000,
+      };
+    }
   }
   const recordValue = parsed.values.get("record");
   if (dryRun && recordValue) {
@@ -316,6 +543,11 @@ function parseConfig(argv = process.argv.slice(2), env = process.env) {
       `--threshold ${threshold} is larger than the ${validators.length} validator(s)`,
     );
   }
+  if (threshold === 1 && !allowThresholdOne) {
+    throw usageError(
+      "--threshold 1 is weak and needs the explicit --allow-threshold-one flag",
+    );
+  }
   const ownerValue = parsed.values.get("owner");
   if (!ownerValue) throw usageError("Missing --owner");
   const owner = parseOwner(ownerValue);
@@ -336,6 +568,8 @@ function parseConfig(argv = process.argv.slice(2), env = process.env) {
     chainId,
     confirmations,
     recordPath: dryRun ? null : String(recordValue),
+    publishSource,
+    sourceVerification,
   };
 }
 
@@ -381,6 +615,62 @@ function readJsonFile(filePath, label) {
   }
 }
 
+function readSourceVerification(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("deployment record sourceVerification must be an object");
+  }
+  if (raw.provider !== "sourcify" && raw.provider !== "etherscan") {
+    throw new Error(
+      "deployment record sourceVerification provider must be sourcify or etherscan",
+    );
+  }
+  if (typeof raw.matched !== "boolean") {
+    throw new Error("deployment record sourceVerification matched must be true or false");
+  }
+  if (typeof raw.match !== "string" || raw.match.trim() === "") {
+    throw new Error("deployment record sourceVerification match must be a non-empty string");
+  }
+  let verificationId = null;
+  if (raw.verificationId !== undefined && raw.verificationId !== null) {
+    if (typeof raw.verificationId !== "string" || raw.verificationId.trim() === "") {
+      throw new Error(
+        "deployment record sourceVerification verificationId must be a non-empty string or null",
+      );
+    }
+    verificationId = raw.verificationId;
+  }
+  let verificationUrl = null;
+  if (raw.verificationUrl !== undefined && raw.verificationUrl !== null) {
+    if (typeof raw.verificationUrl !== "string" || raw.verificationUrl.trim() === "") {
+      throw new Error(
+        "deployment record sourceVerification verificationUrl must be a URL string or null",
+      );
+    }
+    let url;
+    try {
+      url = new URL(raw.verificationUrl);
+    } catch {
+      throw new Error(
+        "deployment record sourceVerification verificationUrl must be a valid URL or null",
+      );
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new Error(
+        "deployment record sourceVerification verificationUrl must use http or https",
+      );
+    }
+    verificationUrl = raw.verificationUrl;
+  }
+  return {
+    provider: raw.provider,
+    matched: raw.matched,
+    match: raw.match,
+    verificationId,
+    verificationUrl,
+  };
+}
+
 function readDeploymentRecord(recordPath) {
   const raw = readJsonFile(recordPath, "deployment record");
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -398,6 +688,13 @@ function readDeploymentRecord(recordPath) {
   const address = nonZeroAddress(raw.address, "deployment record address");
   const deployer = nonZeroAddress(raw.deployer, "deployment record deployer");
   const owner = nonZeroAddress(raw.owner, "deployment record owner");
+  let pendingOwner = getAddress(ZERO_ADDRESS);
+  if (raw.pendingOwner !== undefined) {
+    if (typeof raw.pendingOwner !== "string" || !isAddress(raw.pendingOwner)) {
+      throw new Error("deployment record pendingOwner is not a valid EVM address");
+    }
+    pendingOwner = getAddress(raw.pendingOwner);
+  }
   if (!Array.isArray(raw.validators) || raw.validators.length === 0) {
     throw new Error("deployment record validators must be a non-empty array");
   }
@@ -434,6 +731,7 @@ function readDeploymentRecord(recordPath) {
     address,
     deployer,
     owner,
+    pendingOwner,
     validators,
     threshold: raw.threshold,
     transactionHash: raw.transactionHash.toLowerCase(),
@@ -449,6 +747,7 @@ function readDeploymentRecord(recordPath) {
     sourceSha256: validateHash(raw.sourceSha256, "deployment record sourceSha256"),
     compiler: raw.compiler,
     confirmations: raw.confirmations,
+    sourceVerification: readSourceVerification(raw.sourceVerification),
   };
 }
 
@@ -472,6 +771,14 @@ function readServiceChainBridge(serviceConfigPath, chainId) {
   return nonZeroAddress(entry.bridge, `service chain config bridge for chain ${key}`);
 }
 
+function updateDeploymentRecord(recordPath, updates) {
+  const raw = readJsonFile(recordPath, "deployment record");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("deployment record must be a JSON object");
+  }
+  return writeDeploymentRecord(recordPath, { ...raw, ...updates });
+}
+
 function writeDeploymentRecord(recordPath, record) {
   const target = path.resolve(recordPath);
   fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -490,8 +797,26 @@ function writeDeploymentRecord(recordPath, record) {
   return target;
 }
 
+function normalizeCompilerVersion(compiler) {
+  const version = String(compiler)
+    .trim()
+    .replace(/^v/, "")
+    .replace(/\.Emscripten\.clang$/, "");
+  if (!/^\d+\.\d+\.\d+\+commit\.[0-9a-fA-F]+$/.test(version)) {
+    throw new Error(`compiler version ${compiler} is not a pinned commit build`);
+  }
+  return version;
+}
+
+function encodeConstructorArguments(owner, validators, threshold) {
+  return AbiCoder.defaultAbiCoder()
+    .encode(["address", "address[]", "uint256"], [owner, validators, threshold])
+    .replace(/^0x/, "")
+    .toLowerCase();
+}
+
 function compile() {
-  const { compiled, creation, runtime, record } = compileVerified();
+  const { source, compiled, creation, runtime, record } = compileVerified();
   return {
     abi: compiled.abi,
     bytecode: `0x${creation}`,
@@ -500,11 +825,536 @@ function compile() {
     runtimeBytecodeKeccak256: record.runtimeBytecodeKeccak256,
     sourceSha256: record.sourceSha256,
     compiler: record.compiler,
+    compilerVersion: normalizeCompilerVersion(record.compiler),
+    verificationInput: verificationInput(source, record),
   };
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function apiEndpoint(base, suffix) {
+  return `${String(base).replace(/\/+$/, "")}${suffix}`;
+}
+
+function explorerRequestUrl(apiUrl, params) {
+  const url = new URL(apiUrl);
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
+  }
+  return url.toString();
+}
+
+function explorerPageUrl(chainId, address) {
+  const base = EXPLORER_PAGE_BASES.get(String(chainId));
+  return base ? `${base}/address/${address}#code` : null;
+}
+
+function responseDetail(data, text) {
+  if (data && typeof data === "object") {
+    if (data.error && typeof data.error === "object") {
+      const code = data.error.customCode ? `${data.error.customCode}: ` : "";
+      if (data.error.message) return `${code}${data.error.message}`;
+    }
+    if (typeof data.error === "string" && data.error) return data.error;
+    if (data.customCode && data.message) return `${data.customCode}: ${data.message}`;
+    if (typeof data.message === "string" && data.message) {
+      const result = typeof data.result === "string" ? data.result : "";
+      if (result && !/^OK$/i.test(data.message)) return `${data.message}: ${result}`;
+      return data.message;
+    }
+    if (typeof data.result === "string" && data.result) return data.result;
+  }
+  return String(text || "").replace(/\s+/g, " ").trim().slice(0, 240);
+}
+
+function httpError(label, response, data, text) {
+  const detail = responseDetail(data, text);
+  return new Error(
+    `${label} failed (HTTP ${response.status}): ${detail || "no response body"}`,
+  );
+}
+
+async function requestJson({ fetchImpl, url, label, init = {}, timeoutMs = 30000 }) {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("this Node runtime has no fetch; use Node 18 or newer");
+  }
+  let response;
+  try {
+    response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    const timedOut =
+      error?.name === "TimeoutError" || error?.name === "AbortError";
+    const reason = timedOut
+      ? "request timed out"
+      : error?.cause?.message || error?.message || String(error);
+    throw new Error(`${label} request failed: ${reason}`);
+  }
+  let text;
+  try {
+    text = await response.text();
+  } catch (error) {
+    throw new Error(`${label} response could not be read: ${error.message}`);
+  }
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  return { response, data, text };
+}
+
+async function waitForCheck(
+  label,
+  check,
+  { timeoutMs, pollIntervalMs = 2000, sleepImpl = defaultSleep, now = Date.now },
+) {
+  const deadline = now() + timeoutMs;
+  let lastDetail = "";
+  for (;;) {
+    const state = await check();
+    if (state.done) return state.value;
+    if (state.detail) lastDetail = state.detail;
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      throw new Error(
+        `timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s waiting for ${label}` +
+          (lastDetail ? ` (${lastDetail})` : ""),
+      );
+    }
+    await sleepImpl(Math.min(pollIntervalMs, remaining));
+  }
+}
+
+async function confirmSourcifyMatch({
+  apiUrl,
+  chainId,
+  address,
+  fetchImpl = globalThis.fetch,
+  requestTimeoutMs = 30000,
+}) {
+  const url = apiEndpoint(
+    apiUrl,
+    `/v2/contract/${chainId}/${encodeURIComponent(address)}`,
+  );
+  const { response, data, text } = await requestJson({
+    fetchImpl,
+    url,
+    label: "Sourcify contract lookup",
+    init: { method: "GET" },
+    timeoutMs: requestTimeoutMs,
+  });
+  if (!response.ok) throw httpError("Sourcify contract lookup", response, data, text);
+  const match = data && typeof data === "object" ? data.match : null;
+  if (!SOURCIFY_MATCHES.has(match)) {
+    throw new Error(
+      `Sourcify did not confirm a bytecode match for ${address} (match: ${match ?? "none"})`,
+    );
+  }
+  for (const field of ["creationMatch", "runtimeMatch"]) {
+    if (
+      data[field] !== undefined &&
+      data[field] !== null &&
+      !SOURCIFY_MATCHES.has(data[field])
+    ) {
+      throw new Error(
+        `Sourcify did not confirm a ${field === "creationMatch" ? "creation" : "runtime"} bytecode match for ${address} (${field}: ${data[field]})`,
+      );
+    }
+  }
+  return {
+    match,
+    creationMatch: data.creationMatch ?? null,
+    runtimeMatch: data.runtimeMatch ?? null,
+  };
+}
+
+async function verifySourceOnSourcify(options) {
+  const {
+    apiUrl,
+    chainId,
+    address,
+    stdJsonInput,
+    compilerVersion,
+    contractIdentifier = "NightOwlBridge.sol:NightOwlBridge",
+    creationTransactionHash,
+    transactionHash,
+    timeoutMs = 180000,
+    pollIntervalMs = 2000,
+    fetchImpl = globalThis.fetch,
+    sleepImpl = defaultSleep,
+    now = Date.now,
+    requestTimeoutMs = 30000,
+  } = options;
+  let verificationUrl = null;
+  try {
+    const host = new URL(apiUrl).hostname;
+    if (host === "sourcify.dev" || host.endsWith(".sourcify.dev")) {
+      verificationUrl = `https://repo.sourcify.dev/${chainId}/${address}`;
+    }
+  } catch {
+    // apiUrl is already validated when it comes from parseConfig.
+  }
+  const postUrl = apiEndpoint(
+    apiUrl,
+    `/v2/verify/${chainId}/${encodeURIComponent(address)}`,
+  );
+  const payload = {
+    stdJsonInput,
+    compilerVersion: normalizeCompilerVersion(compilerVersion),
+    contractIdentifier,
+  };
+  const creationTxHash = creationTransactionHash ?? transactionHash;
+  if (creationTxHash) {
+    payload.creationTransactionHash = String(creationTxHash).toLowerCase();
+  }
+  const post = await requestJson({
+    fetchImpl,
+    url: postUrl,
+    label: "Sourcify verification",
+    init: {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    timeoutMs: requestTimeoutMs,
+  });
+  if (post.response.status === 409) {
+    const confirmed = await confirmSourcifyMatch({
+      apiUrl,
+      chainId,
+      address,
+      fetchImpl,
+      requestTimeoutMs,
+    });
+    return {
+      provider: "sourcify",
+      matched: true,
+      match: confirmed.match,
+      creationMatch: confirmed.creationMatch,
+      runtimeMatch: confirmed.runtimeMatch,
+      verificationId: null,
+      status: "already_verified",
+      verificationUrl,
+    };
+  }
+  if (!post.response.ok) {
+    throw httpError("Sourcify verification", post.response, post.data, post.text);
+  }
+  const verificationId = post.data?.verificationId;
+  if (typeof verificationId !== "string" || verificationId.trim() === "") {
+    throw new Error("Sourcify verification response has no verificationId");
+  }
+  await waitForCheck(
+    "Sourcify verification",
+    async () => {
+      const statusUrl = apiEndpoint(
+        apiUrl,
+        `/v2/verify/${encodeURIComponent(verificationId)}`,
+      );
+      const res = await requestJson({
+        fetchImpl,
+        url: statusUrl,
+        label: "Sourcify verification status",
+        init: { method: "GET" },
+        timeoutMs: requestTimeoutMs,
+      });
+      if (res.response.status === 429 || res.response.status >= 500) {
+        return { done: false, detail: `HTTP ${res.response.status}` };
+      }
+      if (!res.response.ok) {
+        throw httpError(
+          "Sourcify verification status",
+          res.response,
+          res.data,
+          res.text,
+        );
+      }
+      const data = res.data;
+      if (data?.error) {
+        const code = data.error.customCode ? `${data.error.customCode}: ` : "";
+        throw new Error(
+          `Sourcify verification failed: ${code}${data.error.message || "unknown error"}`,
+        );
+      }
+      const hasContract =
+        data && typeof data === "object" && data.contract && typeof data.contract === "object";
+      const finished =
+        data?.isJobCompleted === true ||
+        (data?.isJobCompleted === undefined && hasContract);
+      if (!finished) {
+        return {
+          done: false,
+          detail: typeof data?.isJobCompleted === "boolean" ? "pending" : "no status",
+        };
+      }
+      const match = hasContract ? data.contract.match : null;
+      if (!SOURCIFY_MATCHES.has(match)) {
+        throw new Error(
+          `Sourcify verification finished without a bytecode match (match: ${match ?? "none"})`,
+        );
+      }
+      return { done: true, value: data };
+    },
+    { timeoutMs, pollIntervalMs, sleepImpl, now },
+  );
+  const confirmed = await confirmSourcifyMatch({
+    apiUrl,
+    chainId,
+    address,
+    fetchImpl,
+    requestTimeoutMs,
+  });
+  return {
+    provider: "sourcify",
+    matched: true,
+    match: confirmed.match,
+    creationMatch: confirmed.creationMatch,
+    runtimeMatch: confirmed.runtimeMatch,
+    verificationId,
+    status: "verified",
+    verificationUrl,
+  };
+}
+
+async function confirmEtherscanSource({
+  apiUrl,
+  apiKey,
+  chainId,
+  address,
+  compilerVersion,
+  contractIdentifier,
+  constructorArguments,
+  fetchImpl = globalThis.fetch,
+  requestTimeoutMs = 30000,
+}) {
+  const url = explorerRequestUrl(apiUrl, {
+    chainid: String(chainId),
+    module: "contract",
+    action: "getsourcecode",
+    address,
+    apikey: apiKey,
+  });
+  const { response, data, text } = await requestJson({
+    fetchImpl,
+    url,
+    label: "block explorer source lookup",
+    init: { method: "GET" },
+    timeoutMs: requestTimeoutMs,
+  });
+  if (!response.ok) {
+    throw httpError("block explorer source lookup", response, data, text);
+  }
+  if (!data || String(data.status) !== "1") {
+    throw new Error(
+      `block explorer source lookup failed: ${responseDetail(data, text) || "unknown response"}`,
+    );
+  }
+  const entry = Array.isArray(data.result) ? data.result[0] : null;
+  if (!entry || typeof entry.SourceCode !== "string" || entry.SourceCode.trim() === "") {
+    throw new Error(`block explorer has no verified source for ${address}`);
+  }
+  const expectedName = String(contractIdentifier).split(":").pop();
+  if (
+    entry.ContractName &&
+    entry.ContractName !== expectedName &&
+    !String(entry.ContractName).endsWith(`:${expectedName}`)
+  ) {
+    throw new Error(
+      `block explorer contract name ${entry.ContractName} does not match ${expectedName}`,
+    );
+  }
+  const expectedCompiler = `v${normalizeCompilerVersion(compilerVersion)}`;
+  if (
+    entry.CompilerVersion &&
+    String(entry.CompilerVersion).trim().toLowerCase() !== expectedCompiler.toLowerCase()
+  ) {
+    throw new Error(
+      `block explorer compiler ${entry.CompilerVersion} does not match ${expectedCompiler}`,
+    );
+  }
+  if (constructorArguments && entry.ConstructorArguments) {
+    const expected = String(constructorArguments).replace(/^0x/i, "").toLowerCase();
+    const actual = String(entry.ConstructorArguments).replace(/^0x/i, "").toLowerCase();
+    if (actual && actual !== expected) {
+      throw new Error(
+        `block explorer constructor arguments ${actual} do not match ${expected}`,
+      );
+    }
+  }
+  return entry;
+}
+
+async function verifySourceOnEtherscan(options) {
+  const {
+    apiUrl,
+    apiKey,
+    chainId,
+    address,
+    stdJsonInput,
+    compilerVersion,
+    contractIdentifier = "NightOwlBridge.sol:NightOwlBridge",
+    constructorArguments = "",
+    timeoutMs = 180000,
+    pollIntervalMs = 2000,
+    fetchImpl = globalThis.fetch,
+    sleepImpl = defaultSleep,
+    now = Date.now,
+    requestTimeoutMs = 30000,
+  } = options;
+  if (!apiKey) throw new Error("block explorer API key is required");
+  const expectedCompiler = `v${normalizeCompilerVersion(compilerVersion)}`;
+  const baseParams = {
+    chainid: String(chainId),
+    module: "contract",
+    apikey: apiKey,
+  };
+  const form = new URLSearchParams({
+    contractaddress: address,
+    sourceCode: JSON.stringify(stdJsonInput),
+    codeformat: "solidity-standard-json-input",
+    contractname: contractIdentifier,
+    compilerversion: expectedCompiler,
+  });
+  if (constructorArguments) {
+    form.set(
+      "constructorArguments",
+      String(constructorArguments).replace(/^0x/i, "").toLowerCase(),
+    );
+  }
+  const submitUrl = explorerRequestUrl(apiUrl, {
+    ...baseParams,
+    action: "verifysourcecode",
+  });
+  const post = await requestJson({
+    fetchImpl,
+    url: submitUrl,
+    label: "block explorer verification",
+    init: {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    },
+    timeoutMs: requestTimeoutMs,
+  });
+  if (!post.response.ok) {
+    throw httpError("block explorer verification", post.response, post.data, post.text);
+  }
+  const result = post.data && typeof post.data === "object" ? String(post.data.result ?? "") : "";
+  const message = post.data && typeof post.data === "object" ? String(post.data.message ?? "") : "";
+  if (/already verified/i.test(`${message} ${result}`)) {
+    await confirmEtherscanSource({
+      apiUrl,
+      apiKey,
+      chainId,
+      address,
+      compilerVersion,
+      contractIdentifier,
+      constructorArguments,
+      fetchImpl,
+      requestTimeoutMs,
+    });
+    return {
+      provider: "etherscan",
+      matched: true,
+      match: "verified",
+      creationMatch: null,
+      runtimeMatch: null,
+      verificationId: null,
+      status: "already_verified",
+      verificationUrl: explorerPageUrl(chainId, address),
+    };
+  }
+  if (String(post.data?.status) !== "1" || result.trim() === "") {
+    throw new Error(
+      `block explorer rejected source verification: ${responseDetail(post.data, post.text) || "unknown error"}`,
+    );
+  }
+  const guid = result.trim();
+  await waitForCheck(
+    "block explorer verification",
+    async () => {
+      const statusUrl = explorerRequestUrl(apiUrl, {
+        ...baseParams,
+        action: "checkverifystatus",
+        guid,
+      });
+      const res = await requestJson({
+        fetchImpl,
+        url: statusUrl,
+        label: "block explorer verification status",
+        init: { method: "GET" },
+        timeoutMs: requestTimeoutMs,
+      });
+      if (res.response.status === 429 || res.response.status >= 500) {
+        return { done: false, detail: `HTTP ${res.response.status}` };
+      }
+      if (!res.response.ok) {
+        throw httpError(
+          "block explorer verification status",
+          res.response,
+          res.data,
+          res.text,
+        );
+      }
+      const payload = res.data && typeof res.data === "object" ? res.data : {};
+      const status = String(payload.status ?? "");
+      const checkMessage = String(payload.message ?? "");
+      const checkResult = String(payload.result ?? "");
+      if (status === "1" && /^Pass - Verified/i.test(checkResult)) {
+        return { done: true };
+      }
+      if (/already verified/i.test(checkResult)) return { done: true };
+      if (
+        /pending|queue|processing/i.test(checkResult) ||
+        (status === "0" && /pending|queue/i.test(checkMessage))
+      ) {
+        return { done: false, detail: checkResult || checkMessage || "pending" };
+      }
+      throw new Error(
+        `block explorer verification failed: ${checkResult || checkMessage || "unknown response"}`,
+      );
+    },
+    { timeoutMs, pollIntervalMs, sleepImpl, now },
+  );
+  await confirmEtherscanSource({
+    apiUrl,
+    apiKey,
+    chainId,
+    address,
+    compilerVersion,
+    contractIdentifier,
+    constructorArguments,
+    fetchImpl,
+    requestTimeoutMs,
+  });
+  return {
+    provider: "etherscan",
+    matched: true,
+    match: "verified",
+    creationMatch: null,
+    runtimeMatch: null,
+    verificationId: guid,
+    status: "verified",
+    verificationUrl: explorerPageUrl(chainId, address),
+  };
+}
+
+async function publishSourceVerification(options) {
+  if (options.provider === "sourcify") return verifySourceOnSourcify(options);
+  if (options.provider === "etherscan") return verifySourceOnEtherscan(options);
+  throw new Error(`unsupported source verifier: ${options.provider}`);
 }
 
 async function verifyDeployment(config) {
   const record = readDeploymentRecord(config.recordPath);
+  if (record.sourceVerification && !record.sourceVerification.matched) {
+    throw new Error("deployment record source verification did not confirm a match");
+  }
   if (
     config.expectedOwner &&
     config.expectedOwner.toLowerCase() !== record.owner.toLowerCase()
@@ -561,6 +1411,17 @@ async function verifyDeployment(config) {
     if (deployedOwner.toLowerCase() !== record.owner.toLowerCase()) {
       throw new Error(`deployed owner ${deployedOwner} does not match record ${record.owner}`);
     }
+    let deployedPendingOwner;
+    try {
+      deployedPendingOwner = await bridge.pendingOwner();
+    } catch (error) {
+      throw new Error(`cannot read the deployed pending owner: ${error.message}`);
+    }
+    if (deployedPendingOwner.toLowerCase() !== record.pendingOwner.toLowerCase()) {
+      throw new Error(
+        `deployed pending owner ${deployedPendingOwner} does not match record ${record.pendingOwner}`,
+      );
+    }
     if (
       config.expectedOwner &&
       deployedOwner.toLowerCase() !== config.expectedOwner.toLowerCase()
@@ -615,9 +1476,18 @@ async function verifyDeployment(config) {
     console.log(`  address        ${record.address}`);
     console.log(`  chain id       ${network.chainId}`);
     console.log(`  owner          ${deployedOwner}`);
+    console.log(`  pending owner  ${deployedPendingOwner}`);
     console.log(`  threshold      ${deployedThreshold}`);
     console.log(`  validators     ${deployedValidators.join(",")}`);
     console.log(`  runtime hash   ${runtimeHash}`);
+    if (record.sourceVerification) {
+      const source = record.sourceVerification;
+      console.log(`  source match   ${source.match} (${source.provider})`);
+      if (source.verificationId) console.log(`  source id      ${source.verificationId}`);
+      if (source.verificationUrl) console.log(`  source url     ${source.verificationUrl}`);
+    } else {
+      console.log("  source match   not recorded");
+    }
     console.log(`  record         ${path.resolve(config.recordPath)}`);
     console.log(`  service config ${path.resolve(config.serviceConfigPath)}`);
   } finally {
@@ -625,12 +1495,221 @@ async function verifyDeployment(config) {
   }
 }
 
-async function main(argv = process.argv.slice(2)) {
-  const config = parseConfig(argv);
+function errorReason(error) {
+  return error?.reason || error?.shortMessage || error?.message || String(error);
+}
+
+async function startOwnershipTransfer(config) {
+  const record = readDeploymentRecord(config.recordPath);
+  const provider = new JsonRpcProvider(config.rpcUrl);
+  try {
+    let network;
+    try {
+      network = await provider.getNetwork();
+    } catch (error) {
+      throw new Error(`cannot read the chain from ${config.rpcUrl}: ${error.message}`);
+    }
+    if (network.chainId !== record.chainId) {
+      throw new Error(
+        `RPC chain id ${network.chainId} does not match deployment record chain id ${record.chainId}`,
+      );
+    }
+    assertTestnetChain(network.chainId);
+
+    let code;
+    try {
+      code = await provider.getCode(record.address);
+    } catch (error) {
+      throw new Error(`cannot read contract code at ${record.address}: ${error.message}`);
+    }
+    if (code === "0x") {
+      throw new Error(`no contract code at ${record.address}`);
+    }
+
+    const bridge = new Contract(record.address, BRIDGE_OWNERSHIP_ABI, provider);
+    let deployedOwner;
+    try {
+      deployedOwner = await bridge.owner();
+    } catch (error) {
+      throw new Error(`cannot read the deployed owner: ${error.message}`);
+    }
+    if (deployedOwner.toLowerCase() !== record.owner.toLowerCase()) {
+      throw new Error(`deployed owner ${deployedOwner} does not match record ${record.owner}`);
+    }
+    let deployedPendingOwner;
+    try {
+      deployedPendingOwner = await bridge.pendingOwner();
+    } catch (error) {
+      throw new Error(`cannot read the deployed pending owner: ${error.message}`);
+    }
+    if (deployedPendingOwner.toLowerCase() !== record.pendingOwner.toLowerCase()) {
+      throw new Error(
+        `deployed pending owner ${deployedPendingOwner} does not match record ${record.pendingOwner}`,
+      );
+    }
+
+    const wallet = new Wallet(config.privateKey, provider);
+    if (wallet.address.toLowerCase() !== deployedOwner.toLowerCase()) {
+      throw new Error(`signer ${wallet.address} is not owner ${deployedOwner}`);
+    }
+    let transaction;
+    try {
+      transaction = await bridge.connect(wallet).transferOwnership(config.nextOwner);
+    } catch (error) {
+      throw new Error(`ownership transfer failed: ${errorReason(error)}`);
+    }
+    const receipt = await transaction.wait(config.confirmations);
+    if (!receipt || receipt.status !== 1) {
+      throw new Error(`ownership transfer transaction ${transaction.hash} did not succeed`);
+    }
+    let nextPendingOwner;
+    try {
+      nextPendingOwner = await bridge.pendingOwner();
+    } catch (error) {
+      throw new Error(`cannot read the deployed pending owner: ${error.message}`);
+    }
+    if (nextPendingOwner.toLowerCase() !== config.nextOwner.toLowerCase()) {
+      throw new Error(
+        `deployed pending owner ${nextPendingOwner} does not match requested ${config.nextOwner}`,
+      );
+    }
+    const savedRecordPath = updateDeploymentRecord(config.recordPath, {
+      pendingOwner: nextPendingOwner,
+    });
+
+    console.log("NightOwlBridge ownership transfer started");
+    console.log(`  address        ${record.address}`);
+    console.log(`  owner          ${deployedOwner}`);
+    console.log(`  pending owner  ${nextPendingOwner}`);
+    console.log(`  transaction    ${transaction.hash}`);
+    console.log(`  block          ${receipt.blockNumber}`);
+    console.log(`  record         ${savedRecordPath}`);
+  } finally {
+    provider.destroy();
+  }
+}
+
+async function acceptOwnership(config) {
+  const record = readDeploymentRecord(config.recordPath);
+  if (BigInt(record.pendingOwner) === 0n) {
+    throw new Error("deployment record has no pending owner");
+  }
+  const provider = new JsonRpcProvider(config.rpcUrl);
+  try {
+    let network;
+    try {
+      network = await provider.getNetwork();
+    } catch (error) {
+      throw new Error(`cannot read the chain from ${config.rpcUrl}: ${error.message}`);
+    }
+    if (network.chainId !== record.chainId) {
+      throw new Error(
+        `RPC chain id ${network.chainId} does not match deployment record chain id ${record.chainId}`,
+      );
+    }
+    assertTestnetChain(network.chainId);
+
+    let code;
+    try {
+      code = await provider.getCode(record.address);
+    } catch (error) {
+      throw new Error(`cannot read contract code at ${record.address}: ${error.message}`);
+    }
+    if (code === "0x") {
+      throw new Error(`no contract code at ${record.address}`);
+    }
+
+    const bridge = new Contract(record.address, BRIDGE_OWNERSHIP_ABI, provider);
+    let deployedOwner;
+    try {
+      deployedOwner = await bridge.owner();
+    } catch (error) {
+      throw new Error(`cannot read the deployed owner: ${error.message}`);
+    }
+    if (deployedOwner.toLowerCase() !== record.owner.toLowerCase()) {
+      throw new Error(`deployed owner ${deployedOwner} does not match record ${record.owner}`);
+    }
+    let deployedPendingOwner;
+    try {
+      deployedPendingOwner = await bridge.pendingOwner();
+    } catch (error) {
+      throw new Error(`cannot read the deployed pending owner: ${error.message}`);
+    }
+    if (deployedPendingOwner.toLowerCase() !== record.pendingOwner.toLowerCase()) {
+      throw new Error(
+        `deployed pending owner ${deployedPendingOwner} does not match record ${record.pendingOwner}`,
+      );
+    }
+
+    const wallet = new Wallet(config.privateKey, provider);
+    if (wallet.address.toLowerCase() !== deployedPendingOwner.toLowerCase()) {
+      throw new Error(`signer ${wallet.address} is not pending owner ${deployedPendingOwner}`);
+    }
+    let transaction;
+    try {
+      transaction = await bridge.connect(wallet).acceptOwnership();
+    } catch (error) {
+      throw new Error(`ownership acceptance failed: ${errorReason(error)}`);
+    }
+    const receipt = await transaction.wait(config.confirmations);
+    if (!receipt || receipt.status !== 1) {
+      throw new Error(`ownership acceptance transaction ${transaction.hash} did not succeed`);
+    }
+    let nextOwner;
+    try {
+      nextOwner = await bridge.owner();
+    } catch (error) {
+      throw new Error(`cannot read the deployed owner: ${error.message}`);
+    }
+    let nextPendingOwner;
+    try {
+      nextPendingOwner = await bridge.pendingOwner();
+    } catch (error) {
+      throw new Error(`cannot read the deployed pending owner: ${error.message}`);
+    }
+    if (nextOwner.toLowerCase() !== deployedPendingOwner.toLowerCase()) {
+      throw new Error(
+        `deployed owner ${nextOwner} does not match pending owner ${deployedPendingOwner}`,
+      );
+    }
+    if (BigInt(nextPendingOwner) !== 0n) {
+      throw new Error(`pending owner ${nextPendingOwner} is not cleared after acceptance`);
+    }
+    const savedRecordPath = updateDeploymentRecord(config.recordPath, {
+      owner: nextOwner,
+      pendingOwner: nextPendingOwner,
+    });
+
+    console.log("NightOwlBridge ownership accepted");
+    console.log(`  address        ${record.address}`);
+    console.log(`  owner          ${nextOwner}`);
+    console.log(`  pending owner  ${nextPendingOwner}`);
+    console.log(`  transaction    ${transaction.hash}`);
+    console.log(`  block          ${receipt.blockNumber}`);
+    console.log(`  record         ${savedRecordPath}`);
+  } finally {
+    provider.destroy();
+  }
+}
+
+function usesCommandLinePrivateKey(argv) {
+  return argv.some((arg) => arg === "--private-key" || arg.startsWith("--private-key="));
+}
+
+function warnAboutCommandLinePrivateKey(argv) {
+  if (!usesCommandLinePrivateKey(argv)) return;
+  console.warn(
+    "warning: --private-key leaks through shell history and process lists. Prefer DEPLOYER_PRIVATE_KEY in the environment.",
+  );
+}
+
+async function main(argv = process.argv.slice(2), env = process.env, runtime = {}) {
+  const config = parseConfig(argv, env);
   if (config.help) {
     console.log(USAGE);
     return;
   }
+  warnAboutCommandLinePrivateKey(argv);
 
   if (config.mode === "compile-only") {
     const compiled = compile();
@@ -646,6 +1725,16 @@ async function main(argv = process.argv.slice(2)) {
 
   if (config.mode === "verify") {
     await verifyDeployment(config);
+    return;
+  }
+
+  if (config.mode === "transfer-ownership") {
+    await startOwnershipTransfer(config);
+    return;
+  }
+
+  if (config.mode === "accept-ownership") {
+    await acceptOwnership(config);
     return;
   }
 
@@ -774,13 +1863,18 @@ async function main(argv = process.argv.slice(2)) {
         `deployed threshold ${deployedThreshold} does not match ${config.threshold}`,
       );
     }
+    const deployedPendingOwner = await bridge.pendingOwner();
+    if (BigInt(deployedPendingOwner) !== 0n) {
+      throw new Error(`new deployment has pending owner ${deployedPendingOwner}`);
+    }
 
-    const savedRecordPath = writeDeploymentRecord(config.recordPath, {
+    const baseRecord = {
       contract: "NightOwlBridge",
       chainId: network.chainId.toString(),
       address,
       deployer: wallet.address,
       owner: deployedOwner,
+      pendingOwner: deployedPendingOwner,
       validators: deployedValidators,
       threshold: Number(deployedThreshold),
       transactionHash: deployTx.hash.toLowerCase(),
@@ -790,7 +1884,45 @@ async function main(argv = process.argv.slice(2)) {
       sourceSha256: compiled.sourceSha256.toLowerCase(),
       compiler: compiled.compiler,
       confirmations: config.confirmations,
-    });
+    };
+    const savedRecordPath = writeDeploymentRecord(config.recordPath, baseRecord);
+    let sourceVerification = null;
+    if (config.publishSource) {
+      try {
+        sourceVerification = await publishSourceVerification({
+          ...runtime,
+          provider: config.sourceVerification.provider,
+          apiUrl: config.sourceVerification.apiUrl,
+          apiKey: config.sourceVerification.apiKey,
+          timeoutMs: config.sourceVerification.timeoutMs,
+          chainId: network.chainId,
+          address,
+          creationTransactionHash: deployTx.hash.toLowerCase(),
+          stdJsonInput: compiled.verificationInput,
+          compilerVersion: compiled.compilerVersion,
+          contractIdentifier: "NightOwlBridge.sol:NightOwlBridge",
+          constructorArguments: encodeConstructorArguments(
+            deployedOwner,
+            deployedValidators,
+            deployedThreshold,
+          ),
+        });
+      } catch (error) {
+        throw new Error(
+          `source verification failed: ${error.message}; deployment record saved at ${savedRecordPath}`,
+        );
+      }
+      writeDeploymentRecord(config.recordPath, {
+        ...baseRecord,
+        sourceVerification: {
+          provider: sourceVerification.provider,
+          matched: true,
+          match: sourceVerification.match,
+          verificationId: sourceVerification.verificationId ?? null,
+          verificationUrl: sourceVerification.verificationUrl ?? null,
+        },
+      });
+    }
 
     console.log("NightOwlBridge deployed");
     console.log(`  address        ${address}`);
@@ -798,12 +1930,24 @@ async function main(argv = process.argv.slice(2)) {
     console.log(`  block          ${receipt.blockNumber}`);
     console.log(`  chain id       ${network.chainId}`);
     console.log(`  owner          ${deployedOwner}`);
+    console.log(`  pending owner  ${deployedPendingOwner}`);
     console.log(`  threshold      ${deployedThreshold}`);
     console.log(`  validators     ${deployedValidators.join(",")}`);
     console.log(`  compiler       ${compiled.compiler}`);
     console.log(`  runtime hash   ${deployedRuntimeHash}`);
     console.log(`  confirmations  ${config.confirmations}`);
     console.log(`  record         ${savedRecordPath}`);
+    if (sourceVerification) {
+      console.log(
+        `  source match   ${sourceVerification.match} (${sourceVerification.provider})`,
+      );
+      if (sourceVerification.verificationId) {
+        console.log(`  verification   ${sourceVerification.verificationId}`);
+      }
+      if (sourceVerification.verificationUrl) {
+        console.log(`  source url     ${sourceVerification.verificationUrl}`);
+      }
+    }
   } finally {
     provider.destroy();
   }
@@ -818,16 +1962,29 @@ if (require.main === module) {
 }
 
 module.exports = {
+  DEFAULT_EXPLORER_API_URL,
+  DEFAULT_SOURCIFY_URL,
   KNOWN_MAINNETS,
   KNOWN_TESTNETS,
   UsageError,
+  acceptOwnership,
   assertTestnetChain,
   compile,
+  encodeConstructorArguments,
   main,
+  normalizeCompilerVersion,
   parseConfig,
+  parseSourceVerifier,
   parseValidators,
+  publishSourceVerification,
   readDeploymentRecord,
   readServiceChainBridge,
+  readSourceVerification,
+  startOwnershipTransfer,
+  updateDeploymentRecord,
+  usesCommandLinePrivateKey,
   verifyDeployment,
+  verifySourceOnEtherscan,
+  verifySourceOnSourcify,
   writeDeploymentRecord,
 };

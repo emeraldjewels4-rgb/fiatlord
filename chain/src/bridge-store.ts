@@ -29,6 +29,44 @@ interface StoreFile {
   keys: string[];
 }
 
+export interface BridgeStoreSnapshot {
+  file: string;
+  exists: boolean;
+  keys: string[];
+}
+
+/** Read the replay store without creating files, taking a lock or writing. */
+export function readBridgeStoreSnapshot(file: string): BridgeStoreSnapshot {
+  if (!file.trim()) throw new ChainError("bridge store path is required", "bridge_store");
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if (isCode(error, "ENOENT")) return { file, exists: false, keys: [] };
+    throw new ChainError(`cannot read bridge store ${file}`, "bridge_store");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ChainError(`cannot read bridge store ${file}`, "bridge_store");
+  }
+  if (typeof parsed !== "object" || parsed === null || !Array.isArray((parsed as StoreFile).keys)) {
+    throw new ChainError(`bridge store ${file} has no keys array`, "bridge_store");
+  }
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const key of (parsed as StoreFile).keys) {
+    if (typeof key !== "string") {
+      throw new ChainError(`bridge store ${file} has a non-string key`, "bridge_store");
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return { file, exists: true, keys };
+}
+
 export class FileBridgeStore implements BridgeStore {
   private readonly file: string;
   private readonly lockFile: string;

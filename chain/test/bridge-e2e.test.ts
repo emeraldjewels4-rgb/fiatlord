@@ -23,6 +23,7 @@ import { createWallet } from "../src/wallet.ts";
 import { createTransaction } from "../src/tx.ts";
 import {
   BridgeService,
+  MemoryBridgeStore,
   bridgeDepositMemo,
   signDigest,
 } from "../src/bridge.ts";
@@ -170,6 +171,13 @@ test("bridge ends with a deposit mint and a burn release", { timeout: 120_000 },
       loveriver: releaseService,
     });
 
+    const contractConfig = await evmBridge.readConfig(evmChainId, bridgeAddress);
+    assert.deepEqual(
+      contractConfig.validators.map((validator) => getAddress(validator)),
+      validators,
+    );
+    assert.equal(BigInt(contractConfig.threshold), 2n);
+
     const depositTx = createTransaction(
       {
         to: custody.address,
@@ -180,6 +188,33 @@ test("bridge ends with a deposit mint and a burn release", { timeout: 120_000 },
       },
       depositor.privateKey,
     );
+    const mismatchedService = new BridgeService({
+      loveriverChainId: config.chainId,
+      depositAddress: custody.address,
+      chains: { [evmChainId.toString()]: { bridge: bridgeAddress } },
+      validators: validators.slice(0, 2),
+      threshold: 2,
+      signer: {
+        async sign(digest) {
+          return signDigest(digest, validatorWallets.slice(0, 2));
+        },
+      },
+      store: new MemoryBridgeStore(),
+      evm: evmBridge,
+      loveriver: releaseService,
+    });
+    await assert.rejects(
+      () =>
+        mismatchedService.handleDeposit({
+          txHash: `0x${"aa".repeat(32)}`,
+          to: custody.address,
+          amount8: AMOUNT8,
+          memo: bridgeDepositMemo(evmChainId, evmRecipient.address),
+        }),
+      /validators .* do not match the deployed contract/,
+    );
+    assert.equal(await evmBridge.balanceOf(evmRecipient.address), 0n);
+
     const accepted = await postJson<{ accepted: boolean; hash: string }>(`${baseUrl}/api/tx`, depositTx);
     assert.equal(accepted.accepted, true);
     await postJson(`${baseUrl}/api/mine`, {});

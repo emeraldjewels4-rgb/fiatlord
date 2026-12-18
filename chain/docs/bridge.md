@@ -75,6 +75,28 @@ node --test test/bridge-e2e.test.ts
 - The store, the watchers, the signer service and the custody wallet need an
   independent review. The tests here are not an audit.
 
+## Status and reconciliation
+
+Use the read-only bridge status command to list the reserved replay keys and
+the mint or release items that need manual reconciliation:
+
+```bash
+cd chain
+node src/cli.ts bridge status --store /var/lib/loveriver-entangle/bridge-store.json
+node src/cli.ts bridge reconcile --store /var/lib/loveriver-entangle/bridge-store.json
+```
+
+`bridge reconcile` is an alias for `bridge status`. Both print JSON with
+`reserved` for all keys in the store, `stuck.mint` and `stuck.release` for
+reserved claims of those types, `unknown` for keys that do not match either
+format, and `counts`. Each reserved claim is written before an external send
+and has no completion record in the store, so each mint or release key is
+listed as stuck. Check the matching chain transaction and reconcile it by hand.
+The command does not acquire the store lock, change the store, call an RPC or
+send a transaction. A missing store file is reported with `exists: false` and
+is not created. Set `BRIDGE_STORE_PATH` instead of `--store` if needed. The
+`--out` option writes the JSON report to a file.
+
 ## Why the lock side is an address, not a contract
 
 The Loveriver EVM path accepts transfers only. `chain/src/evm-tx.ts` rejects
@@ -93,10 +115,14 @@ locked NIGHTOWL. Its key is the main trust boundary.
 1. The user sends NIGHTOWL to the custody address and puts the memo on the
    transaction. The amount is in 8-decimal NIGHTOWL units.
 2. A Loveriver watcher passes the transaction to `BridgeService.handleDeposit`.
-   The service checks the address, memo, chain and amount, atomically reserves
-   the deposit key, and asks the threshold signer for a mint. The mint
-   authorization has a deadline of now plus `mintTtlSeconds` (300 seconds by
-   default).
+   The service checks the address, memo, chain and amount. Before it reserves
+   the deposit key or asks the signer for a mint, it reads the deployed
+   contract validator list and threshold and compares them with the service
+   config. `JsonRpcEvmBridge` provides this read. A mismatch fails with
+   `bridge_config`, leaves the replay key unreserved and sends no mint. The
+   service then atomically reserves the deposit key and asks the threshold
+   signer for a mint. The mint authorization has a deadline of now plus
+   `mintTtlSeconds` (300 seconds by default).
 3. The EVM adapter sends
    `mint(recipient, amount8, nonce, deadline, signatures)` to the bridge
    contract. The contract checks the chain id, contract address, recipient,
@@ -122,8 +148,10 @@ locked NIGHTOWL. Its key is the main trust boundary.
 - The owner can replace validators and pause mint/burn.
 - The release path has no on-chain check on Loveriver.
 - `MemoryBridgeStore` is for tests only. It is not durable.
-- The bridge contract does not verify the Loveriver address checksum. It only
-  checks the length and the `fl` prefix; the service does the full check.
+- The bridge contract validates the full Loveriver address before burning:
+  the `fl` prefix, base58 characters, 25-byte payload length, version byte
+  `0x46`, 20-byte address body and the 4-byte SHA-256 checksum. The service
+  checks the recipient again on the release path.
 
 ## EVM chains
 
@@ -161,24 +189,37 @@ add to the config, not every chain that exists.
        --record deployments/sepolia.json \
        --service-config service-chains.json \
        --expected-owner 0x...
+   TESTNET_RPC_URL=https://... DEPLOYER_PRIVATE_KEY=0x... \
+     npm run deploy:nightowl-bridge -- \
+       --transfer-ownership 0x... --record deployments/sepolia.json
+   TESTNET_RPC_URL=https://... DEPLOYER_PRIVATE_KEY=0x... \
+     npm run deploy:nightowl-bridge -- \
+       --accept-ownership --record deployments/sepolia.json
    ```
 
    `--compile-only` checks the build with no RPC access or key. `--dry-run`
    checks the full config, RPC chain and build, estimates deployment gas, and
    checks that the deployer balance covers the estimated cost without sending a
    transaction or writing a record. Deploy saves the deployment record to
-   `--record`. The service chain config holds
+   `--record`, including `pendingOwner` (zero for a new deployment). The service
+   chain config holds
    `{ "chains": { "11155111": { "bridge": "0x..." } } }` or the direct chain
    map. `--verify` rechecks an existing deployment against the record and the
    service chain config without a key or a transaction. It checks the chain id,
-   runtime bytecode hash, owner, validators, threshold and configured bridge
-   address. `--expected-owner` is optional and also requires that owner in the
+   runtime bytecode hash, owner, pending owner, validators, threshold and
+   configured bridge address. A legacy record without `pendingOwner` is treated
+   as zero pending owner. It also prints the recorded `sourceVerification` match,
+   provider, id and URL when present, and rejects a record marked as unmatched.
+   `--expected-owner` is optional and also requires that owner in the
    record and on chain. You can set `TESTNET_CHAIN_ID` instead of `--chain-id`.
    The constructor requires a nonzero owner and ascending validator addresses.
    The owner may be a multisig or another address, not only the deployer. After
    deployment the owner can start a two-step transfer with `transferOwnership`;
-   the new owner must call `acceptOwnership`. The service and tests sort the
-   validators.
+   the new owner must call `acceptOwnership`. The deploy script sends these calls
+   with `--transfer-ownership <newOwner>` (current owner key) and
+   `--accept-ownership` (pending owner key), checks the chain state, and updates
+   `pendingOwner`, then `owner` and `pendingOwner` in the deployment record. The
+   service and tests sort the validators.
 2. Put the contract address, chain id, a funded relayer key and the threshold
    signer endpoint in the service's secret store. Never commit keys.
 3. Wire the four adapters:
