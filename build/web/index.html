@@ -99,6 +99,13 @@
         <button id="fh-clear" type="button">Clear networks</button>
       </div>
       <p id="fh-status" role="status" aria-live="polite"></p>
+      <h2>AI advisor</h2>
+      <p class="fh-note">Ask a short question about the dashboard data. Answers come from the configured model and are not financial advice.</p>
+      <label for="fh-ai-question">Question</label>
+      <textarea id="fh-ai-question" rows="2" maxlength="1000" placeholder="What is the latest BTC price?"></textarea>
+      <div class="fh-actions"><button id="fh-ai-ask" type="button">Ask advisor</button></div>
+      <p id="fh-ai-status" class="fh-note" role="status" aria-live="polite"></p>
+      <pre id="fh-ai-answer" hidden></pre>
     </section>
     <style>
       #fh-open{position:fixed;right:14px;bottom:112px;z-index:2147483002;padding:8px 14px;border-radius:999px;
@@ -133,6 +140,11 @@
       #fh-panel #fh-load{background:#f97316;border-color:#f97316;color:#0b1220}
       #fh-panel .fh-actions button:disabled{opacity:.6;cursor:progress}
       #fh-panel #fh-status{margin:10px 0 0;font-size:12px;min-height:1.2em}
+      #fh-panel textarea{width:100%;box-sizing:border-box;margin:4px 0 2px;padding:7px 9px;border-radius:8px;
+        border:1px solid #1e293b;background:#020617;color:#e2e8f0;font:13px/1.4 system-ui,sans-serif;resize:vertical}
+      #fh-panel textarea:focus{outline:2px solid #f97316;outline-offset:1px}
+      #fh-panel pre{margin:8px 0 0;padding:10px;border-radius:8px;border:1px solid #16213a;background:#020617;
+        color:#e2e8f0;font:12px/1.5 system-ui,sans-serif;white-space:pre-wrap;word-break:break-word}
       #fh-panel .fh-ok{color:#34d399}
       #fh-panel .fh-bad{color:#f87171}
     </style>
@@ -360,6 +372,63 @@
           say("Could not load networks: " + err.message, true);
           loadBtn.disabled = false;
         });
+      });
+      var aiBtn = document.getElementById("fh-ai-ask");
+      var aiQuestion = document.getElementById("fh-ai-question");
+      var aiStatus = document.getElementById("fh-ai-status");
+      var aiAnswer = document.getElementById("fh-ai-answer");
+      aiBtn.addEventListener("click", function () {
+        var q = aiQuestion.value.trim();
+        if (!q) { aiStatus.textContent = "Type a question first."; aiStatus.className = "fh-note fh-bad"; return; }
+        aiBtn.disabled = true;
+        aiStatus.textContent = "Asking the advisor...";
+        aiStatus.className = "fh-note";
+        aiAnswer.hidden = true;
+        fetch("/api/ai/advisor", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ question: q })
+        }).then(function (res) {
+          return res.json().catch(function () { throw new Error("this host answered without JSON"); })
+            .then(function (body) {
+              if (!res.ok || !body.ok) throw new Error(body.error || ("HTTP " + res.status));
+              return body;
+            });
+        }).then(function (body) {
+          aiAnswer.textContent = body.answer;
+          aiAnswer.hidden = false;
+          aiStatus.textContent = "Answered by " + (body.model || "the configured model") + ".";
+          aiStatus.className = "fh-note fh-ok";
+        }).catch(function (err) {
+          aiStatus.textContent = "Advisor: " + err.message;
+          aiStatus.className = "fh-note fh-bad";
+        }).then(function () { aiBtn.disabled = false; });
+      });
+
+      // Reload the interface when a new build is deployed. The shell is served
+      // no-cache, and /api/version names both the worker and the page bytes.
+      var seenBuild = null;
+      function checkBuild() {
+        if (document.visibilityState === "hidden") return;
+        fetch("/api/version", { cache: "no-store", headers: { accept: "application/json" } })
+          .then(function (res) { return res.ok ? res.json() : null; })
+          .then(function (body) {
+            if (!body || !body.ok) return;
+            var id = String(body.worker || "") + ":" + String(body.assets || "");
+            if (seenBuild === null) { seenBuild = id; return; }
+            if (id === seenBuild) return;
+            try {
+              if (sessionStorage.getItem("fiatlord.reloaded") === id) return;
+              sessionStorage.setItem("fiatlord.reloaded", id);
+            } catch (e) {}
+            location.reload();
+          })
+          .catch(function () {});
+      }
+      checkBuild();
+      setInterval(checkBuild, 300000);
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState !== "hidden") checkBuild();
       });
     })();
     </script>

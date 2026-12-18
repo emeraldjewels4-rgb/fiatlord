@@ -1853,6 +1853,270 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
     0);
 }
 
+// --- AI advisor --------------------------------------------------------------
+
+{
+  const hubStore = hubStorage({
+    id: "snap-1",
+    as_of: HUB_SNAPSHOT.asOf,
+    payload_json: JSON.stringify(HUB_SNAPSHOT),
+  });
+  const worker = await load();
+  const env = { ...host({}), DB: hubStore.db, AI_API_KEY: "test-ai-key" };
+  const upstream = [];
+  const restore = fetching(async (url, init) => {
+    upstream.push({ url: String(url), init });
+    return ticker({ choices: [{ message: { content: "The hub snapshot is from " + HUB_SNAPSHOT.asOf + "." } }] });
+  });
+  try {
+    const res = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      body: { question: "When is the hub snapshot from?" },
+    });
+    const body = jsonBody("advisor", res.response, res.body);
+    eq("advisor status", res.response.status, 200);
+    check("advisor is JSON", isJson(res.response), res.response.headers.get("content-type"));
+    eq("advisor cache", res.response.headers.get("cache-control"), "no-store");
+    eq("advisor ok", body.ok, true);
+    eq("advisor answer", body.answer, "The hub snapshot is from " + HUB_SNAPSHOT.asOf + ".");
+    eq("advisor model default", body.model, "gpt-4o-mini");
+    check("advisor does not echo the key", !res.body.includes("test-ai-key"), res.body);
+    eq("advisor calls the default endpoint", upstream[0]?.url,
+      "https://api.openai.com/v1/chat/completions");
+    eq("advisor uses POST", upstream[0]?.init?.method, "POST");
+    eq("advisor sends the key", upstream[0]?.init?.headers?.authorization,
+      "Bearer test-ai-key");
+    eq("advisor sends a user agent", upstream[0]?.init?.headers?.["user-agent"],
+      "fiatlord-dashboard/1.0");
+    const sent = JSON.parse(upstream[0]?.init?.body ?? "{}");
+    eq("advisor model in request", sent.model, "gpt-4o-mini");
+    eq("advisor sends two messages", sent.messages?.length, 2);
+    check("advisor system prompt is present",
+      String(sent.messages?.[0]?.content).includes("FiatLord AI advisor"),
+      JSON.stringify(sent.messages?.[0]));
+    check("advisor context carries the question",
+      String(sent.messages?.[1]?.content).includes("When is the hub snapshot from?"),
+      String(sent.messages?.[1]?.content));
+    check("advisor context carries the hub time",
+      String(sent.messages?.[1]?.content).includes(HUB_SNAPSHOT.asOf),
+      String(sent.messages?.[1]?.content));
+    check("advisor context hides source data",
+      !String(sent.messages?.[1]?.content).includes('"tip"'),
+      String(sent.messages?.[1]?.content));
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const env = { ...host({}), AI_API_KEY: "test-ai-key", AI_API_BASE: "https://ai.example/v1/", AI_MODEL: "custom-model" };
+  const upstream = [];
+  const restore = fetching(async (url, init) => {
+    upstream.push({ url: String(url), init });
+    return ticker({ choices: [{ message: { content: "Custom answer." } }] });
+  });
+  try {
+    const res = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      body: { question: "Hello" },
+    });
+    const body = jsonBody("advisor custom", res.response, res.body);
+    eq("advisor custom status", res.response.status, 200);
+    eq("advisor custom answer", body.answer, "Custom answer.");
+    eq("advisor custom model", body.model, "custom-model");
+    eq("advisor custom endpoint", upstream[0]?.url, "https://ai.example/v1/chat/completions");
+    eq("advisor custom model in request", JSON.parse(upstream[0]?.init?.body ?? "{}").model,
+      "custom-model");
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  let fetched = 0;
+  const restore = fetching(async () => {
+    fetched += 1;
+    throw new Error("must not fetch");
+  });
+  try {
+    const get = await call(worker, "/api/ai/advisor");
+    eq("advisor GET status", get.response.status, 405);
+    eq("advisor GET allow", get.response.headers.get("allow"), "POST");
+
+    const noKey = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env: host({}),
+      body: { question: "Hello" },
+    });
+    const noKeyBody = jsonBody("advisor no key", noKey.response, noKey.body);
+    eq("advisor without a key status", noKey.response.status, 503);
+    eq("advisor without a key error", noKeyBody.error, "AI advisor is not configured");
+
+    const env = { ...host({}), AI_API_KEY: "test-ai-key" };
+    const empty = await call(worker, "/api/ai/advisor", { method: "POST", env });
+    eq("advisor empty body status", empty.response.status, 400);
+    eq("advisor empty body error", jsonBody("advisor empty", empty.response, empty.body).error,
+      "question is required");
+
+    const bad = await call(worker, "/api/ai/advisor", { method: "POST", env, body: "{" });
+    eq("advisor bad JSON status", bad.response.status, 400);
+    eq("advisor bad JSON error", jsonBody("advisor bad", bad.response, bad.body).error,
+      "body must be JSON");
+
+    const blank = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      body: { question: "   " },
+    });
+    eq("advisor blank question status", blank.response.status, 400);
+
+    const longQuestion = "x".repeat(1001);
+    const long = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      body: { question: longQuestion },
+    });
+    eq("advisor long question status", long.response.status, 400);
+    eq("advisor long question error", jsonBody("advisor long", long.response, long.body).error,
+      "question must be 1000 characters or fewer");
+
+    const huge = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      body: "x".repeat(8 * 1024 + 1),
+    });
+    eq("advisor oversized body status", huge.response.status, 413);
+    eq("advisor oversized body error", jsonBody("advisor huge", huge.response, huge.body).error,
+      "request body is too large");
+
+    eq("advisor refusals never call upstream", fetched, 0);
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const env = { ...host({}), AI_API_KEY: "test-ai-key" };
+  const restore = fetching(async () => new Response("upstream failed", { status: 500 }));
+  try {
+    const res = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      body: { question: "Hello" },
+    });
+    const body = jsonBody("advisor upstream failure", res.response, res.body);
+    eq("advisor upstream failure status", res.response.status, 502);
+    eq("advisor upstream failure ok", body.ok, false);
+    eq("advisor upstream failure keeps its sentence", body.error, "AI advisor could not answer");
+  } finally {
+    restore();
+  }
+}
+
+{
+  fakeNow = realNow();
+  const worker = await load();
+  const env = { ...host({}), AI_API_KEY: "test-ai-key" };
+  const headers = { "cf-connecting-ip": "203.0.113.5" };
+  const upstream = [];
+  const restore = fetching(async (url, init) => {
+    upstream.push({ url: String(url), init });
+    return ticker({ choices: [{ message: { content: "Allowed answer." } }] });
+  });
+  try {
+    for (let index = 0; index < 10; index += 1) {
+      const ok = await call(worker, "/api/ai/advisor", {
+        method: "POST",
+        env,
+        headers,
+        body: { question: `Question ${index}` },
+      });
+      eq(`advisor rate limit allows request ${index + 1}`, ok.response.status, 200);
+    }
+    eq("advisor rate limit spends one upstream call per allowed request", upstream.length, 10);
+
+    const limited = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers,
+      body: { question: "One more" },
+    });
+    const limitedBody = jsonBody("advisor rate limited", limited.response, limited.body);
+    eq("advisor rate limit answers 429", limited.response.status, 429);
+    check("advisor rate limit is JSON", isJson(limited.response),
+      limited.response.headers.get("content-type"));
+    eq("advisor rate limit cache", limited.response.headers.get("cache-control"), "no-store");
+    eq("advisor rate limit ok", limitedBody.ok, false);
+    eq("advisor rate limit error reads plainly", limitedBody.error,
+      "Too many AI advisor requests. Try again in 60 seconds.");
+    eq("advisor rate limit retryAfter", limitedBody.retryAfter, 60);
+    eq("advisor rate limit Retry-After header",
+      limited.response.headers.get("retry-after"), "60");
+    eq("advisor rate limit does not call upstream", upstream.length, 10);
+
+    const other = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers: { "cf-connecting-ip": "198.51.100.9" },
+      body: { question: "From another visitor" },
+    });
+    eq("advisor rate limit keeps separate visitor buckets", other.response.status, 200);
+
+    fakeNow += 60_000;
+    const after = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      headers,
+      body: { question: "After the window" },
+    });
+    eq("advisor rate limit resets after a minute", after.response.status, 200);
+    eq("advisor rate limit allows upstream again after reset", upstream.length, 12);
+  } finally {
+    restore();
+    fakeNow = null;
+  }
+}
+
+{
+  const worker = await load();
+  const env = { ...host({}), AI_API_KEY: "test-ai-key" };
+  const restore = fetching(async () => ticker({ choices: [{ message: { content: "" } }] }));
+  try {
+    const res = await call(worker, "/api/ai/advisor", {
+      method: "POST",
+      env,
+      body: { question: "Hello" },
+    });
+    eq("advisor empty answer status", res.response.status, 502);
+    eq("advisor empty answer error",
+      jsonBody("advisor empty answer", res.response, res.body).error,
+      "AI advisor returned an empty answer");
+  } finally {
+    restore();
+  }
+}
+
+{
+  const worker = await load();
+  const storage = hubStorage(null);
+  const bearer = { authorization: `Bearer ${HUB_CAPTURE_TOKEN}` };
+  const res = await call(worker, "/api/hub/migrate", {
+    method: "POST",
+    env: { ...host({}), DB: storage.db, HUB_CAPTURE_TOKEN },
+    headers: bearer,
+    body: "x".repeat(1024 * 1024 + 1),
+  });
+  eq("hub migrate oversized body status", res.response.status, 413);
+  eq("hub migrate oversized body error", jsonBody("hub migrate huge", res.response, res.body).error,
+    "body is too large");
+  eq("hub migrate oversized body writes nothing", storage.calls.length, 0);
+}
+
 // ---------------------------------------------------------------------------
 
 globalThis.fetch = realFetch;

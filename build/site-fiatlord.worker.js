@@ -249,7 +249,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "b70107d8abd8";
+const WORKER_ID = "05853568d404";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -266,6 +266,7 @@ const NETWORKS_ERRORS = {
 const HUB_PATH = "/api/hub";
 const HUB_CAPTURE_PATH = "/api/hub/capture";
 const HUB_MIGRATE_PATH = "/api/hub/migrate";
+const HUB_MIGRATE_MAX_BYTES = 1024 * 1024;
 const HUB_CAPTURE_MIN_TOKEN_CHARS = 32;
 const HUB_AS_OF_MAX_FUTURE_MS = 5 * 60_000;
 const HUB_SOURCES = ["bitcoin", "bisq", "p2pool", "ord", "monero", "blink"];
@@ -341,9 +342,19 @@ function json(body, status = 200, headers = {}) {
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
       ...headers,
     },
   });
+}
+
+// Reject an oversized request before reading it when the client declares its
+// size. The later byte check covers chunked bodies that carry no length.
+function declaredTooLarge(request, maxBytes) {
+  const raw = request.headers.get("content-length");
+  if (raw === null) return false;
+  const size = Number(raw);
+  return Number.isFinite(size) && size > maxBytes;
 }
 
 // `new URL()` collapses dot segments, including percent-encoded ones, before
@@ -448,6 +459,7 @@ async function networksRoute(request) {
   const contentType = upstream.headers.get("content-type");
   if (contentType) responseHeaders.set("content-type", contentType);
   responseHeaders.set("cache-control", "no-store");
+  responseHeaders.set("x-content-type-options", "nosniff");
   return new Response(method === "HEAD" ? null : upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,
@@ -886,7 +898,13 @@ async function hubMigrateRoute(request, env) {
   if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
   if (!env?.DB) return json({ ok: false, error: "DB is not bound" }, 503);
 
+  if (declaredTooLarge(request, HUB_MIGRATE_MAX_BYTES)) {
+    return json({ ok: false, error: "body is too large" }, 413);
+  }
   const text = await request.text().catch(() => "");
+  if (HUB_UTF8.encode(text).length > HUB_MIGRATE_MAX_BYTES) {
+    return json({ ok: false, error: "body is too large" }, 413);
+  }
   let payload = null;
   if (text.trim()) {
     try {
@@ -1021,6 +1039,10 @@ function withCacheHeaders(response, path) {
   } else {
     return response;
   }
+  // The shell and its assets are same-origin scripts; never let a browser guess
+  // a type or leak the full URL as a referrer.
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -1055,6 +1077,165 @@ export async function supabaseSessionRoute(request, env) {
   } catch {
     return reply({ ok: false, error: "Supabase Auth unavailable or misconfigured" }, 502);
   }
+}
+
+// --- AI advisor --------------------------------------------------------------
+//
+// Read-only helper for the dashboard. It sends a short question plus the latest
+// public prices and hub health to any OpenAI-compatible chat-completions API.
+// The key stays in the Worker's environment and is never returned or logged;
+// without AI_API_KEY the route answers 503 and the page says so.
+
+const AI_ADVISOR_PATH = "/api/ai/advisor";
+const AI_BODY_MAX_BYTES = 8 * 1024;
+const AI_QUESTION_MAX_CHARS = 1000;
+const AI_DEFAULT_BASE = "https://api.openai.com/v1";
+const AI_DEFAULT_MODEL = "gpt-4o-mini";
+const AI_TIMEOUT_MS = 20_000;
+const AI_ANSWER_MAX_CHARS = 4000;
+// One visitor can spend at most this many questions per minute. The window is
+// kept in module scope, so it resets when an isolate is replaced; that is a
+// simple abuse guard, not a durable billing control.
+const AI_RATE_LIMIT_MAX = 10;
+const AI_RATE_LIMIT_WINDOW_MS = 60_000;
+const advisorHits = new Map();
+
+function advisorClient(request) {
+  const direct = request.headers.get("cf-connecting-ip");
+  if (typeof direct === "string" && direct.trim()) return direct.trim();
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (typeof forwarded === "string" && forwarded.trim()) {
+    return forwarded.split(",")[0].trim() || "unknown";
+  }
+  return "unknown";
+}
+
+// Returns 0 when the request is allowed, or the seconds to wait when it is not.
+function advisorLimited(client, now) {
+  const cutoff = now - AI_RATE_LIMIT_WINDOW_MS;
+  const recent = (advisorHits.get(client) || []).filter((time) => time > cutoff);
+  if (recent.length >= AI_RATE_LIMIT_MAX) {
+    advisorHits.set(client, recent);
+    const waitMs = Math.max(1_000, recent[0] + AI_RATE_LIMIT_WINDOW_MS - now);
+    return Math.ceil(waitMs / 1000);
+  }
+  recent.push(now);
+  advisorHits.set(client, recent);
+  if (advisorHits.size > 10_000) {
+    for (const [key, times] of advisorHits) {
+      if (!times.length || times[times.length - 1] <= cutoff) advisorHits.delete(key);
+      if (advisorHits.size <= 10_000) break;
+    }
+  }
+  return 0;
+}
+
+function aiSettings(env) {
+  const key = typeof env?.AI_API_KEY === "string" ? env.AI_API_KEY.trim() : "";
+  const configuredBase = typeof env?.AI_API_BASE === "string" ? env.AI_API_BASE.trim() : "";
+  const configuredModel = typeof env?.AI_MODEL === "string" ? env.AI_MODEL.trim() : "";
+  return {
+    key,
+    base: (configuredBase || AI_DEFAULT_BASE).replace(/\/+$/, ""),
+    model: configuredModel || AI_DEFAULT_MODEL,
+  };
+}
+
+async function advisorContext(env) {
+  const context = { site: "FiatLord dashboard" };
+  if (lastSnapshot) {
+    context.prices = lastSnapshot.prices;
+    context.pricesFetchedAt = new Date(lastSnapshot.fetchedAt).toISOString();
+  }
+  const hub = await latestHub(env?.DB);
+  if (hub.state === "present") {
+    context.hubAsOf = hub.asOf;
+    context.hub = hubHealth(hub.snapshot);
+  } else {
+    context.hub = "unavailable";
+  }
+  return context;
+}
+
+async function aiAdvisorRoute(request, env) {
+  if (request.method !== "POST") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "POST" });
+  }
+  const cfg = aiSettings(env);
+  if (!cfg.key) {
+    return json({ ok: false, error: "AI advisor is not configured" }, 503);
+  }
+  const waitSeconds = advisorLimited(advisorClient(request), Date.now());
+  if (waitSeconds > 0) {
+    const error = `Too many AI advisor requests. Try again in ${waitSeconds} seconds.`;
+    return json({ ok: false, error, retryAfter: waitSeconds }, 429, {
+      "retry-after": String(waitSeconds),
+    });
+  }
+  if (declaredTooLarge(request, AI_BODY_MAX_BYTES)) {
+    return json({ ok: false, error: "request body is too large" }, 413);
+  }
+  const text = await request.text().catch(() => "");
+  if (HUB_UTF8.encode(text).length > AI_BODY_MAX_BYTES) {
+    return json({ ok: false, error: "request body is too large" }, 413);
+  }
+  let payload;
+  try {
+    payload = text.trim() ? JSON.parse(text) : null;
+  } catch {
+    return json({ ok: false, error: "body must be JSON" }, 400);
+  }
+  const question = typeof payload?.question === "string" ? payload.question.trim() : "";
+  if (!question) return json({ ok: false, error: "question is required" }, 400);
+  if (question.length > AI_QUESTION_MAX_CHARS) {
+    return json(
+      { ok: false, error: `question must be ${AI_QUESTION_MAX_CHARS} characters or fewer` },
+      400,
+    );
+  }
+
+  const context = await advisorContext(env);
+  const messages = [
+    {
+      role: "system",
+      content:
+        "You are the FiatLord AI advisor. Answer in plain, short English using only " +
+        "the dashboard context supplied by the user. If the context does not contain " +
+        "the answer, say that you do not know. Do not invent prices, and do not give " +
+        "financial advice.",
+    },
+    {
+      role: "user",
+      content: JSON.stringify({ question, context }).slice(0, 12_000),
+    },
+  ];
+
+  let reply = "";
+  try {
+    const response = await fetch(`${cfg.base}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${cfg.key}`,
+        "user-agent": "fiatlord-dashboard/1.0",
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        messages,
+        temperature: 0.2,
+        max_completion_tokens: 350,
+      }),
+      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+    });
+    if (!response.ok) return json({ ok: false, error: "AI advisor could not answer" }, 502);
+    const body = await response.json();
+    const content = body?.choices?.[0]?.message?.content;
+    if (typeof content === "string") reply = content.trim();
+  } catch {
+    return json({ ok: false, error: "AI advisor could not answer" }, 502);
+  }
+  if (!reply) return json({ ok: false, error: "AI advisor returned an empty answer" }, 502);
+  return json({ ok: true, answer: reply.slice(0, AI_ANSWER_MAX_CHARS), model: cfg.model });
 }
 
 export default {
@@ -1107,6 +1288,13 @@ export default {
       try {
         const answer = await hubRoute(request, env, path.replace(/\/+$/, ""));
         if (answer) return answer;
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+    }
+    if (path === AI_ADVISOR_PATH || path === `${AI_ADVISOR_PATH}/`) {
+      try {
+        return await aiAdvisorRoute(request, env);
       } catch {
         return json({ ok: false, error: "internal error" }, 500);
       }

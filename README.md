@@ -38,7 +38,6 @@ Use `--report-only` separately to generate the representation report in the
 launch directory’s `artifacts/` folder without checking wallets or updating a plan.
 
 #### Unimplemented features
-- AI advisor
 - Binary bytecode scanning
 - Real‑on‑chain balance verification (placeholder only)
 
@@ -63,3 +62,22 @@ Run `npm run build:worker` before using `build/site-fiatlord.deploy.json`: it no
 uploads the bundled Worker, including the pinned Supabase SDK. Wrangler's normal
 build bundles the source entrypoint automatically. This setup does not deploy or
 contact a live Supabase project until a token is submitted to the endpoint.
+
+### AI advisor
+
+The dashboard Worker provides `POST /api/ai/advisor` with a JSON body
+`{"question":"..."}`. It sends the question and the latest public prices and hub
+health to an OpenAI-compatible chat-completions API and returns
+`{ok:true, answer, model}`. Set `AI_API_KEY` as a Worker secret to enable it.
+Optional `AI_API_BASE` (default `https://api.openai.com/v1`) and `AI_MODEL`
+(default `gpt-4o-mini`) select the provider and model. Without `AI_API_KEY` the
+route returns 503 and the page says the advisor is not configured. Questions are
+limited to 1,000 characters, and the key is never returned or logged. Each
+visitor can ask up to 10 questions per minute; further requests return 429 with
+`Retry-After` and a plain error sentence. The limit is kept in Worker memory and
+is an abuse guard, not a durable billing control.
+
+The page polls `GET /api/version` every five minutes and when the tab becomes
+visible. When the Worker or page hash changes after a new deployment, the page
+reloads to show the new interface. Run `node build/check_site_worker.mjs` to
+verify the advisor and version routes locally.
