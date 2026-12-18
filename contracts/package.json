@@ -10,7 +10,7 @@
     "check:solidarity": "node build-solidarity.cjs --check",
     "build:nightowl-bridge": "node build-nightowl-bridge.cjs",
     "check:nightowl-bridge": "node build-nightowl-bridge.cjs --check",
-    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs && node test/nightowl-bridge.test.cjs && node test/deploy-nightowl-bridge.test.cjs && node test/nightowl-bridge-build.test.cjs",
+    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs && node test/reality-mine.test.cjs && node test/nightowl-bridge.test.cjs && node test/deploy-nightowl-bridge.test.cjs && node test/nightowl-bridge-build.test.cjs",
     "deploy:nightowl-bridge": "node deploy-nightowl-bridge.cjs",
     "verify:nightowl-bridge": "node deploy-nightowl-bridge.cjs --verify"
   },

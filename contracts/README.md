@@ -1,7 +1,10 @@
 # Contracts
 
 `MetaKakoon.sol` is the settlement token. `Solidarity.sol` is a read-only copy
-of the glossary.
+of the glossary. `RealityMine.sol` is a small demo: `mine()` adds 1 to the
+caller's count and the total, and `inflatedAfter1000Years(amount)` returns the
+amount after 1000 years of simple 1% yearly inflation (11x). It moves no funds
+and has no owner.
 
 ## Solidarity glossary
 
