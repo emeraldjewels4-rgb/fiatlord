@@ -13,8 +13,9 @@ pragma solidity 0.8.24;
 ///      Economics: 5% (500 bps) fee on transfers into a fee wallet, waived for
 ///      transfers from the treasury so its distributions arrive in full; nine
 ///      liquidation cycles per year, each needing five of nine admin approvals;
-///      a cycle burns the whole fee balance and re-mints 10% of the burn to the
-///      treasury, capped so totalSupply can never exceed MAX_SUPPLY. One cycle
+///      a cycle burns the whole fee balance and re-mints 5% of the burn to the
+///      treasury (5% per settlement, not per day), capped so totalSupply can
+///      never exceed MAX_SUPPLY. One cycle
 ///      slot opens every 3,504,000 seconds inside each calendar year, counted
 ///      from the 1 January passed to the constructor rather than from the
 ///      deployment block, and closes when the next one opens; in a leap year the
@@ -62,7 +63,7 @@ contract MetaKakoon {
     uint256 public constant MAX_SUPPLY = 9_999_999_999 * 1e18;
 
     uint16 public constant FEE_BPS = 500;
-    uint16 public constant INFLATION_BPS = 1000;
+    uint16 public constant INFLATION_BPS_PER_SETTLEMENT = 500;
     uint8 public constant CYCLES_PER_YEAR = 9;
     uint8 public constant ADMIN_COUNT = 9;
     uint8 public constant APPROVALS_REQUIRED = 5;
@@ -370,7 +371,7 @@ contract MetaKakoon {
         }
 
         uint256 headroom = MAX_SUPPLY - totalSupply;
-        uint256 inflation = (fees * INFLATION_BPS) / 10_000;
+        uint256 inflation = (fees * INFLATION_BPS_PER_SETTLEMENT) / 10_000;
         if (inflation > headroom) inflation = headroom;
         if (inflation > 0) {
             totalSupply += inflation;

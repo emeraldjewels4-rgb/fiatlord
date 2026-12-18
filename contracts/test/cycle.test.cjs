@@ -158,6 +158,11 @@ async function main() {
 
   // ---- 1. A settlement in its own slot succeeds at the fifth approval.
   await (await token.connect(signers[0]).transfer(recipient, 10_000n)).wait();
+  assert.equal(
+    await token.INFLATION_BPS_PER_SETTLEMENT(),
+    500n,
+    'settlement inflation must be 5% of the burn'
+  );
   const fees = await token.balanceOf(feeWallet);
   assert.equal(fees, 500n, 'transfer should have moved 5% into the fee wallet');
   const supplyBefore = await token.totalSupply();
@@ -170,8 +175,8 @@ async function main() {
   assert.equal(await token.balanceOf(feeWallet), 0n, 'settlement must burn the fee balance');
   assert.equal(
     await token.totalSupply(),
-    supplyBefore - fees + fees / 10n,
-    'supply must fall by the burn and rise by 10% of it'
+    supplyBefore - fees + (fees * 500n) / 10_000n,
+    'supply must fall by the burn and rise by 5% of it per settlement'
   );
   console.log('ok 1 - settlement in its own slot');
 
