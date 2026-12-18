@@ -12,24 +12,16 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const solc = require('solc');
-const { keccak256 } = require('ethers');
+const {
+  countWarnings,
+  makeRecord,
+  verifyRecord,
+} = require('./build-record.cjs');
 
 const ROOT = __dirname;
 const SOURCE = path.join(ROOT, 'MetaKakoon.sol');
 const RECORD = path.join(ROOT, 'MetaKakoon.build.json');
-
-const NOTE =
-  'Keccak-256 over the decoded creation and runtime bytecode, including the CBOR ' +
-  'metadata trailer. Any change to source or settings moves both digests, so compare ' +
-  'them before relying on a deployment.';
-
-function countWarnings(diagnostics) {
-  return (diagnostics || []).filter(
-    (diagnostic) => diagnostic.severity === 'warning',
-  ).length;
-}
 
 function compile(source) {
   const input = {
@@ -55,31 +47,15 @@ function compile(source) {
 function record() {
   const source = fs.readFileSync(SOURCE, 'utf8');
   const { compiled, creation, runtime, warnings } = compile(source);
-  const metadata = JSON.parse(compiled.metadata);
-  const compiler = solc.version();
-  if (!compiler.startsWith('0.8.24')) {
-    throw new Error(`solc ${compiler} is not the pinned 0.8.24; run npm ci`);
-  }
-  return {
+  return makeRecord({
     contract: 'MetaKakoon',
-    source: 'contracts/MetaKakoon.sol',
-    sourceSha256: '0x' + crypto.createHash('sha256').update(source).digest('hex'),
-    compiler,
-    settings: {
-      optimizer: metadata.settings.optimizer.enabled,
-      optimizerRuns: metadata.settings.optimizer.runs,
-      evmVersion: metadata.settings.evmVersion,
-      viaIR: metadata.settings.viaIR || false,
-      metadataBytecodeHash: metadata.settings.metadata.bytecodeHash,
-      remappings: metadata.settings.remappings || []
-    },
-    creationBytecodeKeccak256: keccak256('0x' + creation),
-    runtimeBytecodeKeccak256: keccak256('0x' + runtime),
-    creationBytes: creation.length / 2,
-    runtimeBytes: runtime.length / 2,
+    sourcePath: 'contracts/MetaKakoon.sol',
+    source,
+    compiled,
+    creation,
+    runtime,
     warnings,
-    note: NOTE
-  };
+  });
 }
 
 function main() {
@@ -95,26 +71,12 @@ function main() {
     return;
   }
 
-  if (!fs.existsSync(RECORD)) {
-    console.error(`missing ${path.relative(process.cwd(), RECORD)}; run npm run build`);
-    process.exit(1);
-  }
-
-  const committed = JSON.parse(fs.readFileSync(RECORD, 'utf8'));
-  const differing = [...new Set([...Object.keys(committed), ...Object.keys(fresh)])].filter(
-    (key) => JSON.stringify(committed[key]) !== JSON.stringify(fresh[key])
-  );
-
-  if (differing.length) {
-    console.error('recorded build does not match this source:');
-    for (const key of differing) {
-      console.error(`  ${key}`);
-      console.error(`    committed: ${JSON.stringify(committed[key])}`);
-      console.error(`    rebuilt:   ${JSON.stringify(fresh[key])}`);
-    }
-    console.error('run npm run build and review the diff before relying on a deployment');
-    process.exit(1);
-  }
+  verifyRecord({
+    recordPath: RECORD,
+    contract: 'MetaKakoon',
+    buildCommand: 'npm run build',
+    fresh,
+  });
 
   console.log('recorded build matches');
   console.log(`  ${fresh.creationBytecodeKeccak256}`);
@@ -131,5 +93,6 @@ if (require.main === module) {
 }
 
 module.exports = {
+  compile,
   countWarnings,
 };

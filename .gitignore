@@ -133,6 +133,7 @@
 !/contracts/build-solidarity.cjs
 !/contracts/build-nightowl-bridge.cjs
 !/contracts/build-reality-mine.cjs
+!/contracts/build-record.cjs
 !/contracts/deploy-nightowl-bridge.cjs
 !/contracts/package.json
 !/contracts/package-lock.json
@@ -145,6 +146,7 @@
 !/contracts/test/nightowl-bridge.test.cjs
 !/contracts/test/deploy-nightowl-bridge.test.cjs
 !/contracts/test/reality-mine.test.cjs
+!/contracts/test/build-record.test.cjs
 !/contracts/test/ci-coverage.test.cjs
 !/contracts/test/guard-failure.test.cjs
 !/contracts/test/solidarity.test.cjs

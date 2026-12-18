@@ -13,7 +13,7 @@
     "check:nightowl-bridge": "node build-nightowl-bridge.cjs --check && node checks/nightowl-bridge-build.test.cjs",
     "build:reality-mine": "node build-reality-mine.cjs",
     "check:reality-mine": "node build-reality-mine.cjs --check && node checks/reality-mine-build.test.cjs",
-    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs && node test/reality-mine.test.cjs && node test/nightowl-bridge.test.cjs && node test/deploy-nightowl-bridge.test.cjs && node test/ci-coverage.test.cjs && node test/guard-failure.test.cjs",
+    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs && node test/reality-mine.test.cjs && node test/nightowl-bridge.test.cjs && node test/deploy-nightowl-bridge.test.cjs && node test/build-record.test.cjs && node test/ci-coverage.test.cjs && node test/guard-failure.test.cjs",
     "deploy:nightowl-bridge": "node deploy-nightowl-bridge.cjs",
     "verify:nightowl-bridge": "node deploy-nightowl-bridge.cjs --verify"
   },

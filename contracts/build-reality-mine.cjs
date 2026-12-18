@@ -8,18 +8,16 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const solc = require('solc');
-const { keccak256 } = require('ethers');
+const {
+  countWarnings,
+  makeRecord,
+  verifyRecord: verifyBuildRecord,
+} = require('./build-record.cjs');
 
 const SOURCE = path.join(__dirname, 'RealityMine.sol');
 const RECORD = path.join(__dirname, 'RealityMine.build.json');
 const MAX_RUNTIME_BYTES = 24576; // EIP-170 deployed code size limit
-
-const NOTE =
-  'Keccak-256 over the decoded creation and runtime bytecode, including the CBOR ' +
-  'metadata trailer. Any change to source or settings moves both digests, so compare ' +
-  'them before relying on a deployment.';
 
 function checkRuntimeSize(runtimeBytes) {
   if (runtimeBytes > MAX_RUNTIME_BYTES) {
@@ -54,38 +52,20 @@ function compileSource() {
   if (!creation || !runtime) throw new Error('compiler returned no bytecode');
   const runtimeBytes = runtime.length / 2;
   checkRuntimeSize(runtimeBytes);
-  const warnings = (out.errors || []).filter(
-    (diagnostic) => diagnostic.severity === 'warning',
-  ).length;
+  const warnings = countWarnings(out.errors);
   return { source, compiled, creation, runtime, warnings };
 }
 
 function makeRecordFrom({ source, compiled, creation, runtime, warnings }) {
-  const metadata = JSON.parse(compiled.metadata);
-  const compiler = solc.version();
-  if (!compiler.startsWith('0.8.24')) {
-    throw new Error(`solc ${compiler} is not the pinned 0.8.24; run npm ci`);
-  }
-  return {
+  return makeRecord({
     contract: 'RealityMine',
-    source: 'contracts/RealityMine.sol',
-    sourceSha256: '0x' + crypto.createHash('sha256').update(source).digest('hex'),
-    compiler,
-    settings: {
-      optimizer: metadata.settings.optimizer.enabled,
-      optimizerRuns: metadata.settings.optimizer.runs,
-      evmVersion: metadata.settings.evmVersion,
-      viaIR: metadata.settings.viaIR || false,
-      metadataBytecodeHash: metadata.settings.metadata.bytecodeHash,
-      remappings: metadata.settings.remappings || [],
-    },
-    creationBytecodeKeccak256: keccak256('0x' + creation),
-    runtimeBytecodeKeccak256: keccak256('0x' + runtime),
-    creationBytes: creation.length / 2,
-    runtimeBytes: runtime.length / 2,
+    sourcePath: 'contracts/RealityMine.sol',
+    source,
+    compiled,
+    creation,
+    runtime,
     warnings,
-    note: NOTE,
-  };
+  });
 }
 
 function record() {
@@ -93,26 +73,12 @@ function record() {
 }
 
 function verifyRecord(fresh = record()) {
-  if (!fs.existsSync(RECORD)) {
-    throw new Error('missing contracts/RealityMine.build.json; run npm run build:reality-mine');
-  }
-  const committed = JSON.parse(fs.readFileSync(RECORD, 'utf8'));
-  const differing = [...new Set([...Object.keys(committed), ...Object.keys(fresh)])].filter(
-    (key) => JSON.stringify(committed[key]) !== JSON.stringify(fresh[key]),
-  );
-  if (differing.length) {
-    const details = differing
-      .map(
-        (key) =>
-          `  ${key}\n    committed: ${JSON.stringify(committed[key])}\n    rebuilt:   ${JSON.stringify(fresh[key])}`,
-      )
-      .join('\n');
-    throw new Error(
-      `recorded RealityMine build does not match this source:\n${details}\n` +
-        'run npm run build:reality-mine and review the diff',
-    );
-  }
-  return committed;
+  return verifyBuildRecord({
+    recordPath: RECORD,
+    contract: 'RealityMine',
+    buildCommand: 'npm run build:reality-mine',
+    fresh,
+  });
 }
 
 function compileVerified() {
