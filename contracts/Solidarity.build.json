@@ -1,7 +1,7 @@
 {
   "contract": "Solidarity",
   "source": "contracts/Solidarity.sol",
-  "sourceSha256": "0x0da3875271f28b26ba7f89bcf0db4dc55e0ca3c468fc4ed6f531314d2f59d553",
+  "sourceSha256": "0x179b5c648be0f7cb6e21ca67babd7556c013a93467d2b4bfe43fa73f3628119c",
   "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
   "settings": {
     "optimizer": false,
@@ -11,8 +11,8 @@
     "metadataBytecodeHash": "ipfs",
     "remappings": []
   },
-  "creationBytecodeKeccak256": "0xd0d1a1d02ab3dd89016a7bfb51cf52d48b2de7ad942b7ee365ba4c028aff8eec",
-  "runtimeBytecodeKeccak256": "0xd9c992169f10af35e2db5ffd521518644cec7fb5e28795c61ae7e02bcd436818",
+  "creationBytecodeKeccak256": "0x3e5dd8c65644a98ce51fc5dac1dd68e77fb2c1ac363e3a428496d0286383b167",
+  "runtimeBytecodeKeccak256": "0x829acf19f836246f4cdcbed2ac0ddf2d3d403751488ba37a7f863bbb6226443b",
   "creationBytes": 17868,
   "runtimeBytes": 17839,
   "warnings": 0,

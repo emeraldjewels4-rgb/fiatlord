@@ -14,6 +14,7 @@ pragma solidity 0.8.24;
 ///      lock side is a custody address plus a memo. The release side is a
 ///      service that sends the native coin after it verifies the validator
 ///      signatures. That service is the trust boundary, not this contract.
+///      `NightOwlBridge.build.json` is the only build record; do not copy its hashes here.
 contract NightOwlBridge {
     string public constant name = "Wrapped NIGHTOWL";
     string public constant symbol = "wNIGHTOWL";

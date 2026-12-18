@@ -5,6 +5,7 @@ pragma solidity 0.8.24;
 /// @notice Small demo: a mining counter and a 1-day inflation example.
 /// @dev No money, no transfers and no time travel. Inflation is a pure linear
 ///      example at 5% per day for 1 day, rounded down to whole units.
+///      `RealityMine.build.json` is the only build record; do not copy its hashes here.
 contract RealityMine {
     uint256 public constant INFLATION_BPS_PER_DAY = 500; // 5.00% per day
     uint256 public constant INFLATION_DAYS = 1;

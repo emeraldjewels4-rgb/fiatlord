@@ -1,7 +1,7 @@
 {
   "contract": "RealityMine",
   "source": "contracts/RealityMine.sol",
-  "sourceSha256": "0xac1a9acb294daa1e8b59e793d2244ce82c842e59ed6debea57bb814bed4b3632",
+  "sourceSha256": "0x2e1cb981c0805db0f41db7caf7288a47931ffb4d1dfdbaf83a978d6f5262ea0f",
   "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
   "settings": {
     "optimizer": false,
@@ -11,8 +11,8 @@
     "metadataBytecodeHash": "ipfs",
     "remappings": []
   },
-  "creationBytecodeKeccak256": "0x206ecc059d9234b5af88a8c082ee7d0b07af89d344e4ba435a73361f28500ec2",
-  "runtimeBytecodeKeccak256": "0x3001ce7ece679f500bdc5eacac61605b214e050003b83ade848095d7850e6303",
+  "creationBytecodeKeccak256": "0xc936691dbe86602ce46716f82e17b1b43784c33926baa19bc11d327e87fe3ddc",
+  "runtimeBytecodeKeccak256": "0xe14a40b22b6df1ad23d24293f38bddf3039aa3542df23d3c7d3cac24804c7bd1",
   "creationBytes": 1432,
   "runtimeBytes": 1403,
   "warnings": 0,

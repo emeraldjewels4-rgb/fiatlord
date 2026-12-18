@@ -1,7 +1,7 @@
 {
   "contract": "NightOwlBridge",
   "source": "contracts/NightOwlBridge.sol",
-  "sourceSha256": "0xb23c4ba2fc5993e2aae3db8aaef630008e5ff80a2b0fc285266153fa2af000a1",
+  "sourceSha256": "0x83c29525fafd9a1d4a217ff46e531132008d8bbead391383985263c18e4672c2",
   "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
   "settings": {
     "optimizer": false,
@@ -11,8 +11,8 @@
     "metadataBytecodeHash": "ipfs",
     "remappings": []
   },
-  "creationBytecodeKeccak256": "0x840d5eabaa7ac3cf986a7295e976f0df3f10a50c9df9a4e69089f3094f0f387b",
-  "runtimeBytecodeKeccak256": "0x211e8e230ce374327232c537ad91e50ce6e329454f3f7afcefecf857d5eb3fd4",
+  "creationBytecodeKeccak256": "0xbb6245ff663716447251974e74bfd7ebfbbc8301cf1e481980ca138dfb4efc16",
+  "runtimeBytecodeKeccak256": "0xa50dea65adb06d1595797478efdbf79a8ddd1c7bb55d60323d98cc0071401e6b",
   "creationBytes": 17499,
   "runtimeBytes": 14344,
   "warnings": 0,

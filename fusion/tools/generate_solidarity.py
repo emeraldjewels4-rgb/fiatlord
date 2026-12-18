@@ -269,6 +269,7 @@ pragma solidity 0.8.24;
 ///      fusion/tools/generate_solidarity.py. Do not edit by hand.
 ///      The glossary is data. This contract has no owner, no transfer and no
 ///      update path, so a deployed copy cannot be changed by one account.
+///      `Solidarity.build.json` is the only build record; do not copy its hashes here.
 contract Solidarity {{
     struct NumberEntry {{
         string symbol;
