@@ -1,8 +1,8 @@
 // Negative tests for the contract guards:
 // - check-tracked-files.cjs must fail on an ignored or untracked file.
 // - ci-coverage.test.cjs must fail on a missing CI step, a test file missing
-//   from npm test, a test file listed but absent or listed twice, and a
-//   missing CI summary line.
+//   from npm test, a test file listed but absent or listed twice, a missing CI
+//   summary line, and a path filter that misses a guarded input.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -16,6 +16,7 @@ const {
   checkTestFilesListed,
   checkCheckStepsHaveSummaries,
   checkCiCommandsDefined,
+  checkWorkflowPathFilters,
 } = require("./ci-coverage.test.cjs");
 const { checkTrackedFiles } = require("../check-tracked-files.cjs");
 
@@ -298,6 +299,168 @@ test("coverage guard fails when a CI npm command has no package.json script", (t
   assert.throws(
     () => checkCiCommandsDefined(context),
     /CI step "Check missing" runs "npm run check:missing", but package\.json has no script "check:missing"/,
+  );
+});
+
+test("coverage guard fails when a path filter misses fusion/lexer.py", (t) => {
+  const workflow = [
+    "on:",
+    "  push:",
+    "    paths:",
+    "      - 'contracts/**'",
+    "      - 'fusion/data/solidarity.json'",
+    "      - 'fusion/tools/generate_solidarity.py'",
+    "      - 'fusion/examples/solidarity.fusion'",
+    "      - '.gitignore'",
+    "      - 'database/.gitignore'",
+    "      - '.github/workflows/contracts-ci.yml'",
+    "  pull_request:",
+    "    paths:",
+    "      - 'contracts/**'",
+    "      - 'fusion/data/solidarity.json'",
+    "      - 'fusion/tools/generate_solidarity.py'",
+    "      - 'fusion/examples/solidarity.fusion'",
+    "      - 'fusion/lexer.py'",
+    "      - '.gitignore'",
+    "      - 'database/.gitignore'",
+    "      - '.github/workflows/contracts-ci.yml'",
+    "jobs:",
+    "  cycle-tests:",
+    "    steps:",
+    "      - name: Run contract tests",
+    "        id: contract_tests",
+    "        run: npm test",
+    "",
+  ].join("\n");
+  const context = makeCoverageFixture(t, {
+    scripts: { test: "node test/ok.test.cjs" },
+    workflow,
+    testFiles: ["ok.test.cjs"],
+  });
+  assert.throws(
+    () => checkWorkflowPathFilters(context),
+    /contracts-ci\.yml "push" path filter is missing "fusion\/lexer\.py"/,
+  );
+});
+
+test("coverage guard fails when a path filter misses a .gitignore file", (t) => {
+  const workflow = [
+    "on:",
+    "  push:",
+    "    paths:",
+    "      - 'contracts/**'",
+    "      - 'fusion/data/solidarity.json'",
+    "      - 'fusion/tools/generate_solidarity.py'",
+    "      - 'fusion/examples/solidarity.fusion'",
+    "      - 'fusion/lexer.py'",
+    "      - '.gitignore'",
+    "      - 'database/.gitignore'",
+    "      - '.github/workflows/contracts-ci.yml'",
+    "  pull_request:",
+    "    paths:",
+    "      - 'contracts/**'",
+    "      - 'fusion/data/solidarity.json'",
+    "      - 'fusion/tools/generate_solidarity.py'",
+    "      - 'fusion/examples/solidarity.fusion'",
+    "      - 'fusion/lexer.py'",
+    "      - '.gitignore'",
+    "      - '.github/workflows/contracts-ci.yml'",
+    "jobs:",
+    "  cycle-tests:",
+    "    steps:",
+    "      - name: Run contract tests",
+    "        id: contract_tests",
+    "        run: npm test",
+    "",
+  ].join("\n");
+  const context = makeCoverageFixture(t, {
+    scripts: { test: "node test/ok.test.cjs" },
+    workflow,
+    testFiles: ["ok.test.cjs"],
+  });
+  assert.throws(
+    () => checkWorkflowPathFilters(context),
+    /contracts-ci\.yml "pull_request" path filter is missing "database\/\.gitignore"/,
+  );
+});
+
+test("coverage guard fails when a path filter misses a glossary input", (t) => {
+  const workflow = [
+    "on:",
+    "  push:",
+    "    paths:",
+    "      - 'contracts/**'",
+    "      - 'fusion/lexer.py'",
+    "      - '.gitignore'",
+    "      - 'database/.gitignore'",
+    "      - '.github/workflows/contracts-ci.yml'",
+    "  pull_request:",
+    "    paths:",
+    "      - 'contracts/**'",
+    "      - 'fusion/data/solidarity.json'",
+    "      - 'fusion/tools/generate_solidarity.py'",
+    "      - 'fusion/examples/solidarity.fusion'",
+    "      - 'fusion/lexer.py'",
+    "      - '.gitignore'",
+    "      - 'database/.gitignore'",
+    "      - '.github/workflows/contracts-ci.yml'",
+    "jobs:",
+    "  cycle-tests:",
+    "    steps:",
+    "      - name: Run contract tests",
+    "        id: contract_tests",
+    "        run: npm test",
+    "",
+  ].join("\n");
+  const context = makeCoverageFixture(t, {
+    scripts: { test: "node test/ok.test.cjs" },
+    workflow,
+    testFiles: ["ok.test.cjs"],
+  });
+  assert.throws(
+    () => checkWorkflowPathFilters(context),
+    /contracts-ci\.yml "push" path filter is missing "fusion\/data\/solidarity\.json"/,
+  );
+});
+
+test("coverage guard fails when a path filter misses the workflow file", (t) => {
+  const workflow = [
+    "on:",
+    "  push:",
+    "    paths:",
+    "      - 'contracts/**'",
+    "      - 'fusion/data/solidarity.json'",
+    "      - 'fusion/tools/generate_solidarity.py'",
+    "      - 'fusion/examples/solidarity.fusion'",
+    "      - 'fusion/lexer.py'",
+    "      - '.gitignore'",
+    "      - 'database/.gitignore'",
+    "      - '.github/workflows/contracts-ci.yml'",
+    "  pull_request:",
+    "    paths:",
+    "      - 'contracts/**'",
+    "      - 'fusion/data/solidarity.json'",
+    "      - 'fusion/tools/generate_solidarity.py'",
+    "      - 'fusion/examples/solidarity.fusion'",
+    "      - 'fusion/lexer.py'",
+    "      - '.gitignore'",
+    "      - 'database/.gitignore'",
+    "jobs:",
+    "  cycle-tests:",
+    "    steps:",
+    "      - name: Run contract tests",
+    "        id: contract_tests",
+    "        run: npm test",
+    "",
+  ].join("\n");
+  const context = makeCoverageFixture(t, {
+    scripts: { test: "node test/ok.test.cjs" },
+    workflow,
+    testFiles: ["ok.test.cjs"],
+  });
+  assert.throws(
+    () => checkWorkflowPathFilters(context),
+    /contracts-ci\.yml "pull_request" path filter is missing "\.github\/workflows\/contracts-ci\.yml"/,
   );
 });
 

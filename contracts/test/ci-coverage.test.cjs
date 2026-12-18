@@ -6,7 +6,8 @@
 // - npm test lists a test file that does not exist or lists one twice,
 // - a CI check step has no line in its job summary,
 // - a summary line points to a missing step id,
-// - a CI npm command uses a script missing from package.json.
+// - a CI npm command uses a script missing from package.json,
+// - a push or pull_request path filter misses a guarded input.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -74,6 +75,78 @@ function workflowJobs(workflow) {
       inRunBlock = /^[|>]/.test(trimmed);
     } else {
       inRunBlock = false;
+    }
+  }
+}
+
+const REQUIRED_WORKFLOW_PATHS = [
+  "contracts/**",
+  "fusion/data/solidarity.json",
+  "fusion/tools/generate_solidarity.py",
+  "fusion/examples/solidarity.fusion",
+  "fusion/lexer.py",
+  ".gitignore",
+  "database/.gitignore",
+  ".github/workflows/contracts-ci.yml",
+];
+
+function workflowTriggerPaths(workflow) {
+  const lines = workflow.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^on:\s*$/.test(line));
+  assert.notEqual(start, -1, "on section not found in contracts-ci.yml");
+  const events = {};
+  let currentEvent = null;
+  let inPaths = false;
+
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (/^\S/.test(line) && line.trim() !== "") break;
+    if (/^\s*(#.*)?$/.test(line)) continue;
+
+    const eventMatch = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    if (eventMatch) {
+      currentEvent = eventMatch[1];
+      events[currentEvent] = [];
+      inPaths = false;
+      continue;
+    }
+    if (!currentEvent) continue;
+
+    if (/^    paths:\s*$/.test(line)) {
+      inPaths = true;
+      continue;
+    }
+    if (inPaths) {
+      const pathMatch = line.match(/^      - (.+)$/);
+      if (pathMatch) {
+        let value = pathMatch[1].trim();
+        if (/^(['"]).*\1$/.test(value)) value = value.slice(1, -1);
+        events[currentEvent].push(value);
+        continue;
+      }
+      inPaths = false;
+    }
+  }
+  return events;
+}
+
+function checkWorkflowPathFilters({ workflow }) {
+  const events = workflowTriggerPaths(workflow);
+  for (const event of ["push", "pull_request"]) {
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(events, event),
+      `contracts-ci.yml has no "${event}" trigger`,
+    );
+    const paths = events[event];
+    assert.ok(
+      paths.length > 0,
+      `contracts-ci.yml "${event}" trigger has no paths filter`,
+    );
+    for (const required of REQUIRED_WORKFLOW_PATHS) {
+      assert.ok(
+        paths.includes(required),
+        `contracts-ci.yml "${event}" path filter is missing "${required}"`,
+      );
     }
   }
 }
@@ -263,15 +336,21 @@ if (require.main === module) {
   test("every CI npm command is defined in package.json", () => {
     checkCiCommandsDefined(context);
   });
+
+  test("every CI path filter includes the guarded inputs", () => {
+    checkWorkflowPathFilters(context);
+  });
 }
 
 module.exports = {
   readContext,
   workflowJobs,
+  workflowTriggerPaths,
   runsCommand,
   parseTestCommands,
   checkCheckScriptsHaveSteps,
   checkTestFilesListed,
   checkCheckStepsHaveSummaries,
   checkCiCommandsDefined,
+  checkWorkflowPathFilters,
 };
