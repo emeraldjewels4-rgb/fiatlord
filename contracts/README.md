@@ -6,6 +6,12 @@ caller's count and the total, and `inflatedAfter1000Years(amount)` returns the
 amount after 1000 years of simple 1% yearly inflation (11x). It moves no funds
 and has no owner.
 
+`RealityMine.build.json` pins the source hash, compiler settings and creation
+and runtime bytecode hashes. After changing `RealityMine.sol`, run
+`npm run build:reality-mine` in `contracts/` and review the record diff.
+`npm run check:reality-mine` fails when the source or recorded hashes drift,
+and `npm test` runs that check.
+
 ## Solidarity glossary
 
 `fusion/data/solidarity.json` is the only source for the glossary text.
@@ -255,5 +261,6 @@ After a source edit, run `npm run build:nightowl-bridge` and review the diff to
 ## Tests
 
 Run `npm ci` once, then `npm test`. It runs the MetaKakoon cycle tests, the
-Solidarity runtime test, the NightOwlBridge contract test and the deploy script
-input, record, verify and source publication tests.
+Solidarity runtime test, the RealityMine runtime and build-record tests, the
+NightOwlBridge contract test and the deploy script input, record, verify and
+source publication tests.

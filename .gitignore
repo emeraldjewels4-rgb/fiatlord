@@ -128,9 +128,11 @@
 !/contracts/NightOwlBridge.sol
 !/contracts/NightOwlBridge.build.json
 !/contracts/RealityMine.sol
+!/contracts/RealityMine.build.json
 !/contracts/build.cjs
 !/contracts/build-solidarity.cjs
 !/contracts/build-nightowl-bridge.cjs
+!/contracts/build-reality-mine.cjs
 !/contracts/deploy-nightowl-bridge.cjs
 !/contracts/package.json
 !/contracts/package-lock.json
@@ -140,6 +142,7 @@
 !/contracts/test/deploy-nightowl-bridge.test.cjs
 !/contracts/test/nightowl-bridge-build.test.cjs
 !/contracts/test/reality-mine.test.cjs
+!/contracts/test/reality-mine-build.test.cjs
 !/contracts/test/solidarity.test.cjs
 #!/contracts/cycle.test.cjs
 !/contracts/immut2.js
