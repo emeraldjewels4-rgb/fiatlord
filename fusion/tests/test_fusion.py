@@ -28,6 +28,14 @@ class FusionTest(unittest.TestCase):
 
     def test_unicode_superscript_and_subscript_digits(self) -> None:
         self.assertEqual(self.run_code("print(⁰, ₀, ⁰₀¹, ² + ₃)\n"), "0 0 1 5\n")
+        self.assertEqual(self.run_code("print(2.⁵, 1e⁵ == 100000.0, 0x²)\n"), "2.5 true 2\n")
+
+    def test_names_may_contain_unicode_digits_after_the_first_character(self) -> None:
+        self.assertEqual(self.run_code("let x² = ⁵\nprint(x²)\n"), "5\n")
+
+    def test_name_cannot_start_with_unicode_digit(self) -> None:
+        with self.assertRaises(FusionSyntaxError):
+            run_source("let ²x = 1\n")
 
     def test_if_elif_else(self) -> None:
         source = """

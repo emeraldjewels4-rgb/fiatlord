@@ -6,7 +6,8 @@ of the glossary.
 ## Solidarity glossary
 
 `fusion/data/solidarity.json` is the only source for the glossary text.
-`Solidarity.sol` is generated from it. Do not edit the constants by hand.
+`Solidarity.sol` is generated from it and exposes `VERSION`, `NUMBERS`,
+`SHAPES`, `DECIMALS` and `LEXICON`. Do not edit the constants by hand.
 
 After a change to the data file, run both commands:
 

@@ -253,9 +253,7 @@ class Lexer:
     def _identifier(self) -> Token:
         start = self.pos
         line, column = self.line, self.column
-        while self._peek() and self._peek() not in UNICODE_DIGITS and (
-            self._peek().isalnum() or self._peek() == "_"
-        ):
+        while self._peek().isalnum() or self._peek() == "_":
             self._advance()
         text = self.source[start:self.pos]
         token_type = text if text in KEYWORDS else "IDENT"

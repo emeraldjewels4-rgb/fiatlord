@@ -38,6 +38,11 @@ def validate(data: dict) -> None:
             f"more than the {len(NUMBER_SYMBOLS)} symbols available"
         )
 
+    decimal_names = [item["name"] for item in data.get("decimals", [])]
+    if len(decimal_names) != len(set(decimal_names)):
+        duplicates = sorted({name for name in decimal_names if decimal_names.count(name) > 1})
+        raise ValueError(f"duplicate decimal names in solidarity.json: {duplicates}")
+
     names = [unit["name"] for unit in data["units"]]
     if len(names) != len(set(names)):
         duplicates = sorted({name for name in names if names.count(name) > 1})
@@ -62,6 +67,13 @@ def numbers_line(data: dict) -> str:
 
 def shapes_line(data: dict) -> str:
     return " = ".join(data["shapes"])
+
+
+def decimals_line(data: dict) -> str:
+    return " = ".join(
+        f"{item['name']} = {item['value']}"
+        for item in data.get("decimals", [])
+    )
 
 
 def lexicon_terms(data: dict) -> list[str]:
@@ -108,11 +120,13 @@ contract Solidarity {{
 
     string public constant SHAPES = "{sol_string(shapes_line(data))}";
 
+    string public constant DECIMALS = "{sol_string(decimals_line(data))}";
+
     string public constant LEXICON = "{sol_string(lexicon_line(data))}";
 
     /// @notice The full glossary, in the order it was recorded.
     function glossary() external pure returns (string memory) {{
-        return string.concat(NUMBERS, " ", SHAPES, " ", LEXICON);
+        return string.concat(NUMBERS, " ", SHAPES, " ", DECIMALS, " ", LEXICON);
     }}
 
     /// @notice The core equivalence the glossary repeats.
@@ -133,11 +147,13 @@ def label(name, value) {{ return name + " = " + value }}
 
 let numbers = "{fusion_string(numbers_line(data))}"
 let shapes = "{fusion_string(shapes_line(data))}"
+let decimals = "{fusion_string(decimals_line(data))}"
 let lexicon = "{fusion_string(lexicon_line(data))}"
 
 print(label("version", "{data["version"]}"))
 print(numbers)
 print(shapes)
+print(decimals)
 print(lexicon)
 print(label("solidarity", "{fusion_string(data["core"])}"))
 """

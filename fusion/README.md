@@ -205,6 +205,8 @@ if report.total > 20 && report.values.length == 3 {
 - objects: `{ name: "Ada", scores: [7, 8] }`
 - functions: declarations and anonymous `fn(x) { ... }` expressions
 
+Number literals accept ASCII digits and Unicode superscripts `⁰¹²³⁴⁵⁶⁷⁸⁹` and subscripts `₀₁₂₃₄₅₆₇₈₉`. The lexer normalises them to ASCII, so `⁰₀¹` is `1` and `2.⁵` is `2.5`. Names may include these glyphs after the first character, as in `x²`. FUS2 bytecode still supports only signed 32-bit integers, so decimal literals stay in the interpreter. The glossary `DECIMALS` section is text data, not a bytecode number type.
+
 Arrays and objects are mutable. Strings are immutable. Negative indexes read
 from the end, Python-style. Arrays and strings expose `.length`; object members
 are read and written with dots (`user.name`) or brackets (`user["name"]`).
@@ -271,6 +273,10 @@ The first rewrites the generated Solidity and Fusion files. The second records
 the new creation and runtime hashes in `contracts/Solidarity.build.json`. The
 test suite fails while the generated files or the recorded hashes do not match
 the data file.
+
+The glossary exports `VERSION`, `NUMBERS`, `SHAPES`, `DECIMALS` and `LEXICON`.
+`NUMBERS` maps `⁰`, `₀`, then `¹` through `⁹` to the entries in `data.numbers`.
+`DECIMALS` maps names such as `two point five` to `2.5`.
 
 ## Limits
 
