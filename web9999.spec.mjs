@@ -13,7 +13,7 @@ const origin = 'http://web9999.test';
  * requests keeps the test off the network while still exercising the page's own
  * fetch and JSON handling in Chromium.
  */
-async function openPage(page) {
+async function openPage(page, options = {}) {
   await page.addInitScript(() => {
     try {
       localStorage.clear();
@@ -34,6 +34,9 @@ async function openPage(page) {
     }
     if (pathname === '/chains.json') {
       return route.fulfill({ status: 404, contentType: 'text/html', body: 'not found' });
+    }
+    if (pathname === '/api/hub/health' && options.hubHealth) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(options.hubHealth) });
     }
     return route.fulfill({
       status: 404,
@@ -79,4 +82,29 @@ test('rapid Space presses advance to unique consecutive blocks', async ({ page }
 
   expect(rows.map((row) => row.block)).toEqual([5, 4, 3, 2, 1]);
   expect(new Set(rows.map((row) => row.hash)).size).toBe(5);
+});
+
+test('stale hub health shows the stale marker and snapshot age', async ({ page }) => {
+  await openPage(page, {
+    hubHealth: {
+      asOf: '2026-12-18T10:00:00.000Z',
+      age: 7200,
+      stale: true,
+      sources: {
+        bitcoin: { ok: true, latencyMs: 12 },
+        bisq: { ok: true, latencyMs: 5 },
+        p2pool: { ok: false, latencyMs: 7, error: { code: 'p2pool_unreachable', message: 'offline' } },
+        ord: { ok: true, latencyMs: 4 },
+        monero: { ok: true, latencyMs: 3 },
+        blink: { ok: true, latencyMs: 2 },
+      },
+    },
+  });
+
+  const asOf = page.locator('#hub-asof');
+  await expect(asOf).toContainText('stale');
+  await expect(asOf).toContainText('snapshot age 2h');
+  await expect(asOf).toContainText('as of 2026-12-18T10:00:00.000Z');
+  await expect(asOf).toHaveAttribute('data-tone', 'warn');
+  await expect(page.locator('#hub-status')).toContainText('Stale hub snapshot (2h old)');
 });

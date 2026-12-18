@@ -115,6 +115,7 @@
       #hub-status { margin: 10px 0 0; }
       #hub-status[data-tone="ok"] { color: var(--good); }
       #hub-status[data-tone="warn"] { color: var(--warn); }
+      #hub-asof[data-tone="warn"] { color: var(--warn); font-weight: 600; }
       .space { display: grid; gap: 14px; margin-top: 12px; padding: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
       .space-top { display: flex; flex-wrap: wrap; align-items: stretch; gap: 14px; }
       .space-button {
@@ -1552,12 +1553,34 @@
         status.textContent = `Unified hub unavailable — ${reason}. This section only; the rest of the page is unaffected.`;
       }
 
+      function hubAgeText(seconds) {
+        const total = Math.max(0, Math.round(seconds));
+        if (total < 60) return `${total}s`;
+        const minutes = Math.floor(total / 60);
+        if (minutes < 60) return `${minutes}m`;
+        const hours = Math.floor(minutes / 60);
+        if (hours < 24) return minutes % 60 ? `${hours}h ${minutes % 60}m` : `${hours}h`;
+        const days = Math.floor(hours / 24);
+        return hours % 24 ? `${days}d ${hours % 24}h` : `${days}d`;
+      }
+
       function renderHubHealth(payload) {
         if (!payload || typeof payload !== 'object' || !payload.sources || typeof payload.sources !== 'object') {
           throw new Error('health response did not contain sources');
         }
         const asOf = typeof payload.asOf === 'string' && payload.asOf ? payload.asOf : 'unknown time';
-        $('hub-asof').textContent = `as of ${asOf}`;
+        const stale = payload.stale === true;
+        const age = Number(payload.age);
+        const ageSeconds = Number.isFinite(age) && age >= 0 ? age : null;
+        const ageText = ageSeconds !== null ? hubAgeText(ageSeconds) : null;
+        const asOfNode = $('hub-asof');
+        if (stale) {
+          asOfNode.textContent = `stale${ageText ? ` · snapshot age ${ageText}` : ''} · as of ${asOf}`;
+          asOfNode.dataset.tone = 'warn';
+        } else {
+          asOfNode.textContent = `as of ${asOf}`;
+          asOfNode.dataset.tone = 'ok';
+        }
         let failures = 0;
         for (const [name] of HUB_SOURCES) {
           const card = hubCard(name);
@@ -1588,10 +1611,18 @@
           if (detail) detail.textContent = `${code}${message}`.slice(0, 180);
         }
         const status = $('hub-status');
-        status.dataset.tone = failures ? 'warn' : 'ok';
-        status.textContent = failures
-          ? `${failures} hub source${failures === 1 ? '' : 's'} failed; other page data is unaffected.`
-          : 'All hub sources healthy.';
+        status.dataset.tone = stale || failures ? 'warn' : 'ok';
+        if (stale) {
+          const ageNote = ageText ? ` (${ageText} old)` : '';
+          const failureNote = failures
+            ? `; ${failures} hub source${failures === 1 ? '' : 's'} failed`
+            : '';
+          status.textContent = `Stale hub snapshot${ageNote}${failureNote}; other page data is unaffected.`;
+        } else {
+          status.textContent = failures
+            ? `${failures} hub source${failures === 1 ? '' : 's'} failed; other page data is unaffected.`
+            : 'All hub sources healthy.';
+        }
       }
 
       async function loadHubHealth() {
