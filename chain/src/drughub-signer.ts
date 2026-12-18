@@ -67,6 +67,17 @@ export interface DrughubSignerOptions {
   evmRpcUrl?: string;
 }
 
+export interface DrughubBalance {
+  label: string;
+  role: string;
+  nightowlAddress: string;
+  /** chain units (8 decimals), as returned by the node */
+  nightowlBalance: string;
+  evmChainAddress: string;
+  /** chain units (8 decimals), as returned by the node */
+  evmChainBalance: string;
+}
+
 export interface NightowlSignInput {
   to: string;
   amount: bigint;
@@ -330,6 +341,31 @@ async function evmRpcCall(
   return root.result;
 }
 
+async function readBalance(base: string, address: string): Promise<string> {
+  const account = jsonObject(
+    await requestJson(`${base}/api/account/${encodeURIComponent(address)}`),
+  );
+  if (!account || typeof account.balance !== "string" || !/^\d+$/.test(account.balance)) {
+    throw new ChainError("node returned an invalid account balance response", "rpc_error");
+  }
+  return account.balance;
+}
+
+async function fetchBalances(base: string, info: DrughubWalletInfo): Promise<DrughubBalance> {
+  const [nightowlBalance, evmChainBalance] = await Promise.all([
+    readBalance(base, info.nightowlAddress),
+    readBalance(base, info.evmChainAddress),
+  ]);
+  return {
+    label: info.label,
+    role: info.role,
+    nightowlAddress: info.nightowlAddress,
+    nightowlBalance,
+    evmChainAddress: info.evmChainAddress,
+    evmChainBalance,
+  };
+}
+
 function parseQuantity(value: unknown, field: string): bigint {
   if (typeof value !== "string" || !QUANTITY_PATTERN.test(value)) {
     throw new ChainError(`EVM RPC returned an invalid ${field}`, "rpc_error");
@@ -369,6 +405,23 @@ export class DrughubSigner {
 
   get(label: string): DrughubWalletInfo {
     return { ...this.#require(label).info };
+  }
+
+  /** NIGHTOWL balances of one wallet and its EVM chain address. */
+  async balance(label: string, options: { rpcUrl?: string } = {}): Promise<DrughubBalance> {
+    const entry = this.#require(label);
+    const base = normalizeRpcUrl(options.rpcUrl ?? this.#rpcUrl, "RPC URL");
+    return fetchBalances(base, entry.info);
+  }
+
+  /** NIGHTOWL balances of every indexed wallet and its EVM chain address. */
+  async balances(options: { rpcUrl?: string } = {}): Promise<DrughubBalance[]> {
+    const base = normalizeRpcUrl(options.rpcUrl ?? this.#rpcUrl, "RPC URL");
+    const result: DrughubBalance[] = [];
+    for (const entry of this.#wallets.values()) {
+      result.push(await fetchBalances(base, entry.info));
+    }
+    return result;
   }
 
   #require(label: string): LoadedWallet {

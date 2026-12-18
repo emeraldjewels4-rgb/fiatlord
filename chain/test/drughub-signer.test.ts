@@ -163,6 +163,57 @@ test("rejects index rows whose keys do not match their addresses, without showin
   await expectInvalid(`${original}${original.split("\n")[1]}\n`, "drughub_index_invalid");
 });
 
+test("reads NIGHTOWL balances by label for wallet and EVM chain addresses", async (t) => {
+  const fixture = await makeFixture([
+    { role: "operators", label: "operator-01" },
+    { role: "users", label: "user-00001" },
+  ]);
+  t.after(() => rm(fixture.dir, { recursive: true, force: true }));
+
+  const miner = generateKeyPair();
+  const config = await testConfig({ mining: { enabled: false, minerKey: miner.privateKey } });
+  const node = await startNode({ config, mine: false, log: silentLogger });
+  t.after(() => node.stop());
+
+  const operator = fixture.rows[0]!;
+  const user = fixture.rows[1]!;
+  node.chain.stateView.credit(operator.nightowlAddress, 1_000_000_000n);
+  node.chain.stateView.credit(operator.evmChainAddress, 200_000_000n);
+  node.chain.stateView.credit(user.nightowlAddress, 300_000_000n);
+  const signer = loadDrughubSigner({
+    indexPath: fixture.indexPath,
+    baseDir: fixture.dir,
+    rpcUrl: `http://127.0.0.1:${node.ports.rpc}`,
+  });
+
+  const one = await signer.balance("operator-01");
+  assert.deepEqual(one, {
+    label: "operator-01",
+    role: "operators",
+    nightowlAddress: operator.nightowlAddress,
+    nightowlBalance: "1000000000",
+    evmChainAddress: operator.evmChainAddress,
+    evmChainBalance: "200000000",
+  });
+
+  const all = await signer.balances();
+  assert.deepEqual(
+    all.map((entry) => entry.label),
+    ["operator-01", "user-00001"],
+  );
+  assert.equal(all[1]!.nightowlBalance, "300000000");
+  assert.equal(all[1]!.evmChainBalance, "0");
+
+  const output = JSON.stringify([one, all]);
+  for (const secret of fixture.secrets) {
+    assert.equal(output.includes(secret), false, "balance results must not include a key");
+  }
+  await assert.rejects(
+    () => signer.balance("missing"),
+    (error: unknown) => error instanceof ChainError && error.code === "wallet_not_found",
+  );
+});
+
 test("sends a NIGHTOWL transfer by label to a running node", async (t) => {
   const fixture = await makeFixture([
     { role: "operators", label: "operator-01" },
