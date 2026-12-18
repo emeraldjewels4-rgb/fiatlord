@@ -40,6 +40,45 @@ function makeCoverageFixture(t, { scripts, workflow, testFiles }) {
   return readContext(contractsDir, root);
 }
 
+const REQUIRED_PATH_FILTERS = [
+  "build/web/**",
+  "chain/**",
+  "contracts/**",
+  "database/**",
+  "fusion/**",
+  "fusion/data/solidarity.json",
+  "fusion/tools/generate_solidarity.py",
+  "fusion/examples/solidarity.fusion",
+  "fusion/lexer.py",
+  ".gitignore",
+  "database/.gitignore",
+  ".github/workflows/contracts-ci.yml",
+];
+
+function withoutPath(path) {
+  return REQUIRED_PATH_FILTERS.filter((item) => item !== path);
+}
+
+function pathFilterWorkflow({
+  push = REQUIRED_PATH_FILTERS,
+  pullRequest = REQUIRED_PATH_FILTERS,
+} = {}) {
+  const lines = ["on:", "  push:", "    paths:"];
+  for (const filter of push) lines.push(`      - '${filter}'`);
+  lines.push("  pull_request:", "    paths:");
+  for (const filter of pullRequest) lines.push(`      - '${filter}'`);
+  lines.push(
+    "jobs:",
+    "  cycle-tests:",
+    "    steps:",
+    "      - name: Run contract tests",
+    "        id: contract_tests",
+    "        run: npm test",
+    "",
+  );
+  return lines.join("\n");
+}
+
 function whitelistFor(rels) {
   const lines = ["*", "!/.gitignore"];
   for (const rel of rels) {
@@ -302,39 +341,22 @@ test("coverage guard fails when a CI npm command has no package.json script", (t
   );
 });
 
-test("coverage guard fails when a path filter misses fusion/lexer.py", (t) => {
-  const workflow = [
-    "on:",
-    "  push:",
-    "    paths:",
-    "      - 'contracts/**'",
-    "      - 'fusion/data/solidarity.json'",
-    "      - 'fusion/tools/generate_solidarity.py'",
-    "      - 'fusion/examples/solidarity.fusion'",
-    "      - '.gitignore'",
-    "      - 'database/.gitignore'",
-    "      - '.github/workflows/contracts-ci.yml'",
-    "  pull_request:",
-    "    paths:",
-    "      - 'contracts/**'",
-    "      - 'fusion/data/solidarity.json'",
-    "      - 'fusion/tools/generate_solidarity.py'",
-    "      - 'fusion/examples/solidarity.fusion'",
-    "      - 'fusion/lexer.py'",
-    "      - '.gitignore'",
-    "      - 'database/.gitignore'",
-    "      - '.github/workflows/contracts-ci.yml'",
-    "jobs:",
-    "  cycle-tests:",
-    "    steps:",
-    "      - name: Run contract tests",
-    "        id: contract_tests",
-    "        run: npm test",
-    "",
-  ].join("\n");
+test("coverage guard fails when a path filter misses a guarded directory", (t) => {
   const context = makeCoverageFixture(t, {
     scripts: { test: "node test/ok.test.cjs" },
-    workflow,
+    workflow: pathFilterWorkflow({ push: withoutPath("chain/**") }),
+    testFiles: ["ok.test.cjs"],
+  });
+  assert.throws(
+    () => checkWorkflowPathFilters(context),
+    /contracts-ci\.yml "push" path filter is missing "chain\/\*\*"/,
+  );
+});
+
+test("coverage guard fails when a path filter misses fusion/lexer.py", (t) => {
+  const context = makeCoverageFixture(t, {
+    scripts: { test: "node test/ok.test.cjs" },
+    workflow: pathFilterWorkflow({ push: withoutPath("fusion/lexer.py") }),
     testFiles: ["ok.test.cjs"],
   });
   assert.throws(
@@ -344,38 +366,9 @@ test("coverage guard fails when a path filter misses fusion/lexer.py", (t) => {
 });
 
 test("coverage guard fails when a path filter misses a .gitignore file", (t) => {
-  const workflow = [
-    "on:",
-    "  push:",
-    "    paths:",
-    "      - 'contracts/**'",
-    "      - 'fusion/data/solidarity.json'",
-    "      - 'fusion/tools/generate_solidarity.py'",
-    "      - 'fusion/examples/solidarity.fusion'",
-    "      - 'fusion/lexer.py'",
-    "      - '.gitignore'",
-    "      - 'database/.gitignore'",
-    "      - '.github/workflows/contracts-ci.yml'",
-    "  pull_request:",
-    "    paths:",
-    "      - 'contracts/**'",
-    "      - 'fusion/data/solidarity.json'",
-    "      - 'fusion/tools/generate_solidarity.py'",
-    "      - 'fusion/examples/solidarity.fusion'",
-    "      - 'fusion/lexer.py'",
-    "      - '.gitignore'",
-    "      - '.github/workflows/contracts-ci.yml'",
-    "jobs:",
-    "  cycle-tests:",
-    "    steps:",
-    "      - name: Run contract tests",
-    "        id: contract_tests",
-    "        run: npm test",
-    "",
-  ].join("\n");
   const context = makeCoverageFixture(t, {
     scripts: { test: "node test/ok.test.cjs" },
-    workflow,
+    workflow: pathFilterWorkflow({ pullRequest: withoutPath("database/.gitignore") }),
     testFiles: ["ok.test.cjs"],
   });
   assert.throws(
@@ -385,36 +378,9 @@ test("coverage guard fails when a path filter misses a .gitignore file", (t) => 
 });
 
 test("coverage guard fails when a path filter misses a glossary input", (t) => {
-  const workflow = [
-    "on:",
-    "  push:",
-    "    paths:",
-    "      - 'contracts/**'",
-    "      - 'fusion/lexer.py'",
-    "      - '.gitignore'",
-    "      - 'database/.gitignore'",
-    "      - '.github/workflows/contracts-ci.yml'",
-    "  pull_request:",
-    "    paths:",
-    "      - 'contracts/**'",
-    "      - 'fusion/data/solidarity.json'",
-    "      - 'fusion/tools/generate_solidarity.py'",
-    "      - 'fusion/examples/solidarity.fusion'",
-    "      - 'fusion/lexer.py'",
-    "      - '.gitignore'",
-    "      - 'database/.gitignore'",
-    "      - '.github/workflows/contracts-ci.yml'",
-    "jobs:",
-    "  cycle-tests:",
-    "    steps:",
-    "      - name: Run contract tests",
-    "        id: contract_tests",
-    "        run: npm test",
-    "",
-  ].join("\n");
   const context = makeCoverageFixture(t, {
     scripts: { test: "node test/ok.test.cjs" },
-    workflow,
+    workflow: pathFilterWorkflow({ push: withoutPath("fusion/data/solidarity.json") }),
     testFiles: ["ok.test.cjs"],
   });
   assert.throws(
@@ -424,38 +390,9 @@ test("coverage guard fails when a path filter misses a glossary input", (t) => {
 });
 
 test("coverage guard fails when a path filter misses the workflow file", (t) => {
-  const workflow = [
-    "on:",
-    "  push:",
-    "    paths:",
-    "      - 'contracts/**'",
-    "      - 'fusion/data/solidarity.json'",
-    "      - 'fusion/tools/generate_solidarity.py'",
-    "      - 'fusion/examples/solidarity.fusion'",
-    "      - 'fusion/lexer.py'",
-    "      - '.gitignore'",
-    "      - 'database/.gitignore'",
-    "      - '.github/workflows/contracts-ci.yml'",
-    "  pull_request:",
-    "    paths:",
-    "      - 'contracts/**'",
-    "      - 'fusion/data/solidarity.json'",
-    "      - 'fusion/tools/generate_solidarity.py'",
-    "      - 'fusion/examples/solidarity.fusion'",
-    "      - 'fusion/lexer.py'",
-    "      - '.gitignore'",
-    "      - 'database/.gitignore'",
-    "jobs:",
-    "  cycle-tests:",
-    "    steps:",
-    "      - name: Run contract tests",
-    "        id: contract_tests",
-    "        run: npm test",
-    "",
-  ].join("\n");
   const context = makeCoverageFixture(t, {
     scripts: { test: "node test/ok.test.cjs" },
-    workflow,
+    workflow: pathFilterWorkflow({ pullRequest: withoutPath(".github/workflows/contracts-ci.yml") }),
     testFiles: ["ok.test.cjs"],
   });
   assert.throws(

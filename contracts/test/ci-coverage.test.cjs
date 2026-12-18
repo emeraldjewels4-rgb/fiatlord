@@ -80,7 +80,11 @@ function workflowJobs(workflow) {
 }
 
 const REQUIRED_WORKFLOW_PATHS = [
+  "build/web/**",
+  "chain/**",
   "contracts/**",
+  "database/**",
+  "fusion/**",
   "fusion/data/solidarity.json",
   "fusion/tools/generate_solidarity.py",
   "fusion/examples/solidarity.fusion",

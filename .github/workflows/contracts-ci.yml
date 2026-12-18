@@ -9,7 +9,11 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'build/web/**'
+      - 'chain/**'
       - 'contracts/**'
+      - 'database/**'
+      - 'fusion/**'
       - 'fusion/data/solidarity.json'
       - 'fusion/tools/generate_solidarity.py'
       - 'fusion/examples/solidarity.fusion'
@@ -19,7 +23,11 @@ on:
       - '.github/workflows/contracts-ci.yml'
   pull_request:
     paths:
+      - 'build/web/**'
+      - 'chain/**'
       - 'contracts/**'
+      - 'database/**'
+      - 'fusion/**'
       - 'fusion/data/solidarity.json'
       - 'fusion/tools/generate_solidarity.py'
       - 'fusion/examples/solidarity.fusion'
