@@ -43,6 +43,8 @@ node --test test/bridge-e2e.test.ts
   address, Loveriver chain and recipient, amount and burn transaction hash.
 - The contract rejects a malformed Loveriver recipient and rejects a
   high-s ECDSA signature. The unused burn nonce was removed.
+- Mint authorizations include a deadline. The contract and the service reject
+  expired mints.
 
 ### Still required before deployment
 
@@ -72,8 +74,6 @@ node --test test/bridge-e2e.test.ts
   manual reconciliation; never retry it automatically.
 - The store, the watchers, the signer service and the custody wallet need an
   independent review. The tests here are not an audit.
-- A mint authorization has no expiry. Treat a signed mint as live until it is
-  used; do not sign before the deposit is final.
 
 ## Why the lock side is an address, not a contract
 
@@ -94,11 +94,15 @@ locked NIGHTOWL. Its key is the main trust boundary.
    transaction. The amount is in 8-decimal NIGHTOWL units.
 2. A Loveriver watcher passes the transaction to `BridgeService.handleDeposit`.
    The service checks the address, memo, chain and amount, atomically reserves
-   the deposit key, and asks the threshold signer for a mint.
-3. The EVM adapter sends `mint(recipient, amount8, nonce, signatures)` to the
-   bridge contract. The contract checks the chain id, contract address,
-   recipient, amount, nonce and sorted validator signatures. It mints
-   `amount8 * 10^10` wrapped units, so the wrapped coin has 18 decimals.
+   the deposit key, and asks the threshold signer for a mint. The mint
+   authorization has a deadline of now plus `mintTtlSeconds` (300 seconds by
+   default).
+3. The EVM adapter sends
+   `mint(recipient, amount8, nonce, deadline, signatures)` to the bridge
+   contract. The contract checks the chain id, contract address, recipient,
+   amount, nonce, deadline and sorted validator signatures. It rejects an
+   expired mint. It mints `amount8 * 10^10` wrapped units, so the wrapped coin
+   has 18 decimals.
 4. To withdraw, the holder calls `burn(amount8, loveriverRecipient)`. The
    contract burns the wrapped amount and emits `Burn`.
 5. An EVM watcher passes the burn and its log index to
@@ -137,25 +141,44 @@ add to the config, not every chain that exists.
 
 1. Deploy `NightOwlBridge.sol` to a testnet with the deploy script. It requires
    an explicit allowlisted testnet chain id, checks the pinned
-   `NightOwlBridge.build.json` build record, takes a sorted validator list and
-   a threshold, rejects bad input, refuses mainnet and unknown chain ids, and
-   checks the deployed runtime bytecode hash against the pinned record:
+   `NightOwlBridge.build.json` build record, takes an explicit owner address, a
+   sorted validator list and a threshold, rejects bad input, refuses mainnet
+   and unknown chain ids, and checks the deployed owner and runtime bytecode
+   hash against the input and pinned record:
 
    ```bash
    cd contracts
    npm run deploy:nightowl-bridge -- --compile-only
    TESTNET_RPC_URL=https://... DEPLOYER_PRIVATE_KEY=0x... \
      npm run deploy:nightowl-bridge -- --dry-run --chain-id 11155111 \
-       --validators 0x...,0x...,0x... --threshold 2
+       --owner 0x... --validators 0x...,0x...,0x... --threshold 2
    TESTNET_RPC_URL=https://... DEPLOYER_PRIVATE_KEY=0x... \
      npm run deploy:nightowl-bridge -- --chain-id 11155111 \
-       --validators 0x...,0x...,0x... --threshold 2
+       --owner 0x... --validators 0x...,0x...,0x... --threshold 2 \
+       --record deployments/sepolia.json
+   TESTNET_RPC_URL=https://... \
+     npm run verify:nightowl-bridge -- \
+       --record deployments/sepolia.json \
+       --service-config service-chains.json \
+       --expected-owner 0x...
    ```
 
    `--compile-only` checks the build with no RPC access or key. `--dry-run`
-   checks the full config, RPC chain and build without sending a transaction.
-   You can set `TESTNET_CHAIN_ID` instead of `--chain-id`. The constructor
-   requires ascending addresses; the service and tests sort them.
+   checks the full config, RPC chain and build, estimates deployment gas, and
+   checks that the deployer balance covers the estimated cost without sending a
+   transaction or writing a record. Deploy saves the deployment record to
+   `--record`. The service chain config holds
+   `{ "chains": { "11155111": { "bridge": "0x..." } } }` or the direct chain
+   map. `--verify` rechecks an existing deployment against the record and the
+   service chain config without a key or a transaction. It checks the chain id,
+   runtime bytecode hash, owner, validators, threshold and configured bridge
+   address. `--expected-owner` is optional and also requires that owner in the
+   record and on chain. You can set `TESTNET_CHAIN_ID` instead of `--chain-id`.
+   The constructor requires a nonzero owner and ascending validator addresses.
+   The owner may be a multisig or another address, not only the deployer. After
+   deployment the owner can start a two-step transfer with `transferOwnership`;
+   the new owner must call `acceptOwnership`. The service and tests sort the
+   validators.
 2. Put the contract address, chain id, a funded relayer key and the threshold
    signer endpoint in the service's secret store. Never commit keys.
 3. Wire the four adapters:
