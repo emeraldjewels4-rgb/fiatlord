@@ -81,6 +81,24 @@ Old `FUS1` files still run: they have no line table and their jump and call
 operands are absolute file offsets.  This keeps pre-versioning bytecode
 working while new bytecode carries functions, strings and source lines.
 
+Every runner validates a FUS1/FUS2 file before it executes it.  Validation
+checks the header and line table, instruction boundaries, jump and call targets,
+function entry points, HALT/RET frame rules, stack depth and overflow, slot
+order and bounds, matching stack depth and slot count at merge points, and
+overlapping or falling-through functions.  `--verify` runs the same checks
+without executing.  A malformed file fails before it prints anything.
+
+The shared bytecode corpus is `fusion/tests/bytecode_corpus`.  It contains
+valid and broken `.fbc` files and a `manifest.json` with the expected output or
+error for each file.  Run it on every available runner with:
+
+```bash
+python fusion/tests/run_bytecode_corpus.py --runner all
+```
+
+Add `--require-all` to fail when a runner is missing.  CI builds the C++ and
+.NET runners and runs the corpus on Python, Bun, C++, C# and Visual Basic.
+
 `--emit-polyglot` writes `program.cpp`, `program.cs`, `program.vb`,
 `program.rs`, `program.js`, `program.ts`, `program.py`, `program.swift`,
 `program.kt`, `program.java`, `program.rb`, `program.go`, and the FUS2 binary
@@ -92,7 +110,7 @@ install or invoke a toolchain for each language.
 ### Tooling
 
 - `--disassemble PATH` prints labelled instructions, jump targets and source lines.
-- `--verify PATH` checks the header, opcodes, line table and jump targets.
+- `--verify PATH` validates the header, line table, stack, slots, frames, function entry targets and control flow without running the file.
 - `--hash PATH` prints the SHA-256 of the bytecode for reproducible builds.
 - `fusion diff a.fbc b.fbc` compares two disassemblies and exits 1 on changes.
 - `fusion pack DIR -o bundle.fusp` / `fusion unpack bundle.fusp -o DIR` move a

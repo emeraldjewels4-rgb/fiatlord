@@ -1,0 +1,177 @@
+{
+  "version": 1,
+  "valid": [
+    {
+      "file": "valid/arithmetic.fbc",
+      "description": "slot store/load and integer multiply",
+      "stdout": "42\n"
+    },
+    {
+      "file": "valid/control-flow.fbc",
+      "description": "loops, break, continue, comparisons and short-circuit branches",
+      "stdout": "5\n7\n1\n1\n"
+    },
+    {
+      "file": "valid/functions.fbc",
+      "description": "recursion, direct calls, function values and numeric builtins",
+      "stdout": "55\n13\n5\n19\n"
+    },
+    {
+      "file": "valid/for-strings.fbc",
+      "description": "strings, ranges with start/stop/step and string comparisons",
+      "stdout": "fusion-vm\n51\n1\nfallback\n"
+    },
+    {
+      "file": "valid/conditional-slots.fbc",
+      "description": "conditional slot declarations and function-local slot counts",
+      "stdout": "2\n5\n5\n"
+    },
+    {
+      "file": "valid/indirect-function.fbc",
+      "description": "function reference stored in a slot and called with CALL_INDIRECT",
+      "stdout": "42\n"
+    },
+    {
+      "file": "valid/empty.fbc",
+      "description": "main HALT with an empty stack and no output",
+      "stdout": ""
+    },
+    {
+      "file": "valid/legacy_fus1.fbc",
+      "description": "legacy FUS1 header without a line table",
+      "stdout": "7\n"
+    }
+  ],
+  "invalid": [
+    {
+      "file": "invalid/stack_underflow.fbc",
+      "description": "ADD on an empty stack",
+      "error": "stack underflow"
+    },
+    {
+      "file": "invalid/nonempty_stack_at_halt.fbc",
+      "description": "value left on the stack at HALT",
+      "error": "nonempty stack at HALT"
+    },
+    {
+      "file": "invalid/missing_slot.fbc",
+      "description": "LOAD_U16 before any slot exists",
+      "error": "slot does not exist"
+    },
+    {
+      "file": "invalid/slot_gap.fbc",
+      "description": "STORE_U16 skips slot 0",
+      "error": "slots must be contiguous"
+    },
+    {
+      "file": "invalid/ret_in_main.fbc",
+      "description": "RET executed in the main frame",
+      "error": "RET outside a function"
+    },
+    {
+      "file": "invalid/call_mid_instruction.fbc",
+      "description": "direct CALL points inside an instruction",
+      "error": "not an instruction boundary"
+    },
+    {
+      "file": "invalid/call_into_main.fbc",
+      "description": "direct CALL points at main code",
+      "error": "not a function entry"
+    },
+    {
+      "file": "invalid/call_non_entry.fbc",
+      "description": "direct CALL points after a function entry",
+      "error": "not a function entry"
+    },
+    {
+      "file": "invalid/call_arity_mismatch.fbc",
+      "description": "direct CALL argument count differs from prologue",
+      "error": "expects 1"
+    },
+    {
+      "file": "invalid/conflicting_call_argument_counts.fbc",
+      "description": "two CALL sites pass different argument counts",
+      "error": "conflicting argument counts"
+    },
+    {
+      "file": "invalid/jump_into_function_area.fbc",
+      "description": "main jump enters the function area",
+      "error": "crosses a function boundary"
+    },
+    {
+      "file": "invalid/function_stack_underflow.fbc",
+      "description": "ADD inside a function has no operands",
+      "error": "stack underflow"
+    },
+    {
+      "file": "invalid/line_table_mid_instruction.fbc",
+      "description": "line table points inside PUSH_I32",
+      "error": "line table offset 1"
+    },
+    {
+      "file": "invalid/line_table_unsorted.fbc",
+      "description": "line table offsets decrease",
+      "error": "line table is not sorted"
+    },
+    {
+      "file": "invalid/stack_depth_mismatch.fbc",
+      "description": "two branches merge with different stack depths",
+      "error": "stack depth mismatch"
+    },
+    {
+      "file": "invalid/slot_count_mismatch.fbc",
+      "description": "two branches merge with different slot counts",
+      "error": "slot count mismatch"
+    },
+    {
+      "file": "invalid/function_entry_overlap.fbc",
+      "description": "a function entry lies inside another function frame",
+      "error": "overlaps another frame"
+    },
+    {
+      "file": "invalid/unknown_opcode.fbc",
+      "description": "opcode 200 is not defined",
+      "error": "unknown opcode"
+    },
+    {
+      "file": "invalid/truncated_push.fbc",
+      "description": "PUSH_I32 has fewer than four operand bytes",
+      "error": "truncated bytecode"
+    },
+    {
+      "file": "invalid/invalid_header.fbc",
+      "description": "magic is neither FUS1 nor FUS2",
+      "error": "invalid FUS2 header"
+    },
+    {
+      "file": "invalid/unsupported_version.fbc",
+      "description": "FUS2 version 2 is not supported",
+      "error": "unsupported FUS2 version"
+    },
+    {
+      "file": "invalid/invalid_utf8_string.fbc",
+      "description": "PUSH_STR payload is invalid UTF-8",
+      "error": "string literal is not valid UTF-8"
+    },
+    {
+      "file": "invalid/empty_code.fbc",
+      "description": "FUS2 file has no code bytes",
+      "error": "empty code section"
+    },
+    {
+      "file": "invalid/line_table_past_code.fbc",
+      "description": "line table offset is beyond the code",
+      "error": "line table points past the code section"
+    },
+    {
+      "file": "invalid/indirect_call_non_entry.fbc",
+      "description": "runtime CALL_INDIRECT target is not a validated function entry",
+      "error": "call target is not a function entry"
+    },
+    {
+      "file": "invalid/legacy_trailing_bytes.fbc",
+      "description": "legacy FUS1 HALT leaves bytes after the instruction",
+      "error": "trailing bytes after HALT"
+    }
+  ]
+}

@@ -239,11 +239,17 @@ jobs:
         run: npm test
 
   fusion-native:
-    name: Fusion native build
+    name: Fusion bytecode runners (Python, Bun, C++, C#, Visual Basic)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: oven-sh/setup-bun@v2
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -261,3 +267,20 @@ jobs:
         run: |
           cmake -S fusion/native/cpp -B fusion/native/cpp/build
           cmake --build fusion/native/cpp/build
+
+      # The shared corpus is the same set of valid and broken .fbc files for
+      # every runner.  --require-all makes a missing runner a failure instead
+      # of a green skip, so all five implementations must actually run here.
+      - name: Run shared bytecode corpus on all five runners
+        env:
+          FUSION_CPP_RUNNER: ${{ github.workspace }}/fusion/native/cpp/build/fusion-bytecode
+          FUSION_CSHARP_RUNNER: ${{ github.workspace }}/fusion/native/managed/CSharp/bin/Debug/net8.0/Fusion.Bytecode.CSharp.dll
+          FUSION_VISUALBASIC_RUNNER: ${{ github.workspace }}/fusion/native/managed/VisualBasic/bin/Debug/net8.0/Fusion.Bytecode.VisualBasic.dll
+        run: python fusion/tests/run_bytecode_corpus.py --runner all --require-all --verbose
+
+      - name: Run bytecode validation tests on native runners
+        env:
+          FUSION_CPP_RUNNER: ${{ github.workspace }}/fusion/native/cpp/build/fusion-bytecode
+          FUSION_CSHARP_RUNNER: ${{ github.workspace }}/fusion/native/managed/CSharp/bin/Debug/net8.0/Fusion.Bytecode.CSharp.dll
+          FUSION_VISUALBASIC_RUNNER: ${{ github.workspace }}/fusion/native/managed/VisualBasic/bin/Debug/net8.0/Fusion.Bytecode.VisualBasic.dll
+        run: python -m unittest fusion.tests.test_fusion_bytecode_corpus fusion.tests.test_fusion_roundtrip -v
