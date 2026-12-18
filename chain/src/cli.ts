@@ -16,6 +16,8 @@ import { bridgeServiceStatus } from "./bridge-status.ts";
 import { createBisqMarketsClient } from "./bisq-markets.ts";
 import { createBlinkClient } from "./blink.ts";
 import { createDataHub } from "./data-hub.ts";
+import { loadDrughubSigner } from "./drughub-signer.ts";
+import { unitsToWei } from "./evm-address.ts";
 import { startHubServer } from "./hub-server.ts";
 import { scanLoveriverEntangle } from "./loveriver-scan.ts";
 import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
@@ -78,6 +80,8 @@ Commands:
   wallet show          Print the address of a wallet file.
   wallet balance       Print the balance of a wallet file.
   wallet send          Sign and broadcast a transfer.
+  drughub send <label> Send NIGHTOWL transfer by label (optional --asset evm).
+  drughub balances     Print NIGHTOWL balances for every Drughub wallet and EVM chain address.
   fee-wallet new       Create a fee wallet for one asset.
   fee-wallet list      List fee wallets without private keys.
   fee-wallet show      Show one fee wallet address.
@@ -139,12 +143,14 @@ Options:
   --label <name>       Local public-key label for wallet new or show.
   --key <path>         Wallet file, for mine/wallet/send.
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
-  --out <path>         Where to write output (wallet new, hub, upgrade plan).
-  --to <address>       Recipient address for wallet send.
-  --amount <n>         NIGHTOWL for wallet send; integer units for quote.
+  --out <path>         Where to write output (wallet new, hub, upgrade plan, drughub balances).
+  --to <address>       Recipient address for wallet send or drughub send.
+  --amount <n>         NIGHTOWL for wallet send or drughub send; integer units for quote.
   --fee <decimal>      Fee in NIGHTOWL (default: 0.001, or the 0.66 NIGHTOWL protocol fee at
                        and after the NIGHTOWL fork; it must be at least 0.66 there).
-  --asset <code>       Asset for fee-wallet new/show/set-token/burn.
+  --asset <code>       Asset for fee-wallet new/show/set-token/burn, or drughub send (default nightowl; or evm).
+  --nonce <n>          Optional nonce for drughub send.
+  --index <path>       Drughub index.csv (default: keys/generated/drughub/index.csv).
   --burn-address <a>   Override fees.burnAddresses for a fee-wallet burn.
   --keep-key           Keep the fee wallet key after a successful burn.
   --token <addr>       ERC-20 contract for an EVM fee wallet (new/set-token/burn).
@@ -177,7 +183,7 @@ Options:
   --to-address <a>     Recipient (default: the sender).
   --slippage <n>       Slippage tolerance, e.g. 0.005.
   --evm-key <path>     EVM key file for swap (raw hex or JSON privateKey).
-  --evm-rpc <url>      EVM JSON-RPC endpoint for swap.
+  --evm-rpc <url>      EVM JSON-RPC endpoint for swap or drughub send.
   --height <n>         Height for upgrade plan.
   --manifest <path>    Upgrade manifest for upgrade plan.
   --store <path>       Bridge replay store for bridge status/reconcile. Env: BRIDGE_STORE_PATH.
@@ -195,6 +201,18 @@ For quote, --from and --to are asset codes, not wallet addresses, and --amount
 is an integer in the source asset's smallest unit (100000000 sats for 1 BTC,
 1000000 for 1 USDC). Wallet send uses --to for an address and --amount for
 decimal NIGHTOWL.
+
+Drughub send usage:
+  drughub send operator-01 --to <fl...> --amount 1
+  drughub send operator-01 --asset evm --to <0x...> --amount 1
+
+Drughub balances usage:
+  drughub balances --rpc http://127.0.0.1:8545
+
+Drughub balances prints a JSON array with one row per indexed wallet.
+
+Drughub send uses decimal NIGHTOWL for both assets; an EVM transfer converts
+1 NIGHTOWL to 10^18 wei. Private keys stay in the local wallet files.
 
 Quote usage:
   quote --from BTC --to AUD --amount 100000000 --from-decimals 8
@@ -619,6 +637,100 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
     "",
   );
   process.stdout.write(lines.join("\n"));
+}
+
+async function drughub(flags: Map<string, string>, positional: readonly string[]): Promise<void> {
+  const action = positional[0] ?? "send";
+  const index = optionalFlagValue(flags, "index");
+  if (action === "balances") {
+    if (positional.length > 1) {
+      throw new ChainError("usage: drughub balances [--rpc <url>] [--index <path>]", "bad_command");
+    }
+    const signer = loadDrughubSigner({
+      ...(index === undefined ? {} : { indexPath: index }),
+      rpcUrl: rpcBase(flags),
+    });
+    await writeJsonOutput(await signer.balances(), flags);
+    return;
+  }
+  if (action !== "send" || positional.length > 2) {
+    throw new ChainError(
+      "usage: drughub send <label> --to <address> --amount <NIGHTOWL> [--asset nightowl|evm] [--fee <NIGHTOWL>] [--memo <text>] [--nonce <n>] [--index <path>] [--rpc <url>] [--evm-rpc <url>]",
+      "bad_command",
+    );
+  }
+  const label = requirePositional(positional[1], "Drughub wallet label");
+  const asset = (optionalFlagValue(flags, "asset") ?? "nightowl").toLowerCase();
+  if (asset !== "nightowl" && asset !== "evm") {
+    throw new ChainError("--asset must be nightowl or evm", "bad_flag");
+  }
+  const to = requireFlag(flags, "to");
+  const amount = parseAmount(requireFlag(flags, "amount"));
+  const nonceRaw = optionalFlagValue(flags, "nonce");
+  let nonce: number | undefined;
+  if (nonceRaw !== undefined) {
+    if (!/^\d+$/.test(nonceRaw.trim()) || !Number.isSafeInteger(Number(nonceRaw))) {
+      throw new ChainError("--nonce must be a non-negative integer", "bad_flag");
+    }
+    nonce = Number(nonceRaw);
+  }
+  const feeRaw = optionalFlagValue(flags, "fee");
+  const memo = optionalFlagValue(flags, "memo");
+  if (asset === "evm" && (feeRaw !== undefined || memo !== undefined)) {
+    throw new ChainError("--fee and --memo apply to NIGHTOWL transfers only", "bad_flag");
+  }
+  const signer = loadDrughubSigner({
+    ...(index === undefined ? {} : { indexPath: index }),
+    ...(asset === "nightowl"
+      ? { rpcUrl: rpcBase(flags) }
+      : { evmRpcUrl: optionalFlagValue(flags, "evm-rpc") ?? "http://127.0.0.1:8546" }),
+  });
+
+  if (asset === "nightowl") {
+    const fee = feeRaw === undefined ? undefined : parseAmount(feeRaw);
+    const result = await signer.sendNightowl(label, {
+      to,
+      amount,
+      ...(fee === undefined ? {} : { fee }),
+      ...(nonce === undefined ? {} : { nonce }),
+      ...(memo === undefined ? {} : { memo }),
+    });
+    process.stdout.write(
+      [
+        `wallet       ${result.label} (${result.role})`,
+        "asset        nightowl",
+        `from         ${result.from}`,
+        `to           ${result.to}`,
+        `amount       ${formatAmount(BigInt(result.amount))} NIGHTOWL`,
+        `fee          ${formatAmount(BigInt(result.fee))} NIGHTOWL`,
+        `nonce        ${result.nonce}`,
+        `tx           ${result.hash}`,
+        "status       accepted into the mempool; it confirms when a miner includes it",
+        "",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  const result = await signer.sendEvm(label, {
+    to,
+    value: unitsToWei(amount),
+    ...(nonce === undefined ? {} : { nonce }),
+  });
+  process.stdout.write(
+    [
+      `wallet       ${result.label} (${result.role})`,
+      "asset        evm",
+      `from         ${result.from}`,
+      `to           ${result.to}`,
+      `value        ${formatAmount(amount)} NIGHTOWL (${result.value} wei)`,
+      `nonce        ${result.nonce}`,
+      `chain id     ${result.chainId}`,
+      `tx           ${result.hash}`,
+      "status       accepted into the mempool; it confirms when a miner includes it",
+      "",
+    ].join("\n"),
+  );
 }
 
 async function writeJsonOutput(value: unknown, flags: Map<string, string>): Promise<void> {
@@ -1315,6 +1427,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "quote-server":
       await runQuoteServer(args.flags);
+      return;
+    case "drughub":
+      await drughub(args.flags, args.positional);
       return;
     case "fee-wallet":
       await feeWallet(args.flags, args.positional);
