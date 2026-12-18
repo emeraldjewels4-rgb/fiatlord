@@ -15,7 +15,22 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from fusion.bytecode import compile_source
+from fusion.bytecode import (
+    ADD,
+    CALL,
+    CALL_INDIRECT,
+    HALT,
+    JMP,
+    JZ,
+    LOAD_U16,
+    POP,
+    PRINT,
+    PUSH_I32,
+    RET,
+    STORE_U16,
+    compile_source,
+    verify_bytecode,
+)
 from fusion.interpreter import run_source
 from fusion.vm import FusionVMError, run_bytecode
 
@@ -83,6 +98,11 @@ CASES = {
         print(pick(0))
         print(pick(1))
     """,
+    "indirect-function": """
+        def double(x) { return x * 2 }
+        def apply(f, value) { return f(value) }
+        print(apply(double, 21))
+    """,
 }
 
 
@@ -91,8 +111,11 @@ def find_cpp_runner() -> Path | None:
     candidates = [Path(explicit)] if explicit else []
     candidates += [
         ROOT / "build" / "fusion-bytecode-cpp.exe",
+        ROOT / "build" / "fusion-bytecode-cpp",
+        ROOT / "build" / "fusion-bytecode",
         ROOT / "build" / "native" / "fusion-bytecode-cpp.exe",
-        ROOT / "fusion" / "native" / "cpp" / "build" / "fusion-bytecode-cpp.exe",
+        ROOT / "fusion" / "native" / "cpp" / "build" / "fusion-bytecode.exe",
+        ROOT / "fusion" / "native" / "cpp" / "build" / "fusion-bytecode",
     ]
     return next((path for path in candidates if path.is_file()), None)
 
@@ -101,17 +124,18 @@ def find_csharp_runner() -> Path | None:
     explicit = os.environ.get("FUSION_CSHARP_RUNNER")
     candidates = [Path(explicit)] if explicit else []
     for configuration in ("Debug", "Release"):
-        candidates.append(
-            ROOT
-            / "fusion"
-            / "native"
-            / "managed"
-            / "CSharp"
-            / "bin"
-            / configuration
-            / "net8.0"
-            / "Fusion.Bytecode.CSharp.exe"
-        )
+        for name in ("Fusion.Bytecode.CSharp.exe", "Fusion.Bytecode.CSharp.dll"):
+            candidates.append(
+                ROOT
+                / "fusion"
+                / "native"
+                / "managed"
+                / "CSharp"
+                / "bin"
+                / configuration
+                / "net8.0"
+                / name
+            )
     return next((path for path in candidates if path.is_file()), None)
 
 
@@ -119,22 +143,29 @@ def find_visualbasic_runner() -> Path | None:
     explicit = os.environ.get("FUSION_VISUALBASIC_RUNNER")
     candidates = [Path(explicit)] if explicit else []
     for configuration in ("Debug", "Release"):
-        candidates.append(
-            ROOT
-            / "fusion"
-            / "native"
-            / "managed"
-            / "VisualBasic"
-            / "bin"
-            / configuration
-            / "net8.0"
-            / "Fusion.Bytecode.VisualBasic.exe"
-        )
+        for name in ("Fusion.Bytecode.VisualBasic.exe", "Fusion.Bytecode.VisualBasic.dll"):
+            candidates.append(
+                ROOT
+                / "fusion"
+                / "native"
+                / "managed"
+                / "VisualBasic"
+                / "bin"
+                / configuration
+                / "net8.0"
+                / name
+            )
     return next((path for path in candidates if path.is_file()), None)
 
 
 def bun() -> str | None:
     return shutil.which("bun")
+
+
+def runner_command(runner: Path, path: Path) -> list[str]:
+    if runner.suffix.lower() == ".dll":
+        return ["dotnet", str(runner), str(path)]
+    return [str(runner), str(path)]
 
 
 class RoundTripTest(unittest.TestCase):
@@ -181,7 +212,7 @@ class RoundTripTest(unittest.TestCase):
                     path = Path(directory) / f"{name}.fbc"
                     path.write_bytes(compile_source(source))
                     completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False
+                        runner_command(runner, path), capture_output=True, text=True, check=False
                     )
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     self.assertEqual(completed.stdout, self.reference(source))
@@ -196,7 +227,7 @@ class RoundTripTest(unittest.TestCase):
                     path = Path(directory) / f"{name}.fbc"
                     path.write_bytes(compile_source(source))
                     completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False
+                        runner_command(runner, path), capture_output=True, text=True, check=False
                     )
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     self.assertEqual(completed.stdout, self.reference(source))
@@ -211,7 +242,7 @@ class RoundTripTest(unittest.TestCase):
                     path = Path(directory) / f"{name}.fbc"
                     path.write_bytes(compile_source(source))
                     completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False
+                        runner_command(runner, path), capture_output=True, text=True, check=False
                     )
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     self.assertEqual(completed.stdout, self.reference(source))
@@ -308,6 +339,98 @@ class PropertyTest(unittest.TestCase):
                 self.assertEqual(output.getvalue(), expected.getvalue())
 
 
+def push_i32(value: int) -> bytes:
+    return bytes([PUSH_I32]) + struct.pack("<i", value)
+
+
+def store_u16(slot: int) -> bytes:
+    return bytes([STORE_U16]) + struct.pack("<H", slot)
+
+
+def load_u16(slot: int) -> bytes:
+    return bytes([LOAD_U16]) + struct.pack("<H", slot)
+
+
+def call(target: int, argc: int = 0) -> bytes:
+    return bytes([CALL]) + struct.pack("<i", target) + bytes([argc])
+
+
+def jump(opcode: int, target: int) -> bytes:
+    return bytes([opcode]) + struct.pack("<i", target)
+
+
+INVALID_VALIDATION_CASES = {
+    "stack underflow": (raw_fus2(bytes([ADD, HALT])), "stack underflow"),
+    "nonempty stack at HALT": (raw_fus2(push_i32(1) + bytes([HALT])), "nonempty stack at HALT"),
+    "missing slot": (raw_fus2(load_u16(0) + bytes([PRINT, HALT])), "slot does not exist"),
+    "slot gap": (raw_fus2(push_i32(1) + store_u16(1) + bytes([HALT])), "slots must be contiguous"),
+    "RET in main": (raw_fus2(push_i32(1) + bytes([RET, HALT])), "RET outside a function"),
+    "CALL mid-instruction": (
+        raw_fus2(call(1) + bytes([HALT])),
+        "not an instruction boundary",
+    ),
+    "CALL into main": (raw_fus2(call(0) + bytes([HALT])), "not a function entry"),
+    "CALL non-entry": (
+        raw_fus2(call(13) + bytes([POP, HALT]) + push_i32(1) + bytes([RET])),
+        "not a function entry",
+    ),
+    "CALL arity mismatch": (
+        raw_fus2(call(8) + bytes([POP, HALT]) + push_i32(0) + store_u16(1) + load_u16(0) + bytes([RET])),
+        "expects 1",
+    ),
+    "conflicting CALL argument counts": (
+        raw_fus2(call(14) + call(14, 1) + bytes([POP, HALT]) + push_i32(1) + bytes([RET])),
+        "conflicting argument counts",
+    ),
+    "jump into function area": (
+        raw_fus2(jump(JMP, 6) + bytes([HALT]) + push_i32(1) + bytes([RET])),
+        "crosses a function boundary",
+    ),
+    "function stack underflow": (
+        raw_fus2(call(8) + bytes([POP, HALT]) + bytes([ADD, RET])),
+        "stack underflow",
+    ),
+    "line table mid-instruction": (
+        raw_fus2(push_i32(1) + bytes([PRINT, HALT]), lines=[(1, 2)]),
+        "line table offset 1",
+    ),
+    "line table unsorted": (
+        raw_fus2(push_i32(1) + bytes([PRINT, HALT]), lines=[(5, 2), (0, 1)]),
+        "line table is not sorted",
+    ),
+    "stack depth mismatch": (
+        raw_fus2(
+            push_i32(1) + jump(JZ, 20) + push_i32(2) + jump(JMP, 20) + bytes([HALT])
+        ),
+        "stack depth mismatch",
+    ),
+    "slot count mismatch": (
+        raw_fus2(
+            push_i32(1)
+            + jump(JZ, 23)
+            + push_i32(2)
+            + store_u16(0)
+            + jump(JMP, 23)
+            + bytes([HALT])
+        ),
+        "slot count mismatch",
+    ),
+    "function entry overlaps another frame": (
+        raw_fus2(
+            call(24)
+            + bytes([POP, HALT])
+            + push_i32(0)
+            + jump(JZ, 24)
+            + push_i32(1)
+            + bytes([RET])
+            + push_i32(2)
+            + bytes([RET])
+        ),
+        "overlaps another frame",
+    ),
+}
+
+
 KNOWN_VM_MESSAGES = {
     "stack underflow",
     "stack overflow",
@@ -315,6 +438,7 @@ KNOWN_VM_MESSAGES = {
     "slots must be contiguous",
     "too many slots",
     "instruction limit exceeded",
+    "empty code section",
     "missing HALT",
     "HALT inside a function",
     "trailing bytes after HALT",
@@ -323,12 +447,25 @@ KNOWN_VM_MESSAGES = {
     "truncated line table",
     "truncated string literal",
     "invalid FUS2 header",
+    "code does not end with HALT or RET",
+    "code section has no HALT",
+    "code section must have one HALT",
+    "line table is not sorted",
+    "line table points past the code section",
     "call target is outside the bytecode",
     "call stack overflow",
     "call target must be an integer function reference",
     "call target must be a function reference",
+    "call target is not a function entry",
     "RET outside a function",
+    "RET needs exactly one return value",
+    "function does not return",
+    "jump crosses a function boundary",
+    "control flow crosses a function boundary",
     "jump target is outside the bytecode",
+    "jump target is not an instruction boundary",
+    "control flow target is outside the bytecode",
+    "control flow target is not an instruction boundary",
     "slot does not exist",
     "abs needs an integer",
     "min needs two integers",
@@ -344,11 +481,92 @@ KNOWN_VM_PATTERNS = (
     re.compile(r"^unknown opcode \d+ at code offset \d+$"),
     re.compile(r"^unknown opcode \d+$"),
     re.compile(r"^unsupported FUS2 version \d+$"),
+    re.compile(r"^[A-Z]+ at \d+ has (jump|call) target -?\d+, (outside the code section|which is not an instruction boundary)$"),
+    re.compile(r"^stack depth mismatch at code offset \d+$"),
+    re.compile(r"^slot count mismatch at code offset \d+$"),
+    re.compile(r"^line table offset \d+ is not an instruction boundary$"),
+    re.compile(r"^CALL at \d+ targets (-?\d+|null), which is not a function entry$"),
+    re.compile(r"^CALL at \d+ passes \d+ argument\(s\), but function entry \d+ expects \d+$"),
+    re.compile(r"^conflicting argument counts at function entry \d+$"),
+    re.compile(r"^function entry \d+ overlaps another frame$"),
 )
 
 
 def strip_line_prefix(message: str) -> str:
     return re.sub(r"^line \d+: ", "", message)
+
+
+class ValidationRulesTest(unittest.TestCase):
+    def external_runners(self) -> list[tuple[str, Path | None]]:
+        return [
+            ("bun", Path(bun()) if bun() is not None else None),
+            ("cpp", find_cpp_runner()),
+            ("csharp", find_csharp_runner()),
+            ("visualbasic", find_visualbasic_runner()),
+        ]
+
+    def runner_exec(self, name: str, runner: Path, path: Path) -> list[str]:
+        if name == "bun":
+            return [str(runner), str(ROOT / "fusion" / "js" / "fus1-vm.ts"), str(path)]
+        return runner_command(runner, path)
+
+    def test_invalid_bytecode_is_rejected_before_execution(self) -> None:
+        output = io.StringIO()
+        source = raw_fus2(push_i32(1) + bytes([PRINT, RET, HALT]))
+        with self.assertRaises(FusionVMError) as raised:
+            run_bytecode(source, output=output)
+        self.assertIn("RET outside a function", str(raised.exception))
+        self.assertEqual(output.getvalue(), "")
+
+    def test_every_runner_rejects_every_strict_rule(self) -> None:
+        runners = self.external_runners()
+        with TemporaryDirectory() as directory:
+            for case_name, (data, expected) in INVALID_VALIDATION_CASES.items():
+                with self.subTest(case=case_name):
+                    with self.assertRaises(FusionVMError) as raised:
+                        run_bytecode(data, output=io.StringIO())
+                    self.assertIn(expected, str(raised.exception))
+                path = Path(directory) / f"{case_name.replace(' ', '_')}.fbc"
+                path.write_bytes(data)
+                for runner_name, runner in runners:
+                    if runner is None:
+                        continue
+                    with self.subTest(case=case_name, runner=runner_name):
+                        completed = subprocess.run(
+                            self.runner_exec(runner_name, runner, path),
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertNotEqual(completed.returncode, 0, completed.stdout)
+                        self.assertIn(expected, completed.stderr + completed.stdout)
+
+    def test_every_runner_rejects_an_indirect_call_to_a_non_entry(self) -> None:
+        data = raw_fus2(
+            push_i32(-1) + bytes([CALL_INDIRECT, 0, POP, HALT])
+        )
+        self.assertEqual(verify_bytecode(data), [])
+        with self.assertRaises(FusionVMError) as raised:
+            run_bytecode(data, output=io.StringIO())
+        self.assertIn("call target is not a function entry", str(raised.exception))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "indirect.fbc"
+            path.write_bytes(data)
+            for runner_name, runner in self.external_runners():
+                if runner is None:
+                    continue
+                with self.subTest(runner=runner_name):
+                    completed = subprocess.run(
+                        self.runner_exec(runner_name, runner, path),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(completed.returncode, 0, completed.stdout)
+                    self.assertIn(
+                        "call target is not a function entry",
+                        completed.stderr + completed.stdout,
+                    )
 
 
 class FuzzTest(unittest.TestCase):

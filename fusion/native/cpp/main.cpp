@@ -4,6 +4,8 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -152,7 +154,561 @@ std::vector<unsigned char> read_file(const char* path) {
         std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
 }
 
+struct DecodedOp {
+    std::size_t offset = 0;
+    unsigned char opcode = 0;
+    std::size_t size = 0;
+    std::int32_t value = 0;
+    std::uint16_t slot = 0;
+    std::int64_t target = 0;
+    bool has_target = false;
+    int argc = 0;
+};
+
+struct FrameResult {
+    std::vector<std::string> problems;
+    std::set<std::size_t> visited;
+};
+
+struct ValidationResult {
+    std::vector<std::string> problems;
+    std::set<std::size_t> entries;
+};
+
+ValidationResult validation_failure(const std::string& message) {
+    ValidationResult result;
+    result.problems.push_back(message);
+    return result;
+}
+
+bool function_entry_point(
+    std::int64_t target,
+    std::size_t code_length,
+    std::size_t main_halt,
+    std::int64_t first_entry,
+    const std::set<std::size_t>& starts,
+    const std::map<std::size_t, int>& previous) {
+    if (target < 0 || target >= static_cast<std::int64_t>(code_length) ||
+        target <= static_cast<std::int64_t>(main_halt) ||
+        starts.find(static_cast<std::size_t>(target)) == starts.end()) {
+        return false;
+    }
+    if (first_entry >= 0 && target == first_entry) return true;
+    auto found = previous.find(static_cast<std::size_t>(target));
+    return found != previous.end() && found->second == 21;
+}
+
+int prologue_slots(
+    const std::vector<DecodedOp>& instructions,
+    const std::map<std::size_t, std::size_t>& by_offset,
+    std::size_t entry) {
+    auto found = by_offset.find(entry);
+    if (found == by_offset.end() || found->second + 1 >= instructions.size()) return -1;
+    const DecodedOp& first = instructions[found->second];
+    const DecodedOp& second = instructions[found->second + 1];
+    if (first.opcode == 1 && first.value == 0 && second.opcode == 7 &&
+        second.offset == first.offset + first.size) {
+        return static_cast<int>(second.slot);
+    }
+    return -1;
+}
+
+int initial_slots_for_entry(
+    const std::vector<DecodedOp>& instructions,
+    const std::map<std::size_t, std::size_t>& by_offset,
+    const std::set<std::size_t>& starts,
+    std::size_t entry) {
+    int prologue = prologue_slots(instructions, by_offset, entry);
+    if (prologue >= 0) return prologue;
+    std::set<std::size_t> seen;
+    std::vector<std::size_t> queue{entry};
+    int highest = -1;
+    while (!queue.empty()) {
+        std::size_t offset = queue.back();
+        queue.pop_back();
+        if (seen.count(offset)) continue;
+        auto found = by_offset.find(offset);
+        if (found == by_offset.end()) continue;
+        const DecodedOp& instruction = instructions[found->second];
+        seen.insert(offset);
+        if (instruction.opcode == 6 || instruction.opcode == 7) {
+            highest = std::max(highest, static_cast<int>(instruction.slot));
+        }
+        if (instruction.opcode == 0 || instruction.opcode == 21) continue;
+        if (instruction.has_target && instruction.target >= 0 &&
+            starts.count(static_cast<std::size_t>(instruction.target))) {
+            queue.push_back(static_cast<std::size_t>(instruction.target));
+        }
+        std::size_t next = instruction.offset + instruction.size;
+        if (starts.count(next)) queue.push_back(next);
+    }
+    return highest + 1;
+}
+
+FrameResult analyze_frame(
+    const std::vector<DecodedOp>& instructions,
+    const std::map<std::size_t, std::size_t>& by_offset,
+    const std::set<std::size_t>& starts,
+    const std::map<std::size_t, int>& previous,
+    std::size_t code_length,
+    std::size_t entry,
+    int initial_slots,
+    bool is_main,
+    std::size_t main_halt,
+    std::int64_t first_entry,
+    bool legacy) {
+    FrameResult result;
+    std::map<std::size_t, std::pair<int, int>> states;
+    states[entry] = {0, initial_slots};
+    std::vector<std::size_t> queue{entry};
+    auto add_problem = [&](const std::string& message) {
+        if (std::find(result.problems.begin(), result.problems.end(), message) ==
+            result.problems.end()) {
+            result.problems.push_back(message);
+        }
+    };
+    auto enqueue = [&](std::int64_t target_value, std::pair<int, int> state,
+                       const std::string& source) {
+        if (target_value < 0 || target_value >= static_cast<std::int64_t>(code_length)) {
+            add_problem(source + " target is outside the bytecode");
+            return;
+        }
+        std::size_t target = static_cast<std::size_t>(target_value);
+        if (!starts.count(target)) {
+            add_problem(source + " target is not an instruction boundary");
+            return;
+        }
+        if (is_main) {
+            if (target > main_halt) {
+                add_problem(source + " crosses a function boundary");
+                return;
+            }
+        } else if (target <= main_halt) {
+            add_problem(source + " crosses a function boundary");
+            return;
+        }
+        auto old = states.find(target);
+        if (old == states.end()) {
+            states[target] = state;
+            queue.push_back(target);
+            return;
+        }
+        if (old->second.first != state.first) {
+            add_problem("stack depth mismatch at code offset " + std::to_string(target));
+        } else if (old->second.second != state.second) {
+            add_problem("slot count mismatch at code offset " + std::to_string(target));
+        }
+    };
+    auto need = [&](int depth, int count) {
+        if (depth < count) {
+            add_problem("stack underflow");
+            return false;
+        }
+        return true;
+    };
+
+    while (!queue.empty() && result.problems.empty()) {
+        std::size_t offset = queue.back();
+        queue.pop_back();
+        auto found = by_offset.find(offset);
+        if (found == by_offset.end()) {
+            add_problem("invalid instruction offset");
+            continue;
+        }
+        const DecodedOp& instruction = instructions[found->second];
+        auto state = states[offset];
+        int depth = state.first;
+        int slot_count = state.second;
+        int next_depth = depth;
+        int next_slots = slot_count;
+        unsigned char opcode = instruction.opcode;
+
+        if (opcode == 0) {
+            if (!is_main) add_problem("HALT inside a function");
+            else if (!legacy && offset != main_halt) add_problem("HALT inside a function");
+            else if (depth != 0) add_problem("nonempty stack at HALT");
+            continue;
+        }
+        if (opcode == 21) {
+            if (is_main) add_problem("RET outside a function");
+            else if (depth != 1) add_problem("RET needs exactly one return value");
+            continue;
+        }
+        if (opcode == 1 || opcode == 23) {
+            next_depth = depth + 1;
+            if (next_depth > static_cast<int>(max_stack)) {
+                add_problem("stack overflow");
+                continue;
+            }
+        } else if (opcode == 6) {
+            if (static_cast<int>(instruction.slot) >= slot_count) {
+                add_problem("slot does not exist");
+                continue;
+            }
+            next_depth = depth + 1;
+            if (next_depth > static_cast<int>(max_stack)) {
+                add_problem("stack overflow");
+                continue;
+            }
+        } else if (opcode == 7) {
+            if (!need(depth, 1)) continue;
+            int slot = static_cast<int>(instruction.slot);
+            if (slot > slot_count) {
+                add_problem("slots must be contiguous");
+                continue;
+            }
+            if (slot == slot_count) {
+                if (slot_count >= static_cast<int>(max_slots)) {
+                    add_problem("too many slots");
+                    continue;
+                }
+                next_slots = slot_count + 1;
+            }
+            next_depth = depth - 1;
+        } else if (opcode == 8 || opcode == 9 || opcode == 10) {
+            if (opcode == 9 || opcode == 10) {
+                if (!need(depth, 1)) continue;
+                next_depth = depth - 1;
+            }
+            if (!instruction.has_target) {
+                add_problem("invalid jump target");
+                continue;
+            }
+            enqueue(instruction.target, {next_depth, next_slots}, "jump");
+            if (opcode != 8) {
+                enqueue(static_cast<std::int64_t>(offset + instruction.size),
+                        {next_depth, next_slots}, "control flow");
+            }
+            continue;
+        } else if (opcode == 2 || opcode == 3 || opcode == 4 || opcode == 11 ||
+                   opcode == 12 || opcode == 13 || opcode == 14 || opcode == 15 ||
+                   opcode == 16 || opcode == 26 || opcode == 27 || opcode == 24) {
+            if (!need(depth, 2)) continue;
+            next_depth = depth - 1;
+        } else if (opcode == 17 || opcode == 25) {
+            if (!need(depth, 1)) continue;
+        } else if (opcode == 18) {
+            if (!need(depth, 1)) continue;
+            next_depth = depth + 1;
+            if (next_depth > static_cast<int>(max_stack)) {
+                add_problem("stack overflow");
+                continue;
+            }
+        } else if (opcode == 19 || opcode == 5) {
+            if (!need(depth, 1)) continue;
+            next_depth = depth - 1;
+        } else if (opcode == 20) {
+            if (!instruction.has_target ||
+                !function_entry_point(instruction.target, code_length, main_halt,
+                                      first_entry, starts, previous)) {
+                add_problem("CALL at " + std::to_string(offset) + " targets " +
+                            (instruction.has_target ? std::to_string(instruction.target) : "null") +
+                            ", which is not a function entry");
+                continue;
+            }
+            if (!need(depth, instruction.argc)) continue;
+            next_depth = depth - instruction.argc + 1;
+            if (next_depth > static_cast<int>(max_stack)) {
+                add_problem("stack overflow");
+                continue;
+            }
+        } else if (opcode == 22) {
+            if (!need(depth, instruction.argc + 1)) continue;
+            next_depth = depth - instruction.argc;
+        } else {
+            add_problem("unknown opcode " + std::to_string(opcode));
+            continue;
+        }
+
+        if (next_depth < 0 || next_depth > static_cast<int>(max_stack)) {
+            add_problem(next_depth < 0 ? "stack underflow" : "stack overflow");
+            continue;
+        }
+        if (next_slots < 0 || next_slots > static_cast<int>(max_slots)) {
+            add_problem("too many slots");
+            continue;
+        }
+        std::size_t fallthrough = offset + instruction.size;
+        if (fallthrough >= code_length) {
+            add_problem(is_main ? "missing HALT" : "function does not return");
+            continue;
+        }
+        enqueue(static_cast<std::int64_t>(fallthrough), {next_depth, next_slots},
+                "control flow");
+    }
+    result.visited = std::set<std::size_t>();
+    for (const auto& state : states) result.visited.insert(state.first);
+    return result;
+}
+
+ValidationResult verify_bytecode(const std::vector<unsigned char>& data) {
+    if (data.size() < 4) return validation_failure("truncated bytecode");
+    std::string_view magic(reinterpret_cast<const char*>(data.data()), 4);
+    const bool legacy = magic == "FUS1";
+    const bool modern = magic == "FUS2";
+    if (!legacy && !modern) return validation_failure("invalid FUS2 header");
+
+    std::size_t code_start = 4;
+    std::int64_t jump_base = 4;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> lines;
+    if (modern) {
+        if (data.size() < 9) return validation_failure("truncated bytecode");
+        if (data[4] != 1) {
+            return validation_failure("unsupported FUS2 version " +
+                                      std::to_string(static_cast<int>(data[4])));
+        }
+        std::uint32_t count = read_u32(data, 5);
+        std::uint64_t start = 9ULL + static_cast<std::uint64_t>(count) * 8ULL;
+        if (start > data.size()) return validation_failure("truncated line table");
+        code_start = static_cast<std::size_t>(start);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            lines.emplace_back(read_u32(data, 9 + index * 8), read_u32(data, 13 + index * 8));
+        }
+        jump_base = 0;
+    }
+    std::vector<unsigned char> code(data.begin() + static_cast<std::ptrdiff_t>(code_start),
+                                    data.end());
+    const std::size_t code_length = code.size();
+    if (code_length == 0) return validation_failure("empty code section");
+
+    std::vector<DecodedOp> instructions;
+    std::size_t position = 0;
+    while (position < code_length) {
+        DecodedOp instruction;
+        instruction.offset = position;
+        unsigned char opcode = code[position++];
+        instruction.opcode = opcode;
+        if (opcode == 1) {
+            try {
+                instruction.value = read_i32(code, position);
+            } catch (const std::exception& error) {
+                return validation_failure(error.what());
+            }
+        } else if (opcode == 8 || opcode == 9 || opcode == 10) {
+            try {
+                std::int32_t value = read_i32(code, position);
+                instruction.target = static_cast<std::int64_t>(value) - jump_base;
+                instruction.has_target = true;
+            } catch (const std::exception& error) {
+                return validation_failure(error.what());
+            }
+        } else if (opcode == 20) {
+            try {
+                std::int32_t value = read_i32(code, position);
+                instruction.target = static_cast<std::int64_t>(value) - jump_base;
+                instruction.has_target = true;
+            } catch (const std::exception& error) {
+                return validation_failure(error.what());
+            }
+            if (position >= code_length) return validation_failure("truncated bytecode");
+            instruction.argc = code[position++];
+        } else if (opcode == 22) {
+            if (position >= code_length) return validation_failure("truncated bytecode");
+            instruction.argc = code[position++];
+        } else if (opcode == 6 || opcode == 7) {
+            try {
+                instruction.slot = static_cast<std::uint16_t>(read_u16(code, position));
+            } catch (const std::exception& error) {
+                return validation_failure(error.what());
+            }
+        } else if (opcode == 23) {
+            try {
+                std::uint32_t length = read_u16(code, position);
+                if (position + length > code_length) {
+                    return validation_failure("truncated string literal");
+                }
+                if (!valid_utf8(code.data() + position, length)) {
+                    return validation_failure("string literal is not valid UTF-8");
+                }
+                position += length;
+            } catch (const std::exception& error) {
+                return validation_failure(error.what());
+            }
+        } else if (opcode > 27) {
+            return validation_failure("unknown opcode " + std::to_string(opcode) +
+                                      " at code offset " + std::to_string(instruction.offset));
+        }
+        instruction.size = position - instruction.offset;
+        instructions.push_back(instruction);
+    }
+
+    std::vector<std::string> problems;
+    std::set<std::size_t> starts;
+    std::map<std::size_t, std::size_t> by_offset;
+    std::map<std::size_t, int> previous;
+    for (std::size_t index = 0; index < instructions.size(); ++index) {
+        starts.insert(instructions[index].offset);
+        by_offset[instructions[index].offset] = index;
+        if (index > 0 &&
+            instructions[index - 1].offset + instructions[index - 1].size ==
+                instructions[index].offset) {
+            previous[instructions[index].offset] = instructions[index - 1].opcode;
+        }
+    }
+    auto mnemonic = [](unsigned char opcode) -> const char* {
+        if (opcode == 8) return "JMP";
+        if (opcode == 9) return "JZ";
+        if (opcode == 10) return "JNZ";
+        return "CALL";
+    };
+    for (const DecodedOp& instruction : instructions) {
+        if (!instruction.has_target) continue;
+        const char* label = (instruction.opcode >= 8 && instruction.opcode <= 10)
+            ? "jump target" : "call target";
+        std::string base = std::string(mnemonic(instruction.opcode)) + " at " +
+            std::to_string(instruction.offset) + " has " + label + " " +
+            std::to_string(instruction.target) + ", ";
+        if (instruction.target < 0 ||
+            instruction.target >= static_cast<std::int64_t>(code_length)) {
+            problems.push_back(base + "outside the code section");
+        } else if (!starts.count(static_cast<std::size_t>(instruction.target))) {
+            problems.push_back(base + "which is not an instruction boundary");
+        }
+    }
+    if (code.back() != 0 && code.back() != 21) {
+        problems.push_back("code does not end with HALT or RET");
+    }
+    std::vector<const DecodedOp*> halts;
+    for (const DecodedOp& instruction : instructions) {
+        if (instruction.opcode == 0) halts.push_back(&instruction);
+    }
+    if (legacy) {
+        if (halts.empty()) problems.push_back("code section has no HALT");
+        else if (halts.back()->offset != code_length - 1) {
+            problems.push_back("trailing bytes after HALT");
+        }
+    } else if (halts.empty()) {
+        problems.push_back("code section has no HALT");
+    } else if (halts.size() != 1) {
+        problems.push_back("code section must have one HALT");
+    }
+    std::int64_t last_offset = -1;
+    for (const auto& line : lines) {
+        if (static_cast<std::int64_t>(line.first) < last_offset) {
+            problems.push_back("line table is not sorted");
+        }
+        last_offset = line.first;
+        if (line.first > code_length) {
+            problems.push_back("line table points past the code section");
+        } else if (line.first < code_length && !starts.count(line.first)) {
+            problems.push_back("line table offset " + std::to_string(line.first) +
+                               " is not an instruction boundary");
+        }
+    }
+    if (!problems.empty()) return {problems, {}};
+
+    std::size_t main_halt = legacy ? code_length - 1 : halts[0]->offset;
+    std::int64_t first_entry = legacy ? -1 :
+        (main_halt + 1 < code_length ? static_cast<std::int64_t>(main_halt + 1) : -1);
+    std::map<std::size_t, std::set<int>> direct_argcs;
+    for (const DecodedOp& instruction : instructions) {
+        if (instruction.opcode != 20) continue;
+        if (!instruction.has_target ||
+            !function_entry_point(instruction.target, code_length, main_halt,
+                                  first_entry, starts, previous)) {
+            problems.push_back("CALL at " + std::to_string(instruction.offset) + " targets " +
+                               (instruction.has_target ? std::to_string(instruction.target) : "null") +
+                               ", which is not a function entry");
+            continue;
+        }
+        direct_argcs[static_cast<std::size_t>(instruction.target)].insert(instruction.argc);
+        int prologue = prologue_slots(instructions, by_offset,
+                                      static_cast<std::size_t>(instruction.target));
+        if (prologue >= 0 && instruction.argc != prologue) {
+            problems.push_back(
+                "CALL at " + std::to_string(instruction.offset) + " passes " +
+                std::to_string(instruction.argc) + " argument(s), but function entry " +
+                std::to_string(instruction.target) + " expects " + std::to_string(prologue));
+        }
+    }
+    for (const auto& entry : direct_argcs) {
+        if (entry.second.size() > 1) {
+            problems.push_back("conflicting argument counts at function entry " +
+                               std::to_string(entry.first));
+        }
+    }
+    if (!problems.empty()) return {problems, {}};
+
+    FrameResult main = analyze_frame(instructions, by_offset, starts, previous,
+                                     code_length, 0, 0, true, main_halt, first_entry,
+                                     legacy);
+    if (!main.problems.empty()) return {main.problems, {}};
+
+    std::map<std::size_t, int> hard_entries;
+    if (first_entry >= 0) hard_entries[static_cast<std::size_t>(first_entry)] = -1;
+    for (const auto& entry : direct_argcs) {
+        hard_entries[entry.first] = *entry.second.begin();
+    }
+    for (auto& entry : hard_entries) {
+        if (entry.second < 0) {
+            entry.second = initial_slots_for_entry(instructions, by_offset, starts, entry.first);
+        }
+    }
+
+    std::set<std::size_t> candidates;
+    for (const DecodedOp& instruction : instructions) {
+        if (instruction.opcode != 1 || instruction.value >= 0) continue;
+        std::int64_t target = -static_cast<std::int64_t>(instruction.value) - 1;
+        if (target < 0) continue;
+        std::size_t offset = static_cast<std::size_t>(target);
+        if (hard_entries.count(offset) || main.visited.count(offset)) continue;
+        if (function_entry_point(target, code_length, main_halt, first_entry,
+                                 starts, previous)) {
+            candidates.insert(offset);
+        }
+    }
+
+    std::set<std::size_t> accepted;
+    for (const auto& entry : hard_entries) accepted.insert(entry.first);
+    std::set<std::size_t> covered = main.visited;
+    auto intersects = [](const std::set<std::size_t>& left,
+                         const std::set<std::size_t>& right) {
+        for (std::size_t value : left) {
+            if (right.count(value)) return true;
+        }
+        return false;
+    };
+    for (const auto& entry : hard_entries) {
+        if (covered.count(entry.first)) {
+            problems.push_back("function entry " + std::to_string(entry.first) +
+                               " overlaps another frame");
+            continue;
+        }
+        FrameResult frame = analyze_frame(instructions, by_offset, starts, previous,
+                                          code_length, entry.first, entry.second, false,
+                                          main_halt, first_entry, legacy);
+        if (!frame.problems.empty()) {
+            problems.insert(problems.end(), frame.problems.begin(), frame.problems.end());
+            continue;
+        }
+        if (intersects(frame.visited, covered)) {
+            problems.push_back("function entry " + std::to_string(entry.first) +
+                               " overlaps another frame");
+            continue;
+        }
+        covered.insert(frame.visited.begin(), frame.visited.end());
+    }
+    for (std::size_t entry : candidates) {
+        if (accepted.count(entry)) continue;
+        int initial = initial_slots_for_entry(instructions, by_offset, starts, entry);
+        FrameResult frame = analyze_frame(instructions, by_offset, starts, previous,
+                                          code_length, entry, initial, false,
+                                          main_halt, first_entry, legacy);
+        if (!frame.problems.empty()) continue;
+        if (covered.count(entry) || intersects(frame.visited, covered)) continue;
+        accepted.insert(entry);
+        covered.insert(frame.visited.begin(), frame.visited.end());
+    }
+    return {problems, accepted};
+}
+
 void run(const std::vector<unsigned char>& data) {
+    ValidationResult validation = verify_bytecode(data);
+    if (!validation.problems.empty()) {
+        throw std::runtime_error(validation.problems.front());
+    }
+    const std::set<std::size_t>& entries = validation.entries;
+
     if (data.size() < 4) {
         throw std::runtime_error("truncated bytecode");
     }
@@ -246,6 +802,9 @@ void run(const std::vector<unsigned char>& data) {
     const auto call = [&](std::int32_t target, std::uint8_t argc) {
         if (target < 0 || static_cast<std::size_t>(target) >= code.size()) {
             fail("call target is outside the bytecode");
+        }
+        if (!entries.count(static_cast<std::size_t>(target))) {
+            fail("call target is not a function entry");
         }
         if (frames.size() >= max_frames) {
             fail("call stack overflow");

@@ -966,46 +966,410 @@ def decode_instructions(data: bytes) -> Decoded:
     )
 
 
-def verify_bytecode(data: bytes) -> list[str]:
-    """Return human-readable problems with *data*; an empty list means valid."""
+@dataclass
+class _Validation:
+    decoded: Decoded | None
+    problems: list[str]
+    entries: set[int]
+
+
+def _previous_opcodes(decoded: Decoded) -> dict[int, int]:
+    previous: dict[int, int] = {}
+    for index, instruction in enumerate(decoded.instructions):
+        if index == 0:
+            continue
+        prior = decoded.instructions[index - 1]
+        if prior.offset + prior.size == instruction.offset:
+            previous[instruction.offset] = prior.opcode
+    return previous
+
+
+def _function_entry_point(target: int, main_halt: int, first_entry: int | None,
+                          starts: set[int], previous: dict[int, int]) -> bool:
+    if target <= main_halt or target not in starts:
+        return False
+    if first_entry is not None and target == first_entry:
+        return True
+    return previous.get(target) == RET
+
+
+def _prologue_slots(decoded: Decoded, entry: int) -> int | None:
+    instructions = decoded.instructions
+    by_offset = {instruction.offset: index for index, instruction in enumerate(instructions)}
+    index = by_offset.get(entry)
+    if index is None or index + 1 >= len(instructions):
+        return None
+    first = instructions[index]
+    second = instructions[index + 1]
+    if (
+        first.opcode == PUSH_I32
+        and first.operands == (0,)
+        and second.opcode == STORE_U16
+        and second.offset == first.offset + first.size
+    ):
+        return int(second.operands[0])
+    return None
+
+
+def _initial_slots_for_entry(decoded: Decoded, entry: int) -> int:
+    prologue = _prologue_slots(decoded, entry)
+    if prologue is not None:
+        return prologue
+    starts = {instruction.offset for instruction in decoded.instructions}
+    by_offset = {instruction.offset: instruction for instruction in decoded.instructions}
+    seen: set[int] = set()
+    queue = [entry]
+    highest = -1
+    while queue:
+        offset = queue.pop()
+        if offset in seen:
+            continue
+        instruction = by_offset.get(offset)
+        if instruction is None:
+            continue
+        seen.add(offset)
+        if instruction.opcode in (LOAD_U16, STORE_U16):
+            highest = max(highest, int(instruction.operands[0]))
+        if instruction.opcode in (HALT, RET):
+            continue
+        if instruction.target is not None and instruction.target in starts:
+            queue.append(instruction.target)
+        nxt = instruction.offset + instruction.size
+        if nxt in starts:
+            queue.append(nxt)
+    return highest + 1
+
+
+def _analyze_frame(
+    decoded: Decoded,
+    entry: int,
+    initial_slots: int,
+    is_main: bool,
+    main_halt: int,
+    first_entry: int | None,
+    previous: dict[int, int],
+    legacy: bool,
+) -> tuple[list[str], set[int]]:
+    code = decoded.code
+    instructions = decoded.instructions
+    starts = {instruction.offset for instruction in instructions}
+    by_offset = {instruction.offset: instruction for instruction in instructions}
     problems: list[str] = []
+    states: dict[int, tuple[int, int]] = {entry: (0, initial_slots)}
+    queue = [entry]
+
+    def add_problem(message: str) -> None:
+        if message not in problems:
+            problems.append(message)
+
+    def enqueue(target: int, state: tuple[int, int], source: str) -> None:
+        if target < 0 or target >= len(code):
+            add_problem(f"{source} target is outside the bytecode")
+            return
+        if target not in starts:
+            add_problem(f"{source} target is not an instruction boundary")
+            return
+        if is_main:
+            if target > main_halt:
+                add_problem(f"{source} crosses a function boundary")
+                return
+        elif target <= main_halt:
+            add_problem(f"{source} crosses a function boundary")
+            return
+        old = states.get(target)
+        if old is None:
+            states[target] = state
+            queue.append(target)
+            return
+        if old[0] != state[0]:
+            add_problem(f"stack depth mismatch at code offset {target}")
+        elif old[1] != state[1]:
+            add_problem(f"slot count mismatch at code offset {target}")
+
+    def need(depth: int, count: int) -> bool:
+        if depth < count:
+            add_problem("stack underflow")
+            return False
+        return True
+
+    while queue and not problems:
+        offset = queue.pop()
+        instruction = by_offset[offset]
+        depth, slot_count = states[offset]
+        opcode = instruction.opcode
+        next_depth = depth
+        next_slots = slot_count
+
+        if opcode == HALT:
+            if not is_main:
+                add_problem("HALT inside a function")
+            elif not legacy and offset != main_halt:
+                add_problem("HALT inside a function")
+            elif depth != 0:
+                add_problem("nonempty stack at HALT")
+            continue
+        if opcode == RET:
+            if is_main:
+                add_problem("RET outside a function")
+            elif depth != 1:
+                add_problem("RET needs exactly one return value")
+            continue
+        if opcode in (PUSH_I32, PUSH_STR):
+            next_depth = depth + 1
+            if next_depth > MAX_STACK:
+                add_problem("stack overflow")
+                continue
+        elif opcode == LOAD_U16:
+            slot = int(instruction.operands[0])
+            if slot >= slot_count:
+                add_problem("slot does not exist")
+                continue
+            next_depth = depth + 1
+            if next_depth > MAX_STACK:
+                add_problem("stack overflow")
+                continue
+        elif opcode == STORE_U16:
+            if not need(depth, 1):
+                continue
+            slot = int(instruction.operands[0])
+            if slot > slot_count:
+                add_problem("slots must be contiguous")
+                continue
+            if slot == slot_count:
+                if slot_count >= MAX_SLOTS:
+                    add_problem("too many slots")
+                    continue
+                next_slots = slot_count + 1
+            next_depth = depth - 1
+        elif opcode in (JMP, JZ, JNZ):
+            if opcode in (JZ, JNZ):
+                if not need(depth, 1):
+                    continue
+                next_depth = depth - 1
+            target = instruction.target
+            if target is None:
+                add_problem("invalid jump target")
+                continue
+            enqueue(target, (next_depth, next_slots), "jump")
+            if opcode != JMP:
+                fallthrough = offset + instruction.size
+                enqueue(fallthrough, (next_depth, next_slots), "control flow")
+            continue
+        elif opcode in (ADD, SUB, MUL, EQ, NE, LT, LE, GT, GE, MIN, MAX, CONCAT):
+            if not need(depth, 2):
+                continue
+            next_depth = depth - 1
+        elif opcode in (NOT, ABS):
+            if not need(depth, 1):
+                continue
+        elif opcode == DUP:
+            if not need(depth, 1):
+                continue
+            next_depth = depth + 1
+            if next_depth > MAX_STACK:
+                add_problem("stack overflow")
+                continue
+        elif opcode in (POP, PRINT):
+            if not need(depth, 1):
+                continue
+            next_depth = depth - 1
+        elif opcode == CALL:
+            target = instruction.target
+            argc = instruction.argc if instruction.argc is not None else 0
+            if target is None or not _function_entry_point(
+                target, main_halt, first_entry, starts, previous
+            ):
+                add_problem(
+                    f"CALL at {offset} targets {target}, which is not a function entry"
+                )
+                continue
+            if not need(depth, argc):
+                continue
+            next_depth = depth - argc + 1
+            if next_depth > MAX_STACK:
+                add_problem("stack overflow")
+                continue
+        elif opcode == CALL_INDIRECT:
+            argc = instruction.argc if instruction.argc is not None else 0
+            if not need(depth, argc + 1):
+                continue
+            next_depth = depth - argc
+        else:
+            add_problem(f"unknown opcode {opcode}")
+            continue
+
+        if next_depth < 0 or next_depth > MAX_STACK:
+            add_problem("stack underflow" if next_depth < 0 else "stack overflow")
+            continue
+        if next_slots < 0 or next_slots > MAX_SLOTS:
+            add_problem("too many slots")
+            continue
+        fallthrough = offset + instruction.size
+        if fallthrough >= len(code):
+            add_problem("missing HALT" if is_main else "function does not return")
+            continue
+        enqueue(fallthrough, (next_depth, next_slots), "control flow")
+
+    return problems, set(states)
+
+
+def analyze_bytecode(data: bytes) -> _Validation:
+    """Decode and strictly validate bytecode, returning frame entry points."""
     try:
         decoded = decode_instructions(data)
     except FusionBytecodeError as exc:
-        return [exc.message]
+        return _Validation(None, [exc.message], set())
+    problems: list[str] = []
     code = decoded.code
     if not code:
-        problems.append("empty code section")
-        return problems
-    # Function chunks follow the main chunk, so the last instruction is a RET
-    # whenever the program declares at least one function.
-    if code[-1] not in (HALT, RET):
-        problems.append("code does not end with HALT or RET")
-    if not any(instruction.opcode == HALT for instruction in decoded.instructions):
-        problems.append("code section has no HALT")
-    starts = {instruction.offset for instruction in decoded.instructions}
-    last = len(code)
-    for instruction in decoded.instructions:
+        return _Validation(decoded, ["empty code section"], set())
+    instructions = decoded.instructions
+    starts = {instruction.offset for instruction in instructions}
+    previous = _previous_opcodes(decoded)
+
+    for instruction in instructions:
         if instruction.target is not None:
             target = instruction.target
-            if target < 0 or target >= last:
+            label = "jump target" if instruction.mnemonic in ("JMP", "JZ", "JNZ") else "call target"
+            if target < 0 or target >= len(code):
                 problems.append(
-                    f"{instruction.mnemonic} at {instruction.offset} targets {target}, "
+                    f"{instruction.mnemonic} at {instruction.offset} has {label} {target}, "
                     "outside the code section"
                 )
             elif target not in starts:
                 problems.append(
-                    f"{instruction.mnemonic} at {instruction.offset} targets {target}, "
+                    f"{instruction.mnemonic} at {instruction.offset} has {label} {target}, "
                     "which is not an instruction boundary"
                 )
-    previous = -1
+
+    if code[-1] not in (HALT, RET):
+        problems.append("code does not end with HALT or RET")
+    halts = [instruction for instruction in instructions if instruction.opcode == HALT]
+    if decoded.format == "FUS1":
+        if not halts:
+            problems.append("code section has no HALT")
+        elif halts[-1].offset != len(code) - 1:
+            problems.append("trailing bytes after HALT")
+    else:
+        if not halts:
+            problems.append("code section has no HALT")
+        elif len(halts) != 1:
+            problems.append("code section must have one HALT")
+
+    last_offset = -1
     for offset, _line in decoded.lines:
-        if offset < previous:
+        if offset < last_offset:
             problems.append("line table is not sorted")
-        previous = offset
+        last_offset = offset
         if offset > len(code):
             problems.append("line table points past the code section")
-    return problems
+        elif offset < len(code) and offset not in starts:
+            problems.append(f"line table offset {offset} is not an instruction boundary")
+
+    if problems:
+        return _Validation(decoded, problems, set())
+
+    legacy = decoded.format == "FUS1"
+    main_halt = len(code) - 1 if legacy else halts[0].offset
+    first_entry = None if legacy else (main_halt + 1 if main_halt + 1 < len(code) else None)
+
+    direct_argcs: dict[int, set[int]] = {}
+    for instruction in instructions:
+        if instruction.opcode != CALL:
+            continue
+        target = instruction.target
+        argc = instruction.argc if instruction.argc is not None else 0
+        if target is None or not _function_entry_point(
+            target, main_halt, first_entry, starts, previous
+        ):
+            problems.append(
+                f"CALL at {instruction.offset} targets {target}, which is not a function entry"
+            )
+            continue
+        direct_argcs.setdefault(target, set()).add(argc)
+        prologue = _prologue_slots(decoded, target)
+        if prologue is not None and argc != prologue:
+            problems.append(
+                f"CALL at {instruction.offset} passes {argc} argument(s), "
+                f"but function entry {target} expects {prologue}"
+            )
+    for target, argcs in direct_argcs.items():
+        if len(argcs) > 1:
+            problems.append(f"conflicting argument counts at function entry {target}")
+    if problems:
+        return _Validation(decoded, problems, set())
+
+    main_problems, main_visited = _analyze_frame(
+        decoded, 0, 0, True, main_halt, first_entry, previous, legacy
+    )
+    if main_problems:
+        return _Validation(decoded, main_problems, set())
+
+    hard_entries: dict[int, int | None] = {}
+    if first_entry is not None:
+        hard_entries[first_entry] = None
+    for target, argcs in direct_argcs.items():
+        hard_entries[target] = next(iter(argcs))
+
+    for entry in sorted(hard_entries):
+        if hard_entries[entry] is None:
+            hard_entries[entry] = _initial_slots_for_entry(decoded, entry)
+
+    candidates: set[int] = set()
+    for instruction in instructions:
+        if instruction.opcode != PUSH_I32:
+            continue
+        value = int(instruction.operands[0])
+        if value >= 0:
+            continue
+        target = -value - 1
+        if (
+            target not in hard_entries
+            and target not in main_visited
+            and _function_entry_point(target, main_halt, first_entry, starts, previous)
+        ):
+            candidates.add(target)
+
+    accepted_entries: set[int] = set(hard_entries)
+    covered: set[int] = set(main_visited)
+    function_visited: dict[int, set[int]] = {}
+    for entry in sorted(hard_entries):
+        initial = hard_entries[entry]
+        assert initial is not None
+        if entry in covered:
+            problems.append(f"function entry {entry} overlaps another frame")
+            continue
+        frame_problems, visited = _analyze_frame(
+            decoded, entry, initial, False, main_halt, first_entry, previous, legacy
+        )
+        if frame_problems:
+            problems.extend(frame_problems)
+            continue
+        if visited & covered:
+            problems.append(f"function entry {entry} overlaps another frame")
+            continue
+        function_visited[entry] = visited
+        covered |= visited
+
+    for entry in sorted(candidates - accepted_entries):
+        initial = _initial_slots_for_entry(decoded, entry)
+        frame_problems, visited = _analyze_frame(
+            decoded, entry, initial, False, main_halt, first_entry, previous, legacy
+        )
+        if frame_problems:
+            continue
+        if entry in covered or visited & covered:
+            continue
+        accepted_entries.add(entry)
+        function_visited[entry] = visited
+        covered |= visited
+
+    return _Validation(decoded, problems, accepted_entries)
+
+
+def verify_bytecode(data: bytes) -> list[str]:
+    """Return human-readable problems with *data*; an empty list means valid."""
+    return analyze_bytecode(data).problems
 
 
 def disassemble(data: bytes) -> str:

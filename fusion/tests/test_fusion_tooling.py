@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from fusion.bytecode import compile_source
+from fusion.bytecode import ADD, HALT, compile_source
 from fusion.cli import main
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,6 +89,17 @@ class VerifyAndHashTest(unittest.TestCase):
             path.write_bytes(bytes(data))
             self.assertEqual(main(["--verify", str(path)]), 1)
         self.assertIn("outside the code section", stderr.getvalue())
+
+    def test_verify_reports_stack_underflow(self) -> None:
+        data = bytearray(b"FUS2")
+        data.append(1)
+        data.extend((0).to_bytes(4, "little"))
+        data.extend(bytes([ADD, HALT]))
+        with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()) as stderr:
+            path = Path(directory) / "underflow.fbc"
+            path.write_bytes(bytes(data))
+            self.assertEqual(main(["--verify", str(path)]), 1)
+        self.assertIn("stack underflow", stderr.getvalue())
 
 
 class ImportTest(unittest.TestCase):

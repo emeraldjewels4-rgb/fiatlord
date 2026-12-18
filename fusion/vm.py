@@ -4,7 +4,9 @@ The compiler and this VM are deliberately small: signed 32-bit integers,
 strings, and fixed-width 16-bit slots.  The native runners in
 ``fusion/native`` and the Bun runner in ``fusion/js`` implement the same wire
 format, described in ``fusion/bytecode.py``.  Legacy ``FUS1`` files are still
-accepted so bytecode produced before the versioned format keeps running.
+accepted so bytecode produced before the versioned format keeps running.  Every
+file is strictly validated before execution; a malformed file raises
+``FusionVMError`` without running any instruction.
 """
 
 from __future__ import annotations
@@ -48,10 +50,9 @@ from .bytecode import (
     RET,
     STORE_U16,
     SUB,
-    FusionBytecodeError,
     _read_i32,
     _read_u16,
-    decode_instructions,
+    analyze_bytecode,
 )
 from .errors import FusionRuntimeError
 
@@ -87,10 +88,12 @@ def run_bytecode(
 ) -> None:
     """Run *data* and write ``print`` results to *output*."""
     stream = output if output is not None else sys.stdout
-    try:
-        decoded = decode_instructions(data)
-    except FusionBytecodeError as exc:
-        raise FusionVMError(exc.message) from exc
+    validation = analyze_bytecode(data)
+    if validation.problems:
+        raise FusionVMError(validation.problems[0])
+    decoded = validation.decoded
+    assert decoded is not None
+    entries = validation.entries
 
     code = decoded.code
     lines = decoded.lines
@@ -265,6 +268,8 @@ def run_bytecode(
             position += 1
             if target < 0 or target >= len(code):
                 fail("call target is outside the bytecode")
+            if target not in entries:
+                fail("call target is not a function entry")
             if len(frames) >= MAX_FRAMES:
                 fail("call stack overflow")
             args: list[Value] = []
@@ -287,6 +292,8 @@ def run_bytecode(
             target = -target - 1
             if target >= len(code):
                 fail("call target is outside the bytecode")
+            if target not in entries:
+                fail("call target is not a function entry")
             if len(frames) >= MAX_FRAMES:
                 fail("call stack overflow")
             args = []

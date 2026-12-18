@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--verify", type=Path, metavar="PATH",
-        help="check a bytecode file's header, opcodes and jump targets",
+        help="check a bytecode file's header, stack, slots, frames and control flow",
     )
     parser.add_argument(
         "--hash", type=Path, metavar="PATH",
