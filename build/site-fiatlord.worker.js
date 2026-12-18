@@ -259,8 +259,9 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "fd068b377d17";
+const WORKER_ID = "0660ef4c8af0";
 const VERSION_PATH = "/api/version";
+const HEALTH_PATH = "/api/health";
 
 const NETWORKS_PATH = "/api/networks";
 const NETWORKS_HOST = "fiatgod.x10.mx";
@@ -717,6 +718,88 @@ function hubFreshness(read, now = Date.now()) {
   if (time === null) return { age: null, stale: true };
   const ageMs = Math.max(0, now - Date.parse(time));
   return { age: Math.floor(ageMs / 1000), stale: ageMs > HUB_STALE_AFTER_MS };
+}
+
+// One JSON summary of the public data sources and bindings for monitoring.
+// It makes no upstream or AI call and never returns a secret: age is whole
+// seconds, stale is true when the snapshot is missing or too old.
+async function healthRoute(request, env) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return json({ ok: false, error: "method not allowed" }, 405, { allow: "GET, HEAD" });
+  }
+  const now = Date.now();
+  let priceSnapshot = {
+    available: false,
+    age: null,
+    stale: true,
+    source: null,
+    fetchedAt: null,
+  };
+  let d1ReadError = null;
+
+  if (lastSnapshot) {
+    const fetchedAt = Number(lastSnapshot.fetchedAt);
+    if (Number.isFinite(fetchedAt)) {
+      const ageMs = Math.max(0, now - fetchedAt);
+      priceSnapshot = {
+        available: true,
+        age: Math.floor(ageMs / 1000),
+        stale: ageMs > STORED_MAX_AGE_MS,
+        source: "memory",
+        fetchedAt: new Date(fetchedAt).toISOString(),
+      };
+    }
+  } else {
+    const row = await storedRow(env?.DB);
+    if (row.state === "present") {
+      const ageMs = Math.max(0, row.ageMs);
+      priceSnapshot = {
+        available: true,
+        age: Math.floor(ageMs / 1000),
+        stale: ageMs > STORED_MAX_AGE_MS,
+        source: "stored",
+        fetchedAt: new Date(row.snapshot.fetchedAt).toISOString(),
+      };
+    } else if (row.state === "failed") {
+      d1ReadError = `price snapshot read failed: ${row.error}`;
+    }
+  }
+
+  const hubRead = await latestHub(env?.DB);
+  let hubSnapshot;
+  if (hubRead.state === "present") {
+    const freshness = hubFreshness(hubRead, now);
+    hubSnapshot = {
+      available: true,
+      age: freshness.age,
+      stale: freshness.stale,
+      asOf: hubSnapshotTime(hubRead),
+    };
+  } else {
+    if (hubRead.state === "failed") {
+      d1ReadError = d1ReadError || `hub snapshot read failed: ${hubRead.error}`;
+    }
+    hubSnapshot = { available: false, age: null, stale: true, asOf: null };
+  }
+
+  const bound = Boolean(env?.DB);
+  const d1 = bound
+    ? { bound: true, ok: d1ReadError === null, ...(d1ReadError ? { error: d1ReadError } : {}) }
+    : { bound: false, ok: false, error: "no database binding" };
+  const cfg = aiSettings(env);
+
+  return json({
+    ok: true,
+    checkedAt: new Date(now).toISOString(),
+    priceSnapshot,
+    hubSnapshot,
+    d1,
+    aiAdvisor: {
+      configured: cfg.key.length > 0,
+      model: cfg.model,
+      dailyBudget: aiDailyBudget(env),
+    },
+  });
 }
 
 function hubUnavailable(read) {
@@ -1474,6 +1557,13 @@ export default {
     const path = pathname.toLowerCase();
     if (path === "/api/supabase/session" || path === "/api/supabase/session/") {
       return supabaseSessionRoute(request, env);
+    }
+    if (path === HEALTH_PATH || path === `${HEALTH_PATH}/`) {
+      try {
+        return await healthRoute(request, env);
+      } catch {
+        return json({ ok: false, error: "internal error" }, 500);
+      }
     }
     if (path === VERSION_PATH || path === `${VERSION_PATH}/`) {
       try {

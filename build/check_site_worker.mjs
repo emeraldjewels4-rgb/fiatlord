@@ -1069,6 +1069,147 @@ const CHECKED_TICKER = {
   eq("version keeps the method refusal", post.response.status, 405);
 }
 
+// --- /api/health -------------------------------------------------------------
+
+{
+  const now = "2026-12-18T12:00:00.000Z";
+  fakeNow = Date.parse(now);
+  let upstream = 0;
+  const restore = fetching(async () => {
+    upstream += 1;
+    throw new Error("health must not fetch upstream");
+  });
+  try {
+    const worker = await load();
+    const freshHub = { asOf: "2026-12-18T11:55:00.000Z", sources: {} };
+    const priceRow = {
+      fetched_at: fakeNow - 120_000,
+      prices: JSON.stringify({ btc: { last: 90000, bid: 89900, ask: 90100 } }),
+    };
+    const store = hubStorage({
+      id: "snap-health",
+      as_of: freshHub.asOf,
+      payload_json: JSON.stringify(freshHub),
+      created_at: "2026-12-18T11:55:10.000Z",
+    }, priceRow);
+    const env = {
+      ...host({}),
+      DB: store.db,
+      AI_API_KEY: "test-health-key",
+      AI_MODEL: "health-model",
+      AI_DAILY_BUDGET: "42",
+    };
+    const res = await call(worker, "/api/health", { env });
+    const body = jsonBody("health", res.response, res.body);
+    eq("health status", res.response.status, 200);
+    eq("health is JSON", isJson(res.response), true);
+    eq("health cache", res.response.headers.get("cache-control"), "no-store");
+    eq("health ok", body.ok, true);
+    eq("health checkedAt", body.checkedAt, now);
+    eq("health price available", body.priceSnapshot?.available, true);
+    eq("health price source", body.priceSnapshot?.source, "stored");
+    eq("health price age", body.priceSnapshot?.age, 120);
+    eq("health price stale", body.priceSnapshot?.stale, false);
+    eq("health price fetchedAt", body.priceSnapshot?.fetchedAt, "2026-12-18T11:58:00.000Z");
+    eq("health hub available", body.hubSnapshot?.available, true);
+    eq("health hub age", body.hubSnapshot?.age, 300);
+    eq("health hub stale", body.hubSnapshot?.stale, false);
+    eq("health hub asOf", body.hubSnapshot?.asOf, freshHub.asOf);
+    eq("health d1 bound", body.d1?.bound, true);
+    eq("health d1 ok", body.d1?.ok, true);
+    eq("health advisor configured", body.aiAdvisor?.configured, true);
+    eq("health advisor model", body.aiAdvisor?.model, "health-model");
+    eq("health advisor daily budget", body.aiAdvisor?.dailyBudget, 42);
+    eq("health does not call upstream", upstream, 0);
+    check("health does not leak the AI key", !res.body.includes("test-health-key"), res.body);
+
+    const post = await call(worker, "/api/health", { method: "POST", env });
+    eq("health POST status", post.response.status, 405);
+    eq("health POST allow", post.response.headers.get("allow"), "GET, HEAD");
+  } finally {
+    restore();
+    fakeNow = null;
+  }
+}
+
+{
+  const now = "2026-12-18T12:00:00.000Z";
+  fakeNow = Date.parse(now);
+  try {
+    const worker = await load();
+    const oldHub = { asOf: "2026-12-18T10:00:00.000Z", sources: {} };
+    const oldStore = hubStorage({
+      id: "snap-old-health",
+      as_of: oldHub.asOf,
+      payload_json: JSON.stringify(oldHub),
+      created_at: "2026-12-18T10:00:05.000Z",
+    }, {
+      fetched_at: fakeNow - 600_000,
+      prices: JSON.stringify({ btc: { last: 90000, bid: 89900, ask: 90100 } }),
+    });
+    const oldRes = await call(worker, "/api/health", {
+      env: { ...host({}), DB: oldStore.db },
+    });
+    const oldBody = jsonBody("old health", oldRes.response, oldRes.body);
+    eq("old health status", oldRes.response.status, 200);
+    eq("old health price age", oldBody.priceSnapshot?.age, 600);
+    eq("old health price stale", oldBody.priceSnapshot?.stale, true);
+    eq("old health hub age", oldBody.hubSnapshot?.age, 7200);
+    eq("old health hub stale", oldBody.hubSnapshot?.stale, true);
+    eq("old health d1 bound", oldBody.d1?.bound, true);
+    eq("old health d1 ok", oldBody.d1?.ok, true);
+    eq("old health advisor configured without a key", oldBody.aiAdvisor?.configured, false);
+    eq("old health advisor default model", oldBody.aiAdvisor?.model, "gpt-4o-mini");
+    eq("old health advisor default budget", oldBody.aiAdvisor?.dailyBudget, 200);
+
+    const bareWorker = await load();
+    const bareRes = await call(bareWorker, "/api/health", { env: host({}) });
+    const bareBody = jsonBody("bare health", bareRes.response, bareRes.body);
+    eq("bare health status", bareRes.response.status, 200);
+    eq("bare health price available", bareBody.priceSnapshot?.available, false);
+    eq("bare health price age", bareBody.priceSnapshot?.age, null);
+    eq("bare health price stale", bareBody.priceSnapshot?.stale, true);
+    eq("bare health hub available", bareBody.hubSnapshot?.available, false);
+    eq("bare health hub age", bareBody.hubSnapshot?.age, null);
+    eq("bare health hub stale", bareBody.hubSnapshot?.stale, true);
+    eq("bare health d1 bound", bareBody.d1?.bound, false);
+    eq("bare health d1 ok", bareBody.d1?.ok, false);
+    eq("bare health d1 error", bareBody.d1?.error, "no database binding");
+    eq("bare health advisor configured", bareBody.aiAdvisor?.configured, false);
+  } finally {
+    fakeNow = null;
+  }
+}
+
+{
+  // A live price in isolate memory is newer evidence than the stored price row.
+  const now = "2026-12-18T12:00:00.000Z";
+  fakeNow = Date.parse(now);
+  const restore = fetching(async () => ticker(CHECKED_TICKER));
+  try {
+    const worker = await load();
+    await call(worker, "/api/coinspot/prices");
+    fakeNow += 5_000;
+    const res = await call(worker, "/api/health", {
+      env: { ...host({}), DB: hubStorage({
+        id: "snap-memory",
+        as_of: "2026-12-18T11:58:00.000Z",
+        payload_json: JSON.stringify({ asOf: "2026-12-18T11:58:00.000Z", sources: {} }),
+        created_at: "2026-12-18T11:58:05.000Z",
+      }).db },
+    });
+    const body = jsonBody("memory health", res.response, res.body);
+    eq("memory health price source", body.priceSnapshot?.source, "memory");
+    eq("memory health price age", body.priceSnapshot?.age, 5);
+    eq("memory health price stale", body.priceSnapshot?.stale, false);
+    eq("memory health hub age", body.hubSnapshot?.age, 125);
+    eq("memory health hub stale", body.hubSnapshot?.stale, false);
+  } finally {
+    restore();
+    fakeNow = null;
+  }
+}
+
 // --- /api/networks proxy -----------------------------------------------------
 
 {

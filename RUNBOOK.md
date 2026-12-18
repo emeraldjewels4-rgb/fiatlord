@@ -569,6 +569,16 @@ the snapshot is more than 30 minutes old (`HUB_STALE_AFTER_MS`) or its time is
 unreadable. Old data is still served with HTTP 200 so callers can show it and
 mark it stale.
 
+`GET /api/health` returns one JSON summary without making upstream or AI calls:
+`ok`, `checkedAt`, `priceSnapshot`, `hubSnapshot`, `d1` and `aiAdvisor`.
+`priceSnapshot` has `available`, `source` (`memory` or `stored`), `age` in whole
+seconds, `stale` and `fetchedAt`; it is stale when missing or older than five
+minutes. `hubSnapshot` has `available`, `age`, `stale` and `asOf`; it is stale
+when missing or older than 30 minutes. `d1` has `bound`, `ok` and an `error`
+when a read fails or the binding is missing. `aiAdvisor` has `configured`,
+`model` and `dailyBudget`; the API key is never returned. Other methods answer
+405 with `Allow: GET, HEAD`.
+
 `HUB_API_URL` is the public origin of the read-only chain hub server:
 
 ```
@@ -615,7 +625,10 @@ URL, the snapshot row, all six source status rows, and both Bisq market rows, so
 a capture that stops writing is a staging failure rather than an empty hub
 later. They also check fresh and old stored snapshots on the hub routes: the
 age in seconds, `stale: false` for a fresh snapshot, `stale: true` after 30
-minutes, and the `created_at` fallback when `as_of` is unreadable.
+minutes, and the `created_at` fallback when `as_of` is unreadable. They also
+check `/api/health` with stored and memory price snapshots, fresh and old hub
+snapshots, an unbound D1 database, configured and missing AI keys, the method
+refusal, and that the AI key is not returned.
 
 #### Admin gate
 

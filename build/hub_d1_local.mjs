@@ -256,6 +256,16 @@ async function test(pathInput) {
     assert.equal(health.body.sources.p2pool.ok, false);
     assert.equal(health.body.sources.p2pool.error.code, "p2pool_unreachable");
 
+    const siteHealth = await call(worker, binding, "/api/health");
+    assert.equal(siteHealth.response.status, 200);
+    assert.equal(siteHealth.body.d1.bound, true);
+    assert.equal(siteHealth.body.d1.ok, true);
+    assert.equal(siteHealth.body.hubSnapshot.available, true);
+    assert.equal(siteHealth.body.hubSnapshot.stale, true);
+    assert.ok(Number.isInteger(siteHealth.body.hubSnapshot.age));
+    assert.equal(siteHealth.body.priceSnapshot.available, false);
+    assert.equal(siteHealth.body.aiAdvisor.configured, false);
+
     const source = await call(worker, binding, "/api/hub/sources/bitcoin");
     assert.equal(source.response.status, 200);
     assert.equal(source.body.data.tip.height, 840_000);
