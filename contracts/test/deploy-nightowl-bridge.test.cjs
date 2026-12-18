@@ -502,7 +502,8 @@ test("dry-run, deploy and verify check the deployment, record and service config
   });
   await server.listen(0, "127.0.0.1");
   const url = `http://127.0.0.1:${server.address().port}`;
-  const provider = new JsonRpcProvider(url);
+  // Disable the 250 ms provider response cache so each nonce check reads the chain.
+  const provider = new JsonRpcProvider(url, undefined, { cacheTimeout: -1 });
   const deployer = new Wallet(PRIVATE_KEY).address;
   const logs = [];
   const originalLog = console.log;
@@ -1498,7 +1499,8 @@ async function withDeployGanache(mutate, run) {
 
 test("deploy rejects an RPC chain id mismatch before sending a transaction", async () => {
   await withDeployGanache(null, async ({ rpcUrl, recordPath }) => {
-    const provider = new JsonRpcProvider(rpcUrl);
+    // Disable the 250 ms provider response cache so each nonce check reads the chain.
+    const provider = new JsonRpcProvider(rpcUrl, undefined, { cacheTimeout: -1 });
     const deployer = new Wallet(PRIVATE_KEY).address;
     try {
       const nonceBefore = await provider.getTransactionCount(deployer);
