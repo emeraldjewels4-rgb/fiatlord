@@ -3,6 +3,7 @@
 // Fails when:
 // - a check:* script has no CI step that runs it,
 // - a file in contracts/test/ is missing from the npm test script,
+// - npm test lists a test file that does not exist or lists one twice,
 // - a CI check step has no line in its job summary,
 // - a summary line points to a missing step id,
 // - a CI npm command uses a script missing from package.json.
@@ -111,6 +112,35 @@ function checkCheckScriptsHaveSteps({ pkg, workflow }) {
   }
 }
 
+function parseTestCommands(pkg) {
+  const npmTest = pkg.scripts && pkg.scripts.test;
+  assert.ok(
+    typeof npmTest === "string" && npmTest.trim() !== "",
+    "package.json has no test script",
+  );
+  const commands = npmTest
+    .split(/\s*(?:&&|\|\||;)\s*/)
+    .map((command) => command.trim())
+    .filter(Boolean);
+  assert.ok(commands.length > 0, "package.json test script has no commands");
+  return commands;
+}
+
+function testFileFromCommand(command) {
+  const tokens = command.split(/\s+/);
+  assert.equal(
+    tokens[0],
+    "node",
+    `npm test command "${command}" is not a node command`,
+  );
+  assert.equal(
+    tokens.length,
+    2,
+    `npm test command "${command}" is not an exact "node <file>" command`,
+  );
+  return tokens[1];
+}
+
 function checkTestFilesListed({ contractsDir, pkg }) {
   const testDir = path.join(contractsDir, "test");
   const testFiles = fs
@@ -119,11 +149,31 @@ function checkTestFilesListed({ contractsDir, pkg }) {
     .map((entry) => entry.name)
     .sort();
   assert.ok(testFiles.length > 0, "contracts/test has no files");
-  const npmTest = pkg.scripts.test || "";
-  for (const file of testFiles) {
+
+  const listed = new Map();
+  for (const command of parseTestCommands(pkg)) {
+    const file = testFileFromCommand(command);
+    const rel = path.posix.normalize(file.replace(/\\/g, "/"));
     assert.ok(
-      npmTest.includes(`test/${file}`),
-      `test/${file} is missing from the npm test script`,
+      !path.posix.isAbsolute(rel) && !rel.startsWith("../") && rel !== "..",
+      `npm test lists test file "${file}" outside the contracts directory`,
+    );
+    assert.ok(
+      fs.existsSync(path.join(contractsDir, ...rel.split("/"))),
+      `npm test lists test file "${file}" but it does not exist`,
+    );
+    assert.ok(
+      !listed.has(rel),
+      `npm test lists test file "${file}" more than once`,
+    );
+    listed.set(rel, file);
+  }
+
+  for (const file of testFiles) {
+    const rel = `test/${file}`;
+    assert.ok(
+      listed.has(rel),
+      `${rel} is missing from the npm test script`,
     );
   }
 }
@@ -219,6 +269,7 @@ module.exports = {
   readContext,
   workflowJobs,
   runsCommand,
+  parseTestCommands,
   checkCheckScriptsHaveSteps,
   checkTestFilesListed,
   checkCheckStepsHaveSummaries,

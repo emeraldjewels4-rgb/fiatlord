@@ -21,6 +21,12 @@ const NOTE =
   'metadata trailer. Any change to source or settings moves both digests, so compare ' +
   'them before relying on a deployment.';
 
+function countWarnings(diagnostics) {
+  return (diagnostics || []).filter(
+    (diagnostic) => diagnostic.severity === 'warning',
+  ).length;
+}
+
 function compileSource() {
   const source = fs.readFileSync(SOURCE, 'utf8');
   const input = {
@@ -50,7 +56,7 @@ function compileSource() {
       `runtime bytecode is ${runtimeBytes} bytes, above the EIP-170 limit of ${MAX_RUNTIME_BYTES}`,
     );
   }
-  return { source, compiled, creation, runtime, warnings: (out.errors || []).length };
+  return { source, compiled, creation, runtime, warnings: countWarnings(out.errors) };
 }
 
 function verificationInput(source, record) {
@@ -168,6 +174,7 @@ if (require.main === module) {
 module.exports = {
   SOURCE,
   RECORD,
+  countWarnings,
   compileSource,
   record,
   verifyRecord,

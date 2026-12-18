@@ -25,6 +25,12 @@ const NOTE =
   'metadata trailer. Any change to source or settings moves both digests, so compare ' +
   'them before relying on a deployment.';
 
+function countWarnings(diagnostics) {
+  return (diagnostics || []).filter(
+    (diagnostic) => diagnostic.severity === 'warning',
+  ).length;
+}
+
 function compile(source) {
   const input = {
     language: 'Solidity',
@@ -43,7 +49,7 @@ function compile(source) {
   const creation = compiled.evm.bytecode.object;
   const runtime = compiled.evm.deployedBytecode.object;
   if (!creation || !runtime) throw new Error('compiler returned no bytecode');
-  return { compiled, creation, runtime, warnings: (out.errors || []).length };
+  return { compiled, creation, runtime, warnings: countWarnings(out.errors) };
 }
 
 function record() {
@@ -115,9 +121,15 @@ function main() {
   console.log(`  ${fresh.runtimeBytecodeKeccak256}`);
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(err && err.message ? err.message : err);
-  process.exit(1);
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    console.error(err && err.message ? err.message : err);
+    process.exit(1);
+  }
 }
+
+module.exports = {
+  countWarnings,
+};

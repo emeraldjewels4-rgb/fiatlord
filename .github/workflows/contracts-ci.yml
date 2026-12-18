@@ -1,17 +1,21 @@
 name: contracts
 
-# MetaKakoon is cited in the plan's Phase 3 gate by bytecode hash, so a change
-# to its cycle rules has to be compiled and exercised here rather than on the
-# machine that changes it. The suite pins the chain clock to a fixed slot, so it
-# is deterministic: a failed assertion fails the job, not just the log.
+# The contract build records are cited by bytecode hash, so contract changes
+# have to be compiled and exercised here rather than only on the machine that
+# changes them. The suite pins the chain clock to a fixed slot, so it is
+# deterministic: a failed assertion fails the job, not just the log.
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - 'contracts/**'
       - 'fusion/data/solidarity.json'
       - 'fusion/tools/generate_solidarity.py'
       - 'fusion/examples/solidarity.fusion'
+      - 'fusion/lexer.py'
+      - '.gitignore'
+      - 'database/.gitignore'
       - '.github/workflows/contracts-ci.yml'
   pull_request:
     paths:
@@ -19,6 +23,9 @@ on:
       - 'fusion/data/solidarity.json'
       - 'fusion/tools/generate_solidarity.py'
       - 'fusion/examples/solidarity.fusion'
+      - 'fusion/lexer.py'
+      - '.gitignore'
+      - 'database/.gitignore'
       - '.github/workflows/contracts-ci.yml'
 
 concurrency:
@@ -29,7 +36,7 @@ permissions:
   contents: read
 
 jobs:
-  cycle-tests:
+  contract-tests:
     name: Contract tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -45,11 +52,12 @@ jobs:
           cache: npm
           cache-dependency-path: contracts/package-lock.json
 
-      # The root .gitignore is a whitelist. A new file under contracts/ can be
-      # silently ignored and never reach a clone, the recorded build or this
-      # suite. Walk every file under contracts/ and fail if any is ignored or
-      # untracked before installing or compiling anything.
-      - name: Verify contracts files are tracked
+      # The root .gitignore is a whitelist. A new file under contracts/,
+      # build/web/, fusion/, chain/ or database/ can be silently ignored and
+      # never reach a clone, the recorded build or this suite. Walk those
+      # directories and fail if any file is ignored or untracked before
+      # installing or compiling anything.
+      - name: Verify guarded source files are tracked
         id: tracked_files
         working-directory: contracts
         run: npm run check:tracked-files

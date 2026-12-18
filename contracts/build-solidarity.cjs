@@ -21,6 +21,12 @@ const NOTE =
   'metadata trailer. Any change to source or settings moves both digests, so compare ' +
   'them before relying on a deployment.';
 
+function countWarnings(diagnostics) {
+  return (diagnostics || []).filter(
+    (diagnostic) => diagnostic.severity === 'warning',
+  ).length;
+}
+
 function compile(source) {
   const input = {
     language: 'Solidity',
@@ -45,7 +51,7 @@ function compile(source) {
       `runtime bytecode is ${runtimeBytes} bytes, above the EIP-170 limit of ${MAX_RUNTIME_BYTES}`
     );
   }
-  return { compiled, creation, runtime, warnings: (out.errors || []).length };
+  return { compiled, creation, runtime, warnings: countWarnings(out.errors) };
 }
 
 function record() {
@@ -117,9 +123,15 @@ function main() {
   console.log(`  ${fresh.runtimeBytecodeKeccak256}`);
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(err && err.message ? err.message : err);
-  process.exit(1);
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    console.error(err && err.message ? err.message : err);
+    process.exit(1);
+  }
 }
+
+module.exports = {
+  countWarnings,
+};

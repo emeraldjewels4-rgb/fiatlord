@@ -1,7 +1,8 @@
 // Negative tests for the contract guards:
 // - check-tracked-files.cjs must fail on an ignored or untracked file.
 // - ci-coverage.test.cjs must fail on a missing CI step, a test file missing
-//   from npm test, and a missing CI summary line.
+//   from npm test, a test file listed but absent or listed twice, and a
+//   missing CI summary line.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -38,43 +39,104 @@ function makeCoverageFixture(t, { scripts, workflow, testFiles }) {
   return readContext(contractsDir, root);
 }
 
-function makeTrackedFixture(t, { gitignore, tracked, extra }) {
+function whitelistFor(rels) {
+  const lines = ["*", "!/.gitignore"];
+  for (const rel of rels) {
+    const parts = rel.split("/");
+    for (let index = 1; index < parts.length; index += 1) {
+      lines.push(`!/${parts.slice(0, index).join("/")}/`);
+    }
+    lines.push(`!/${rel}`);
+  }
+  return [...new Set(lines)].join("\n") + "\n";
+}
+
+function makeTrackedFixture(t, { tracked = {}, untracked = [], ignored = [] }) {
   const root = makeTempDir(t, "tracked-files-");
-  const contractsDir = path.join(root, "contracts");
-  fs.mkdirSync(contractsDir, { recursive: true });
   execFileSync("git", ["init", "-q"], { cwd: root });
   execFileSync("git", ["config", "user.email", "fixture@example.test"], { cwd: root });
   execFileSync("git", ["config", "user.name", "Fixture"], { cwd: root });
-  fs.writeFileSync(path.join(root, ".gitignore"), gitignore);
-  fs.writeFileSync(path.join(contractsDir, tracked), "tracked\n");
-  fs.writeFileSync(path.join(contractsDir, extra), "extra\n");
-  execFileSync("git", ["add", ".gitignore", `contracts/${tracked}`], { cwd: root });
+  const trackedPaths = Object.keys(tracked);
+  fs.writeFileSync(path.join(root, ".gitignore"), whitelistFor([...trackedPaths, ...untracked]));
+  function write(rel, content) {
+    const full = path.join(root, ...rel.split("/"));
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+  for (const [rel, content] of Object.entries(tracked)) write(rel, content);
+  for (const rel of untracked) write(rel, "untracked\n");
+  for (const rel of ignored) write(rel, "ignored\n");
+  execFileSync("git", ["add", ".gitignore", ...trackedPaths], { cwd: root });
   execFileSync("git", ["commit", "-q", "-m", "fixture"], { cwd: root });
-  return contractsDir;
+  return root;
 }
 
 test("tracked-file guard fails on an ignored file", (t) => {
-  const contractsDir = makeTrackedFixture(t, {
-    gitignore: "*\n!/.gitignore\n!/contracts/\n!/contracts/tracked.txt\n",
-    tracked: "tracked.txt",
-    extra: "ignored.txt",
+  const root = makeTrackedFixture(t, {
+    tracked: { "contracts/tracked.txt": "tracked\n" },
+    ignored: ["contracts/ignored.txt"],
   });
-  const violations = checkTrackedFiles(contractsDir);
+  const violations = checkTrackedFiles(root);
   assert.deepEqual(violations, [
     { kind: "IGNORED", rel: "contracts/ignored.txt" },
   ]);
 });
 
 test("tracked-file guard fails on an untracked file", (t) => {
-  const contractsDir = makeTrackedFixture(t, {
-    gitignore: "*\n!/.gitignore\n!/contracts/\n!/contracts/tracked.txt\n!/contracts/untracked.txt\n",
-    tracked: "tracked.txt",
-    extra: "untracked.txt",
+  const root = makeTrackedFixture(t, {
+    tracked: { "contracts/tracked.txt": "tracked\n" },
+    untracked: ["contracts/untracked.txt"],
   });
-  const violations = checkTrackedFiles(contractsDir);
+  const violations = checkTrackedFiles(root);
   assert.deepEqual(violations, [
     { kind: "UNTRACKED", rel: "contracts/untracked.txt" },
   ]);
+});
+
+for (const dir of ["build/web", "fusion", "chain", "database"]) {
+  test(`tracked-file guard fails on ignored and untracked files under ${dir}`, (t) => {
+    const root = makeTrackedFixture(t, {
+      tracked: { [`${dir}/tracked.txt`]: "tracked\n" },
+      untracked: [`${dir}/untracked.txt`],
+      ignored: [`${dir}/ignored.txt`],
+    });
+    const violations = checkTrackedFiles(root);
+    assert.deepEqual(violations, [
+      { kind: "IGNORED", rel: `${dir}/ignored.txt` },
+      { kind: "UNTRACKED", rel: `${dir}/untracked.txt` },
+    ]);
+  });
+}
+
+test("tracked-file guard allows known local-only ignored paths", (t) => {
+  const root = makeTrackedFixture(t, {
+    tracked: {
+      "contracts/tracked.txt": "tracked\n",
+      "build/web/tracked.html": "tracked\n",
+      "fusion/tracked.py": "tracked\n",
+      "chain/tracked.ts": "tracked\n",
+      "database/tracked.py": "tracked\n",
+    },
+    ignored: [
+      "contracts/node_modules/pkg/index.js",
+      "fusion/__pycache__/cached.pyc",
+      "fusion/tools/__pycache__/cached.pyc",
+      "fusion/module.pyc",
+      "fusion/native/managed/CSharp/bin/Debug/Fusion.dll",
+      "fusion/native/managed/CSharp/obj/Debug/project.assets.json",
+      "chain/node_modules/pkg/index.js",
+      "chain/data/db.json",
+      "chain/keys/generated/wallet.json",
+      "chain/fee-wallets/fee.json",
+      "chain/deploy/keys/key.json",
+      "chain/.env",
+      "chain/debug.log",
+      "database/deploy/__pycache__/cached.pyc",
+      "database/deploy/secrets.env",
+      "database/dist/bundle.js",
+    ],
+  });
+  assert.deepEqual(checkTrackedFiles(root), []);
 });
 
 test("coverage guard fails when a check:* script has no CI step", (t) => {
@@ -116,6 +178,48 @@ test("coverage guard fails when a test file is missing from npm test", (t) => {
   assert.throws(
     () => checkTestFilesListed(context),
     /test\/missing\.test\.cjs is missing from the npm test script/,
+  );
+});
+
+test("coverage guard fails when npm test lists a test file that does not exist", (t) => {
+  const workflow = [
+    "jobs:",
+    "  cycle-tests:",
+    "    steps:",
+    "      - name: Run contract tests",
+    "        id: contract_tests",
+    "        run: npm test",
+    "",
+  ].join("\n");
+  const context = makeCoverageFixture(t, {
+    scripts: { test: "node test/ghost.test.cjs && node test/ok.test.cjs" },
+    workflow,
+    testFiles: ["ok.test.cjs"],
+  });
+  assert.throws(
+    () => checkTestFilesListed(context),
+    /npm test lists test file "test\/ghost\.test\.cjs" but it does not exist/,
+  );
+});
+
+test("coverage guard fails when npm test lists a test file twice", (t) => {
+  const workflow = [
+    "jobs:",
+    "  cycle-tests:",
+    "    steps:",
+    "      - name: Run contract tests",
+    "        id: contract_tests",
+    "        run: npm test",
+    "",
+  ].join("\n");
+  const context = makeCoverageFixture(t, {
+    scripts: { test: "node test/ok.test.cjs && node test/ok.test.cjs" },
+    workflow,
+    testFiles: ["ok.test.cjs"],
+  });
+  assert.throws(
+    () => checkTestFilesListed(context),
+    /npm test lists test file "test\/ok\.test\.cjs" more than once/,
   );
 });
 
