@@ -17,8 +17,37 @@ const {
   checkCheckStepsHaveSummaries,
   checkCiCommandsDefined,
   checkWorkflowPathFilters,
+  checkWorkflowDispatchTrigger,
 } = require("./ci-coverage.test.cjs");
-const { checkTrackedFiles } = require("../check-tracked-files.cjs");
+const {
+  GUARDED_DIRS,
+  SKIP_DIR_NAMES,
+  SKIP_DIR_PATTERNS,
+  SKIP_FILE_PATTERNS,
+  isSkippedPath,
+  checkTrackedFiles,
+  findRepoRoot,
+} = require("../check-tracked-files.cjs");
+
+const SKIP_SAMPLES = [
+  "contracts/node_modules/pkg/index.js",
+  "chain/node_modules/pkg/index.js",
+  "fusion/__pycache__/cached.pyc",
+  "fusion/tests/__pycache__/cached.pyc",
+  "fusion/tools/__pycache__/cached.pyc",
+  "database/deploy/__pycache__/cached.pyc",
+  "fusion/module.pyc",
+  "fusion/native/managed/CSharp/bin/Debug/Fusion.dll",
+  "fusion/native/managed/CSharp/obj/Debug/project.assets.json",
+  "chain/data/db.json",
+  "chain/keys/generated/wallet.json",
+  "chain/fee-wallets/fee.json",
+  "chain/deploy/keys/key.json",
+  "chain/.env",
+  "chain/debug.log",
+  "database/deploy/secrets.env",
+  "database/dist/bundle.js",
+];
 
 function makeTempDir(t, prefix) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -110,6 +139,55 @@ function makeTrackedFixture(t, { tracked = {}, untracked = [], ignored = [] }) {
   execFileSync("git", ["commit", "-q", "-m", "fixture"], { cwd: root });
   return root;
 }
+
+test("tracked-file skip paths are all ignored by git", () => {
+  const root = findRepoRoot();
+  for (const sample of SKIP_SAMPLES) {
+    assert.ok(isSkippedPath(sample), `${sample} must match a skip rule`);
+    assert.doesNotThrow(
+      () => execFileSync("git", ["check-ignore", "--quiet", "--", sample], { cwd: root }),
+      `${sample} must be ignored by git`,
+    );
+  }
+  for (const pattern of SKIP_DIR_PATTERNS) {
+    const matched = SKIP_SAMPLES.some((sample) => {
+      const parts = sample.split("/");
+      for (let index = 1; index < parts.length; index += 1) {
+        if (pattern.test(parts.slice(0, index).join("/"))) return true;
+      }
+      return false;
+    });
+    assert.ok(matched, `${pattern} has no sample path`);
+  }
+  for (const pattern of SKIP_FILE_PATTERNS) {
+    assert.ok(
+      SKIP_SAMPLES.some((sample) => pattern.test(sample)),
+      `${pattern} has no sample path`,
+    );
+  }
+  for (const name of SKIP_DIR_NAMES) {
+    assert.ok(
+      name === ".git" || SKIP_SAMPLES.some((sample) => sample.split("/").includes(name)),
+      `${name} has no sample path`,
+    );
+  }
+});
+
+test("every ignored path under a guarded directory matches a skip rule", () => {
+  const root = findRepoRoot();
+  const output = execFileSync(
+    "git",
+    ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--", ...GUARDED_DIRS],
+    { cwd: root, encoding: "utf8" },
+  );
+  const unmatched = [];
+  for (const entry of output.split(/\r?\n/).filter(Boolean)) {
+    const directory = entry.endsWith("/");
+    const rel = entry.replace(/\/$/, "");
+    if (!isSkippedPath(rel, { directory })) unmatched.push(entry);
+  }
+  assert.deepEqual(unmatched, [], "ignored paths must match a skip rule");
+});
 
 test("tracked-file guard fails on an ignored file", (t) => {
   const root = makeTrackedFixture(t, {
@@ -338,6 +416,47 @@ test("coverage guard fails when a CI npm command has no package.json script", (t
   assert.throws(
     () => checkCiCommandsDefined(context),
     /CI step "Check missing" runs "npm run check:missing", but package\.json has no script "check:missing"/,
+  );
+});
+
+test("coverage guard rejects workflow YAML that GitHub would reject", (t) => {
+  const workflow = [
+    "on:",
+    "  push:",
+    "    paths: [",
+    "      - 'contracts/**'",
+    "jobs:",
+    "  cycle-tests:",
+    "    steps:",
+    "      - name: Run contract tests",
+    "        id: contract_tests",
+    "        run: npm test",
+    "",
+  ].join("\n");
+  const context = makeCoverageFixture(t, {
+    scripts: { test: "node test/ok.test.cjs" },
+    workflow,
+    testFiles: ["ok.test.cjs"],
+  });
+  assert.throws(
+    () => checkWorkflowPathFilters(context),
+    /contracts-ci\.yml is not valid YAML/,
+  );
+  assert.throws(
+    () => checkCheckScriptsHaveSteps(context),
+    /contracts-ci\.yml is not valid YAML/,
+  );
+});
+
+test("coverage guard fails when workflow_dispatch is missing", (t) => {
+  const context = makeCoverageFixture(t, {
+    scripts: { test: "node test/ok.test.cjs" },
+    workflow: pathFilterWorkflow(),
+    testFiles: ["ok.test.cjs"],
+  });
+  assert.throws(
+    () => checkWorkflowDispatchTrigger(context),
+    /contracts-ci\.yml has no "workflow_dispatch" trigger/,
   );
 });
 

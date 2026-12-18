@@ -7,76 +7,52 @@
 // - a CI check step has no line in its job summary,
 // - a summary line points to a missing step id,
 // - a CI npm command uses a script missing from package.json,
-// - a push or pull_request path filter misses a guarded input.
+// - a push or pull_request path filter misses a guarded input,
+// - the workflow has no workflow_dispatch trigger,
+// - the workflow is not valid YAML or has an invalid shape.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const yaml = require("js-yaml");
 
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function parseWorkflow(workflow) {
+  let doc;
+  try {
+    doc = yaml.load(workflow);
+  } catch (error) {
+    assert.fail(`contracts-ci.yml is not valid YAML: ${error.message}`);
+  }
+  assert.ok(
+    doc && typeof doc === "object" && !Array.isArray(doc),
+    "contracts-ci.yml must be a YAML mapping",
+  );
+  return doc;
+}
+
 function workflowJobs(workflow) {
-  const lines = workflow.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^jobs:\s*$/.test(line));
-  assert.notEqual(start, -1, "jobs section not found in contracts-ci.yml");
+  const doc = parseWorkflow(workflow);
+  const rawJobs = doc.jobs;
+  assert.ok(
+    rawJobs && typeof rawJobs === "object" && !Array.isArray(rawJobs),
+    "jobs section not found in contracts-ci.yml",
+  );
   const jobs = {};
-  let currentJob = null;
-  let currentStep = null;
-  let inRunBlock = false;
-
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (/^\S/.test(line) && line.trim() !== "") break;
-
-    const jobMatch = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
-    if (jobMatch) {
-      currentJob = jobMatch[1];
-      jobs[currentJob] = [];
-      currentStep = null;
-      inRunBlock = false;
-      continue;
-    }
-    if (!currentJob) continue;
-
-    const stepMatch = line.match(/^      - ([A-Za-z0-9_-]+):\s*(.*)$/);
-    if (stepMatch) {
-      currentStep = { name: "", id: null, run: "" };
-      jobs[currentJob].push(currentStep);
-      inRunBlock = false;
-      applyStepKey(currentStep, stepMatch[1], stepMatch[2]);
-      continue;
-    }
-    if (!currentStep) continue;
-
-    const keyMatch = line.match(/^        ([A-Za-z0-9_-]+):\s*(.*)$/);
-    if (keyMatch) {
-      applyStepKey(currentStep, keyMatch[1], keyMatch[2]);
-      continue;
-    }
-    if (inRunBlock && /^          /.test(line)) {
-      currentStep.run += "\n" + line.trim();
-    }
+  for (const [jobName, job] of Object.entries(rawJobs)) {
+    const rawSteps =
+      job && typeof job === "object" && Array.isArray(job.steps) ? job.steps : [];
+    jobs[jobName] = rawSteps.map((step) => ({
+      name: step && step.name !== undefined && step.name !== null ? String(step.name) : "",
+      id: step && step.id !== undefined && step.id !== null ? String(step.id) : null,
+      run: step && typeof step.run === "string" ? step.run : "",
+    }));
   }
   return jobs;
-
-  function applyStepKey(step, key, value) {
-    const trimmed = value.trim();
-    if (key === "name") {
-      step.name = trimmed;
-      inRunBlock = false;
-    } else if (key === "id") {
-      step.id = trimmed;
-      inRunBlock = false;
-    } else if (key === "run") {
-      step.run = trimmed;
-      inRunBlock = /^[|>]/.test(trimmed);
-    } else {
-      inRunBlock = false;
-    }
-  }
 }
 
 const REQUIRED_WORKFLOW_PATHS = [
@@ -95,40 +71,34 @@ const REQUIRED_WORKFLOW_PATHS = [
 ];
 
 function workflowTriggerPaths(workflow) {
-  const lines = workflow.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^on:\s*$/.test(line));
-  assert.notEqual(start, -1, "on section not found in contracts-ci.yml");
+  const doc = parseWorkflow(workflow);
+  assert.ok(
+    Object.prototype.hasOwnProperty.call(doc, "on"),
+    "on section not found in contracts-ci.yml",
+  );
+  const on = doc.on;
+  assert.ok(
+    on && typeof on === "object" && !Array.isArray(on),
+    'contracts-ci.yml "on" section must be a mapping',
+  );
   const events = {};
-  let currentEvent = null;
-  let inPaths = false;
-
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (/^\S/.test(line) && line.trim() !== "") break;
-    if (/^\s*(#.*)?$/.test(line)) continue;
-
-    const eventMatch = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
-    if (eventMatch) {
-      currentEvent = eventMatch[1];
-      events[currentEvent] = [];
-      inPaths = false;
-      continue;
-    }
-    if (!currentEvent) continue;
-
-    if (/^    paths:\s*$/.test(line)) {
-      inPaths = true;
-      continue;
-    }
-    if (inPaths) {
-      const pathMatch = line.match(/^      - (.+)$/);
-      if (pathMatch) {
-        let value = pathMatch[1].trim();
-        if (/^(['"]).*\1$/.test(value)) value = value.slice(1, -1);
-        events[currentEvent].push(value);
-        continue;
-      }
-      inPaths = false;
+  for (const [event, config] of Object.entries(on)) {
+    if (
+      config &&
+      typeof config === "object" &&
+      !Array.isArray(config) &&
+      Object.prototype.hasOwnProperty.call(config, "paths")
+    ) {
+      assert.ok(
+        Array.isArray(config.paths),
+        `contracts-ci.yml "${event}" paths must be a list`,
+      );
+      events[event] = config.paths.map((value) => {
+        assert.equal(typeof value, "string", `contracts-ci.yml "${event}" path entries must be strings`);
+        return value;
+      });
+    } else {
+      events[event] = [];
     }
   }
   return events;
@@ -153,6 +123,14 @@ function checkWorkflowPathFilters({ workflow }) {
       );
     }
   }
+}
+
+function checkWorkflowDispatchTrigger({ workflow }) {
+  const events = workflowTriggerPaths(workflow);
+  assert.ok(
+    Object.prototype.hasOwnProperty.call(events, "workflow_dispatch"),
+    'contracts-ci.yml has no "workflow_dispatch" trigger',
+  );
 }
 
 function allSteps(jobs) {
@@ -344,6 +322,10 @@ if (require.main === module) {
   test("every CI path filter includes the guarded inputs", () => {
     checkWorkflowPathFilters(context);
   });
+
+  test("contracts CI keeps the workflow_dispatch trigger", () => {
+    checkWorkflowDispatchTrigger(context);
+  });
 }
 
 module.exports = {
@@ -357,4 +339,5 @@ module.exports = {
   checkCheckStepsHaveSummaries,
   checkCiCommandsDefined,
   checkWorkflowPathFilters,
+  checkWorkflowDispatchTrigger,
 };

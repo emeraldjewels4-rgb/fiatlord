@@ -32,16 +32,27 @@ function toPosix(rel) {
   return rel.split(path.sep).join('/');
 }
 
+function isSkippedPath(rel, { directory = false } = {}) {
+  const parts = rel.split('/').filter(Boolean);
+  const dirParts = directory ? parts : parts.slice(0, -1);
+  if (dirParts.some((part) => SKIP_DIR_NAMES.has(part))) return true;
+  for (let index = 1; index <= dirParts.length; index += 1) {
+    if (SKIP_DIR_PATTERNS.some((pattern) => pattern.test(dirParts.slice(0, index).join('/')))) {
+      return true;
+    }
+  }
+  return !directory && SKIP_FILE_PATTERNS.some((pattern) => pattern.test(rel));
+}
+
 function walk(dir, repoRoot = dir, files = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     const rel = toPosix(path.relative(repoRoot, full));
     if (entry.isDirectory()) {
-      if (SKIP_DIR_NAMES.has(entry.name)) continue;
-      if (SKIP_DIR_PATTERNS.some((pattern) => pattern.test(rel))) continue;
+      if (isSkippedPath(rel, { directory: true })) continue;
       walk(full, repoRoot, files);
     } else if (entry.isFile()) {
-      if (SKIP_FILE_PATTERNS.some((pattern) => pattern.test(rel))) continue;
+      if (isSkippedPath(rel)) continue;
       files.push(full);
     }
   }
@@ -123,6 +134,10 @@ if (require.main === module) {
 
 module.exports = {
   GUARDED_DIRS,
+  SKIP_DIR_NAMES,
+  SKIP_DIR_PATTERNS,
+  SKIP_FILE_PATTERNS,
+  isSkippedPath,
   walk,
   checkTrackedFiles,
   findRepoRoot,
