@@ -2,32 +2,19 @@
 //
 // Run from this directory, after `npm ci`:
 //   cd contracts && npm test
+//
+// The bytecode comes from compileVerified() so the test runs the same
+// bytecode as the pinned build record.
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const ganache = require('ganache');
 const { ethers } = require('ethers');
-const solc = require('solc');
-
-const SOURCE = path.resolve(__dirname, '../RealityMine.sol');
+const { compileVerified } = require('../build-reality-mine.cjs');
 
 function compile() {
-  const source = fs.readFileSync(SOURCE, 'utf8');
-  const input = {
-    language: 'Solidity',
-    sources: { 'RealityMine.sol': { content: source } },
-    settings: {
-      optimizer: { enabled: false, runs: 200 },
-      outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } }
-    }
-  };
-  const out = JSON.parse(solc.compile(JSON.stringify(input)));
-  const errors = (out.errors || []).filter((entry) => entry.severity === 'error');
-  if (errors.length) throw new Error(errors.map((entry) => entry.formattedMessage).join('\n'));
-  const compiled = out.contracts['RealityMine.sol'].RealityMine;
-  assert.ok(compiled.evm.bytecode.object, 'compiler returned no creation bytecode');
-  return { abi: compiled.abi, bytecode: '0x' + compiled.evm.bytecode.object };
+  const { compiled, creation } = compileVerified();
+  assert.ok(creation, 'compiler returned no creation bytecode');
+  return { abi: compiled.abi, bytecode: '0x' + creation };
 }
 
 async function main() {
