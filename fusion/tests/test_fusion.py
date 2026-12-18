@@ -26,6 +26,9 @@ class FusionTest(unittest.TestCase):
             self.run_code(source), "5\n9 true true\n"
         )
 
+    def test_unicode_superscript_and_subscript_digits(self) -> None:
+        self.assertEqual(self.run_code("print(⁰, ₀, ⁰₀¹, ² + ₃)\n"), "0 0 1 5\n")
+
     def test_if_elif_else(self) -> None:
         source = """
         let grade = 85

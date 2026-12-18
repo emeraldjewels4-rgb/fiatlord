@@ -56,9 +56,13 @@ class SolidarityTest(unittest.TestCase):
         text = output.getvalue()
 
         self.assertIn("version = 1", text)
+        self.assertIn("⁰ = 0", text)
+        self.assertIn("₀ = 0", text)
         self.assertIn("¹ = 000000", text)
         self.assertIn("triangle = square = circle", text)
         self.assertIn("byte = 01", text)
+        self.assertIn("pi = 3.141592653589793", text)
+        self.assertIn("100.5 percent = 1.005", text)
         self.assertIn("financial institute of augmented trade", text)
         self.assertIn("currency by trade of the mind", text)
         self.assertIn("solidarity = life = love = trade = fiat", text)

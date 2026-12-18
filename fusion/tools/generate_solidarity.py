@@ -19,7 +19,7 @@ DATA = ROOT / "fusion" / "data" / "solidarity.json"
 SOLIDITY = ROOT / "contracts" / "Solidarity.sol"
 FUSION = ROOT / "fusion" / "examples" / "solidarity.fusion"
 
-SUPERSCRIPT_DIGITS = "¹²³⁴⁵⁶⁷⁸⁹"
+NUMBER_SYMBOLS = "⁰₀¹²³⁴⁵⁶⁷⁸⁹"
 
 
 def load(path: Path = DATA) -> dict:
@@ -31,6 +31,13 @@ def load(path: Path = DATA) -> dict:
 
 def validate(data: dict) -> None:
     """Reject duplicate unit names and repeated lexicon groups in the source."""
+    numbers = data["numbers"]
+    if len(numbers) > len(NUMBER_SYMBOLS):
+        raise ValueError(
+            f"solidarity.json has {len(numbers)} numbers, "
+            f"more than the {len(NUMBER_SYMBOLS)} symbols available"
+        )
+
     names = [unit["name"] for unit in data["units"]]
     if len(names) != len(set(names)):
         duplicates = sorted({name for name in names if names.count(name) > 1})
@@ -48,7 +55,7 @@ def validate(data: dict) -> None:
 
 def numbers_line(data: dict) -> str:
     return " ".join(
-        f"{SUPERSCRIPT_DIGITS[scale - 1]} = {digits}"
+        f"{NUMBER_SYMBOLS[scale - 1]} = {digits}"
         for scale, digits in enumerate(data["numbers"], start=1)
     )
 

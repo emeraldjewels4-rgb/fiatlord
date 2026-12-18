@@ -57,6 +57,27 @@ MULTI_CHAR = (
 
 SINGLE_CHAR = set("+-*/%=<>!(){}[],;:.")
 
+# Unicode superscript and subscript digits carry values like ASCII digits.
+# The lexer accepts them in number literals and normalises them before int()
+# or float() sees the text.
+SUPERSCRIPT_DIGITS = {
+    "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
+    "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
+}
+SUBSCRIPT_DIGITS = {
+    "₀": "0", "₁": "1", "₂": "2", "₃": "3", "₄": "4",
+    "₅": "5", "₆": "6", "₇": "7", "₈": "8", "₉": "9",
+}
+UNICODE_DIGITS = {**SUPERSCRIPT_DIGITS, **SUBSCRIPT_DIGITS}
+
+
+def _is_digit(char: str) -> bool:
+    return bool(char) and (char.isdecimal() or char in UNICODE_DIGITS)
+
+
+def _normalize_digits(text: str) -> str:
+    return "".join(UNICODE_DIGITS.get(char, char) for char in text)
+
 
 @dataclass(frozen=True)
 class Token:
@@ -86,7 +107,7 @@ class Lexer:
                 self._skip_line_comment()
             elif ch == "/" and self._peek(1) == "*":
                 self._skip_block_comment()
-            elif ch.isdigit() or (ch == "." and self._peek(1).isdigit()):
+            elif _is_digit(ch) or (ch == "." and _is_digit(self._peek(1))):
                 tokens.append(self._number())
             elif ch in "\"'":
                 tokens.append(self._string())
@@ -148,25 +169,25 @@ class Lexer:
             self._advance()
             self._advance()
             if not (
-                self._peek().isdigit()
+                _is_digit(self._peek())
                 or (self._peek() and self._peek().lower() in "abcdef")
             ):
                 self._error("expected hexadecimal digits after 0x")
-            while self._peek().isdigit() or (
+            while _is_digit(self._peek()) or (
                 self._peek() and self._peek().lower() in "abcdef"
             ):
                 self._advance()
             text = self.source[start:self.pos]
-            return Token("NUMBER", int(text, 16), line, column)
+            return Token("NUMBER", int(_normalize_digits(text), 16), line, column)
 
-        while self._peek().isdigit():
+        while _is_digit(self._peek()):
             self._advance()
 
         is_float = False
-        if self._peek() == "." and self._peek(1).isdigit():
+        if self._peek() == "." and _is_digit(self._peek(1)):
             is_float = True
             self._advance()
-            while self._peek().isdigit():
+            while _is_digit(self._peek()):
                 self._advance()
 
         if self._peek() and self._peek() in "eE":
@@ -174,14 +195,15 @@ class Lexer:
             self._advance()
             if self._peek() and self._peek() in "+-":
                 self._advance()
-            if not self._peek().isdigit():
+            if not _is_digit(self._peek()):
                 self._error("expected an exponent after e")
-            while self._peek().isdigit():
+            while _is_digit(self._peek()):
                 self._advance()
 
         text = self.source[start:self.pos]
+        normalized = _normalize_digits(text)
         try:
-            value = float(text) if is_float else int(text)
+            value = float(normalized) if is_float else int(normalized)
         except ValueError:
             self._error(f"invalid number {text!r}")
         return Token("NUMBER", value, line, column)
@@ -231,7 +253,9 @@ class Lexer:
     def _identifier(self) -> Token:
         start = self.pos
         line, column = self.line, self.column
-        while self._peek().isalnum() or self._peek() == "_":
+        while self._peek() and self._peek() not in UNICODE_DIGITS and (
+            self._peek().isalnum() or self._peek() == "_"
+        ):
             self._advance()
         text = self.source[start:self.pos]
         token_type = text if text in KEYWORDS else "IDENT"

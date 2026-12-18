@@ -39,6 +39,10 @@ class FusionBytecodeTest(unittest.TestCase):
         run_bytecode(compile_source(source), output=output)
         return output.getvalue()
 
+    def test_unicode_superscript_and_subscript_digits_compile(self) -> None:
+        source = "print(⁰); print(₀); print(⁰₀¹); print(² + ₃)"
+        self.assertEqual(self.run_code(source), "0\n0\n1\n5\n")
+
     def test_cli_emits_arithmetic_example_without_running_it(self) -> None:
         source = Path(__file__).resolve().parents[1] / "examples" / "arithmetic.fusion"
         with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as stdout:
