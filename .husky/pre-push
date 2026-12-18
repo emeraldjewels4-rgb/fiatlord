@@ -1,0 +1,10 @@
+#!/bin/sh
+# Pre-push check: guarded source files must be tracked and not ignored.
+#
+# The root .gitignore is a whitelist, so a new file under contracts, build/web,
+# fusion, chain or database can be silently ignored and never reach a clone.
+# Run the same guard before push that CI runs.
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT/contracts" || exit 1
+npm run check:tracked-files
