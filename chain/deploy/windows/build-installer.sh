@@ -37,9 +37,11 @@ NIGHTOWL (Loveriver Entangle) Windows installer
 ================================================
 
 1. Unzip this whole folder on the Windows Server VPS.
-2. Right-click Install.exe and choose "Run as administrator".
-3. Accept the PowerShell elevation request.
-4. The installer opens TCP 20100 in Windows Firewall and starts the node.
+2. Stop any old LoveriverEntangle node first.
+3. Right-click Install.exe and choose "Run as administrator".
+4. Accept the PowerShell elevation request.
+5. The installer fails if TCP 20100 or 8545 is in use. It opens TCP 20100 in
+   Windows Firewall and starts the node only after both ports are free.
 
 The installer needs internet access for Node.js 24 and npm packages. It keeps
 data, the miner key and the fee key under C:\ProgramData\loveriver-entangle.

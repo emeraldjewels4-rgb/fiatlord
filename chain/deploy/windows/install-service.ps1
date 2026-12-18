@@ -121,6 +121,24 @@ function Get-NodeExe {
   return $null
 }
 
+function Assert-PortsFree {
+  $inUse = @()
+  foreach ($port in @($P2PPort, $RpcPort)) {
+    foreach ($listener in @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) {
+      $owner = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
+      $name = if ($owner) { $owner.ProcessName } else { "unknown process" }
+      $inUse += "TCP $port is in use by $name (PID $($listener.OwningProcess))."
+    }
+  }
+  if ($inUse.Count -gt 0) {
+    $details = $inUse -join [Environment]::NewLine
+    throw ($details + [Environment]::NewLine +
+      "Stop the old node before you run the installer. If it is the scheduled task, run:" + [Environment]::NewLine +
+      "  Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue" + [Environment]::NewLine +
+      "If it is a manual process, stop its PID. Do not continue until TCP $P2PPort and TCP $RpcPort are free.")
+  }
+}
+
 if ($Check) {
   Write-Step "Preflight check (no changes)"
   $results = @()
@@ -165,10 +183,11 @@ if ($Check) {
     $listener = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
     if ($listener.Count -gt 0) {
       $owner = Get-Process -Id $listener[0].OwningProcess -ErrorAction SilentlyContinue
+      $ownerName = if ($owner) { $owner.ProcessName } else { "unknown process" }
       $results += [pscustomobject]@{
         Check = "TCP $port"
         Pass = $false
-        Detail = "in use by $($owner.ProcessName) (PID $($listener[0].OwningProcess))"
+        Detail = "in use by $ownerName (PID $($listener[0].OwningProcess)); stop the old node before install"
       }
     } else {
       $results += [pscustomobject]@{
@@ -230,6 +249,9 @@ if ($Check) {
   Write-Host "All checks passed. Nothing was changed." -ForegroundColor Green
   exit 0
 }
+
+Write-Step "Checking that TCP $P2PPort and TCP $RpcPort are free"
+Assert-PortsFree
 
 Write-Step "Checking Node.js 24"
 $nodeExe = Get-NodeExe
@@ -363,6 +385,9 @@ $lines = @(
   "`"$nodeExe`" src\cli.ts node >> `"$DataDir\logs\node.log`" 2>&1"
 )
 Set-Content -Path $startPath -Value $lines -Encoding ASCII
+
+Write-Step "Checking that the ports are still free"
+Assert-PortsFree
 
 Write-Step "Checking that the node starts"
 $probe = Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$startPath`"" -WorkingDirectory $chainDir -WindowStyle Hidden -PassThru

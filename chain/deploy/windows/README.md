@@ -24,12 +24,23 @@ It checks:
 - Administrator rights.
 - Node.js 24. It does not install it.
 - At least 1 GB free on the install drive and the system drive.
-- TCP `20100` and `8545` are not in use.
+- TCP `20100` and `8545` are not in use. The installer itself stops with an error when either port is busy.
 - `chain.config.json`: chain id, 9,999 unique wallets at 999,999,999 NIGHTOWL each, no supply cap, fees off and a fee wallet.
 
 It reads `InstallDir\chain\chain.config.json` if that file exists. Otherwise it reads the config from the branch.
 
 Each line prints `PASS` or `FAIL`. Exit code 0 means ready. Exit code 1 means a check failed; fix it and run again.
+
+## Stop the old node first
+
+The installer will not start while TCP `20100` or `8545` is in use. Stop the old node first, or the installer may see the old API and report a false success.
+
+```powershell
+Stop-ScheduledTask -TaskName LoveriverEntangle -ErrorAction SilentlyContinue
+Get-NetTCPConnection -State Listen -LocalPort 20100,8545 -ErrorAction SilentlyContinue
+```
+
+The second command must print nothing before you continue. If it prints a PID, stop that process or ask the operator who owns it to stop it.
 
 ## Install
 
