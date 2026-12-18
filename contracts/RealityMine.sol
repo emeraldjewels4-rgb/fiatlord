@@ -2,15 +2,15 @@
 pragma solidity 0.8.24;
 
 /// @title RealityMine
-/// @notice Small demo: a mining counter and a 1000-year inflation example.
+/// @notice Small demo: a mining counter and a 1-day inflation example.
 /// @dev No money, no transfers and no time travel. Inflation is a pure linear
-///      example at 1% per year for 1000 years, which multiplies an amount by 11.
+///      example at 5% per day for 1 day, rounded down to whole units.
 contract RealityMine {
-    uint256 public constant INFLATION_BPS_PER_YEAR = 100; // 1.00% per year
-    uint256 public constant INFLATION_YEARS = 1000;
+    uint256 public constant INFLATION_BPS_PER_DAY = 500; // 5.00% per day
+    uint256 public constant INFLATION_DAYS = 1;
     uint256 public constant BPS = 10_000;
-    // 1 + 1% * 1000 years = 11.
-    uint256 public constant INFLATION_FACTOR = 1 + (INFLATION_BPS_PER_YEAR * INFLATION_YEARS) / BPS;
+    // 1 + 5% * 1 day = 1.05, kept as a fraction so the factor stays exact.
+    uint256 public constant INFLATION_NUMERATOR = BPS + INFLATION_BPS_PER_DAY * INFLATION_DAYS;
 
     mapping(address => uint256) public mined;
     uint256 public totalMined;
@@ -24,10 +24,11 @@ contract RealityMine {
         emit Mined(msg.sender, 1, totalMined);
     }
 
-    /// @notice Return amount after 1000 years of simple 1% yearly inflation.
-    /// @dev Linear, not compounded: amount * 11. It reverts when amount is above
-    ///      floor((2^256 - 1) / 11), because the result does not fit in uint256.
-    function inflatedAfter1000Years(uint256 amount) external pure returns (uint256) {
-        return amount * INFLATION_FACTOR;
+    /// @notice Return amount after 1 day of simple 5% daily inflation.
+    /// @dev Linear, not compounded: amount + 5% of amount, rounded down.
+    ///      It reverts when amount is above floor((2^256 - 1) / 10,500),
+    ///      because amount * INFLATION_NUMERATOR does not fit in uint256.
+    function inflatedAfterOneDay(uint256 amount) external pure returns (uint256) {
+        return (amount * INFLATION_NUMERATOR) / BPS;
     }
 }

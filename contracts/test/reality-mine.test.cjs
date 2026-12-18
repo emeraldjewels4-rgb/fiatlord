@@ -69,27 +69,30 @@ async function main() {
     assert.equal(await contract.mined(address2), 0n, 'address that never mined must stay at 0');
     assert.equal(await contract.totalMined(), 3n, 'totalMined must count every mine');
 
-    assert.equal(await contract.INFLATION_BPS_PER_YEAR(), 100n);
-    assert.equal(await contract.INFLATION_YEARS(), 1000n);
-    assert.equal(await contract.INFLATION_FACTOR(), 11n);
-    assert.equal(await contract.inflatedAfter1000Years(0), 0n);
-    assert.equal(await contract.inflatedAfter1000Years(1), 11n);
-    assert.equal(await contract.inflatedAfter1000Years(100), 1100n);
-    assert.equal(await contract.inflatedAfter1000Years(10n ** 18n), 11n * 10n ** 18n);
+    assert.equal(await contract.INFLATION_BPS_PER_DAY(), 500n);
+    assert.equal(await contract.INFLATION_DAYS(), 1n);
+    assert.equal(await contract.INFLATION_NUMERATOR(), 10_500n);
+    assert.equal(await contract.inflatedAfterOneDay(0), 0n);
+    assert.equal(await contract.inflatedAfterOneDay(1), 1n);
+    assert.equal(await contract.inflatedAfterOneDay(100), 105n);
+    assert.equal(await contract.inflatedAfterOneDay(10n ** 18n), 1_050_000_000_000_000_000n);
 
-    const maxAmount = (2n ** 256n - 1n) / 11n;
-    assert.equal(await contract.inflatedAfter1000Years(maxAmount), maxAmount * 11n);
+    const maxAmount = (2n ** 256n - 1n) / 10_500n;
+    assert.equal(
+      await contract.inflatedAfterOneDay(maxAmount),
+      (maxAmount * 10_500n) / 10_000n,
+    );
     await assert.rejects(
-      () => contract.inflatedAfter1000Years(maxAmount + 1n),
+      () => contract.inflatedAfterOneDay(maxAmount + 1n),
       /reverted/,
-      'amount above floor((2^256 - 1) / 11) must revert',
+      'amount above floor((2^256 - 1) / 10,500) must revert',
     );
 
     console.log('ok 1 - contract starts with zero mined counts');
     console.log('ok 2 - mine() emits Mined with miner, amount and running total');
     console.log('ok 3 - mine() updates per-address and total counts');
-    console.log('ok 4 - inflatedAfter1000Years() returns 11x for simple 1% yearly inflation');
-    console.log('ok 5 - inflatedAfter1000Years() works up to floor((2^256 - 1) / 11) and reverts above');
+    console.log('ok 4 - inflatedAfterOneDay() returns 1.05x for simple 5% daily inflation over 1 day');
+    console.log('ok 5 - inflatedAfterOneDay() works up to floor((2^256 - 1) / 10,500) and reverts above');
     console.log('\n5 passed');
   } finally {
     rpc.destroy();

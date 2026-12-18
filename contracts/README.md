@@ -2,11 +2,12 @@
 
 `MetaKakoon.sol` is the settlement token. `Solidarity.sol` is a read-only copy
 of the glossary. `RealityMine.sol` is a small demo: `mine()` adds 1 to the
-caller's count and the total, and `inflatedAfter1000Years(amount)` returns the
-amount after 1000 years of simple 1% yearly inflation (11x). It reverts when
-`amount` is above `floor((2^256 - 1) / 11)` because the result overflows
-`uint256`. It moves no funds and has no owner. RealityMine is a demo with no
-deploy script and must not be deployed.
+caller's count and the total, and `inflatedAfterOneDay(amount)` returns the
+amount after 1 day of simple 5% daily inflation (1.05x, rounded down). It
+reverts when `amount` is above `floor((2^256 - 1) / 10,500)` because
+`amount * 10,500` overflows `uint256` before the division. It moves no funds
+and has no owner. RealityMine is a demo with no deploy script and must not be
+deployed.
 
 `RealityMine.build.json` pins the source hash, compiler settings and creation
 and runtime bytecode hashes. After changing `RealityMine.sol`, run
