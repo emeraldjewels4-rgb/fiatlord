@@ -664,7 +664,8 @@ test("ownership commands update the record and verify checks the pending owner",
   });
   await server.listen(0, "127.0.0.1");
   const rpcUrl = `http://127.0.0.1:${server.address().port}`;
-  const provider = new JsonRpcProvider(rpcUrl);
+  // Disable the 250 ms provider response cache so each nonce check reads the chain.
+  const provider = new JsonRpcProvider(rpcUrl, undefined, { cacheTimeout: -1 });
   const deployer = new Wallet(PRIVATE_KEY).address;
   const logs = [];
   const originalLog = console.log;
