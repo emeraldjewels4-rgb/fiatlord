@@ -136,6 +136,7 @@
 !/contracts/deploy-nightowl-bridge.cjs
 !/contracts/package.json
 !/contracts/package-lock.json
+!/contracts/check-tracked-files.cjs
 !/contracts/test/
 !/contracts/test/cycle.test.cjs
 !/contracts/test/nightowl-bridge.test.cjs
@@ -143,6 +144,7 @@
 !/contracts/test/nightowl-bridge-build.test.cjs
 !/contracts/test/reality-mine.test.cjs
 !/contracts/test/reality-mine-build.test.cjs
+!/contracts/test/ci-coverage.test.cjs
 !/contracts/test/solidarity.test.cjs
 #!/contracts/cycle.test.cjs
 !/contracts/immut2.js

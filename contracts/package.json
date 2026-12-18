@@ -6,13 +6,14 @@
   "scripts": {
     "build": "node build.cjs",
     "check": "node build.cjs --check",
+    "check:tracked-files": "node check-tracked-files.cjs",
     "build:solidarity": "node build-solidarity.cjs",
     "check:solidarity": "node build-solidarity.cjs --check",
     "build:nightowl-bridge": "node build-nightowl-bridge.cjs",
     "check:nightowl-bridge": "node build-nightowl-bridge.cjs --check",
     "build:reality-mine": "node build-reality-mine.cjs",
     "check:reality-mine": "node build-reality-mine.cjs --check",
-    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs && node test/reality-mine.test.cjs && node test/reality-mine-build.test.cjs && node test/nightowl-bridge.test.cjs && node test/deploy-nightowl-bridge.test.cjs && node test/nightowl-bridge-build.test.cjs",
+    "test": "node test/cycle.test.cjs && node test/solidarity.test.cjs && node test/reality-mine.test.cjs && node test/reality-mine-build.test.cjs && node test/nightowl-bridge.test.cjs && node test/deploy-nightowl-bridge.test.cjs && node test/nightowl-bridge-build.test.cjs && node test/ci-coverage.test.cjs",
     "deploy:nightowl-bridge": "node deploy-nightowl-bridge.cjs",
     "verify:nightowl-bridge": "node deploy-nightowl-bridge.cjs --verify"
   },
