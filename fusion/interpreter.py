@@ -37,7 +37,7 @@ from .ast_nodes import (
     While,
 )
 from .errors import FusionRuntimeError
-from .lexer import Lexer, normalize_digits
+from .lexer import FLOAT_TEXT, INTEGER_TEXT, Lexer, normalize_digits
 from .parser import Parser
 
 
@@ -617,13 +617,29 @@ class Interpreter:
         def do_int(args: list[Any]) -> int:
             need("int", args, 1)
             value = args[0]
+            if isinstance(value, str):
+                try:
+                    normalized = normalize_digits(value)
+                except ValueError as exc:
+                    raise FusionRuntimeError(
+                        f"cannot convert string to an integer: {exc}"
+                    ) from None
+                if not INTEGER_TEXT.fullmatch(normalized):
+                    raise FusionRuntimeError(
+                        "cannot convert string to an integer: expected optional sign "
+                        "and ASCII digits"
+                    )
+                try:
+                    return int(normalized, 10)
+                except ValueError:
+                    raise FusionRuntimeError(
+                        "cannot convert string to an integer: value is out of range"
+                    ) from None
             try:
                 if isinstance(value, bool):
                     return 1 if value else 0
                 if isinstance(value, (int, float)):
                     return int(value)
-                if isinstance(value, str):
-                    return int(normalize_digits(value.strip()), 10)
             except (ValueError, OverflowError):
                 pass
             raise FusionRuntimeError(f"cannot convert {type_name(value)} to an integer")
@@ -631,13 +647,34 @@ class Interpreter:
         def do_float(args: list[Any]) -> float:
             need("float", args, 1)
             value = args[0]
+            if isinstance(value, str):
+                try:
+                    normalized = normalize_digits(value)
+                except ValueError as exc:
+                    raise FusionRuntimeError(
+                        f"cannot convert string to a number: {exc}"
+                    ) from None
+                if not FLOAT_TEXT.fullmatch(normalized):
+                    raise FusionRuntimeError(
+                        "cannot convert string to a number: expected optional sign, "
+                        "ASCII digits, an optional fraction and an optional exponent"
+                    )
+                parsed = float(normalized)
+                if not math.isfinite(parsed):
+                    raise FusionRuntimeError(
+                        "cannot convert string to a number: value is not finite"
+                    )
+                return parsed
             try:
                 if isinstance(value, bool):
                     return 1.0 if value else 0.0
                 if isinstance(value, (int, float)):
-                    return float(value)
-                if isinstance(value, str):
-                    return float(normalize_digits(value.strip()))
+                    parsed = float(value)
+                    if not math.isfinite(parsed):
+                        raise FusionRuntimeError(
+                            f"cannot convert {type_name(value)} to a number: value is not finite"
+                        )
+                    return parsed
             except (ValueError, OverflowError):
                 pass
             raise FusionRuntimeError(f"cannot convert {type_name(value)} to a number")

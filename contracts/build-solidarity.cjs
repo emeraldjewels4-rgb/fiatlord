@@ -14,6 +14,7 @@ const { keccak256 } = require('ethers');
 const ROOT = __dirname;
 const SOURCE = path.join(ROOT, 'Solidarity.sol');
 const RECORD = path.join(ROOT, 'Solidarity.build.json');
+const MAX_RUNTIME_BYTES = 24576; // EIP-170 deployed code size limit
 
 const NOTE =
   'Keccak-256 over the decoded creation and runtime bytecode, including the CBOR ' +
@@ -38,6 +39,12 @@ function compile(source) {
   const creation = compiled.evm.bytecode.object;
   const runtime = compiled.evm.deployedBytecode.object;
   if (!creation || !runtime) throw new Error('compiler returned no bytecode');
+  const runtimeBytes = runtime.length / 2;
+  if (runtimeBytes > MAX_RUNTIME_BYTES) {
+    throw new Error(
+      `runtime bytecode is ${runtimeBytes} bytes, above the EIP-170 limit of ${MAX_RUNTIME_BYTES}`
+    );
+  }
   return { compiled, creation, runtime, warnings: (out.errors || []).length };
 }
 

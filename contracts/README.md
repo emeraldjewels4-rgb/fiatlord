@@ -13,7 +13,9 @@ For callers that do not want to split the ` = ` text, the contract also has
 structured getters: `numberEntries()` returns `(symbol, value)` pairs,
 `decimalEntries()` and `unitEntries()` return `(name, value)` pairs,
 `shapeEntries()` returns an array of names, and `lexiconGroups()` returns an
-array of term groups. The order matches the text constants.
+array of term groups. The order matches the text constants. Number entries
+must contain the full `⁰₀¹²³⁴⁵⁶⁷⁸⁹` sequence: `⁰` and `₀` map to `0`, and `¹`
+through `⁹` map to zero runs of 6 through 14 digits.
 
 After a change to the data file, run both commands:
 
@@ -23,9 +25,11 @@ cd contracts && npm run build:solidarity
 ```
 
 The first rewrites `Solidarity.sol`. The second rewrites
-`Solidarity.build.json` with the new hashes. `npm test` fails while the source
-or the recorded hashes do not match the data file, and the Fusion test suite
-fails while `Solidarity.sol` differs from the generated text.
+`Solidarity.build.json` with the new hashes. The second command also fails if
+the runtime bytecode is above 24,576 bytes, the EIP-170 deployment limit.
+`npm test` fails while the source or the recorded hashes do not match the data
+file, and the Fusion test suite fails while `Solidarity.sol` differs from the
+generated text.
 
 ## NightOwlBridge testnet deployment
 

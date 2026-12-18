@@ -44,8 +44,12 @@ class FusionBytecodeTest(unittest.TestCase):
         self.assertEqual(self.run_code(source), "0\n0\n1\n5\n2\n")
 
     def test_unicode_digits_in_hex_prefix_compile(self) -> None:
-        source = "print(⁰x¹); print(₀x²); print(0X⁵)"
-        self.assertEqual(self.run_code(source), "1\n2\n5\n")
+        source = "print(⁰x¹); print(₀x²); print(0X⁵); print(⁰x⁹f); print(₀X²A)"
+        self.assertEqual(self.run_code(source), "1\n2\n5\n159\n42\n")
+
+    def test_unicode_digit_i32_boundaries_compile(self) -> None:
+        source = "print(²¹⁴⁷⁴⁸³⁶⁴⁷); print(-²¹⁴⁷⁴⁸³⁶⁴⁸)"
+        self.assertEqual(self.run_code(source), "2147483647\n-2147483648\n")
 
     def test_names_may_contain_unicode_digits_after_the_first_character(self) -> None:
         self.assertEqual(self.run_code("let x² = ⁵; print(x²)"), "5\n")
@@ -126,7 +130,10 @@ class FusionBytecodeTest(unittest.TestCase):
             ("print(int(\"١\"))", "undefined function"),
             ("print(true)", "integer and string"),
             ("print(2147483648)", "int32"),
+            ("print(²¹⁴⁷⁴⁸³⁶⁴⁸)", "int32"),
+            ("print(⁰x⁸⁰⁰⁰⁰⁰⁰⁰⁰)", "int32"),
             ("print(-2147483649)", "int32"),
+            ("let x١ = 1", "unexpected character"),
             ("let print = 1; print(2)", "shadowed"),
             ("return 1", "outside a function"),
             ("print([1])", "unsupported expression"),

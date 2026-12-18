@@ -33,9 +33,16 @@ class FusionTest(unittest.TestCase):
 
     def test_unicode_digits_in_hex_prefix_and_conversions(self) -> None:
         source = (
-            'print(⁰x¹, ₀x², 0X⁵, int("⁰₀¹"), float("2.⁵"), float("1e⁵"))\n'
+            'print(⁰x¹, ₀x², 0X⁵, ⁰x⁹f, ₀X²A, int("⁰₀¹"), '
+            'float("2.⁵"), float("1e⁵"))\n'
         )
-        self.assertEqual(self.run_code(source), "1 2 5 1 2.5 100000.0\n")
+        self.assertEqual(
+            self.run_code(source), "1 2 5 159 42 1 2.5 100000.0\n"
+        )
+
+    def test_number_literal_edge_cases(self) -> None:
+        source = "print(.⁵, 1e+⁵, 1e-², 1²₃.⁴)\n"
+        self.assertEqual(self.run_code(source), "0.5 100000.0 0.01 123.4\n")
 
     def test_one_normalisation_accepts_only_the_documented_glyphs(self) -> None:
         self.assertEqual(normalize_digits("⁰₀¹2³.⁵"), "00123.5")
@@ -51,10 +58,12 @@ class FusionTest(unittest.TestCase):
         ):
             with self.subTest(source=source), self.assertRaises(FusionSyntaxError):
                 run_source(source)
-        for source in ('print(int("١"))\n', 'print(float("٢.٥"))\n'):
+        for source, digit in (('print(int("١"))\n', "١"), ('print(float("٢.٥"))\n', "٢")):
             with self.subTest(source=source):
-                with self.assertRaises(FusionRuntimeError):
+                with self.assertRaises(FusionRuntimeError) as context:
                     run_source(source)
+                self.assertIn("unsupported digit", str(context.exception))
+                self.assertIn(repr(digit), str(context.exception))
 
     def test_incomplete_glyph_hex_prefix_is_a_syntax_error(self) -> None:
         with self.assertRaises(FusionSyntaxError) as context:
@@ -65,8 +74,15 @@ class FusionTest(unittest.TestCase):
         self.assertEqual(self.run_code("let x² = ⁵\nprint(x²)\n"), "5\n")
 
     def test_name_cannot_start_with_unicode_digit(self) -> None:
-        with self.assertRaises(FusionSyntaxError):
-            run_source("let ²x = 1\n")
+        for digit in ("²", "١", "१", "１"):
+            with self.subTest(digit=digit), self.assertRaises(FusionSyntaxError):
+                run_source(f"let {digit}x = 1\n")
+
+    def test_names_cannot_contain_other_unicode_decimal_digits(self) -> None:
+        for digit in ("١", "१", "１"):
+            for source in (f"let x{digit} = 1\n", f"let obj = {{x{digit}: 1}}\n"):
+                with self.subTest(source=source), self.assertRaises(FusionSyntaxError):
+                    run_source(source)
 
     def test_if_elif_else(self) -> None:
         source = """
@@ -183,6 +199,40 @@ class FusionTest(unittest.TestCase):
                 with self.assertRaises(FusionRuntimeError) as context:
                     run_source(source)
                 self.assertIn("exponentiation", str(context.exception))
+
+    def test_string_conversions_accept_documented_forms(self) -> None:
+        source = (
+            'print(int("+42"), int("-0"), int("-⁵"), int("0007"), int("⁰₀¹"))\n'
+            'print(float("5"), float("+2.5"), float("-.⁵"), float(".⁵"))\n'
+            'print(float("1e⁵"), float("2.⁵E-¹"), float("-⁵.²e+¹"))\n'
+        )
+        self.assertEqual(
+            self.run_code(source),
+            "42 0 -5 7 1\n5.0 2.5 -0.5 0.5\n100000.0 0.25 -52.0\n",
+        )
+
+    def test_string_conversions_reject_values_outside_the_grammar(self) -> None:
+        rejected = (
+            ('int("")', "expected optional sign"),
+            ('int(" 5")', "expected optional sign"),
+            ('int("5 ")', "expected optional sign"),
+            ('int("1_000")', "expected optional sign"),
+            ('int("2.5")', "expected optional sign"),
+            ('int("0x10")', "expected optional sign"),
+            ('float("nan")', "expected optional sign"),
+            ('float("inf")', "expected optional sign"),
+            ('float("-Infinity")', "expected optional sign"),
+            ('float("1_0.5")', "expected optional sign"),
+            ('float(" 2.5")', "expected optional sign"),
+            ('float("2.5\\n")', "expected optional sign"),
+            ('float("5.")', "expected optional sign"),
+            ('float("1e309")', "not finite"),
+        )
+        for call, message in rejected:
+            with self.subTest(call=call):
+                with self.assertRaises(FusionRuntimeError) as context:
+                    run_source(f"print({call})\n")
+                self.assertIn(message, str(context.exception))
 
     def test_int_rejects_infinity(self) -> None:
         with self.assertRaises(FusionRuntimeError) as context:

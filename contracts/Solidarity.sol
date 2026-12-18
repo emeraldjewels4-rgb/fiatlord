@@ -25,7 +25,7 @@ contract Solidarity {
 
     string public constant VERSION = "1";
 
-    string public constant NUMBERS = "\u2070 = 0 \u2080 = 0 \u00b9 = 000000 \u00b2 = 0000000 \u00b3 = 00000000 \u2074 = 000000000 \u2075 = 0000000000 \u2076 = 00000000000 \u2077 = 000000000000 \u2078 = 000000000000 \u2079 = 0000000000000";
+    string public constant NUMBERS = "\u2070 = 0 \u2080 = 0 \u00b9 = 000000 \u00b2 = 0000000 \u00b3 = 00000000 \u2074 = 000000000 \u2075 = 0000000000 \u2076 = 00000000000 \u2077 = 000000000000 \u2078 = 0000000000000 \u2079 = 00000000000000";
 
     string public constant SHAPES = "triangle = square = circle = octagon = nonagon = pentagon = hexagon = sphere = octosphere = nonasphere = pentasphere = cylinder = pipe = tube = squarecylinder = squarepipe = squaretube = octocylinder = octopipe = octotube = nonacylinder = nonapipe = nonatube = pentcylinder = pentpipe = pentube";
 
@@ -55,8 +55,8 @@ contract Solidarity {
         entries[6] = NumberEntry("\u2075", "0000000000");
         entries[7] = NumberEntry("\u2076", "00000000000");
         entries[8] = NumberEntry("\u2077", "000000000000");
-        entries[9] = NumberEntry("\u2078", "000000000000");
-        entries[10] = NumberEntry("\u2079", "0000000000000");
+        entries[9] = NumberEntry("\u2078", "0000000000000");
+        entries[10] = NumberEntry("\u2079", "00000000000000");
     }
 
     /// @notice Structured decimal entries, in the same order as DECIMALS.

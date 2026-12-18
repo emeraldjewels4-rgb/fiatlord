@@ -13,6 +13,14 @@ from fusion.vm import run_bytecode
 SOLIDITY_CONSTANT = re.compile(
     r'string public constant (VERSION|NUMBERS|SHAPES|DECIMALS|LEXICON) = "((?:[^"\\]|\\.)*)";'
 )
+SOLIDITY_STRING = r'"((?:[^"\\]|\\.)*)"'
+SOLIDITY_PAIR = re.compile(
+    r'entries\[\d+\] = \w+\(' + SOLIDITY_STRING + r', ' + SOLIDITY_STRING + r'\);'
+)
+SOLIDITY_SHAPE = re.compile(r'entries\[\d+\] = ' + SOLIDITY_STRING + r';')
+SOLIDITY_GROUP = re.compile(
+    r'groups\[(\d+)\]\[(\d+)\] = ' + SOLIDITY_STRING + r';'
+)
 
 
 def unescape_solidity(value: str) -> str:
@@ -40,6 +48,46 @@ def solidity_constants(source: str) -> dict[str, str]:
         match.group(1): unescape_solidity(match.group(2))
         for match in SOLIDITY_CONSTANT.finditer(source)
     }
+
+
+def solidity_body(source: str, name: str) -> str:
+    start = source.index(f"function {name}(")
+    opening = source.index("{", start)
+    depth = 0
+    for index in range(opening, len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[opening + 1:index]
+    raise AssertionError(f"unterminated function {name}")
+
+
+def solidity_pairs(source: str, name: str) -> list[list[str]]:
+    body = solidity_body(source, name)
+    return [
+        [unescape_solidity(match.group(1)), unescape_solidity(match.group(2))]
+        for match in SOLIDITY_PAIR.finditer(body)
+    ]
+
+
+def solidity_strings(source: str, name: str) -> list[str]:
+    body = solidity_body(source, name)
+    return [unescape_solidity(match.group(1)) for match in SOLIDITY_SHAPE.finditer(body)]
+
+
+def solidity_groups(source: str, name: str) -> list[list[str]]:
+    body = solidity_body(source, name)
+    groups: dict[int, dict[int, str]] = {}
+    for match in SOLIDITY_GROUP.finditer(body):
+        group = int(match.group(1))
+        term = int(match.group(2))
+        groups.setdefault(group, {})[term] = unescape_solidity(match.group(3))
+    return [
+        [groups[group][term] for term in sorted(groups[group])]
+        for group in sorted(groups)
+    ]
 
 
 class SolidarityTest(unittest.TestCase):
@@ -136,6 +184,44 @@ class SolidarityTest(unittest.TestCase):
             "repeated lexicon term across groups in fusion/data/solidarity.json",
         )
 
+    def test_generator_uses_the_lexer_glyph_table(self) -> None:
+        from fusion import lexer
+
+        self.assertEqual(generator.SUPERSCRIPT_SEQUENCE, lexer.SUPERSCRIPT_ORDER[1:])
+        self.assertEqual(generator.NUMBER_SYMBOLS, "⁰₀" + lexer.SUPERSCRIPT_ORDER[1:])
+        self.assertTrue(set(generator.NUMBER_SYMBOLS) <= set(lexer.UNICODE_DIGITS))
+
+    def test_number_values_follow_the_full_sequence(self) -> None:
+        data = generator.load()
+        expected = generator.expected_numbers()
+        self.assertEqual(
+            [(item["symbol"], item["value"]) for item in data["numbers"]],
+            list(expected.items()),
+        )
+
+        for symbol, bad_value in (("⁸", "0" * 12), ("⁹", "0" * 13)):
+            data = generator.load()
+            entry = next(item for item in data["numbers"] if item["symbol"] == symbol)
+            entry["value"] = bad_value
+            with self.subTest(symbol=symbol), self.assertRaises(ValueError) as context:
+                generator.validate(data)
+            self.assertIn("number value", str(context.exception))
+
+        for symbol in ("₀", "⁸", "⁹"):
+            data = generator.load()
+            data["numbers"] = [
+                item for item in data["numbers"] if item["symbol"] != symbol
+            ]
+            with self.subTest(symbol=symbol), self.assertRaises(ValueError) as context:
+                generator.validate(data)
+            self.assertIn("missing number symbol", str(context.exception))
+
+        data = generator.load()
+        data["numbers"][2], data["numbers"][3] = data["numbers"][3], data["numbers"][2]
+        with self.assertRaises(ValueError) as context:
+            generator.validate(data)
+        self.assertIn("order", str(context.exception))
+
     def test_generator_rejects_bad_number_entries(self) -> None:
         data = generator.load()
         data["numbers"][0]["symbol"] = "a"
@@ -182,6 +268,117 @@ class SolidarityTest(unittest.TestCase):
         with self.assertRaises(ValueError) as context:
             generator.validate(data)
         self.assertIn("duplicate decimal names", str(context.exception))
+
+    def test_generator_rejects_bad_section_types(self) -> None:
+        for field in ("numbers", "units", "decimals", "shapes", "lexicon"):
+            for mode in ("string", "missing"):
+                data = generator.load()
+                if mode == "string":
+                    data[field] = "not a list"
+                else:
+                    del data[field]
+                with self.subTest(field=field, mode=mode), self.assertRaises(ValueError) as context:
+                    generator.validate(data)
+                self.assertIn(f"{field} must be a list", str(context.exception))
+
+        for field, bad_value in (
+            ("version", True),
+            ("version", "1"),
+            ("version", -1),
+            ("core", 7),
+            ("core", " core"),
+            ("core", "two\nlines"),
+        ):
+            data = generator.load()
+            data[field] = bad_value
+            with self.subTest(field=field, bad_value=bad_value), self.assertRaises(ValueError):
+                generator.validate(data)
+
+    def test_generator_rejects_bad_shapes_and_units(self) -> None:
+        for shape in ("", " shape", "shape ", "a = b", "two\nlines", 7):
+            data = generator.load()
+            data["shapes"][0] = shape
+            with self.subTest(shape=shape), self.assertRaises(ValueError) as context:
+                generator.validate(data)
+            self.assertIn("shape name", str(context.exception))
+
+        data = generator.load()
+        data["shapes"].append(data["shapes"][0])
+        with self.assertRaises(ValueError) as context:
+            generator.validate(data)
+        self.assertIn("duplicate shape names", str(context.exception))
+
+        for bad_unit in (
+            ["not", "an object"],
+            {"name": "x"},
+            {"name": "x", "value": "1", "extra": True},
+            {"name": "", "value": "1"},
+            {"name": "x", "value": ""},
+            {"name": "x", "value": 1},
+            {"name": "x", "value": " padded"},
+            {"name": "x", "value": "a = b"},
+            {"name": "x", "value": "two\nlines"},
+        ):
+            data = generator.load()
+            data["units"].append(bad_unit)
+            with self.subTest(bad_unit=bad_unit), self.assertRaises(ValueError):
+                generator.validate(data)
+
+        data = generator.load()
+        data["units"].append(dict(data["units"][0]))
+        with self.assertRaises(ValueError) as context:
+            generator.validate(data)
+        self.assertIn("duplicate unit names", str(context.exception))
+
+    def test_generator_rejects_bad_lexicon_groups(self) -> None:
+        data = generator.load()
+        data["lexicon"][0] = []
+        with self.assertRaises(ValueError) as context:
+            generator.validate(data)
+        self.assertIn("must not be empty", str(context.exception))
+
+        for group in ("not a list", {"term": "particle"}, None):
+            data = generator.load()
+            data["lexicon"][0] = group
+            with self.subTest(group=group), self.assertRaises(ValueError) as context:
+                generator.validate(data)
+            self.assertIn("must be a list", str(context.exception))
+
+        for term in ("", " term", "term ", "a = b", "two\nlines", 3):
+            data = generator.load()
+            data["lexicon"][0][0] = term
+            with self.subTest(term=term), self.assertRaises(ValueError) as context:
+                generator.validate(data)
+            self.assertIn("lexicon term name", str(context.exception))
+
+    def test_generated_glossary_round_trips_structured_entries(self) -> None:
+        data = generator.load()
+        data["decimals"][0]["name"] = 'say "hi" \\ café'
+        data["lexicon"][0].append('quote "and" \\ slash')
+        source = generator.build_solidity(data)
+
+        self.assertEqual(
+            solidity_pairs(source, "numberEntries"),
+            [[item["symbol"], item["value"]] for item in data["numbers"]],
+        )
+        self.assertEqual(
+            solidity_pairs(source, "decimalEntries"),
+            [[item["name"], item["value"]] for item in data["decimals"]],
+        )
+        self.assertEqual(
+            solidity_pairs(source, "unitEntries"),
+            [[item["name"], item["value"]] for item in data["units"]],
+        )
+        self.assertEqual(solidity_strings(source, "shapeEntries"), data["shapes"])
+        self.assertEqual(solidity_groups(source, "lexiconGroups"), data["lexicon"])
+
+        output = io.StringIO()
+        run_source(generator.build_fusion(data), output=output)
+        lines = output.getvalue().splitlines()
+        self.assertEqual(lines[1], generator.numbers_line(data))
+        self.assertEqual(lines[2], generator.shapes_line(data))
+        self.assertEqual(lines[3], generator.decimals_line(data))
+        self.assertEqual(lines[4], generator.lexicon_line(data))
 
     def test_contract_text_matches_the_bytecode_output(self) -> None:
         data = generator.load()

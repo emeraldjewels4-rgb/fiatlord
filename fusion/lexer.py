@@ -9,6 +9,7 @@ their grammar rather than by indentation.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from .errors import FusionSyntaxError
 
@@ -60,21 +61,29 @@ SINGLE_CHAR = set("+-*/%=<>!(){}[],;:.")
 # Unicode superscript and subscript digits carry values like ASCII digits.
 # The lexer accepts them in number literals and normalises them before int()
 # or float() sees the text.
-SUPERSCRIPT_DIGITS = {
-    "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
-    "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
-}
-SUBSCRIPT_DIGITS = {
-    "₀": "0", "₁": "1", "₂": "2", "₃": "3", "₄": "4",
-    "₅": "5", "₆": "6", "₇": "7", "₈": "8", "₉": "9",
-}
+SUPERSCRIPT_ORDER = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+SUBSCRIPT_ORDER = "₀₁₂₃₄₅₆₇₈₉"
+SUPERSCRIPT_DIGITS = dict(zip(SUPERSCRIPT_ORDER, "0123456789"))
+SUBSCRIPT_DIGITS = dict(zip(SUBSCRIPT_ORDER, "0123456789"))
 UNICODE_DIGITS = {**SUPERSCRIPT_DIGITS, **SUBSCRIPT_DIGITS}
 ASCII_DIGITS = set("0123456789")
 DIGIT_CHARS = ASCII_DIGITS | set(UNICODE_DIGITS)
+INTEGER_TEXT = re.compile(r"[+-]?[0-9]+")
+FLOAT_TEXT = re.compile(
+    r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+)
 
 
 def _is_digit(char: str) -> bool:
     return bool(char) and char in DIGIT_CHARS
+
+
+def _is_identifier_start(char: str) -> bool:
+    return bool(char) and (char.isalpha() or char == "_")
+
+
+def _is_identifier_part(char: str) -> bool:
+    return bool(char) and (char.isalpha() or char in DIGIT_CHARS or char == "_")
 
 
 def normalize_digits(text: str) -> str:
@@ -122,7 +131,7 @@ class Lexer:
                 tokens.append(self._number())
             elif ch in "\"'":
                 tokens.append(self._string())
-            elif ch.isalpha() or ch == "_":
+            elif _is_identifier_start(ch):
                 tokens.append(self._identifier())
             else:
                 tokens.append(self._operator())
@@ -264,7 +273,7 @@ class Lexer:
     def _identifier(self) -> Token:
         start = self.pos
         line, column = self.line, self.column
-        while self._peek().isalnum() or self._peek() == "_":
+        while _is_identifier_part(self._peek()):
             self._advance()
         text = self.source[start:self.pos]
         token_type = text if text in KEYWORDS else "IDENT"
