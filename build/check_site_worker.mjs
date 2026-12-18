@@ -1628,6 +1628,10 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
     eq("hub capture writes every source status", statuses.length, 6);
     const markets = storage.calls.filter((call) => /INTO bisq_markets/.test(call.sql));
     eq("hub capture writes Bisq markets", markets.length, 2);
+    check("hub capture also cleans advisor rows",
+      storage.calls.some((call) => /DELETE FROM ai_advisor_rate WHERE window_start <= \?/.test(call.sql)) &&
+        storage.calls.some((call) => /DELETE FROM ai_advisor_budget WHERE day < \?/.test(call.sql)),
+      JSON.stringify(storage.calls.map((call) => call.sql)));
   } finally {
     restore();
   }
@@ -1652,7 +1656,9 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
     const body = jsonBody("failed hub capture", res.response, res.body);
     eq("failed hub capture status", res.response.status, 502);
     eq("failed hub capture ok", body.ok, false);
-    eq("failed hub capture writes nothing", storage.calls.length, 0);
+    check("failed hub capture writes no hub snapshot",
+      !storage.calls.some((call) => /INSERT (OR REPLACE )?INTO (hub_snapshots|hub_source_status|bisq_markets)/.test(call.sql)),
+      JSON.stringify(storage.calls.map((call) => call.sql)));
   } finally {
     restore();
   }
@@ -1740,7 +1746,9 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
   const restore = fetching(async () => new Response("upstream down", { status: 502 }));
   try {
     await worker.scheduled({}, { HUB_API_URL: "https://hub.example", DB: storage.db });
-    eq("failed hub capture writes nothing", storage.calls.length, 0);
+    check("failed hub capture writes no hub snapshot",
+      !storage.calls.some((call) => /INSERT (OR REPLACE )?INTO (hub_snapshots|hub_source_status|bisq_markets)/.test(call.sql)),
+      JSON.stringify(storage.calls.map((call) => call.sql)));
   } finally {
     restore();
   }
@@ -1907,6 +1915,8 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
     eq("advisor ok", body.ok, true);
     eq("advisor answer", body.answer, "The hub snapshot is from " + HUB_SNAPSHOT.asOf + ".");
     eq("advisor model default", body.model, "gpt-4o-mini");
+    eq("advisor returns the hub snapshot time", body.snapshotTimes?.hubAt, HUB_SNAPSHOT.asOf);
+    eq("advisor reports no price time without prices", body.snapshotTimes?.pricesAt, null);
     check("advisor does not echo the key", !res.body.includes("test-ai-key"), res.body);
     eq("advisor calls the default endpoint", upstream[0]?.url,
       "https://api.openai.com/v1/chat/completions");
@@ -2109,6 +2119,32 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
 }
 
 {
+  // The schedule cleans both advisory tables. Use a fixed clock so the delete
+  // cutoffs are exact.
+  fakeNow = Date.UTC(2026, 11, 18, 12, 0, 0);
+  const store = hubStorage(null);
+  const worker = await load();
+  let fetched = 0;
+  const restore = fetching(async () => {
+    fetched += 1;
+    throw new Error("no hub URL must not fetch");
+  });
+  try {
+    await worker.scheduled({}, { DB: store.db });
+    eq("scheduled advisor cleanup does not fetch without a hub URL", fetched, 0);
+    const rate = store.calls.filter((call) => /DELETE FROM ai_advisor_rate/.test(call.sql));
+    const budget = store.calls.filter((call) => /DELETE FROM ai_advisor_budget/.test(call.sql));
+    eq("scheduled advisor cleanup deletes expired rate rows once", rate.length, 1);
+    eq("scheduled advisor cleanup rate cutoff", rate[0]?.args?.[0], fakeNow - 60_000);
+    eq("scheduled advisor cleanup deletes past budget rows once", budget.length, 1);
+    eq("scheduled advisor cleanup budget cutoff", budget[0]?.args?.[0], "2026-12-18");
+  } finally {
+    restore();
+    fakeNow = null;
+  }
+}
+
+{
   // The shared counter lives in D1, so a fresh isolate (worker2) still sees the
   // requests another isolate (worker1) already allowed for the same visitor.
   fakeNow = realNow();
@@ -2263,6 +2299,10 @@ const HUB_CAPTURE_TOKEN = "a".repeat(64);
     const body = jsonBody("advisor cold isolate", res.response, res.body);
     eq("advisor cold isolate status", res.response.status, 200);
     eq("advisor cold isolate answer", body.answer, "Stored price answer.");
+    eq("advisor cold isolate returns the price snapshot time",
+      body.snapshotTimes?.pricesAt, new Date(priceRow.fetched_at).toISOString());
+    eq("advisor cold isolate returns the hub snapshot time",
+      body.snapshotTimes?.hubAt, HUB_SNAPSHOT.asOf);
     check("advisor cold isolate reads the price snapshot from D1",
       store.calls.some((call) => /SELECT fetched_at, prices FROM price_snapshot/.test(call.sql)),
       JSON.stringify(store.calls.map((call) => call.sql)));

@@ -105,6 +105,7 @@
       <textarea id="fh-ai-question" rows="2" maxlength="1000" placeholder="What is the latest BTC price?"></textarea>
       <div class="fh-actions"><button id="fh-ai-ask" type="button">Ask advisor</button></div>
       <p id="fh-ai-status" class="fh-note" role="status" aria-live="polite"></p>
+      <p id="fh-ai-times" class="fh-note" hidden></p>
       <pre id="fh-ai-answer" hidden></pre>
     </section>
     <style>
@@ -377,6 +378,13 @@
       var aiQuestion = document.getElementById("fh-ai-question");
       var aiStatus = document.getElementById("fh-ai-status");
       var aiAnswer = document.getElementById("fh-ai-answer");
+      var aiTimes = document.getElementById("fh-ai-times");
+      function advisorTime(value) {
+        if (!value) return "unavailable";
+        var when = new Date(value);
+        if (isNaN(when.getTime())) return "unavailable";
+        return when.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+      }
       aiBtn.addEventListener("click", function () {
         var q = aiQuestion.value.trim();
         if (!q) { aiStatus.textContent = "Type a question first."; aiStatus.className = "fh-note fh-bad"; return; }
@@ -384,6 +392,8 @@
         aiStatus.textContent = "Asking the advisor...";
         aiStatus.className = "fh-note";
         aiAnswer.hidden = true;
+        aiTimes.hidden = true;
+        aiTimes.textContent = "";
         fetch("/api/ai/advisor", {
           method: "POST",
           headers: { "content-type": "application/json", accept: "application/json" },
@@ -397,6 +407,9 @@
         }).then(function (body) {
           aiAnswer.textContent = body.answer;
           aiAnswer.hidden = false;
+          var times = body.snapshotTimes || {};
+          aiTimes.textContent = "Prices: " + advisorTime(times.pricesAt) + " \u00b7 Hub: " + advisorTime(times.hubAt);
+          aiTimes.hidden = false;
           aiStatus.textContent = "Answered by " + (body.model || "the configured model") + ".";
           aiStatus.className = "fh-note fh-ok";
         }).catch(function (err) {

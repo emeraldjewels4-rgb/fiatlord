@@ -259,7 +259,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "674076196012";
+const WORKER_ID = "b0b54390eb45";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -866,6 +866,7 @@ async function captureHub(env) {
 
 async function scheduledHubCapture(event, env) {
   await captureHub(env);
+  await cleanupAdvisorRows(env);
 }
 
 function hubCaptureAuthorized(request, env) {
@@ -890,6 +891,9 @@ async function hubCaptureRoute(request, env) {
   const auth = hubCaptureAuthorized(request, env);
   if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
   const result = await captureHub(env);
+  // Sites has no cron field, so the capture workflow is the scheduled path that
+  // also keeps the advisor tables from growing forever.
+  await cleanupAdvisorRows(env);
   return json(
     result.ok ? { ok: true, asOf: result.asOf } : { ok: false, error: result.error },
     result.status,
@@ -1209,6 +1213,8 @@ const AI_BUDGET_UPSERT =
   "INSERT INTO ai_advisor_budget (day, count) VALUES (?, 1) " +
   "ON CONFLICT(day) DO UPDATE SET count = ai_advisor_budget.count + 1 " +
   "RETURNING count";
+const AI_RATE_CLEANUP = "DELETE FROM ai_advisor_rate WHERE window_start <= ?";
+const AI_BUDGET_CLEANUP = "DELETE FROM ai_advisor_budget WHERE day < ?";
 let aiBudgetSchemaReady = null;
 function aiBudgetSchema(db) {
   if (!aiBudgetSchemaReady) {
@@ -1232,6 +1238,29 @@ function advisorMemoryBudget(day) {
   if (advisorBudgetMemory.day !== day) advisorBudgetMemory = { day, count: 0 };
   advisorBudgetMemory.count += 1;
   return advisorBudgetMemory.count;
+}
+
+// Runs from the cron trigger and the authenticated capture route (the Sites
+// schedule). It removes rate rows whose window has ended and budget rows from
+// earlier UTC days, so neither table grows without limit.
+async function cleanupAdvisorRows(env, now = Date.now()) {
+  const db = env?.DB;
+  if (!db) return { ok: false, skipped: "no DB binding" };
+  const cutoff = now - AI_RATE_LIMIT_WINDOW_MS;
+  const today = new Date(now).toISOString().slice(0, 10);
+  try {
+    await aiRateSchema(db);
+    await aiBudgetSchema(db);
+    const rate = await db.prepare(AI_RATE_CLEANUP).bind(cutoff).run();
+    const budget = await db.prepare(AI_BUDGET_CLEANUP).bind(today).run();
+    return {
+      ok: true,
+      rate: Number(rate?.meta?.changes ?? rate?.changes ?? 0),
+      budget: Number(budget?.meta?.changes ?? budget?.changes ?? 0),
+    };
+  } catch (error) {
+    return { ok: false, error: message(error) };
+  }
 }
 
 function aiDailyBudget(env) {
@@ -1390,7 +1419,16 @@ async function aiAdvisorRoute(request, env) {
     return json({ ok: false, error: "AI advisor could not answer" }, 502);
   }
   if (!reply) return json({ ok: false, error: "AI advisor returned an empty answer" }, 502);
-  return json({ ok: true, answer: reply.slice(0, AI_ANSWER_MAX_CHARS), model: cfg.model });
+  const snapshotTimes = {
+    pricesAt: context.pricesFetchedAt || null,
+    hubAt: context.hubAsOf || null,
+  };
+  return json({
+    ok: true,
+    answer: reply.slice(0, AI_ANSWER_MAX_CHARS),
+    model: cfg.model,
+    snapshotTimes,
+  });
 }
 
 export default {

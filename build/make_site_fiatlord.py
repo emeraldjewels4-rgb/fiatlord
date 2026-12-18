@@ -34,14 +34,21 @@ only then does /api/coinspot/prices reach it at all: an assets-only deploy
 answers the same URL with the SPA shell, which the page cannot parse as prices.
 The staged tree is identical either way, so this is the only place that sees it.
 
-Exit codes: 0 the staged tree matches build/web and the worker passes; 1 staged
-but incomplete (a reference with no file behind it, a refused file, or a
-leftover in the staged tree), the price request no longer routed to the worker,
-or the worker checks failed; 2 usage.
+--check also confirms build/site-fiatlord.worker.bundle.js carries the current
+worker id. The manifest deploys that bundle, not the source, so a bundle built
+before the last worker edit would otherwise ship old code without complaint.
+Run `npm run build:worker` to rebuild it.
+
+Exit codes: 0 the staged tree matches build/web, the bundle is current, and the
+worker passes; 1 staged but incomplete (a reference with no file behind it, a
+refused file, or a leftover in the staged tree), the price request no longer
+routed to the worker, the bundle is missing or stale, or the worker checks
+failed; 2 usage.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import pathlib
 import re
@@ -195,6 +202,51 @@ def route_faults() -> list[str]:
     return []
 
 
+def worker_source_id() -> tuple[str | None, str | None]:
+    """The id the current worker source hashes to, matching build/worker-id.mjs."""
+    try:
+        source = WORKER.read_text(encoding="utf-8")
+    except OSError as bad:
+        return None, f"unreadable ({bad})"
+    stamp = re.search(r'const WORKER_ID = "[0-9a-f]{12}";', source)
+    if stamp is None:
+        return None, "no `const WORKER_ID = \"<12 hex>\";` line"
+    zeroed = source.replace(stamp.group(0), 'const WORKER_ID = "000000000000";', 1)
+    return hashlib.sha256(zeroed.encode("utf-8")).hexdigest()[:12], None
+
+
+def bundle_faults() -> list[str]:
+    """The deployed bundle must carry the same worker id as the source."""
+    expected, why = worker_source_id()
+    if expected is None:
+        return [f"{WORKER.name}: cannot compute its source id ({why})"]
+    if not WORKER_BUNDLE.is_file():
+        return [f"{WORKER_BUNDLE.name}: missing; run npm run build:worker before deploying"]
+    try:
+        bundle = WORKER_BUNDLE.read_text(encoding="utf-8", errors="replace")
+    except OSError as bad:
+        return [f"{WORKER_BUNDLE.name}: unreadable ({bad})"]
+    # esbuild changes `const` to `var`; accept either spelling, but require one
+    # stamp and require it to match the current source id.
+    stamps = sorted(set(re.findall(r'\bWORKER_ID\s*=\s*"([0-9a-f]{12})"', bundle)))
+    if not stamps:
+        return [f"{WORKER_BUNDLE.name}: has no WORKER_ID stamp; run npm run build:worker"]
+    if stamps != [expected]:
+        return [f"{WORKER_BUNDLE.name}: carries worker id {', '.join(stamps)}; "
+                f"source is {expected}; run npm run build:worker"]
+    return []
+
+
+def check_bundle() -> list[str]:
+    """Report the deployed bundle's worker id against the current source."""
+    print(f"bundle   {WORKER_BUNDLE.name}  (worker id)")
+    faults = bundle_faults()
+    if not faults:
+        expected, _ = worker_source_id()
+        print(f"    the bundle carries worker id {expected}, matching the source")
+    return faults
+
+
 def check_route() -> list[str]:
     """Report where the price route is served from, and any fault in that."""
     print(f"route    {PRICES_ROUTE}  ({MANIFEST.name})")
@@ -293,10 +345,12 @@ def main() -> int:
         problems.append(f"{rel}: server-side source left in the staged tree")
 
     route: list[str] = []
+    bundle: list[str] = []
     worker_faults: list[str] = []
     if args.check:
         print(f"{len(changed)} file(s) would change, {len(stale)} would be removed; nothing written")
         route = check_route()
+        bundle = check_bundle()
         worker_faults = check_worker()
     elif changed or stale:
         print(f"staged tree updated: {len(changed)} written, {len(stale)} removed")
@@ -304,7 +358,7 @@ def main() -> int:
         print("staged tree already matched build/web")
 
     for label, lines in (("missing", problems), ("refused", refused),
-                         ("route", route), ("worker", worker_faults)):
+                         ("route", route), ("bundle", bundle), ("worker", worker_faults)):
         if lines:
             print(f"{label} {len(lines)}:")
             for line in lines:
@@ -316,6 +370,9 @@ def main() -> int:
     if route:
         print("the price route would stop reaching the worker; live quotes would "
               "silently become simulated ones")
+        return 1
+    if bundle:
+        print("the deployed Worker bundle is missing or stale; build it before shipping")
         return 1
     if worker_faults:
         print("the worker no longer behaves as the page expects; fix it before shipping")

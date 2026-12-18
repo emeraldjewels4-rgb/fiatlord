@@ -59,8 +59,10 @@ are private and never cached.
 
 Run `npm run test:supabase` and `node build/check_site_worker.mjs` to verify locally.
 Run `npm run build:worker` before using `build/site-fiatlord.deploy.json`: it now
-uploads the bundled Worker, including the pinned Supabase SDK. Wrangler's normal
-build bundles the source entrypoint automatically. This setup does not deploy or
+uploads the bundled Worker, including the pinned Supabase SDK. The staging check
+(`make_site_fiatlord.py --check`) fails when the bundle is missing or its Worker
+id does not match the source. Wrangler's normal build bundles the source
+entrypoint automatically. This setup does not deploy or
 contact a live Supabase project until a token is submitted to the endpoint.
 
 ### AI advisor
@@ -68,7 +70,9 @@ contact a live Supabase project until a token is submitted to the endpoint.
 The dashboard Worker provides `POST /api/ai/advisor` with a JSON body
 `{"question":"..."}`. It sends the question and the latest public prices and hub
 health to an OpenAI-compatible chat-completions API and returns
-`{ok:true, answer, model}`. Set `AI_API_KEY` as a Worker secret to enable it.
+`{ok:true, answer, model, snapshotTimes:{pricesAt, hubAt}}`, where each time is
+an ISO string or `null` when that snapshot is unavailable. The page shows both
+times under the answer. Set `AI_API_KEY` as a Worker secret to enable it.
 Optional `AI_API_BASE` (default `https://api.openai.com/v1`) and `AI_MODEL`
 (default `gpt-4o-mini`) select the provider and model. Without `AI_API_KEY` the
 route returns 503 and the page says the advisor is not configured. Questions are
@@ -87,9 +91,11 @@ in D1 (`ai_advisor_budget`, one row per UTC day) so many IPs cannot spend the
 whole key. The default limit is 200 requests per day; set `AI_DAILY_BUDGET` to a
 positive whole number to change it. Over the budget the route returns 429 with
 the error "The AI advisor has reached its daily budget. Try again tomorrow
-(UTC).", plus `retryAfter`, `resetsAt`, and a `Retry-After` header. If D1 is unbound or
-fails, the Worker falls back to in-memory counters for that isolate. This is an
-abuse guard, not a durable billing control.
+(UTC).", plus `retryAfter`, `resetsAt`, and a `Retry-After` header. Each Worker
+cron run and authenticated hub capture deletes expired rate rows and budget rows
+from earlier UTC days. If D1 is unbound or fails, the Worker falls back to
+in-memory counters for that isolate. This is an abuse guard, not a durable
+billing control.
 
 The page polls `GET /api/version` every five minutes and when the tab becomes
 visible. When the Worker or page hash changes after a new deployment, the page

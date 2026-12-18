@@ -439,9 +439,14 @@ hand-copied. `build/site-fiatlord` is disposable output: rebuild it from the
 sources rather than editing it, or a stale file will be uploaded silently.
 
 ```
+npm run build:worker                      # rebuild the deployed Worker bundle
 $PY build/make_site_fiatlord.py --check   # what would change; writes nothing
 $PY build/make_site_fiatlord.py           # rebuild the staged tree
 ```
+
+`--check` fails when `build/site-fiatlord.worker.bundle.js` is missing or carries
+a different Worker id than the source. The manifest deploys that bundle, so a
+stale bundle would otherwise ship old code. Rebuild it with `npm run build:worker`.
 
 The set comes from `build/web/index.html` and the same-origin files it
 references, so the PHP sources, htaccess drafts and `.bak`/`.preburn` copies
@@ -551,7 +556,9 @@ fail with that same `internal error`; stop the old process (its `node.exe`,
 Every fifteen minutes Cloudflare runs the worker's `scheduled()` handler,
 which fetches `${HUB_API_URL}/api/hub` and writes the snapshot to D1: one row in
 `hub_snapshots`, one `hub_source_status` row per source, and one `bisq_markets`
-row per market. `/api/hub` still serves the latest stored snapshot; the cron or
+row per market. Each scheduled run and authenticated capture also deletes
+expired `ai_advisor_rate` rows and `ai_advisor_budget` rows from earlier UTC
+days, so the advisor tables do not grow without limit. `/api/hub` still serves the latest stored snapshot; the cron or
 the authenticated capture route is the only thing that populates it.
 
 `HUB_API_URL` is the public origin of the read-only chain hub server:

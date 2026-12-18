@@ -197,3 +197,42 @@ test("daily-budget upsert works in real SQLite across different visitors and UTC
   }
 });
 
+test("scheduled cleanup removes old advisor rows and keeps current ones in real SQLite", async () => {
+  const fixedNow = Date.UTC(2026, 11, 18, 12, 0, 0);
+  Date.now = () => fixedNow;
+  const sqlite = freshDatabase();
+  const { db } = d1(sqlite);
+  const worker = await freshWorker();
+  sqlite.prepare("INSERT INTO ai_advisor_rate (client, window_start, count) VALUES (?, ?, ?)")
+    .run("expired", fixedNow - 60_000, 4);
+  sqlite.prepare("INSERT INTO ai_advisor_rate (client, window_start, count) VALUES (?, ?, ?)")
+    .run("current", fixedNow - 30_000, 2);
+  sqlite.prepare("INSERT INTO ai_advisor_budget (day, count) VALUES (?, ?)")
+    .run("2026-12-17", 7);
+  sqlite.prepare("INSERT INTO ai_advisor_budget (day, count) VALUES (?, ?)")
+    .run("2026-12-18", 4);
+  const realFetch = globalThis.fetch;
+  let fetched = 0;
+  globalThis.fetch = async () => {
+    fetched += 1;
+    throw new Error("scheduled cleanup without a hub URL must not fetch");
+  };
+  try {
+    await worker.scheduled({}, { DB: db });
+    assert.equal(fetched, 0);
+    const rates = sqlite
+      .prepare("SELECT client, window_start, count FROM ai_advisor_rate ORDER BY client")
+      .all()
+      .map((row) => ({ ...row }));
+    assert.deepEqual(rates, [{ client: "current", window_start: fixedNow - 30_000, count: 2 }]);
+    const budgets = sqlite
+      .prepare("SELECT day, count FROM ai_advisor_budget ORDER BY day")
+      .all()
+      .map((row) => ({ ...row }));
+    assert.deepEqual(budgets, [{ day: "2026-12-18", count: 4 }]);
+  } finally {
+    globalThis.fetch = realFetch;
+    Date.now = realNow;
+  }
+});
+

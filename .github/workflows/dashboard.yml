@@ -51,6 +51,11 @@ jobs:
       - name: Python sources parse and hold no NUL bytes
         run: python check_sources.py
 
+      # The manifest deploys the bundle, so build it fresh and let the staging
+      # check confirm its worker id matches the source.
+      - name: Build the Worker bundle
+        run: npm run build:worker
+
       - name: Staged tree matches build/web, and the worker passes
         run: python build/make_site_fiatlord.py --check
 
