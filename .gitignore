@@ -91,8 +91,8 @@
 # and tests. Python bytecode caches are generated, not source, so they stay out.
 !/fusion/
 !/fusion/**
-/fusion/__pycache__/
-/fusion/tests/__pycache__/
+/fusion/**/node_modules/
+/fusion/**/__pycache__/
 /fusion/**/*.pyc
 /fusion/native/managed/*/bin/
 /fusion/native/managed/*/obj/
@@ -102,7 +102,9 @@
 # wallets and logs still stay out of the repo even though the directory is in.
 !/chain/
 !/chain/**
-/chain/node_modules/
+/chain/**/node_modules/
+/chain/**/__pycache__/
+/chain/**/*.pyc
 /chain/data/
 /chain/keys/
 /chain/fee-wallets/

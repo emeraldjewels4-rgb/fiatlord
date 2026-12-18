@@ -29,25 +29,40 @@ const {
   findRepoRoot,
 } = require("../check-tracked-files.cjs");
 
-const SKIP_SAMPLES = [
-  "contracts/node_modules/pkg/index.js",
-  "chain/node_modules/pkg/index.js",
-  "fusion/__pycache__/cached.pyc",
-  "fusion/tests/__pycache__/cached.pyc",
-  "fusion/tools/__pycache__/cached.pyc",
-  "database/deploy/__pycache__/cached.pyc",
-  "fusion/module.pyc",
-  "fusion/native/managed/CSharp/bin/Debug/Fusion.dll",
-  "fusion/native/managed/CSharp/obj/Debug/project.assets.json",
-  "chain/data/db.json",
-  "chain/keys/generated/wallet.json",
-  "chain/fee-wallets/fee.json",
-  "chain/deploy/keys/key.json",
-  "chain/.env",
-  "chain/debug.log",
-  "database/deploy/secrets.env",
-  "database/dist/bundle.js",
+const SKIP_DIR_SUFFIXES = [
+  "native/managed/CSharp/bin",
+  "native/managed/CSharp/obj",
+  "data",
+  "keys",
+  "fee-wallets",
+  "deploy/keys",
+  "dist",
+  "pkg/dist",
 ];
+const SKIP_FILE_SUFFIXES = ["module.pyc", ".env", "debug.log", "deploy/secrets.env"];
+
+function generateSkipSamples() {
+  const directories = [];
+  const files = [];
+  for (const dir of GUARDED_DIRS) {
+    for (const name of SKIP_DIR_NAMES) {
+      directories.push({ rel: `${dir}/${name}`, gitIgnored: name !== ".git" });
+    }
+    for (const suffix of SKIP_DIR_SUFFIXES) {
+      const rel = `${dir}/${suffix}`;
+      if (SKIP_DIR_PATTERNS.some((pattern) => pattern.test(rel))) {
+        directories.push({ rel, gitIgnored: true });
+      }
+    }
+    for (const suffix of SKIP_FILE_SUFFIXES) {
+      const rel = `${dir}/${suffix}`;
+      if (SKIP_FILE_PATTERNS.some((pattern) => pattern.test(rel))) {
+        files.push({ rel });
+      }
+    }
+  }
+  return { directories, files };
+}
 
 function makeTempDir(t, prefix) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -140,36 +155,44 @@ function makeTrackedFixture(t, { tracked = {}, untracked = [], ignored = [] }) {
   return root;
 }
 
-test("tracked-file skip paths are all ignored by git", () => {
+test("generated skip paths are all ignored by git", () => {
   const root = findRepoRoot();
-  for (const sample of SKIP_SAMPLES) {
-    assert.ok(isSkippedPath(sample), `${sample} must match a skip rule`);
+  const { directories, files } = generateSkipSamples();
+  for (const { rel, gitIgnored } of directories) {
+    assert.ok(isSkippedPath(rel, { directory: true }), `${rel} must match a skip rule`);
+    if (gitIgnored) {
+      assert.doesNotThrow(
+        () => execFileSync("git", ["check-ignore", "--quiet", "--", `${rel}/sample`], { cwd: root }),
+        `${rel}/sample must be ignored by git`,
+      );
+    }
+  }
+  for (const { rel } of files) {
+    assert.ok(isSkippedPath(rel), `${rel} must match a skip rule`);
     assert.doesNotThrow(
-      () => execFileSync("git", ["check-ignore", "--quiet", "--", sample], { cwd: root }),
-      `${sample} must be ignored by git`,
+      () => execFileSync("git", ["check-ignore", "--quiet", "--", rel], { cwd: root }),
+      `${rel} must be ignored by git`,
     );
   }
   for (const pattern of SKIP_DIR_PATTERNS) {
-    const matched = SKIP_SAMPLES.some((sample) => {
-      const parts = sample.split("/");
-      for (let index = 1; index < parts.length; index += 1) {
-        if (pattern.test(parts.slice(0, index).join("/"))) return true;
-      }
-      return false;
-    });
-    assert.ok(matched, `${pattern} has no sample path`);
+    assert.ok(
+      directories.some(({ rel }) => pattern.test(rel)),
+      `${pattern} has no generated directory sample`,
+    );
   }
   for (const pattern of SKIP_FILE_PATTERNS) {
     assert.ok(
-      SKIP_SAMPLES.some((sample) => pattern.test(sample)),
-      `${pattern} has no sample path`,
+      files.some(({ rel }) => pattern.test(rel)),
+      `${pattern} has no generated file sample`,
     );
   }
   for (const name of SKIP_DIR_NAMES) {
-    assert.ok(
-      name === ".git" || SKIP_SAMPLES.some((sample) => sample.split("/").includes(name)),
-      `${name} has no sample path`,
-    );
+    for (const dir of GUARDED_DIRS) {
+      assert.ok(
+        directories.some(({ rel }) => rel === `${dir}/${name}`),
+        `${dir}/${name} has no sample`,
+      );
+    }
   }
 });
 
