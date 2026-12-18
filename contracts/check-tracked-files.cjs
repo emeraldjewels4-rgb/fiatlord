@@ -10,11 +10,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const REPO_ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-  cwd: __dirname,
-  encoding: 'utf8',
-}).trim();
-
 const SKIP_DIRS = new Set(['node_modules', '.git']);
 
 function walk(dir) {
@@ -30,16 +25,16 @@ function walk(dir) {
   return files;
 }
 
-function git(args) {
-  return execFileSync('git', ['-C', REPO_ROOT, ...args], {
+function git(repoRoot, args) {
+  return execFileSync('git', ['-C', repoRoot, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
 
-function isIgnored(rel) {
+function isIgnored(repoRoot, rel) {
   try {
-    git(['check-ignore', '--quiet', '--', rel]);
+    git(repoRoot, ['check-ignore', '--quiet', '--', rel]);
     return true;
   } catch (error) {
     if (error.status === 1) return false;
@@ -47,9 +42,9 @@ function isIgnored(rel) {
   }
 }
 
-function isTracked(rel) {
+function isTracked(repoRoot, rel) {
   try {
-    git(['ls-files', '--error-unmatch', '--', rel]);
+    git(repoRoot, ['ls-files', '--error-unmatch', '--', rel]);
     return true;
   } catch (error) {
     if (error.status === 1) return false;
@@ -57,27 +52,39 @@ function isTracked(rel) {
   }
 }
 
-const files = walk(__dirname).sort();
-let missing = 0;
+function checkTrackedFiles(contractsDir = __dirname, { log = () => {} } = {}) {
+  const repoRoot = git(contractsDir, ['rev-parse', '--show-toplevel']).trim();
+  const files = walk(contractsDir).sort();
+  const violations = [];
 
-for (const file of files) {
-  const rel = path.relative(REPO_ROOT, file).split(path.sep).join('/');
-  if (isIgnored(rel)) {
-    console.log(`IGNORED: ${rel}`);
-    missing = 1;
-    continue;
+  for (const file of files) {
+    const rel = path.relative(repoRoot, file).split(path.sep).join('/');
+    if (isIgnored(repoRoot, rel)) {
+      log(`IGNORED: ${rel}`);
+      violations.push({ kind: 'IGNORED', rel });
+      continue;
+    }
+    if (!isTracked(repoRoot, rel)) {
+      log(`UNTRACKED: ${rel}`);
+      violations.push({ kind: 'UNTRACKED', rel });
+      continue;
+    }
+    log(`tracked: ${rel}`);
   }
-  if (!isTracked(rel)) {
-    console.log(`UNTRACKED: ${rel}`);
-    missing = 1;
-    continue;
-  }
-  console.log(`tracked: ${rel}`);
+  return violations;
 }
 
-if (missing) {
-  console.log();
-  console.log('FAIL: contracts files are ignored or untracked.');
-  console.log('Add them to the root .gitignore whitelist and commit them.');
-  process.exit(1);
+if (require.main === module) {
+  const violations = checkTrackedFiles(__dirname, { log: console.log });
+  if (violations.length) {
+    console.log();
+    console.log('FAIL: contracts files are ignored or untracked.');
+    console.log('Add them to the root .gitignore whitelist and commit them.');
+    process.exit(1);
+  }
 }
+
+module.exports = {
+  walk,
+  checkTrackedFiles,
+};

@@ -11,7 +11,8 @@ amount after 1000 years of simple 1% yearly inflation (11x). It reverts when
 and runtime bytecode hashes. After changing `RealityMine.sol`, run
 `npm run build:reality-mine` in `contracts/` and review the record diff.
 `npm run check:reality-mine` fails when the source or recorded hashes drift,
-and `npm test` runs that check.
+and runs the RealityMine build-record tests. CI runs it as a separate step;
+`npm test` does not repeat that build-record check.
 
 ## Solidarity glossary
 
@@ -37,8 +38,9 @@ cd contracts && npm run build:solidarity
 The first rewrites `Solidarity.sol`. The second rewrites
 `Solidarity.build.json` with the new hashes. The second command also fails if
 the runtime bytecode is above 24,576 bytes, the EIP-170 deployment limit.
-`npm test` fails while the source or the recorded hashes do not match the data
-file, and the Fusion test suite fails while `Solidarity.sol` differs from the
+`npm test` fails while `Solidarity.sol` does not match the data file,
+`npm run check:solidarity` fails while the source or the recorded hashes drift,
+and the Fusion test suite fails while `Solidarity.sol` differs from the
 generated text.
 
 ## NightOwlBridge testnet deployment
@@ -262,6 +264,8 @@ After a source edit, run `npm run build:nightowl-bridge` and review the diff to
 ## Tests
 
 Run `npm ci` once, then `npm test`. It runs the MetaKakoon cycle tests, the
-Solidarity runtime test, the RealityMine runtime and build-record tests, the
-NightOwlBridge contract test and the deploy script input, record, verify and
-source publication tests.
+Solidarity runtime test, the RealityMine runtime tests, the NightOwlBridge
+contract test, the deploy script input, record, verify and source publication
+tests, and the CI coverage and guard failure tests. The build-record checks run
+through the `check:*` scripts and CI runs them as separate steps; `npm test`
+does not repeat the NightOwlBridge or RealityMine build-record checks.

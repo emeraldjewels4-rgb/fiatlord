@@ -3,56 +3,82 @@
 // Fails when:
 // - a check:* script has no CI step that runs it,
 // - a file in contracts/test/ is missing from the npm test script,
-// - a CI check step has no line in the job summary.
+// - a CI check step has no line in its job summary,
+// - a summary line points to a missing step id,
+// - a CI npm command uses a script missing from package.json.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const CONTRACTS_DIR = path.resolve(__dirname, "..");
-const REPO_ROOT = path.resolve(CONTRACTS_DIR, "..");
-const pkg = JSON.parse(fs.readFileSync(path.join(CONTRACTS_DIR, "package.json"), "utf8"));
-const workflow = fs.readFileSync(
-  path.join(REPO_ROOT, ".github/workflows/contracts-ci.yml"),
-  "utf8",
-);
-
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function cycleJobSteps() {
+function workflowJobs(workflow) {
   const lines = workflow.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^  cycle-tests:\s*$/.test(line));
-  assert.notEqual(start, -1, "cycle-tests job not found in contracts-ci.yml");
-  const end = lines.findIndex(
-    (line, index) => index > start && /^  [A-Za-z0-9_-]+:\s*$/.test(line),
-  );
-  const section = lines.slice(start + 1, end === -1 ? undefined : end);
-  const steps = [];
-  let current = null;
-  for (const line of section) {
-    const stepStart = line.match(/^      - name:\s*(.*)$/);
-    if (stepStart) {
-      current = { name: stepStart[1].trim(), id: null, run: "" };
-      steps.push(current);
+  const start = lines.findIndex((line) => /^jobs:\s*$/.test(line));
+  assert.notEqual(start, -1, "jobs section not found in contracts-ci.yml");
+  const jobs = {};
+  let currentJob = null;
+  let currentStep = null;
+  let inRunBlock = false;
+
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (/^\S/.test(line) && line.trim() !== "") break;
+
+    const jobMatch = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    if (jobMatch) {
+      currentJob = jobMatch[1];
+      jobs[currentJob] = [];
+      currentStep = null;
+      inRunBlock = false;
       continue;
     }
-    if (!current) continue;
-    const idMatch = line.match(/^        id:\s*(\S+)\s*$/);
-    if (idMatch) {
-      current.id = idMatch[1];
+    if (!currentJob) continue;
+
+    const stepMatch = line.match(/^      - ([A-Za-z0-9_-]+):\s*(.*)$/);
+    if (stepMatch) {
+      currentStep = { name: "", id: null, run: "" };
+      jobs[currentJob].push(currentStep);
+      inRunBlock = false;
+      applyStepKey(currentStep, stepMatch[1], stepMatch[2]);
       continue;
     }
-    const runMatch = line.match(/^        run:\s*(.*)$/);
-    if (runMatch) {
-      current.run = runMatch[1].trim();
+    if (!currentStep) continue;
+
+    const keyMatch = line.match(/^        ([A-Za-z0-9_-]+):\s*(.*)$/);
+    if (keyMatch) {
+      applyStepKey(currentStep, keyMatch[1], keyMatch[2]);
       continue;
     }
-    current.run += "\n" + line.trim();
+    if (inRunBlock && /^          /.test(line)) {
+      currentStep.run += "\n" + line.trim();
+    }
   }
-  return steps;
+  return jobs;
+
+  function applyStepKey(step, key, value) {
+    const trimmed = value.trim();
+    if (key === "name") {
+      step.name = trimmed;
+      inRunBlock = false;
+    } else if (key === "id") {
+      step.id = trimmed;
+      inRunBlock = false;
+    } else if (key === "run") {
+      step.run = trimmed;
+      inRunBlock = /^[|>]/.test(trimmed);
+    } else {
+      inRunBlock = false;
+    }
+  }
+}
+
+function allSteps(jobs) {
+  return Object.values(jobs).flat();
 }
 
 function runsCommand(step, command) {
@@ -63,8 +89,17 @@ function runsCommand(step, command) {
   return pattern.test(step.run);
 }
 
-test("every check:* script has a CI step", () => {
-  const steps = cycleJobSteps();
+function readContext(contractsDir, repoRoot) {
+  const pkg = JSON.parse(fs.readFileSync(path.join(contractsDir, "package.json"), "utf8"));
+  const workflow = fs.readFileSync(
+    path.join(repoRoot, ".github/workflows/contracts-ci.yml"),
+    "utf8",
+  );
+  return { contractsDir, repoRoot, pkg, workflow };
+}
+
+function checkCheckScriptsHaveSteps({ pkg, workflow }) {
+  const steps = allSteps(workflowJobs(workflow));
   const checkScripts = Object.keys(pkg.scripts).filter((name) => name.startsWith("check:"));
   assert.ok(checkScripts.length > 0, "package.json has no check:* scripts");
   for (const name of checkScripts) {
@@ -74,10 +109,10 @@ test("every check:* script has a CI step", () => {
       `CI has no step that runs "${command}"`,
     );
   }
-});
+}
 
-test("every test file under contracts/test is listed in npm test", () => {
-  const testDir = path.join(CONTRACTS_DIR, "test");
+function checkTestFilesListed({ contractsDir, pkg }) {
+  const testDir = path.join(contractsDir, "test");
   const testFiles = fs
     .readdirSync(testDir, { withFileTypes: true })
     .filter((entry) => entry.isFile())
@@ -91,29 +126,101 @@ test("every test file under contracts/test is listed in npm test", () => {
       `test/${file} is missing from the npm test script`,
     );
   }
-});
+}
 
-test("every CI check step has a summary line", () => {
-  const steps = cycleJobSteps();
-  const report = steps.find((step) => step.run.includes("GITHUB_STEP_SUMMARY"));
-  assert.ok(report, "CI has no step that writes GITHUB_STEP_SUMMARY");
-  const summaryIds = new Set(
-    [...report.run.matchAll(/steps\.([A-Za-z0-9_]+)\.outcome/g)].map((match) => match[1]),
-  );
+function checkCheckStepsHaveSummaries({ workflow }) {
+  const jobs = workflowJobs(workflow);
+  let totalCheckSteps = 0;
 
-  const checkSteps = steps.filter(
-    (step) =>
-      step !== report &&
-      (runsCommand(step, "npm test") ||
-        /(^|[\s;&|])npm run check(?=$|[\s;&|:])/.test(step.run) ||
-        /\bnpm run check:/.test(step.run)),
-  );
-  assert.ok(checkSteps.length > 0, "CI has no check or test steps");
-  for (const step of checkSteps) {
-    assert.ok(step.id, `CI step "${step.name}" has no id`);
-    assert.ok(
-      summaryIds.has(step.id),
-      `CI step "${step.name}" (id ${step.id}) has no summary line`,
+  for (const [jobName, steps] of Object.entries(jobs)) {
+    const reports = steps.filter((step) => step.run.includes("GITHUB_STEP_SUMMARY"));
+    const summaryIds = new Set();
+    for (const report of reports) {
+      for (const match of report.run.matchAll(/steps\.([A-Za-z0-9_]+)\.outcome/g)) {
+        summaryIds.add(match[1]);
+      }
+    }
+
+    const stepIds = new Set(steps.map((step) => step.id).filter(Boolean));
+    for (const id of summaryIds) {
+      assert.ok(
+        stepIds.has(id),
+        `CI job "${jobName}" summary references missing step id "${id}"`,
+      );
+    }
+
+    const checkSteps = steps.filter(
+      (step) =>
+        !reports.includes(step) &&
+        (runsCommand(step, "npm test") ||
+          /(^|[\s;&|])npm run check(?=$|[\s;&|:])/.test(step.run) ||
+          /\bnpm run check:/.test(step.run)),
     );
+    totalCheckSteps += checkSteps.length;
+    if (checkSteps.length === 0) continue;
+
+    assert.ok(
+      reports.length > 0,
+      `CI job "${jobName}" has check steps but no GITHUB_STEP_SUMMARY step`,
+    );
+    for (const step of checkSteps) {
+      assert.ok(step.id, `CI step "${step.name}" has no id`);
+      assert.ok(
+        summaryIds.has(step.id),
+        `CI step "${step.name}" (id ${step.id}) has no summary line`,
+      );
+    }
   }
-});
+  assert.ok(totalCheckSteps > 0, "CI has no check or test steps");
+}
+
+function checkCiCommandsDefined({ pkg, workflow }) {
+  const scripts = pkg.scripts || {};
+  for (const [jobName, steps] of Object.entries(workflowJobs(workflow))) {
+    for (const step of steps) {
+      for (const match of step.run.matchAll(/\bnpm run\s+([A-Za-z0-9:._-]+)/g)) {
+        const script = match[1];
+        assert.ok(
+          Object.prototype.hasOwnProperty.call(scripts, script),
+          `CI step "${step.name || jobName}" runs "npm run ${script}", but package.json has no script "${script}"`,
+        );
+      }
+      if (/\bnpm test\b/.test(step.run)) {
+        assert.ok(
+          Object.prototype.hasOwnProperty.call(scripts, "test"),
+          `CI step "${step.name || jobName}" runs "npm test", but package.json has no test script`,
+        );
+      }
+    }
+  }
+}
+
+if (require.main === module) {
+  const context = readContext(path.resolve(__dirname, ".."), path.resolve(__dirname, "../.."));
+
+  test("every check:* script has a CI step", () => {
+    checkCheckScriptsHaveSteps(context);
+  });
+
+  test("every test file under contracts/test is listed in npm test", () => {
+    checkTestFilesListed(context);
+  });
+
+  test("every CI check step has a summary line", () => {
+    checkCheckStepsHaveSummaries(context);
+  });
+
+  test("every CI npm command is defined in package.json", () => {
+    checkCiCommandsDefined(context);
+  });
+}
+
+module.exports = {
+  readContext,
+  workflowJobs,
+  runsCommand,
+  checkCheckScriptsHaveSteps,
+  checkTestFilesListed,
+  checkCheckStepsHaveSummaries,
+  checkCiCommandsDefined,
+};
