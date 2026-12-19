@@ -13,6 +13,7 @@
 
 import { chmod, mkdir, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { Wallet } from "ethers";
 import { Chain } from "../src/chain.ts";
@@ -233,7 +234,22 @@ async function main() {
   let finalOperatorTopUps = 0;
   let zeroBalanceWaits = 0;
   let nonzeroTopUps = 0;
+  let zeroBalanceWaitMs = 0;
+  let maxZeroBalanceWaitMs = 0;
   const pendingNonces = new Map();
+
+  async function waitForRefill(balance) {
+    const startedAt = performance.now();
+    const waited = await waitForEmptyRefill(balance);
+    if (!waited) {
+      nonzeroTopUps += 1;
+      return;
+    }
+    const elapsedMs = performance.now() - startedAt;
+    zeroBalanceWaits += 1;
+    zeroBalanceWaitMs += elapsedMs;
+    maxZeroBalanceWaitMs = Math.max(maxZeroBalanceWaitMs, elapsedMs);
+  }
 
   function nonceFor(address) {
     const used = pendingNonces.get(address) ?? 0;
@@ -295,8 +311,7 @@ async function main() {
         if (balance < need) {
           const target = operatorAmount > need ? operatorAmount : need;
           const topUp = target - balance;
-          if (await waitForEmptyRefill(balance)) zeroBalanceWaits += 1;
-          else nonzeroTopUps += 1;
+          await waitForRefill(balance);
           send(faucetWallet, operator.wallet.address, topUp);
           faucetTransfers += 1;
           refills += 1;
@@ -329,8 +344,7 @@ async function main() {
     for (const operator of operatorWallets) {
       const balance = chain.stateView.balance(operator.wallet.address);
       if (balance < operatorAmount) {
-        if (await waitForEmptyRefill(balance)) zeroBalanceWaits += 1;
-        else nonzeroTopUps += 1;
+        await waitForRefill(balance);
         send(faucetWallet, operator.wallet.address, operatorAmount - balance);
         faucetTransfers += 1;
         finalOperatorTopUps += 1;
@@ -415,6 +429,8 @@ async function main() {
       realRefillWaitSeconds: REFILL_TIMER_MS / 1000,
       zeroBalanceWaits,
       nonzeroTopUps,
+      zeroBalanceWaitMs,
+      maxZeroBalanceWaitMs,
       faucetAllocation: formatUnits(faucetAllocation),
       faucetWallet: rel(faucet.nightowl.file),
       faucetEvmWallet: rel(faucet.evm.file),

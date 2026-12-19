@@ -14,6 +14,7 @@
     "mine": "node src/cli.ts mine",
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "test:generator:full": "DRUGHUB_FULL_GENERATOR_TEST=1 node --test --test-concurrency=1 test/generate-drughub-wallets.test.ts",
     "test:watch": "node --test --watch test/*.test.ts"
   },
   "devDependencies": {

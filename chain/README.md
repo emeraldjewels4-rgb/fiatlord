@@ -147,6 +147,10 @@ Useful flags:
 - `--counts <operators,admins,deployment,treasury,users>` overrides the role
   wallet counts for smaller verification runs.
 
+Run the optional full-scale smoke test with `npm run test:generator:full`. It
+uses the default 6 operators and 690 wallet pairs, takes about 12 seconds, and
+is not part of the fast `npm test` run.
+
 Refills continue with no reward halving. The requested empty-wallet delay is
 `0.00001` seconds (`0.01` ms), but Node's `setTimeout` timer floor clamps delays
 below `1` ms to `1` ms. The real refill wait is therefore `1` ms (`0.001`
