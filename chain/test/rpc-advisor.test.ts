@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
+import { ADVISOR_DAILY_BUDGET_FILE } from "../src/advisor-budget.ts";
 import {
   AI_SYSTEM_PROMPT,
   advisorSettings,
@@ -605,6 +608,142 @@ test("advisor post enforces a daily UTC budget before upstream calls", async () 
   } finally {
     Date.now = realNow;
     await node.stop();
+  }
+});
+
+test("advisor daily budget persists across a node restart on the same UTC day", async () => {
+  let upstreamCalls = 0;
+  const makeAdvisor = () =>
+    createAiAdvisor(
+      { AI_API_KEY: "paid-key" },
+      {
+        fetchImpl: async () => {
+          upstreamCalls += 1;
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: "Restart answer." } }] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      },
+    );
+  const config = await testConfig({ rpc: { advisorEnabled: true } });
+  const nodeId = "f6f6f6f6f6f6f6f6";
+  const realNow = Date.now;
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  let node: Awaited<ReturnType<typeof startNode>> | null = null;
+  try {
+    node = await startNode({
+      config,
+      nodeId,
+      log: silentLogger,
+      advisor: makeAdvisor(),
+      advisorDailyBudget: 2,
+    });
+    let base = `http://127.0.0.1:${node.ports.rpc}`;
+    Date.now = () => now;
+    for (let index = 0; index < 2; index += 1) {
+      const answer = await postJson(`${base}/api/ai/advisor`, { question: `before restart ${index}` });
+      assert.equal(answer.status, 200);
+    }
+    await node.stop();
+    node = null;
+
+    Date.now = realNow;
+    node = await startNode({
+      config,
+      nodeId,
+      log: silentLogger,
+      advisor: makeAdvisor(),
+      advisorDailyBudget: 2,
+    });
+    base = `http://127.0.0.1:${node.ports.rpc}`;
+    Date.now = () => now;
+    const limitedResponse = await fetch(`${base}/api/ai/advisor`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question: "after restart" }),
+    });
+    assert.equal(limitedResponse.status, 429);
+    const limited = (await limitedResponse.json()) as any;
+    assert.equal(limited.code, "advisor_daily_budget");
+    assert.equal(limited.resetsAt, "2026-12-20T00:00:00.000Z");
+    assert.equal(upstreamCalls, 2);
+
+    const saved = JSON.parse(
+      await readFile(join(config.dataDir, ADVISOR_DAILY_BUDGET_FILE), "utf8"),
+    );
+    assert.deepEqual(saved, { version: 1, day: "2026-12-19", count: 2 });
+  } finally {
+    Date.now = realNow;
+    if (node) await node.stop();
+  }
+});
+
+test("advisor daily budget UTC rollover resets the persisted count across a restart", async () => {
+  let upstreamCalls = 0;
+  const makeAdvisor = () =>
+    createAiAdvisor(
+      { AI_API_KEY: "paid-key" },
+      {
+        fetchImpl: async () => {
+          upstreamCalls += 1;
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: "Rollover answer." } }] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      },
+    );
+  const config = await testConfig({ rpc: { advisorEnabled: true } });
+  const nodeId = "f7f7f7f7f7f7f7f7";
+  const realNow = Date.now;
+  const dayOne = Date.UTC(2026, 11, 19, 23, 59, 0);
+  const dayTwo = Date.UTC(2026, 11, 20, 0, 0, 1);
+  let node: Awaited<ReturnType<typeof startNode>> | null = null;
+  try {
+    node = await startNode({
+      config,
+      nodeId,
+      log: silentLogger,
+      advisor: makeAdvisor(),
+      advisorDailyBudget: 1,
+    });
+    let base = `http://127.0.0.1:${node.ports.rpc}`;
+    Date.now = () => dayOne;
+    const allowed = await postJson(`${base}/api/ai/advisor`, { question: "day one" });
+    assert.equal(allowed.status, 200);
+    const over = await postJson(`${base}/api/ai/advisor`, { question: "day one over budget" });
+    assert.equal(over.status, 429);
+    assert.equal(over.body.code, "advisor_daily_budget");
+    assert.equal(over.body.resetsAt, "2026-12-20T00:00:00.000Z");
+    await node.stop();
+    node = null;
+
+    Date.now = realNow;
+    node = await startNode({
+      config,
+      nodeId,
+      log: silentLogger,
+      advisor: makeAdvisor(),
+      advisorDailyBudget: 1,
+    });
+    base = `http://127.0.0.1:${node.ports.rpc}`;
+    Date.now = () => dayTwo;
+    const nextDay = await postJson(`${base}/api/ai/advisor`, { question: "day two" });
+    assert.equal(nextDay.status, 200);
+    const overAgain = await postJson(`${base}/api/ai/advisor`, { question: "day two over budget" });
+    assert.equal(overAgain.status, 429);
+    assert.equal(overAgain.body.code, "advisor_daily_budget");
+    assert.equal(overAgain.body.resetsAt, "2026-12-21T00:00:00.000Z");
+    assert.equal(upstreamCalls, 2);
+
+    const saved = JSON.parse(
+      await readFile(join(config.dataDir, ADVISOR_DAILY_BUDGET_FILE), "utf8"),
+    );
+    assert.deepEqual(saved, { version: 1, day: "2026-12-20", count: 1 });
+  } finally {
+    Date.now = realNow;
+    if (node) await node.stop();
   }
 });
 

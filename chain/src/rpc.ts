@@ -13,6 +13,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { AdvisorDailyBudgetStore } from "./advisor-budget.ts";
 import { createAiAdvisor } from "./advisor.mjs";
 import type { AiAdvisor } from "./advisor.mjs";
 import { AudLiquidityLedger, parseAudAmount, parseAudCents } from "./aud-liquidity.ts";
@@ -82,8 +83,8 @@ export class RpcServer {
   private readonly operatorToken: string | null;
   private readonly advisor: AiAdvisor;
   private readonly advisorDailyBudget: number;
+  private readonly advisorBudget: AdvisorDailyBudgetStore;
   private readonly advisorRate = new Map<string, { start: number; count: number }>();
-  private advisorDaily: { day: string; count: number } = { day: "", count: 0 };
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
     this.chain = chain;
@@ -102,6 +103,7 @@ export class RpcServer {
     this.advisorDailyBudget = parseAdvisorDailyBudget(
       deps.advisorDailyBudget !== undefined ? deps.advisorDailyBudget : process.env.AI_DAILY_BUDGET,
     );
+    this.advisorBudget = new AdvisorDailyBudgetStore(config.dataDir);
     this.quoteService =
       deps.quoteService ??
       (config.fiat.enabled
@@ -125,6 +127,7 @@ export class RpcServer {
 
   async start(): Promise<number> {
     if (this.server) return this.listeningPort;
+    await this.advisorBudget.load();
 
     const server = createServer((request, response) => {
       void this.handle(request, response).catch((error: unknown) => {
@@ -395,7 +398,7 @@ export class RpcServer {
             "AI advisor requests are disabled on this node; set rpc.advisorEnabled or CHAIN_RPC_ADVISOR=1, or set CHAIN_OPERATOR_TOKEN",
         });
         this.checkAdvisorRate(request);
-        this.checkAdvisorBudget();
+        await this.checkAdvisorBudget();
         const body = readBodyObject(await readJson(request));
         const asOf = new Date().toISOString();
         const context = {
@@ -602,14 +605,11 @@ export class RpcServer {
     bucket.count += 1;
   }
 
-  private checkAdvisorBudget(): void {
+  private async checkAdvisorBudget(): Promise<void> {
     const now = Date.now();
     const day = new Date(now).toISOString().slice(0, 10);
-    if (this.advisorDaily.day !== day) {
-      this.advisorDaily = { day, count: 0 };
-    }
-    this.advisorDaily.count += 1;
-    if (this.advisorDaily.count > this.advisorDailyBudget) {
+    const reservation = await this.advisorBudget.reserve(day, this.advisorDailyBudget);
+    if (!reservation.allowed) {
       const resetMs = Date.parse(`${day}T00:00:00.000Z`) + 86_400_000;
       const retryAfter = Math.max(1, Math.ceil((resetMs - now) / 1000));
       throw new AdvisorBudgetError(retryAfter, new Date(resetMs).toISOString());
@@ -697,7 +697,14 @@ function errorStatus(error: unknown): number {
   }
   if (code === "advisor_not_configured") return 503;
   if (code === "advisor_upstream" || code === "advisor_empty") return 502;
-  if (code === "bad_liquidity_state" || code === "liquidity_store_failed") return 500;
+  if (
+    code === "bad_liquidity_state" ||
+    code === "liquidity_store_failed" ||
+    code === "bad_advisor_budget_state" ||
+    code === "advisor_budget_store_failed"
+  ) {
+    return 500;
+  }
   if (code === "rate_limited" || code === "advisor_daily_budget") return 429;
   if (code === "timeout") return 504;
   if (code === "internal_error") return 500;

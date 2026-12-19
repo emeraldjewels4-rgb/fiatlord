@@ -315,8 +315,9 @@ Worker. Set `AI_DAILY_BUDGET` to a positive whole number to change it. Over the
 budget the route returns 429 `advisor_daily_budget` with the error "The AI
 advisor has reached its daily budget. Try again tomorrow (UTC).", plus
 `retryAfter`, `resetsAt`, and a `Retry-After` header before any upstream call.
-The daily count is in process memory, so it resets at UTC midnight or when the
-node restarts. `GET /api/ai/advisor` stays public, is not rate-limited, and
+The daily count is saved in `advisor-daily-budget.json` in the node data
+directory, so a restart on the same UTC day keeps the count. A new UTC day
+starts at zero. `GET /api/ai/advisor` stays public, is not rate-limited, and
 reports `dailyBudget`. A missing key is reported by GET as `configured: false`;
 with access, POST returns 503 with code `advisor_not_configured`.
 
