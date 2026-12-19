@@ -194,6 +194,44 @@ test("rotates operators across batches and groups refills per operator", async (
   await assertSecretModes(outDir);
 });
 
+test("rejects invalid generator flags before creating output", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "drughub-generator-invalid-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const batchError = /--batch must be a positive integer/;
+  const countsError = /--counts must list non-negative integers for operators,admins,deployment,treasury,users with at least one operator/;
+  const cases: { name: string; args: string[]; error: RegExp }[] = [
+    { name: "zero batch", args: ["--batch", "0"], error: batchError },
+    { name: "negative batch", args: ["--batch", "-1"], error: batchError },
+    { name: "fractional batch", args: ["--batch", "1.5"], error: batchError },
+    { name: "non-numeric batch", args: ["--batch", "many"], error: batchError },
+    { name: "wrong counts length", args: ["--counts", "1,1,1,1"], error: countsError },
+    { name: "negative count", args: ["--counts", "1,-1,1,1,1"], error: countsError },
+    { name: "fractional count", args: ["--counts", "1,2.5,1,1,1"], error: countsError },
+    { name: "non-numeric count", args: ["--counts", "1,abc,1,1,1"], error: countsError },
+    { name: "no operators", args: ["--counts", "0,1,1,1,1"], error: countsError },
+    { name: "negative operator amount", args: ["--operator-amount", "-1"], error: /invalid NIGHTOWL amount -1/ },
+    { name: "too many amount decimals", args: ["--operator-amount", "1.000000001"], error: /invalid NIGHTOWL amount 1\.000000001/ },
+    { name: "non-numeric operator amount", args: ["--operator-amount", "abc"], error: /invalid NIGHTOWL amount abc/ },
+  ];
+
+  for (const [index, scenario] of cases.entries()) {
+    const outDir = join(root, `out-${index}`);
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        ["scripts/generate-drughub-wallets.mjs", "--out", outDir, ...scenario.args],
+        { cwd: CHAIN_DIR, timeout: 30_000, maxBuffer: 5 * 1024 * 1024 },
+      ),
+      (error: Error & { code?: number; stderr?: string }) => {
+        assert.equal(error.code, 1, `${scenario.name}: exit code`);
+        assert.match(error.stderr ?? "", scenario.error, scenario.name);
+        return true;
+      },
+    );
+    await assert.rejects(stat(outDir), { code: "ENOENT" }, `${scenario.name}: must not create output`);
+  }
+});
+
 if (RUN_FULL_SCALE) {
   test("full-scale default generator fills 6 operators and 690 wallet pairs", async (t) => {
     const outDir = await mkdtemp(join(tmpdir(), "drughub-generator-full-test-"));
