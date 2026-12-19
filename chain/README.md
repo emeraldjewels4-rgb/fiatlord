@@ -233,7 +233,7 @@ only; they do not issue AUD or change chain state.
 | GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`) |
 | GET | `/api/liquidity` | External AUD backing and trade-liquidity summary |
 | POST | `/api/liquidity/place` | Record an external AUD placement (`aud` or `audCents`; needs an operator flag or token) |
-| POST | `/api/liquidity/settle-fee` | Collect the AUD trade fee for a move quote (`from`, `to`, `tradeCents`; needs an operator flag or token) |
+| POST | `/api/liquidity/settle-fee` | Collect the AUD trade fee for a move quote (`from`, `to`, `tradeCents` and required `reference` or `paymentReference`; needs an operator flag or token) |
 | POST | `/api/liquidity/move-quote` | Assessment-only move quote; returns liquidity and fee, does not move funds |
 | GET | `/api/ai/advisor` | Advisor configured status (never exposes the key) |
 | POST | `/api/ai/advisor` | Ask the shared AI advisor with chain and liquidity context (needs an operator flag or token; tokenless calls are rate-limited) |
@@ -274,13 +274,19 @@ not require liquidity: `basis` is `"fee-only"` when the ledger is empty and
 
 `POST /api/liquidity/settle-fee` takes the same `from`, `to` and `tradeCents`
 and collects the assessed AUD trade fee as a persisted ledger settlement. It
-accepts an optional operator payment `reference` (also `paymentReference`). A
-repeated reference for the same move returns the original settlement with
-`duplicate: true` and does not collect again; reusing a reference for a
-different move returns 409 `settlement_reference_conflict`. Each settlement
+requires an operator payment `reference` (also `paymentReference`). A missing or
+blank reference returns 400 `bad_request` and collects no fee. Every settlement
+has a reference, so a repeated reference for the same move returns the original
+settlement with `duplicate: true` and does not collect again; reusing a
+reference for a different move returns 409 `settlement_reference_conflict`.
+Each settlement
 records `settlementId`, `reference`, `settledAt`, the move details and the fee
-split, and `GET /api/liquidity` exposes the persisted records in
-`feeSettlementHistory`. The response has `settlement.settled: true`,
+split. The protected ledger and operator responses keep `reference`.
+`GET /api/liquidity` exposes the latest 100 persisted records in
+`feeSettlementHistory` without `reference`; settlement IDs, timestamps and fee
+totals stay public. The ledger keeps a compact reference index for up to 10,000
+older references, so trimmed payment references stay idempotent and the ledger
+file and response stay bounded. The response has `settlement.settled: true`,
 `settlement.assessmentOnly: false`, and `settlement.fee.status: "collected"`;
 the fee is split into NIGHTOWL and Loveriver buckets and counted in
 `summary.feesCollected` (`collectedCents`, `nightowlCents`, `loveriverCents`,
@@ -1429,8 +1435,9 @@ fabricated price. The integer fee calculator has no trade-size cap.
 
 Quotes return `assessed-not-collected` amounts and executable route amounts are
 unchanged; no wallet transfers are constructed. `POST /api/liquidity/settle-fee`
-records the fee as collected in the persisted AUD ledger, split into NIGHTOWL
-and Loveriver buckets, and returns `fee.status: "collected"`. The node does not
+requires a payment reference, records the fee as collected in the persisted AUD
+ledger, split into NIGHTOWL and Loveriver buckets, and returns
+`fee.status: "collected"`. The node does not
 custody or transfer external AUD; external payment remains an operator action.
 AUD allocations are not BTC transfers. Protocol fees remain governed by the
 existing chain policy. Invalid spreads are rejected explicitly instead of

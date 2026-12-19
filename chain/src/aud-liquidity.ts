@@ -35,6 +35,10 @@ export const AUD_MOVE_QUOTE_FEE_STATUS = "assessed-not-collected" as const;
 export const AUD_SETTLED_FEE_STATUS = "collected" as const;
 export const AUD_MOVE_QUOTE_POLICY = "fee-only-when-liquidity-absent" as const;
 export const AUD_SETTLEMENT_REFERENCE_MAX = 200;
+/** Full settlement records kept in the ledger and returned in history. */
+export const AUD_SETTLEMENT_HISTORY_LIMIT = 100;
+/** Compact older references kept so trimmed payment references stay idempotent. */
+export const AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT = 10_000;
 
 export interface AudLiquidityState {
   version: 1;
@@ -45,6 +49,7 @@ export interface AudLiquidityState {
   feeLoveriverCents: string;
   feeSettlements: number;
   feeSettlementRecords: AudFeeSettlement[];
+  feeSettlementReferences?: AudSettlementReferenceRecord[];
 }
 
 export interface AudFeesCollected {
@@ -123,6 +128,25 @@ export interface AudFeeSettlementResult {
   summary: AudLiquiditySummary;
 }
 
+export interface AudSettlementReferenceRecord {
+  settlementId: string;
+  reference: string;
+  settledAt: string;
+  from: string;
+  to: string;
+  tradeCents: string;
+  basis: "liquidity-and-fee" | "fee-only";
+  feeTotalCents: string;
+  feeNightowlCents: string;
+  feeLoveriverCents: string;
+}
+
+export type AudPublicFeeSettlement = Omit<AudFeeSettlement, "reference">;
+
+export type AudPublicLiquiditySummary = Omit<AudLiquiditySummary, "feeSettlementHistory"> & {
+  feeSettlementHistory: AudPublicFeeSettlement[];
+};
+
 type Persist = (state: AudLiquidityState) => Promise<void>;
 
 function emptyState(): AudLiquidityState {
@@ -135,6 +159,7 @@ function emptyState(): AudLiquidityState {
     feeLoveriverCents: "0",
     feeSettlements: 0,
     feeSettlementRecords: [],
+    feeSettlementReferences: [],
   };
 }
 
@@ -178,13 +203,17 @@ function parseAssetSymbol(value: unknown, label: string): string {
   return symbol;
 }
 
-function parseSettlementReference(value: unknown): string | null {
-  if (value === undefined || value === null) return null;
+function parseSettlementReference(value: unknown): string {
+  if (value === undefined || value === null) {
+    throw new ChainError("reference is required", "bad_request");
+  }
   if (typeof value !== "string") {
     throw new ChainError("reference must be a string", "bad_request");
   }
   const reference = value.trim();
-  if (reference.length === 0) return null;
+  if (reference.length === 0) {
+    throw new ChainError("reference is required", "bad_request");
+  }
   if (reference.length > AUD_SETTLEMENT_REFERENCE_MAX) {
     throw new ChainError(
       `reference must be ${AUD_SETTLEMENT_REFERENCE_MAX} characters or fewer`,
@@ -199,6 +228,69 @@ function parseSettlementReference(value: unknown): string | null {
 
 function copySettlement(settlement: AudFeeSettlement): AudFeeSettlement {
   return { ...settlement, fee: { ...settlement.fee } };
+}
+
+function copyReferenceRecord(record: AudSettlementReferenceRecord): AudSettlementReferenceRecord {
+  return { ...record };
+}
+
+function referenceRecordFromSettlement(settlement: AudFeeSettlement): AudSettlementReferenceRecord {
+  if (settlement.reference === null) {
+    throw new ChainError("settlement has no reference", "bad_liquidity_state");
+  }
+  return {
+    settlementId: settlement.settlementId,
+    reference: settlement.reference,
+    settledAt: settlement.settledAt,
+    from: settlement.from,
+    to: settlement.to,
+    tradeCents: settlement.tradeCents,
+    basis: settlement.basis,
+    feeTotalCents: settlement.fee.totalCents,
+    feeNightowlCents: settlement.fee.nightowlCents,
+    feeLoveriverCents: settlement.fee.loveriverCents,
+  };
+}
+
+function settlementFromReferenceRecord(record: AudSettlementReferenceRecord): AudFeeSettlement {
+  return {
+    settlementId: record.settlementId,
+    reference: record.reference,
+    settledAt: record.settledAt,
+    from: record.from,
+    to: record.to,
+    tradeCents: record.tradeCents,
+    basis: record.basis,
+    assessmentOnly: false,
+    settled: true,
+    fee: {
+      status: AUD_SETTLED_FEE_STATUS,
+      currency: AUD_ASSET,
+      basis: "input-market-value",
+      rateBps: AUD_MOVE_QUOTE_FEE_BPS,
+      tradeCents: record.tradeCents,
+      totalCents: record.feeTotalCents,
+      nightowlCents: record.feeNightowlCents,
+      loveriverCents: record.feeLoveriverCents,
+      rounding: "floor-total-cents; odd-cent-to-loveriver",
+    },
+  };
+}
+
+function boundSettlementHistory(
+  records: AudFeeSettlement[],
+  references: AudSettlementReferenceRecord[],
+): { records: AudFeeSettlement[]; references: AudSettlementReferenceRecord[] } {
+  while (records.length > AUD_SETTLEMENT_HISTORY_LIMIT) {
+    const evicted = records.shift();
+    if (evicted && evicted.reference !== null) {
+      references.push(referenceRecordFromSettlement(evicted));
+    }
+  }
+  if (references.length > AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT) {
+    references.splice(0, references.length - AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT);
+  }
+  return { records, references };
 }
 
 function isCentString(value: unknown): value is string {
@@ -293,6 +385,59 @@ function parseStoredSettlementRecord(
   };
 }
 
+function parseStoredReferenceRecord(
+  value: unknown,
+  seenIds: Set<string>,
+  seenReferences: Set<string>,
+): AudSettlementReferenceRecord {
+  const invalid = () =>
+    new ChainError("AUD liquidity state feeSettlementReferences is invalid", "bad_liquidity_state");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalid();
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.settlementId !== "string" ||
+    record.settlementId.length === 0 ||
+    typeof record.reference !== "string" ||
+    record.reference.length === 0 ||
+    record.reference.length > AUD_SETTLEMENT_REFERENCE_MAX ||
+    typeof record.settledAt !== "string" ||
+    record.settledAt.length === 0 ||
+    typeof record.from !== "string" ||
+    !/^[A-Z0-9]{1,16}$/.test(record.from) ||
+    typeof record.to !== "string" ||
+    !/^[A-Z0-9]{1,16}$/.test(record.to) ||
+    !isCentString(record.tradeCents) ||
+    (record.basis !== "liquidity-and-fee" && record.basis !== "fee-only") ||
+    !isCentString(record.feeTotalCents) ||
+    !isCentString(record.feeNightowlCents) ||
+    !isCentString(record.feeLoveriverCents)
+  ) {
+    throw invalid();
+  }
+  if (
+    BigInt(record.feeNightowlCents) + BigInt(record.feeLoveriverCents) !==
+    BigInt(record.feeTotalCents)
+  ) {
+    throw invalid();
+  }
+  if (seenIds.has(record.settlementId)) throw invalid();
+  seenIds.add(record.settlementId);
+  if (seenReferences.has(record.reference)) throw invalid();
+  seenReferences.add(record.reference);
+  return {
+    settlementId: record.settlementId,
+    reference: record.reference,
+    settledAt: record.settledAt,
+    from: record.from,
+    to: record.to,
+    tradeCents: record.tradeCents,
+    basis: record.basis,
+    feeTotalCents: record.feeTotalCents,
+    feeNightowlCents: record.feeNightowlCents,
+    feeLoveriverCents: record.feeLoveriverCents,
+  };
+}
+
 function parseState(value: unknown): AudLiquidityState {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new ChainError("AUD liquidity state is not an object", "bad_liquidity_state");
@@ -335,18 +480,27 @@ function parseState(value: unknown): AudLiquidityState {
     throw new ChainError("AUD liquidity state fee split is invalid", "bad_liquidity_state");
   }
   let feeSettlementRecords: AudFeeSettlement[] = [];
+  let feeSettlementReferences: AudSettlementReferenceRecord[] = [];
+  const seenIds = new Set<string>();
+  const seenReferences = new Set<string>();
   if (state.feeSettlementRecords !== undefined) {
     if (!Array.isArray(state.feeSettlementRecords)) {
       throw new ChainError("AUD liquidity state feeSettlementRecords is invalid", "bad_liquidity_state");
     }
-    const seenIds = new Set<string>();
-    const seenReferences = new Set<string>();
     feeSettlementRecords = state.feeSettlementRecords.map((record) =>
       parseStoredSettlementRecord(record, seenIds, seenReferences),
     );
-    if (feeSettlementRecords.length > feeSettlements) {
-      throw new ChainError("AUD liquidity state feeSettlementRecords is invalid", "bad_liquidity_state");
+  }
+  if (state.feeSettlementReferences !== undefined) {
+    if (!Array.isArray(state.feeSettlementReferences)) {
+      throw new ChainError("AUD liquidity state feeSettlementReferences is invalid", "bad_liquidity_state");
     }
+    feeSettlementReferences = state.feeSettlementReferences.map((record) =>
+      parseStoredReferenceRecord(record, seenIds, seenReferences),
+    );
+  }
+  if (feeSettlementRecords.length + feeSettlementReferences.length > feeSettlements) {
+    throw new ChainError("AUD liquidity state fee settlement records are invalid", "bad_liquidity_state");
   }
   return {
     version: 1,
@@ -357,6 +511,7 @@ function parseState(value: unknown): AudLiquidityState {
     feeLoveriverCents,
     feeSettlements,
     feeSettlementRecords,
+    feeSettlementReferences,
   };
 }
 
@@ -368,6 +523,7 @@ export class AudLiquidityLedger {
   private feeLoveriverCents: bigint;
   private feeSettlements: number;
   private feeSettlementRecords: AudFeeSettlement[];
+  private feeSettlementReferences: AudSettlementReferenceRecord[];
   private readonly persist?: Persist;
   private queue: Promise<void> = Promise.resolve();
 
@@ -379,7 +535,12 @@ export class AudLiquidityLedger {
     this.feeNightowlCents = BigInt(state.feeNightowlCents);
     this.feeLoveriverCents = BigInt(state.feeLoveriverCents);
     this.feeSettlements = state.feeSettlements;
-    this.feeSettlementRecords = state.feeSettlementRecords.map(copySettlement);
+    const bounded = boundSettlementHistory(
+      state.feeSettlementRecords.map(copySettlement),
+      (state.feeSettlementReferences ?? []).map(copyReferenceRecord),
+    );
+    this.feeSettlementRecords = bounded.records;
+    this.feeSettlementReferences = bounded.references;
     this.persist = persist;
   }
 
@@ -393,6 +554,7 @@ export class AudLiquidityLedger {
       feeLoveriverCents: this.feeLoveriverCents.toString(),
       feeSettlements: this.feeSettlements,
       feeSettlementRecords: this.feeSettlementRecords.map(copySettlement),
+      feeSettlementReferences: this.feeSettlementReferences.map(copyReferenceRecord),
     };
   }
 
@@ -433,6 +595,18 @@ export class AudLiquidityLedger {
     };
   }
 
+  /** Public view of the ledger summary; payment references stay private. */
+  publicSummary(): AudPublicLiquiditySummary {
+    const summary = this.summary();
+    return {
+      ...summary,
+      feeSettlementHistory: summary.feeSettlementHistory.map((settlement) => {
+        const { reference: _reference, ...publicRecord } = settlement;
+        return publicRecord;
+      }),
+    };
+  }
+
   /** Record an external AUD placement. The write persists before state changes. */
   async place(input: bigint | string | number): Promise<{ placement: AudPlacement; summary: AudLiquiditySummary }> {
     const add = parseAudCents(input);
@@ -447,6 +621,7 @@ export class AudLiquidityLedger {
         feeLoveriverCents: this.feeLoveriverCents.toString(),
         feeSettlements: this.feeSettlements,
         feeSettlementRecords: this.feeSettlementRecords.map(copySettlement),
+        feeSettlementReferences: this.feeSettlementReferences.map(copyReferenceRecord),
       };
       await this.persist?.(nextState);
       this.audCents = nextCents;
@@ -470,15 +645,16 @@ export class AudLiquidityLedger {
   }
 
   /**
-   * Collect the AUD trade fee for a move. The fee is persisted before state
-   * changes and split into NIGHTOWL and Loveriver buckets. Reserve backing and
-   * liquidity units do not change.
+   * Collect the AUD trade fee for a move. The payment reference is required so
+   * retries cannot collect twice. The fee is persisted before state changes
+   * and split into NIGHTOWL and Loveriver buckets. Reserve backing and liquidity
+   * units do not change.
    */
   async settleMoveFee(
     fromInput: unknown,
     toInput: unknown,
     tradeCentsInput: unknown,
-    referenceInput?: unknown,
+    referenceInput: unknown,
   ): Promise<AudFeeSettlementResult> {
     const from = parseAssetSymbol(fromInput, "from");
     const to = parseAssetSymbol(toInput, "to");
@@ -492,26 +668,29 @@ export class AudLiquidityLedger {
     const nightowl = BigInt(fee.nightowlCents);
     const loveriver = BigInt(fee.loveriverCents);
     const run = async (): Promise<AudFeeSettlementResult> => {
-      if (reference !== null) {
-        const existing = this.feeSettlementRecords.find((record) => record.reference === reference);
-        if (existing) {
-          if (
-            existing.from !== from ||
-            existing.to !== to ||
-            existing.tradeCents !== tradeCents.toString()
-          ) {
-            throw new ChainError(
-              "settlement reference already used for a different payment",
-              "settlement_reference_conflict",
-            );
-          }
-          return {
-            settlement: copySettlement(existing),
-            duplicate: true,
-            feesCollected: this.feesCollected(),
-            summary: this.summary(),
-          };
+      const existing =
+        this.feeSettlementRecords.find((record) => record.reference === reference) ??
+        (() => {
+          const older = this.feeSettlementReferences.find((record) => record.reference === reference);
+          return older ? settlementFromReferenceRecord(older) : undefined;
+        })();
+      if (existing) {
+        if (
+          existing.from !== from ||
+          existing.to !== to ||
+          existing.tradeCents !== tradeCents.toString()
+        ) {
+          throw new ChainError(
+            "settlement reference already used for a different payment",
+            "settlement_reference_conflict",
+          );
         }
+        return {
+          settlement: copySettlement(existing),
+          duplicate: true,
+          feesCollected: this.feesCollected(),
+          summary: this.summary(),
+        };
       }
       const nextCollected = this.feeCollectedCents + total;
       const nextNightowl = this.feeNightowlCents + nightowl;
@@ -530,7 +709,12 @@ export class AudLiquidityLedger {
         settled: true,
         fee: { ...fee, status: AUD_SETTLED_FEE_STATUS },
       };
-      const nextRecords = [...this.feeSettlementRecords.map(copySettlement), copySettlement(settlement)];
+      const bounded = boundSettlementHistory(
+        [...this.feeSettlementRecords.map(copySettlement), copySettlement(settlement)],
+        this.feeSettlementReferences.map(copyReferenceRecord),
+      );
+      const nextRecords = bounded.records;
+      const nextReferences = bounded.references;
       const nextState: AudLiquidityState = {
         version: 1,
         audCents: this.audCents.toString(),
@@ -539,7 +723,8 @@ export class AudLiquidityLedger {
         feeNightowlCents: nextNightowl.toString(),
         feeLoveriverCents: nextLoveriver.toString(),
         feeSettlements: nextSettlements,
-        feeSettlementRecords: nextRecords,
+        feeSettlementRecords: nextRecords.map(copySettlement),
+        feeSettlementReferences: nextReferences.map(copyReferenceRecord),
       };
       await this.persist?.(nextState);
       this.feeCollectedCents = nextCollected;
@@ -547,6 +732,7 @@ export class AudLiquidityLedger {
       this.feeLoveriverCents = nextLoveriver;
       this.feeSettlements = nextSettlements;
       this.feeSettlementRecords = nextRecords;
+      this.feeSettlementReferences = nextReferences;
       const feesCollected = this.feesCollected();
       return {
         settlement: copySettlement(settlement),

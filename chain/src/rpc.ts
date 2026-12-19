@@ -262,7 +262,7 @@ export class RpcServer {
         return;
       }
       if (method === "GET" && path === "/api/liquidity") {
-        this.sendJson(response, 200, this.liquidity.summary());
+        this.sendJson(response, 200, this.liquidity.publicSummary());
         return;
       }
       if (method === "GET" && path === "/api/ai/advisor") {
@@ -408,7 +408,7 @@ export class RpcServer {
           asOf,
           chain: this.chain.status(),
           mempool: { size: this.mempool.size },
-          liquidity: this.liquidity.summary(),
+          liquidity: this.liquidity.publicSummary(),
         };
         const answer = await this.advisor.ask(
           typeof body.question === "string" ? body.question : "",

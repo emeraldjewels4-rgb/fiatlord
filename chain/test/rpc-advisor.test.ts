@@ -7,6 +7,7 @@ import {
   AdvisorDailyBudgetStore,
 } from "../src/advisor-budget.ts";
 import { ChainError } from "../src/errors.ts";
+import { AUD_STATE_FILE } from "../src/aud-liquidity.ts";
 import {
   AI_SYSTEM_PROMPT,
   advisorSettings,
@@ -184,6 +185,7 @@ test("the RPC exposes AUD liquidity placement, assessment-only move quotes and t
       from: "AUD",
       to: "BTC",
       tradeCents: "100000000",
+      reference: "anonymous-ref",
     });
     assert.equal(anonymousSettle.status, 401);
     assert.equal(anonymousSettle.body.code, "operator_auth_required");
@@ -248,16 +250,36 @@ test("the RPC exposes AUD liquidity placement, assessment-only move quotes and t
     assert.equal(settledState.feesCollected.collectedCents, "3166600");
     assert.equal(settledState.feesCollected.settlements, 1);
     assert.equal(settledState.feeSettlementHistory.length, 1);
-    assert.equal(settledState.feeSettlementHistory[0].reference, "rpc-payment-1");
+    assert.equal(Object.hasOwn(settledState.feeSettlementHistory[0], "reference"), false);
+    assert.equal(JSON.stringify(settledState).includes("rpc-payment-1"), false);
     assert.equal(settledState.moveQuote.assessmentOnly, true);
     assert.equal(settledState.moveQuote.settled, false);
 
     const badSettle = await postJson(
       `${base}/api/liquidity/settle-fee`,
-      { from: "AUD", to: "BTC", tradeCents: "1" },
+      { from: "AUD", to: "BTC", tradeCents: "1", reference: "zero-fee-ref" },
       { authorization: "Bearer rpc-operator-token" },
     );
     assert.equal(badSettle.status, 400);
+
+    const missingReference = await postJson(
+      `${base}/api/liquidity/settle-fee`,
+      { from: "AUD", to: "BTC", tradeCents: "100000000" },
+      { authorization: "Bearer rpc-operator-token" },
+    );
+    assert.equal(missingReference.status, 400);
+    assert.equal(missingReference.body.code, "bad_request");
+    assert.match(missingReference.body.error, /reference is required/);
+    const blankReference = await postJson(
+      `${base}/api/liquidity/settle-fee`,
+      { from: "AUD", to: "BTC", tradeCents: "100000000", reference: "   " },
+      { authorization: "Bearer rpc-operator-token" },
+    );
+    assert.equal(blankReference.status, 400);
+    assert.equal(blankReference.body.code, "bad_request");
+    const unchangedAfterMissingReference = await getJson<any>(`${base}/api/liquidity`);
+    assert.equal(unchangedAfterMissingReference.feesCollected.collectedCents, "3166600");
+    assert.equal(unchangedAfterMissingReference.feesCollected.settlements, 1);
 
     const badPlace = await postJson(
       `${base}/api/liquidity/place`,
@@ -320,6 +342,65 @@ test("the RPC exposes AUD liquidity placement, assessment-only move quotes and t
   }
 });
 
+test("public liquidity history hides payment references while operator responses and ledger keep them", async () => {
+  const config = await testConfig();
+  const operatorToken = "history-operator-token";
+  const paymentReference = "private-bank-ref-9001";
+  const node = await startNode({
+    config,
+    nodeId: "acacacacacacacac",
+    log: silentLogger,
+    operatorToken,
+  });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  try {
+    const settled = await postJson(
+      `${base}/api/liquidity/settle-fee`,
+      {
+        from: "BTC",
+        to: "AUD",
+        tradeCents: "100000000",
+        reference: paymentReference,
+      },
+      { authorization: `Bearer ${operatorToken}` },
+    );
+    assert.equal(settled.status, 200);
+    assert.equal(settled.body.settlement.reference, paymentReference);
+    assert.equal(settled.body.summary.feeSettlementHistory.length, 1);
+    assert.equal(settled.body.summary.feeSettlementHistory[0].reference, paymentReference);
+    assert.equal(
+      settled.body.summary.feeSettlementHistory[0].settlementId,
+      settled.body.settlement.settlementId,
+    );
+
+    const placed = await postJson(
+      `${base}/api/liquidity/place`,
+      { audCents: "1" },
+      { authorization: `Bearer ${operatorToken}` },
+    );
+    assert.equal(placed.status, 200);
+    assert.equal(placed.body.summary.feeSettlementHistory[0].reference, paymentReference);
+
+    const publicState = await getJson<any>(`${base}/api/liquidity`);
+    assert.equal(publicState.feeSettlementHistory.length, 1);
+    const publicRecord = publicState.feeSettlementHistory[0];
+    assert.equal(Object.hasOwn(publicRecord, "reference"), false);
+    assert.equal(JSON.stringify(publicState).includes(paymentReference), false);
+    assert.equal(publicRecord.settlementId, settled.body.settlement.settlementId);
+    assert.equal(publicRecord.settledAt, settled.body.settlement.settledAt);
+    assert.equal(publicRecord.fee.totalCents, settled.body.settlement.fee.totalCents);
+    assert.equal(publicRecord.fee.nightowlCents, settled.body.settlement.fee.nightowlCents);
+    assert.equal(publicRecord.fee.loveriverCents, settled.body.settlement.fee.loveriverCents);
+    assert.equal(publicRecord.fee.status, "collected");
+
+    assert.equal(node.liquidity.state.feeSettlementRecords[0]!.reference, paymentReference);
+    const saved = JSON.parse(await readFile(join(config.dataDir, AUD_STATE_FILE), "utf8"));
+    assert.equal(saved.feeSettlementRecords[0].reference, paymentReference);
+  } finally {
+    await node.stop();
+  }
+});
+
 test("liquidity placement is locked by default while the summary stays public", async () => {
   const config = await testConfig();
   assert.equal(config.rpc.liquidityPlaceEnabled, false);
@@ -342,6 +423,7 @@ test("liquidity placement is locked by default while the summary stays public", 
       from: "AUD",
       to: "BTC",
       tradeCents: "100000000",
+      reference: "locked-ref",
     });
     assert.equal(deniedSettle.status, 403);
     assert.equal(deniedSettle.body.code, "liquidity_settle_disabled");
@@ -381,8 +463,10 @@ test("liquidity placement accepts an explicit operator flag without a token", as
       from: "AUD",
       to: "BTC",
       tradeCents: "100000000",
+      reference: "flag-payment-1",
     });
     assert.equal(settled.status, 200);
+    assert.equal(settled.body.settlement.reference, "flag-payment-1");
     assert.equal(settled.body.settlement.fee.status, "collected");
     assert.equal(settled.body.summary.audCents, "100");
     assert.equal(settled.body.summary.feesCollected.collectedCents, "3166600");

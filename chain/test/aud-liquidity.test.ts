@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  AUD_SETTLEMENT_HISTORY_LIMIT,
+  AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT,
   AUD_STATE_FILE,
   AudLiquidityLedger,
   openAudLiquidityLedger,
@@ -87,9 +89,9 @@ test("move fee settlement collects AUD split buckets without changing backing", 
       settlements: 0,
     });
 
-    const feeOnly = await ledger.settleMoveFee("BTC", "AUD", 95n);
+    const feeOnly = await ledger.settleMoveFee("BTC", "AUD", 95n, "collect-ref-1");
     assert.equal(feeOnly.settlement.settlementId, "aud-fee-1");
-    assert.equal(feeOnly.settlement.reference, null);
+    assert.equal(feeOnly.settlement.reference, "collect-ref-1");
     assert.equal(feeOnly.duplicate, false);
     assert.equal(feeOnly.settlement.settled, true);
     assert.equal(feeOnly.settlement.assessmentOnly, false);
@@ -109,8 +111,9 @@ test("move fee settlement collects AUD split buckets without changing backing", 
     assert.equal(quote.fee.status, "assessed-not-collected");
     assert.equal(ledger.summary().feesCollected.collectedCents, "3");
 
-    const settled = await ledger.settleMoveFee("btc", "aud", "100000000");
+    const settled = await ledger.settleMoveFee("btc", "aud", "100000000", "collect-ref-2");
     assert.equal(settled.settlement.settlementId, "aud-fee-2");
+    assert.equal(settled.settlement.reference, "collect-ref-2");
     assert.equal(settled.settlement.from, "BTC");
     assert.equal(settled.settlement.to, "AUD");
     assert.equal(settled.settlement.tradeCents, "100000000");
@@ -200,20 +203,94 @@ test("move fee settlement references are idempotent and persisted in history", a
   }
 });
 
-test("move fee settlement rejects zero fees and invalid inputs", async () => {
+test("fee settlement history is bounded while trimmed references stay idempotent", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "aud-fee-bounded-"));
+  try {
+    const ledger = await openAudLiquidityLedger(dir);
+    const total = AUD_SETTLEMENT_HISTORY_LIMIT + 3;
+    let firstSettlement: Awaited<ReturnType<AudLiquidityLedger["settleMoveFee"]>>["settlement"] | null = null;
+    for (let index = 1; index <= total; index += 1) {
+      const result = await ledger.settleMoveFee("BTC", "AUD", "100000000", `bounded-ref-${index}`);
+      assert.equal(result.duplicate, false);
+      if (index === 1) firstSettlement = result.settlement;
+    }
+    assert.ok(firstSettlement !== null);
+
+    const summary = ledger.summary();
+    assert.equal(summary.feesCollected.settlements, total);
+    assert.equal(summary.feeSettlementHistory.length, AUD_SETTLEMENT_HISTORY_LIMIT);
+    assert.equal(
+      summary.feeSettlementHistory[0]!.settlementId,
+      `aud-fee-${total - AUD_SETTLEMENT_HISTORY_LIMIT + 1}`,
+    );
+    assert.equal(summary.feeSettlementHistory.at(-1)!.settlementId, `aud-fee-${total}`);
+    assert.equal(
+      summary.feeSettlementHistory.some((record) => record.reference === "bounded-ref-1"),
+      false,
+    );
+
+    const state = ledger.state;
+    assert.equal(state.feeSettlementRecords.length, AUD_SETTLEMENT_HISTORY_LIMIT);
+    assert.equal(state.feeSettlementReferences?.length, total - AUD_SETTLEMENT_HISTORY_LIMIT);
+    assert.ok(
+      (state.feeSettlementReferences?.length ?? 0) <= AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT,
+    );
+    const saved = JSON.parse(await readFile(join(dir, AUD_STATE_FILE), "utf8"));
+    assert.equal(saved.feeSettlementRecords.length, AUD_SETTLEMENT_HISTORY_LIMIT);
+    assert.equal(saved.feeSettlementReferences.length, total - AUD_SETTLEMENT_HISTORY_LIMIT);
+
+    const retryEvicted = await ledger.settleMoveFee("btc", "aud", 100_000_000, "bounded-ref-1");
+    assert.equal(retryEvicted.duplicate, true);
+    assert.deepEqual(retryEvicted.settlement, firstSettlement);
+    assert.equal(retryEvicted.feesCollected.settlements, total);
+    assert.equal(retryEvicted.feesCollected.collectedCents, "326159800");
+    await assert.rejects(
+      ledger.settleMoveFee("BTC", "AUD", "200000000", "bounded-ref-1"),
+      (error: any) => error.code === "settlement_reference_conflict",
+    );
+    const retryRetained = await ledger.settleMoveFee(
+      "BTC",
+      "AUD",
+      "100000000",
+      `bounded-ref-${total}`,
+    );
+    assert.equal(retryRetained.duplicate, true);
+    assert.equal(retryRetained.settlement.settlementId, `aud-fee-${total}`);
+
+    const reopened = await openAudLiquidityLedger(dir);
+    assert.equal(reopened.summary().feeSettlementHistory.length, AUD_SETTLEMENT_HISTORY_LIMIT);
+    const retryAfterReopen = await reopened.settleMoveFee("BTC", "AUD", "100000000", "bounded-ref-1");
+    assert.equal(retryAfterReopen.duplicate, true);
+    assert.deepEqual(retryAfterReopen.settlement, firstSettlement);
+    assert.equal(reopened.summary().feesCollected.settlements, total);
+    assert.equal(reopened.summary().feesCollected.collectedCents, "326159800");
+    assert.equal((await stat(join(dir, AUD_STATE_FILE))).mode & 0o777, 0o600);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("move fee settlement rejects missing or invalid references and zero fees", async () => {
   const ledger = new AudLiquidityLedger();
   await assert.rejects(
-    ledger.settleMoveFee("BTC", "AUD", 1n),
+    ledger.settleMoveFee("BTC", "AUD", 1n, "zero-ref"),
     (error: any) => error.code === "bad_request" && /zero/.test(error.message),
   );
-  await assert.rejects(ledger.settleMoveFee("", "AUD", 100_000_000), /asset code/);
-  await assert.rejects(ledger.settleMoveFee("BTC", "AUD", -1), /non-negative/);
+  for (const reference of [undefined, null, "", "   "]) {
+    await assert.rejects(
+      ledger.settleMoveFee("BTC", "AUD", 100_000_000, reference),
+      (error: any) => error.code === "bad_request" && /reference is required/.test(error.message),
+    );
+  }
+  await assert.rejects(ledger.settleMoveFee("", "AUD", 100_000_000, "asset-ref"), /asset code/);
+  await assert.rejects(ledger.settleMoveFee("BTC", "AUD", -1, "amount-ref"), /non-negative/);
   await assert.rejects(ledger.settleMoveFee("BTC", "AUD", 100_000_000, 123), /reference must be a string/);
   await assert.rejects(
     ledger.settleMoveFee("BTC", "AUD", 100_000_000, "x".repeat(201)),
     /200 characters or fewer/,
   );
   assert.equal(ledger.summary().feesCollected.collectedCents, "0");
+  assert.equal(ledger.summary().feesCollected.settlements, 0);
 });
 
 test("AUD input parsers accept only non-negative cent amounts", () => {
