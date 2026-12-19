@@ -46,16 +46,21 @@ NIGHTOWL (Loveriver Entangle) Windows installer
 Options (run from Command Prompt or PowerShell in this folder):
   Install.exe --peers 93.127.143.110:20100
   Install.exe --fee-burn-task
-  Install.exe --peers 93.127.143.110:20100,203.0.113.5:20100 --fee-burn-task
+  Install.exe --fee-wallet-key C:\keys\nightowl.json --fee-burn-task
+  Install.exe --peers 93.127.143.110:20100,203.0.113.5:20100 --fee-wallet-key C:\keys\nightowl.json --fee-burn-task
 
 `--peers` passes comma-separated host:port seed peers to install-service.ps1.
+`--fee-wallet-key` passes a path to nightowl.json as -FeeWalletKey; the script
+copies it to C:\ProgramData\loveriver-entangle\fee-wallets\nightowl.json.
 `--fee-burn-task` adds the monthly fee-wallet burn task. The burn deletes each
 fee-wallet key after a confirmed transfer. Install.exe passes -OpenFirewall
 always; without --peers the node starts with no seed peers.
 
 The installer needs internet access for Node.js 24 and npm packages. It keeps
 data, the miner key and the fee key under C:\ProgramData\loveriver-entangle.
-Run Install.exe again to update the code; data and keys are kept.
+Install.exe has no -Force option and stops if C:\loveriver-entangle\chain
+already exists. To update, run install-service.ps1 -SourceRoot . -Force from
+this folder instead; data and keys are kept.
 
 The API stays on http://127.0.0.1:8545 (loopback only). Open TCP 20100 in the
 VPS provider firewall too.

@@ -74,12 +74,17 @@ Run `Install.exe` from Command Prompt or PowerShell in the unzipped folder to pa
 ```powershell
 .\Install.exe --peers 93.127.143.110:20100
 .\Install.exe --fee-burn-task
-.\Install.exe --peers 93.127.143.110:20100,203.0.113.5:20100 --fee-burn-task
+.\Install.exe --fee-wallet-key C:\keys\nightowl.json --fee-burn-task
+.\Install.exe --peers 93.127.143.110:20100,203.0.113.5:20100 --fee-wallet-key C:\keys\nightowl.json --fee-burn-task
 ```
 
 `--peers` passes comma-separated `host:port` seed peers to `-Peers` in
-`install-service.ps1`. `--fee-burn-task` passes `-FeeBurnTask`. The launcher also
-always passes `-OpenFirewall` and uses the packaged local chain source.
+`install-service.ps1`. `--fee-wallet-key` passes a path to `nightowl.json` as
+`-FeeWalletKey`; the script copies it to
+`C:\ProgramData\loveriver-entangle\fee-wallets\nightowl.json` and checks that
+its address matches the fee wallet in `chain.config.json`. `--fee-burn-task`
+passes `-FeeBurnTask`. The launcher also always passes `-OpenFirewall` and uses
+the packaged local chain source.
 
 ## Options
 

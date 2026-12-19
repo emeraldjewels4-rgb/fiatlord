@@ -6,12 +6,22 @@ const PEER_PATTERN = /^([A-Za-z0-9._-]+):(\d{1,5})$/;
 
 function usage() {
   return [
-    "Usage: Install.exe [--peers <host:port[,host:port...]>] [--fee-burn-task]",
+    "Usage: Install.exe [--peers <host:port[,host:port...]>] [--fee-wallet-key <path>] [--fee-burn-task]",
     "",
-    "  --peers <list>     Comma-separated host:port seed peers.",
-    "  --fee-burn-task    Add the monthly fee-wallet burn task.",
-    "  --help             Show this help.",
+    "  --peers <list>             Comma-separated host:port seed peers.",
+    "  --fee-wallet-key <path>    Path to nightowl.json for the fee wallet.",
+    "  --fee-burn-task            Add the monthly fee-wallet burn task.",
+    "  --help                     Show this help.",
   ].join("\n");
+}
+
+function normalizeFeeWalletKey(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) throw new Error("--fee-wallet-key requires a path to nightowl.json");
+  if (/["\r\n]/.test(raw)) {
+    throw new Error(`invalid --fee-wallet-key value ${JSON.stringify(value)}`);
+  }
+  return raw;
 }
 
 function normalizePeers(value) {
@@ -36,11 +46,12 @@ function normalizePeers(value) {
 
 function parseArgs(argv) {
   let peers = "";
+  let feeWalletKey = "";
   let feeBurnTask = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h" || arg === "/?") {
-      return { help: true, peers: "", feeBurnTask: false };
+      return { help: true, peers: "", feeWalletKey: "", feeBurnTask: false };
     }
     if (arg === "--peers" || arg === "-Peers") {
       const value = argv[index + 1];
@@ -51,16 +62,25 @@ function parseArgs(argv) {
       index += 1;
     } else if (arg.startsWith("--peers=")) {
       peers = normalizePeers(arg.slice("--peers=".length));
+    } else if (arg === "--fee-wallet-key" || arg === "-FeeWalletKey") {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith("-")) {
+        throw new Error(`${arg} requires a path to nightowl.json`);
+      }
+      feeWalletKey = normalizeFeeWalletKey(value);
+      index += 1;
+    } else if (arg.startsWith("--fee-wallet-key=")) {
+      feeWalletKey = normalizeFeeWalletKey(arg.slice("--fee-wallet-key=".length));
     } else if (arg === "--fee-burn-task" || arg === "-FeeBurnTask") {
       feeBurnTask = true;
     } else {
       throw new Error(`unknown option ${arg}\n${usage()}`);
     }
   }
-  return { help: false, peers, feeBurnTask };
+  return { help: false, peers, feeWalletKey, feeBurnTask };
 }
 
-function buildArgument({ script, directory, peers, feeBurnTask }) {
+function buildArgument({ script, directory, peers, feeWalletKey, feeBurnTask }) {
   const parts = [
     "-NoProfile",
     "-ExecutionPolicy",
@@ -72,6 +92,7 @@ function buildArgument({ script, directory, peers, feeBurnTask }) {
     "-OpenFirewall",
   ];
   if (peers) parts.push("-Peers", `"${peers}"`);
+  if (feeWalletKey) parts.push("-FeeWalletKey", `"${feeWalletKey}"`);
   if (feeBurnTask) parts.push("-FeeBurnTask");
   return parts.join(" ");
 }
@@ -96,11 +117,21 @@ function main() {
     process.exit(1);
   }
 
+  let feeWalletKey = "";
+  if (options.feeWalletKey) {
+    feeWalletKey = path.resolve(options.feeWalletKey);
+    if (!fs.existsSync(feeWalletKey) || !fs.statSync(feeWalletKey).isFile()) {
+      console.error(`fee wallet key not found: ${feeWalletKey}`);
+      process.exit(1);
+    }
+  }
+
   const quote = (value) => `'${value.replace(/'/g, "''")}'`;
   const argument = buildArgument({
     script,
     directory,
     peers: options.peers,
+    feeWalletKey,
     feeBurnTask: options.feeBurnTask,
   });
   const command = `Start-Process -FilePath 'powershell.exe' -ArgumentList ${quote(argument)} -Verb RunAs -Wait`;
@@ -116,4 +147,4 @@ if (require.main === module || process.pkg) {
   main();
 }
 
-module.exports = { buildArgument, normalizePeers, parseArgs, usage };
+module.exports = { buildArgument, normalizeFeeWalletKey, normalizePeers, parseArgs, usage };
