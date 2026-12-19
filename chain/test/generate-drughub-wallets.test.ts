@@ -548,6 +548,88 @@ test("rotates operators across batches and groups refills per operator", async (
   await assertSecretModes(outDir);
 });
 
+test("uses --user-amount for every user row and balance while other roles keep their defaults", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "drughub-generator-user-amount-test-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  const userAmount = "9999999999";
+
+  await execFileAsync(
+    process.execPath,
+    [
+      "scripts/generate-drughub-wallets.mjs",
+      "--out",
+      outDir,
+      "--batch",
+      "2",
+      "--counts",
+      "2,1,1,1,3",
+      "--user-amount",
+      userAmount,
+    ],
+    { cwd: CHAIN_DIR, timeout: 120_000, maxBuffer: 5 * 1024 * 1024 },
+  );
+
+  const rows = await readIndexRows(outDir);
+  const userRows = rows.filter((row) => row.role === "users");
+  assert.equal(userRows.length, 3, "all requested user rows are present");
+  assert.ok(
+    userRows.every((row) => row.amount_nightowl === userAmount),
+    "every user row must use the requested amount",
+  );
+  const otherRoleRows = rows.filter((row) =>
+    ["admins", "deployment", "treasury"].includes(row.role),
+  );
+  assert.equal(otherRoleRows.length, 3);
+  assert.ok(
+    otherRoleRows.every((row) => row.amount_nightowl === "999999999"),
+    "other recipient roles must keep their default amount",
+  );
+  const operatorRows = rows.filter((row) => row.role === "operators");
+  assert.equal(operatorRows.length, 2);
+  assert.ok(
+    operatorRows.every((row) => row.amount_nightowl === "9999999"),
+    "operators must keep their default amount",
+  );
+
+  const summary = JSON.parse(await readFile(join(outDir, "summary.json"), "utf8")) as {
+    amounts: { user: string; operator: string; admin: string; deployment: string; treasury: string };
+  };
+  assert.equal(summary.amounts.user, userAmount, "summary must record the requested user amount");
+  assert.equal(summary.amounts.admin, "999999999");
+  assert.equal(summary.amounts.deployment, "999999999");
+  assert.equal(summary.amounts.treasury, "999999999");
+  assert.equal(summary.amounts.operator, "9999999");
+
+  await verifyReopenedChainIndependent(outDir, rows);
+});
+
+test("rejects --user-amount with --verify before creating output", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "drughub-generator-user-amount-verify-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const outDir = join(root, "unused");
+
+  await assert.rejects(
+    execFileAsync(
+      process.execPath,
+      [
+        "scripts/generate-drughub-wallets.mjs",
+        "--verify",
+        "--user-amount",
+        "9999999999",
+        "--out",
+        outDir,
+      ],
+      { cwd: CHAIN_DIR, timeout: 30_000, maxBuffer: 5 * 1024 * 1024 },
+    ),
+    (error: Error & { code?: number; stderr?: string }) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr ?? "", /--user-amount cannot be used with --verify/);
+      return true;
+    },
+  );
+  await assert.rejects(stat(outDir), { code: "ENOENT" });
+});
+
 test("reopened saved chain matches every index row balance and total supply independently", async (t) => {
   const outDir = await mkdtemp(join(tmpdir(), "drughub-generator-reopen-test-"));
   t.after(() => rm(outDir, { recursive: true, force: true }));
@@ -1052,6 +1134,9 @@ test("rejects invalid generator flags before creating output", async (t) => {
     { name: "negative operator amount", args: ["--operator-amount", "-1"], error: /invalid NIGHTOWL amount -1/ },
     { name: "too many amount decimals", args: ["--operator-amount", "1.000000001"], error: /invalid NIGHTOWL amount 1\.000000001/ },
     { name: "non-numeric operator amount", args: ["--operator-amount", "abc"], error: /invalid NIGHTOWL amount abc/ },
+    { name: "negative user amount", args: ["--user-amount", "-1"], error: /invalid NIGHTOWL amount -1/ },
+    { name: "too many user amount decimals", args: ["--user-amount", "1.000000001"], error: /invalid NIGHTOWL amount 1\.000000001/ },
+    { name: "non-numeric user amount", args: ["--user-amount", "abc"], error: /invalid NIGHTOWL amount abc/ },
   ];
 
   for (const [index, scenario] of cases.entries()) {
@@ -1090,6 +1175,11 @@ test("rejects missing values after generator options before creating output", as
       name: "missing operator amount value",
       args: (outDir) => ["--out", outDir, "--operator-amount"],
       error: /--operator-amount requires a NIGHTOWL amount/,
+    },
+    {
+      name: "missing user amount value",
+      args: (outDir) => ["--out", outDir, "--user-amount"],
+      error: /--user-amount requires a NIGHTOWL amount/,
     },
     {
       name: "missing out value",
