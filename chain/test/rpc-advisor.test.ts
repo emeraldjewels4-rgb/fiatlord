@@ -547,6 +547,101 @@ test("advisor post without a token is rate limited per client while GET stays pu
   }
 });
 
+test("advisor post enforces a daily UTC budget before upstream calls", async () => {
+  let upstreamCalls = 0;
+  const advisor = createAiAdvisor(
+    { AI_API_KEY: "paid-key" },
+    {
+      fetchImpl: async () => {
+        upstreamCalls += 1;
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "Budget answer." } }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    },
+  );
+  const config = await testConfig({ rpc: { advisorEnabled: true } });
+  const node = await startNode({
+    config,
+    nodeId: "f3f3f3f3f3f3f3f3",
+    log: silentLogger,
+    advisor,
+    advisorDailyBudget: 2,
+  });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  const realNow = Date.now;
+  let now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  try {
+    const status = await getJson<any>(`${base}/api/ai/advisor`);
+    assert.equal(status.dailyBudget, 2);
+
+    Date.now = () => now;
+    for (let index = 0; index < 2; index += 1) {
+      const answer = await postJson(`${base}/api/ai/advisor`, { question: `q${index}` });
+      assert.equal(answer.status, 200, `request ${index + 1} should be allowed`);
+    }
+    const limitedResponse = await fetch(`${base}/api/ai/advisor`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question: "over budget" }),
+    });
+    assert.equal(limitedResponse.status, 429);
+    assert.equal(limitedResponse.headers.get("retry-after"), "43200");
+    const limited = (await limitedResponse.json()) as any;
+    assert.equal(limited.code, "advisor_daily_budget");
+    assert.equal(
+      limited.error,
+      "The AI advisor has reached its daily budget. Try again tomorrow (UTC).",
+    );
+    assert.equal(limited.retryAfter, 43200);
+    assert.equal(limited.resetsAt, "2026-12-20T00:00:00.000Z");
+    assert.equal(upstreamCalls, 2);
+
+    now = Date.UTC(2026, 11, 20, 0, 0, 1);
+    const nextDay = await postJson(`${base}/api/ai/advisor`, { question: "next day" });
+    assert.equal(nextDay.status, 200);
+    assert.equal(upstreamCalls, 3);
+  } finally {
+    Date.now = realNow;
+    await node.stop();
+  }
+});
+
+test("advisor daily budget reads AI_DAILY_BUDGET and falls back to 200", async () => {
+  const previous = process.env.AI_DAILY_BUDGET;
+  let node: Awaited<ReturnType<typeof startNode>> | null = null;
+  try {
+    process.env.AI_DAILY_BUDGET = "3";
+    node = await startNode({
+      config: await testConfig({ rpc: { advisorEnabled: true } }),
+      nodeId: "f4f4f4f4f4f4f4f4",
+      log: silentLogger,
+      advisor: createAiAdvisor({}),
+    });
+    let base = `http://127.0.0.1:${node.ports.rpc}`;
+    let status = await getJson<any>(`${base}/api/ai/advisor`);
+    assert.equal(status.dailyBudget, 3);
+    await node.stop();
+    node = null;
+
+    process.env.AI_DAILY_BUDGET = "0";
+    node = await startNode({
+      config: await testConfig({ rpc: { advisorEnabled: true } }),
+      nodeId: "f5f5f5f5f5f5f5f5",
+      log: silentLogger,
+      advisor: createAiAdvisor({}),
+    });
+    base = `http://127.0.0.1:${node.ports.rpc}`;
+    status = await getJson<any>(`${base}/api/ai/advisor`);
+    assert.equal(status.dailyBudget, 200);
+  } finally {
+    if (node) await node.stop();
+    if (previous === undefined) delete process.env.AI_DAILY_BUDGET;
+    else process.env.AI_DAILY_BUDGET = previous;
+  }
+});
+
 test("the RPC advisor returns 503 when no key is configured", async () => {
   const config = await testConfig({ rpc: { advisorEnabled: true } });
   const node = await startNode({

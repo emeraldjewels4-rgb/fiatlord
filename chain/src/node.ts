@@ -44,6 +44,8 @@ export interface NodeOptions {
   operatorToken?: string;
   /** injected AI advisor; default reads AI_API_KEY from the environment */
   advisor?: AiAdvisor;
+  /** maximum advisor POST requests per UTC day; default reads AI_DAILY_BUDGET or 200 */
+  advisorDailyBudget?: number;
 }
 
 export interface RunningNode {
@@ -104,6 +106,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     liquidity,
     operatorToken,
     advisor,
+    advisorDailyBudget: options.advisorDailyBudget,
     onTransaction: (tx) => p2p.broadcastTransaction(tx),
     mineOnce: async () => {
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");

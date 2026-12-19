@@ -176,7 +176,8 @@ balance is exactly `0`; a nonzero top-up skips the timer.
 `http://127.0.0.1:8555`, EVM JSON-RPC on `http://127.0.0.1:8556`, P2P on
 `127.0.0.1:20200`, and data in `./data/rpc-node`. It uses the existing
 `chain.config.json` genesis and does not copy wallet keys. Stop it with Ctrl-C.
-Set `AI_API_KEY` before starting to allow advisor answers. `POST /api/ai/advisor`,
+Set `AI_API_KEY` before starting to allow advisor answers; set
+`AI_DAILY_BUDGET` to change the default 200 requests per UTC day. `POST /api/ai/advisor`,
 `POST /api/liquidity/place` and `POST /api/liquidity/settle-fee` are locked by
 default. Set `CHAIN_OPERATOR_TOKEN` before starting, or use
 `CHAIN_RPC_ADVISOR=1` or `CHAIN_RPC_LIQUIDITY_PLACE=1` on a private node.
@@ -308,10 +309,16 @@ tokenless requests with `rpc.advisorEnabled` or `CHAIN_RPC_ADVISOR=1`; without
 either setting the route returns 403 `advisor_disabled`. When a token is set, it
 is always required. Denied requests make no upstream request. Allowed POST
 requests are limited to 10 per minute per client address; a blocked request
-returns 429 `rate_limited` before any upstream call. `GET /api/ai/advisor` stays
-public and is not rate-limited. A missing key is reported by GET as
-`configured: false`; with access, POST returns 503 with code
-`advisor_not_configured`.
+returns 429 `rate_limited` before any upstream call. The node also keeps a
+global daily budget of 200 allowed POST requests per UTC day, matching the
+Worker. Set `AI_DAILY_BUDGET` to a positive whole number to change it. Over the
+budget the route returns 429 `advisor_daily_budget` with the error "The AI
+advisor has reached its daily budget. Try again tomorrow (UTC).", plus
+`retryAfter`, `resetsAt`, and a `Retry-After` header before any upstream call.
+The daily count is in process memory, so it resets at UTC midnight or when the
+node restarts. `GET /api/ai/advisor` stays public, is not rate-limited, and
+reports `dailyBudget`. A missing key is reported by GET as `configured: false`;
+with access, POST returns 503 with code `advisor_not_configured`.
 
 ### EVM JSON-RPC (wallets)
 

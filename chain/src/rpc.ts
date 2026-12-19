@@ -38,6 +38,7 @@ import type { Block, SignedTx } from "./types.ts";
 const MAX_BODY_BYTES = 256 * 1024;
 const ADVISOR_RATE_LIMIT_MAX = 10;
 const ADVISOR_RATE_LIMIT_WINDOW_MS = 60_000;
+const ADVISOR_DAILY_BUDGET_DEFAULT = 200;
 
 export interface RpcDeps {
   onTransaction?: (tx: SignedTx) => void;
@@ -54,6 +55,8 @@ export interface RpcDeps {
   operatorToken?: string;
   /** shared AI advisor; default reads AI_API_KEY from the environment */
   advisor?: AiAdvisor;
+  /** maximum advisor POST requests per UTC day; default reads AI_DAILY_BUDGET or 200 */
+  advisorDailyBudget?: number;
   metrics?: QuoteMetrics;
   log?: Logger;
   version?: string;
@@ -78,7 +81,9 @@ export class RpcServer {
   private readonly liquidity: AudLiquidityLedger;
   private readonly operatorToken: string | null;
   private readonly advisor: AiAdvisor;
+  private readonly advisorDailyBudget: number;
   private readonly advisorRate = new Map<string, { start: number; count: number }>();
+  private advisorDaily: { day: string; count: number } = { day: "", count: 0 };
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
     this.chain = chain;
@@ -94,6 +99,9 @@ export class RpcServer {
     const operatorToken = deps.operatorToken?.trim();
     this.operatorToken = operatorToken ? operatorToken : null;
     this.advisor = deps.advisor ?? createAiAdvisor();
+    this.advisorDailyBudget = parseAdvisorDailyBudget(
+      deps.advisorDailyBudget !== undefined ? deps.advisorDailyBudget : process.env.AI_DAILY_BUDGET,
+    );
     this.quoteService =
       deps.quoteService ??
       (config.fiat.enabled
@@ -150,6 +158,7 @@ export class RpcServer {
       liquidityPlaceEnabled: this.config.rpc.liquidityPlaceEnabled,
       advisorEnabled: this.config.rpc.advisorEnabled,
       operatorTokenConfigured: this.operatorToken !== null,
+      advisorDailyBudget: this.advisorDailyBudget,
     });
     return this.listeningPort;
   }
@@ -252,7 +261,11 @@ export class RpcServer {
         return;
       }
       if (method === "GET" && path === "/api/ai/advisor") {
-        this.sendJson(response, 200, { ok: true, ...this.advisor.status() });
+        this.sendJson(response, 200, {
+          ok: true,
+          ...this.advisor.status(),
+          dailyBudget: this.advisorDailyBudget,
+        });
         return;
       }
       if (method === "GET" && path === "/api/fiat/metrics") {
@@ -382,6 +395,7 @@ export class RpcServer {
             "AI advisor requests are disabled on this node; set rpc.advisorEnabled or CHAIN_RPC_ADVISOR=1, or set CHAIN_OPERATOR_TOKEN",
         });
         this.checkAdvisorRate(request);
+        this.checkAdvisorBudget();
         const body = readBodyObject(await readJson(request));
         const asOf = new Date().toISOString();
         const context = {
@@ -435,7 +449,14 @@ export class RpcServer {
     } catch (error) {
       if (response.writableEnded || response.destroyed) return;
       const status = errorStatus(error);
-      this.sendJson(response, status, { error: errorMessage(error), code: errorCode(error) });
+      const payload: Record<string, unknown> = { error: errorMessage(error), code: errorCode(error) };
+      const headers: Record<string, string> = {};
+      if (error instanceof AdvisorBudgetError) {
+        payload.retryAfter = error.retryAfter;
+        payload.resetsAt = error.resetsAt;
+        headers["retry-after"] = String(error.retryAfter);
+      }
+      this.sendJson(response, status, payload, headers);
     }
   }
 
@@ -581,6 +602,20 @@ export class RpcServer {
     bucket.count += 1;
   }
 
+  private checkAdvisorBudget(): void {
+    const now = Date.now();
+    const day = new Date(now).toISOString().slice(0, 10);
+    if (this.advisorDaily.day !== day) {
+      this.advisorDaily = { day, count: 0 };
+    }
+    this.advisorDaily.count += 1;
+    if (this.advisorDaily.count > this.advisorDailyBudget) {
+      const resetMs = Date.parse(`${day}T00:00:00.000Z`) + 86_400_000;
+      const retryAfter = Math.max(1, Math.ceil((resetMs - now) / 1000));
+      throw new AdvisorBudgetError(retryAfter, new Date(resetMs).toISOString());
+    }
+  }
+
   private sendHtml(response: ServerResponse, html: string): void {
     const body = Buffer.from(html, "utf8");
     response.writeHead(200, {
@@ -594,10 +629,16 @@ export class RpcServer {
     response.end(body);
   }
 
-  private sendJson(response: ServerResponse, status: number, payload: unknown): void {
+  private sendJson(
+    response: ServerResponse,
+    status: number,
+    payload: unknown,
+    extraHeaders: Record<string, string> = {},
+  ): void {
     const body = Buffer.from(`${JSON.stringify(payload)}\n`, "utf8");
     response.writeHead(status, {
       ...corsHeaders(),
+      ...extraHeaders,
       "content-type": "application/json; charset=utf-8",
       "content-length": String(body.length),
       "cache-control": "no-store",
@@ -620,6 +661,26 @@ function readLimit(raw: string | null, fallback: number): number {
   return value;
 }
 
+class AdvisorBudgetError extends ChainError {
+  readonly retryAfter: number;
+  readonly resetsAt: string;
+
+  constructor(retryAfter: number, resetsAt: string) {
+    super(
+      "The AI advisor has reached its daily budget. Try again tomorrow (UTC).",
+      "advisor_daily_budget",
+    );
+    this.name = "AdvisorBudgetError";
+    this.retryAfter = retryAfter;
+    this.resetsAt = resetsAt;
+  }
+}
+
+function parseAdvisorDailyBudget(raw: unknown): number {
+  const parsed = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : ADVISOR_DAILY_BUDGET_DEFAULT;
+}
+
 function errorStatus(error: unknown): number {
   const code = errorCode(error);
   if (code === "not_found") return 404;
@@ -637,7 +698,7 @@ function errorStatus(error: unknown): number {
   if (code === "advisor_not_configured") return 503;
   if (code === "advisor_upstream" || code === "advisor_empty") return 502;
   if (code === "bad_liquidity_state" || code === "liquidity_store_failed") return 500;
-  if (code === "rate_limited") return 429;
+  if (code === "rate_limited" || code === "advisor_daily_budget") return 429;
   if (code === "timeout") return 504;
   if (code === "internal_error") return 500;
   return 400;
