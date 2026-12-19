@@ -6,7 +6,7 @@ legacy mirror label or an external asset that the dashboard and quote desk read.
 | Name | What it is | Status |
 | --- | --- | --- |
 | **NIGHTOWL** | Native coin of the Loveriver Entangle chain | Experimental chain coin |
-| **LWC/AUD**, `LWCBridged` | Legacy x10 mirror labels | Not a coin issued here |
+| **LoveriverEntangle/AUD**, `LoveriverEntangleBridged` | Legacy Loveriver Entangle mirror labels | Not a coin issued here |
 | **BTC, ETH, USDC, USDT, AVAX, AUD** | External market and quote assets | Not issued here |
 
 ## NIGHTOWL — the native chain coin
@@ -23,15 +23,17 @@ and is the unit shown by the wallet, API and explorer.
 - The chain is experimental and unaudited. It has no exchange or custody
   integration, and its coins should not be treated as valuable.
 
-## LWC/AUD and `LWCBridged` — legacy mirror labels
+## LoveriverEntangle/AUD and `LoveriverEntangleBridged` — legacy mirror labels
 
-LWC/AUD and `LWCBridged` appear only as historical labels in the x10 mirror
-schema in [`x10_fuse.py`](x10_fuse.py). They are not a coin, token, trading pair
-or balance supported by this project, and there is no LWC wallet, chain or
-quote implementation here.
+LoveriverEntangle/AUD and `LoveriverEntangleBridged` appear only as historical
+labels in the x10 mirror schema in [`x10_fuse.py`](x10_fuse.py). They are the
+renamed legacy Loveriver Entangle mirror labels. They are not a coin, token,
+trading pair or balance supported by this project, and there is no wallet, chain
+or quote implementation for them here.
 
-Treat those strings as compatibility labels for old mirrored records, not as an
-asset you can buy, sell, mine or hold through this repository.
+AUD stays an external asset, and the AUD route stays quote-only. Treat those
+strings as compatibility labels for old mirrored records, not as an asset you
+can buy, sell, mine or hold through this repository.
 
 ## BTC, ETH, USDC, USDT, AVAX and AUD — external assets
 
@@ -77,6 +79,6 @@ be configured for disclosure but cannot be burned by this repository.
 
 ## Short version
 
-**NIGHTOWL is the only coin this repository creates.** LWC/AUD is a legacy mirror
-label; BTC, ETH, USDC, USDT, AVAX and AUD are external assets used for pricing
-and routing.
+**NIGHTOWL is the only coin this repository creates.** LoveriverEntangle/AUD is
+a legacy mirror label; BTC, ETH, USDC, USDT, AVAX and AUD are external assets
+used for pricing and routing.

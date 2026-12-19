@@ -13,8 +13,8 @@ The production-hub recovery evidence is kept in a separate, private archive;
 this repository only points to it. See [`RECOVERY.md`](RECOVERY.md).
 
 For what the project does and does not issue, see [`COINS.md`](COINS.md): NIGHTOWL is
-the native chain coin, BUFFRUNE is a planned Bitcoin Rune, LWC/AUD is a legacy
-mirror label, and BTC, ETH, USDC and similar assets are external.
+the native chain coin, BUFFRUNE is a planned Bitcoin Rune, LoveriverEntangle/AUD
+is a legacy mirror label, and BTC, ETH, USDC and similar assets are external.
 
 The chain has no runtime dependencies: Node.js 24 runs the TypeScript sources
 directly, and it has its own README, tests and ignore rules. The database tree
