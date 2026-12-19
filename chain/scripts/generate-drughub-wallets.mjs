@@ -7,8 +7,9 @@
 // genesis, sends 99,999,999,999 NIGHTOWL to each operator wallet and each
 // operator EVM chain address, then refills operators as they send
 // 9,999,999,999 NIGHTOWL to every admin, deployment, treasury and user wallet
-// and EVM chain address. Block rewards halve every interval until they reach 0,
-// so faucet refills cannot continue indefinitely.
+// and EVM chain address. Refills are constant and continuous: block rewards
+// never halve, and an empty wallet waits 0.00001 seconds before it is topped up
+// to its maximum amount.
 
 import { chmod, mkdir, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -17,7 +18,7 @@ import { Wallet } from "ethers";
 import { Chain } from "../src/chain.ts";
 import { defaultConfig } from "../src/config.ts";
 import { chainAddressOfEthAddress } from "../src/evm-address.ts";
-import { REWARD_HALVING_INTERVAL } from "../src/fill-wallets.ts";
+import { REFILL_DELAY_SECONDS, waitForEmptyRefill } from "../src/fill-wallets.ts";
 import { silentLogger } from "../src/log.ts";
 import { Mempool } from "../src/mempool.ts";
 import { Miner } from "../src/miner.ts";
@@ -175,7 +176,7 @@ async function main() {
     blockTimeMs: 1_000,
     retargetInterval: 1_000_000,
     blockReward: UNIT.toString(),
-    halvingInterval: REWARD_HALVING_INTERVAL, // halves each interval until the reward reaches 0
+    halvingInterval: 0, // continuous refills: rewards never halve
     allocations: [{ address: faucet.nightowl.address, amount: faucetAllocation.toString() }],
   };
   config.p2p = { ...config.p2p, host: "127.0.0.1", port: 0, peers: [] };
@@ -258,6 +259,7 @@ async function main() {
         if (balance < need) {
           const target = OPERATOR_AMOUNT > need ? OPERATOR_AMOUNT : need;
           const topUp = target - balance;
+          await waitForEmptyRefill(balance);
           send(faucetWallet, operator.wallet.address, topUp);
           faucetTransfers += 1;
           refills += 1;
@@ -290,6 +292,7 @@ async function main() {
     for (const operator of operatorWallets) {
       const balance = chain.stateView.balance(operator.wallet.address);
       if (balance < OPERATOR_AMOUNT) {
+        await waitForEmptyRefill(balance);
         send(faucetWallet, operator.wallet.address, OPERATOR_AMOUNT - balance);
         faucetTransfers += 1;
         finalOperatorTopUps += 1;
@@ -368,6 +371,7 @@ async function main() {
       chainDataDir: rel(chainDataDir),
       batchEntries: BATCH_ENTRIES,
       fee: "0.01 NIGHTOWL",
+      refillDelaySeconds: REFILL_DELAY_SECONDS,
       faucetAllocation: formatUnits(faucetAllocation),
       faucetWallet: rel(faucet.nightowl.file),
       faucetEvmWallet: rel(faucet.evm.file),
