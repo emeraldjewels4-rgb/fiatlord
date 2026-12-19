@@ -43,6 +43,16 @@ NIGHTOWL (Loveriver Entangle) Windows installer
 5. The installer fails if TCP 20100 or 8545 is in use. It opens TCP 20100 in
    Windows Firewall and starts the node only after both ports are free.
 
+Options (run from Command Prompt or PowerShell in this folder):
+  Install.exe --peers 93.127.143.110:20100
+  Install.exe --fee-burn-task
+  Install.exe --peers 93.127.143.110:20100,203.0.113.5:20100 --fee-burn-task
+
+`--peers` passes comma-separated host:port seed peers to install-service.ps1.
+`--fee-burn-task` adds the monthly fee-wallet burn task. The burn deletes each
+fee-wallet key after a confirmed transfer. Install.exe passes -OpenFirewall
+always; without --peers the node starts with no seed peers.
+
 The installer needs internet access for Node.js 24 and npm packages. It keeps
 data, the miner key and the fee key under C:\ProgramData\loveriver-entangle.
 Run Install.exe again to update the code; data and keys are kept.

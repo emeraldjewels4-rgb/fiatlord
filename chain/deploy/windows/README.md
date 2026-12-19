@@ -67,6 +67,20 @@ The script:
    address.
 11. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
 
+### Packaged Install.exe options
+
+Run `Install.exe` from Command Prompt or PowerShell in the unzipped folder to pass options:
+
+```powershell
+.\Install.exe --peers 93.127.143.110:20100
+.\Install.exe --fee-burn-task
+.\Install.exe --peers 93.127.143.110:20100,203.0.113.5:20100 --fee-burn-task
+```
+
+`--peers` passes comma-separated `host:port` seed peers to `-Peers` in
+`install-service.ps1`. `--fee-burn-task` passes `-FeeBurnTask`. The launcher also
+always passes `-OpenFirewall` and uses the packaged local chain source.
+
 ## Options
 
 | Option | Default | Use |
