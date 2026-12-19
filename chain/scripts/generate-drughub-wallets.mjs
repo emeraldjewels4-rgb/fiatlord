@@ -7,7 +7,8 @@
 // genesis, sends 99,999,999,999 NIGHTOWL to each operator wallet and each
 // operator EVM chain address, then refills operators as they send
 // 9,999,999,999 NIGHTOWL to every admin, deployment, treasury and user wallet
-// and EVM chain address.
+// and EVM chain address. Block rewards halve every interval until they reach 0,
+// so faucet refills cannot continue indefinitely.
 
 import { chmod, mkdir, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -16,6 +17,7 @@ import { Wallet } from "ethers";
 import { Chain } from "../src/chain.ts";
 import { defaultConfig } from "../src/config.ts";
 import { chainAddressOfEthAddress } from "../src/evm-address.ts";
+import { REWARD_HALVING_INTERVAL } from "../src/fill-wallets.ts";
 import { silentLogger } from "../src/log.ts";
 import { Mempool } from "../src/mempool.ts";
 import { Miner } from "../src/miner.ts";
@@ -173,7 +175,7 @@ async function main() {
     blockTimeMs: 1_000,
     retargetInterval: 1_000_000,
     blockReward: UNIT.toString(),
-    halvingInterval: 0,
+    halvingInterval: REWARD_HALVING_INTERVAL, // halves each interval until the reward reaches 0
     allocations: [{ address: faucet.nightowl.address, amount: faucetAllocation.toString() }],
   };
   config.p2p = { ...config.p2p, host: "127.0.0.1", port: 0, peers: [] };

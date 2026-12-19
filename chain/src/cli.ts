@@ -16,8 +16,8 @@ import { bridgeServiceStatus } from "./bridge-status.ts";
 import { createBisqMarketsClient } from "./bisq-markets.ts";
 import { createBlinkClient } from "./blink.ts";
 import { createDataHub } from "./data-hub.ts";
-import { loadDrughubSigner } from "./drughub-signer.ts";
-import { unitsToWei } from "./evm-address.ts";
+import { loadDrughubBalances, loadDrughubSigner } from "./drughub-signer.ts";
+import { isEthAddress, unitsToWei } from "./evm-address.ts";
 import { startHubServer } from "./hub-server.ts";
 import { scanLoveriverEntangle } from "./loveriver-scan.ts";
 import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
@@ -34,6 +34,7 @@ import { createMoneroDaemonClient } from "./monero.ts";
 import { createDogecoinClient } from "./dogecoin.ts";
 import { createP2PoolClient } from "./p2pool.ts";
 import { loadConfig } from "./config.ts";
+import { isValidAddress } from "./crypto.ts";
 import { loggerFor } from "./log.ts";
 import { startNode } from "./node.ts";
 import { ChainError, errorMessage } from "./errors.ts";
@@ -65,6 +66,7 @@ import {
 } from "./nightowl-fork.ts";
 
 const VERSION = "0.1.0";
+const DEFAULT_DRUGHUB_MAX_AMOUNT = 1_000_000n * 100_000_000n; // 1,000,000 NIGHTOWL
 
 const HELP = `loveriver-entangle ${VERSION}
 
@@ -151,6 +153,9 @@ Options:
                        and after the NIGHTOWL fork; it must be at least 0.66 there).
   --asset <code>       Asset for fee-wallet new/show/set-token/burn, or drughub send (default nightowl; or evm).
   --nonce <n>          Optional nonce for drughub send.
+  --dry-run            Build and sign a drughub send without broadcasting it.
+  --max-amount <NIGHTOWL> Maximum transfer amount for drughub send (default: 1000000).
+  --chain-id <id>      Expected node chain ID for drughub send.
   --index <path>       Drughub index.csv (default: keys/generated/drughub/index.csv).
   --check              With drughub balances, compare balances with index.csv amounts.
   --burn-address <a>   Override fees.burnAddresses for a fee-wallet burn.
@@ -221,7 +226,9 @@ Drughub balances prints a JSON array with one row per indexed wallet.
 With --check, it prints a JSON report with mismatches and exits 1 if any exist.
 
 Drughub send uses decimal NIGHTOWL for both assets; an EVM transfer converts
-1 NIGHTOWL to 10^18 wei. Private keys stay in the local wallet files.
+1 NIGHTOWL to 10^18 wei. Before signing it checks the node chain ID, the
+recipient address, and the maximum amount. --dry-run prints the plan without
+broadcasting. Private keys stay in the local wallet files.
 
 Quote usage:
   quote --from BTC --to AUD --amount 100000000 --from-decimals 8
@@ -656,33 +663,33 @@ async function drughub(flags: Map<string, string>, positional: readonly string[]
       throw new ChainError("usage: drughub balance <label> [--rpc <url>] [--index <path>]", "bad_command");
     }
     const label = requirePositional(positional[1], "Drughub wallet label");
-    const signer = loadDrughubSigner({
+    const balances = loadDrughubBalances({
       ...(index === undefined ? {} : { indexPath: index }),
       rpcUrl: rpcBase(flags),
     });
-    await writeJsonOutput(await signer.balance(label), flags);
+    await writeJsonOutput(await balances.balance(label), flags);
     return;
   }
   if (action === "balances") {
     if (positional.length > 1) {
       throw new ChainError("usage: drughub balances [--rpc <url>] [--index <path>]", "bad_command");
     }
-    const signer = loadDrughubSigner({
+    const balances = loadDrughubBalances({
       ...(index === undefined ? {} : { indexPath: index }),
       rpcUrl: rpcBase(flags),
     });
     if (flags.get("check") === "true") {
-      const result = await signer.checkBalances();
+      const result = await balances.checkBalances();
       await writeJsonOutput(result, flags);
       if (result.mismatches.length > 0) process.exitCode = 1;
       return;
     }
-    await writeJsonOutput(await signer.balances(), flags);
+    await writeJsonOutput(await balances.balances(), flags);
     return;
   }
   if (action !== "send" || positional.length > 2) {
     throw new ChainError(
-      "usage: drughub send <label> --to <address> --amount <NIGHTOWL> [--asset nightowl|evm] [--fee <NIGHTOWL>] [--memo <text>] [--nonce <n>] [--index <path>] [--rpc <url>] [--evm-rpc <url>]",
+      "usage: drughub send <label> --to <address> --amount <NIGHTOWL> [--asset nightowl|evm] [--fee <NIGHTOWL>] [--memo <text>] [--nonce <n>] [--dry-run] [--max-amount <NIGHTOWL>] [--chain-id <id>] [--index <path>] [--rpc <url>] [--evm-rpc <url>]",
       "bad_command",
     );
   }
@@ -692,7 +699,24 @@ async function drughub(flags: Map<string, string>, positional: readonly string[]
     throw new ChainError("--asset must be nightowl or evm", "bad_flag");
   }
   const to = requireFlag(flags, "to");
+  if (asset === "nightowl" && !isValidAddress(to)) {
+    throw new ChainError(`invalid NIGHTOWL recipient address ${to}`, "bad_address");
+  }
+  if (asset === "evm" && !isEthAddress(to)) {
+    throw new ChainError(`invalid EVM recipient address ${to}`, "bad_address");
+  }
   const amount = parseAmount(requireFlag(flags, "amount"));
+  const maxAmountRaw = optionalFlagValue(flags, "max-amount");
+  const maxAmount = maxAmountRaw === undefined ? DEFAULT_DRUGHUB_MAX_AMOUNT : parseAmount(maxAmountRaw);
+  if (maxAmount <= 0n) {
+    throw new ChainError("--max-amount must be positive", "bad_flag");
+  }
+  if (amount > maxAmount) {
+    throw new ChainError(
+      `amount ${formatAmount(amount)} NIGHTOWL exceeds the ${formatAmount(maxAmount)} NIGHTOWL maximum; raise --max-amount to send more`,
+      "amount_above_limit",
+    );
+  }
   const nonceRaw = optionalFlagValue(flags, "nonce");
   let nonce: number | undefined;
   if (nonceRaw !== undefined) {
@@ -706,6 +730,13 @@ async function drughub(flags: Map<string, string>, positional: readonly string[]
   if (asset === "evm" && (feeRaw !== undefined || memo !== undefined)) {
     throw new ChainError("--fee and --memo apply to NIGHTOWL transfers only", "bad_flag");
   }
+  const dryRun = flags.get("dry-run") === "true";
+  const expectedChainId =
+    optionalFlagValue(flags, "chain-id") ??
+    (() => {
+      const config = loadConfig(flags.get("config"));
+      return asset === "nightowl" ? config.chainId : String(config.evm.chainId);
+    })();
   const signer = loadDrughubSigner({
     ...(index === undefined ? {} : { indexPath: index }),
     ...(asset === "nightowl"
@@ -718,46 +749,68 @@ async function drughub(flags: Map<string, string>, positional: readonly string[]
     const result = await signer.sendNightowl(label, {
       to,
       amount,
+      expectedChainId,
+      dryRun,
       ...(fee === undefined ? {} : { fee }),
       ...(nonce === undefined ? {} : { nonce }),
       ...(memo === undefined ? {} : { memo }),
     });
-    process.stdout.write(
-      [
-        `wallet       ${result.label} (${result.role})`,
-        "asset        nightowl",
-        `from         ${result.from}`,
-        `to           ${result.to}`,
-        `amount       ${formatAmount(BigInt(result.amount))} NIGHTOWL`,
-        `fee          ${formatAmount(BigInt(result.fee))} NIGHTOWL`,
-        `nonce        ${result.nonce}`,
+    const lines = [
+      `wallet       ${result.label} (${result.role})`,
+      "asset        nightowl",
+      `from         ${result.from}`,
+      `to           ${result.to}`,
+      `amount       ${formatAmount(BigInt(result.amount))} NIGHTOWL`,
+      `fee          ${formatAmount(BigInt(result.fee))} NIGHTOWL`,
+      `nonce        ${result.nonce}`,
+    ];
+    if (dryRun) {
+      lines.push(
+        `plan hash    ${result.hash}`,
+        "status       dry run; transaction was not broadcast",
+        "",
+      );
+    } else {
+      lines.push(
         `tx           ${result.hash}`,
         "status       accepted into the mempool; it confirms when a miner includes it",
         "",
-      ].join("\n"),
-    );
+      );
+    }
+    process.stdout.write(lines.join("\n"));
     return;
   }
 
   const result = await signer.sendEvm(label, {
     to,
     value: unitsToWei(amount),
+    expectedChainId,
+    dryRun,
     ...(nonce === undefined ? {} : { nonce }),
   });
-  process.stdout.write(
-    [
-      `wallet       ${result.label} (${result.role})`,
-      "asset        evm",
-      `from         ${result.from}`,
-      `to           ${result.to}`,
-      `value        ${formatAmount(amount)} NIGHTOWL (${result.value} wei)`,
-      `nonce        ${result.nonce}`,
-      `chain id     ${result.chainId}`,
+  const lines = [
+    `wallet       ${result.label} (${result.role})`,
+    "asset        evm",
+    `from         ${result.from}`,
+    `to           ${result.to}`,
+    `value        ${formatAmount(amount)} NIGHTOWL (${result.value} wei)`,
+    `nonce        ${result.nonce}`,
+    `chain id     ${result.chainId}`,
+  ];
+  if (dryRun) {
+    lines.push(
+      `plan hash    ${result.hash}`,
+      "status       dry run; transaction was not broadcast",
+      "",
+    );
+  } else {
+    lines.push(
       `tx           ${result.hash}`,
       "status       accepted into the mempool; it confirms when a miner includes it",
       "",
-    ].join("\n"),
-  );
+    );
+  }
+  process.stdout.write(lines.join("\n"));
 }
 
 async function writeJsonOutput(value: unknown, flags: Map<string, string>): Promise<void> {

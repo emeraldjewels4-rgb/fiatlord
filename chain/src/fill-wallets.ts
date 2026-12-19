@@ -3,14 +3,16 @@
 // Coins can only come from block rewards. One mining wallet mines every block
 // and supplies refills. When an admin is empty, the mining wallet sends it a
 // refill; the admin then pays its share of the batch. Admins take turns in
-// order, and each batch of sends lands in one block. Refills are unlimited by
-// default: the mining wallet can keep minting block rewards with no supply cap.
+// order, and each batch of sends lands in one block. Refills are finite: the
+// block reward halves every halving interval until it reaches 0, then the
+// mining wallet cannot refill further.
 //
 // The CLI wrapper is scripts/fill-wallets.mjs.
 
 import { mkdtemp, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { blockRewardAt } from "./block.ts";
 import { Chain } from "./chain.ts";
 import { defaultConfig } from "./config.ts";
 import { generateKeyPair } from "./crypto.ts";
@@ -23,10 +25,13 @@ import { readWallet } from "./wallet.ts";
 
 export const UNIT = 100_000_000n; // 8 decimals: 1 NIGHTOWL
 export const FEE = 1_000_000n; // 0.01 NIGHTOWL
+export const REWARD_HALVING_INTERVAL = 100; // blocks per reward halving
 
 export interface FillOptions {
-  /** Total supply cap in units. Omit it for unlimited refills. */
+  /** Optional total supply cap in units. */
   cap?: bigint;
+  /** Blocks per reward halving. Default: REWARD_HALVING_INTERVAL. */
+  halvingInterval?: number;
   /** Amount each user wallet receives, in units. */
   perWallet: bigint;
   /** User wallets per block. */
@@ -62,11 +67,22 @@ export function formatUnits(amount: bigint): string {
 }
 
 export async function fillWallets(options: FillOptions): Promise<FillResult> {
-  const { cap, perWallet, batchSize, userCount, adminCount, walletDir } = options;
+  const {
+    cap,
+    perWallet,
+    batchSize,
+    userCount,
+    adminCount,
+    walletDir,
+    halvingInterval = REWARD_HALVING_INTERVAL,
+  } = options;
   const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), "nightowl-fill-")));
   const log = options.log ?? (() => {});
 
   if (!Number.isInteger(batchSize) || batchSize < 1) throw new Error("batchSize must be at least 1");
+  if (!Number.isInteger(halvingInterval) || halvingInterval < 1) {
+    throw new Error("halvingInterval must be at least 1");
+  }
 
   const config = defaultConfig();
   config.dataDir = dataDir;
@@ -80,7 +96,7 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
     // retarget would otherwise slow the chain to one block per second.
     retargetInterval: 1_000_000,
     blockReward: UNIT.toString(), // 1 NIGHTOWL per block
-    halvingInterval: 0, // no halving
+    halvingInterval, // halves each interval until the reward reaches 0
     ...(cap === undefined ? {} : { maxSupply: cap.toString() }),
     allocations: [],
   };
@@ -131,6 +147,12 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
     while (chain.stateView.balance(capWallet.address) < amount + FEE) {
       if (cap !== undefined && chain.stateView.totalSupply() >= cap) {
         throw new Error(`supply is at the cap of ${formatUnits(cap)} NIGHTOWL; the mining wallet cannot pay`);
+      }
+      const nextHeight = chain.height + 1;
+      if (blockRewardAt(chain.config, nextHeight, chain.stateView.totalSupply()) === 0n) {
+        throw new Error(
+          `block reward reached 0 at height ${nextHeight}; the mining wallet cannot refill`,
+        );
       }
       await mineBlock();
       mined += 1;

@@ -40,6 +40,32 @@ test("fills every user wallet in small batches", async () => {
   assert.ok(result.blocks >= 3, `expected at least 3 blocks, got ${result.blocks}`);
 });
 
+test("stops refilling when the block reward reaches 0", async () => {
+  const walletDir = await tempDir();
+  await mkdir(join(walletDir, "operators"), { recursive: true });
+  await mkdir(join(walletDir, "users"), { recursive: true });
+
+  const operator = createWallet("operator-01");
+  const users = Array.from({ length: 4 }, (_, index) => createWallet(`user-${index + 1}`));
+  await writeFile(join(walletDir, "operators", `${operator.label}.json`), JSON.stringify(operator));
+  for (const wallet of users) {
+    await writeFile(join(walletDir, "users", `${wallet.label}.json`), JSON.stringify(wallet));
+  }
+
+  await assert.rejects(
+    fillWallets({
+      perWallet: UNIT,
+      batchSize: 2,
+      userCount: 4,
+      adminCount: 1,
+      walletDir,
+      dataDir: await tempDir(),
+      halvingInterval: 1,
+    }),
+    /block reward reached 0/,
+  );
+});
+
 test("refills an operator each time it is emptied, with no supply cap", async () => {
   const walletDir = await tempDir();
   await mkdir(join(walletDir, "operators"), { recursive: true });

@@ -17,7 +17,11 @@ export const BALANCE = "1000000000";
 export type Broadcast = { fee?: string; amount?: string; to?: string };
 
 /** A stub node that reports `height` and records every transaction POSTed to it. */
-export async function stubNode(height: number, broadcast: Broadcast[]) {
+export async function stubNode(
+  height: number,
+  broadcast: Broadcast[],
+  chainId = "loveriver-entangle-1",
+) {
   const server = createServer((request, response) => {
     const send = (status: number, body: unknown) => {
       response.writeHead(status, { "content-type": "application/json" });
@@ -44,7 +48,7 @@ export async function stubNode(height: number, broadcast: Broadcast[]) {
       return;
     }
     if (request.url === "/api/status") {
-      send(200, { height });
+      send(200, { height, chainId });
       return;
     }
     send(404, { error: "not found" });

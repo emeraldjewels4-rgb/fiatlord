@@ -144,7 +144,16 @@ test("rejects index rows whose keys do not match their addresses, without showin
   async function expectInvalid(csv: string, code: string): Promise<void> {
     await writeFile(fixture.indexPath, csv);
     assert.throws(
-      () => loadDrughubSigner({ indexPath: fixture.indexPath, baseDir: fixture.dir }),
+      () => {
+        const signer = loadDrughubSigner({ indexPath: fixture.indexPath, baseDir: fixture.dir });
+        const recipient = createWallet("recipient");
+        signer.signNightowl("operator-01", {
+          to: recipient.address,
+          amount: 100_000_000n,
+          fee: 1_000_000n,
+          nonce: 0,
+        });
+      },
       (error: unknown) =>
         error instanceof ChainError &&
         error.code === code &&
@@ -161,6 +170,30 @@ test("rejects index rows whose keys do not match their addresses, without showin
     "drughub_wallet_invalid",
   );
   await expectInvalid(`${original}${original.split("\n")[1]}\n`, "drughub_index_invalid");
+});
+
+test("loads public index data without key files until signing", async (t) => {
+  const fixture = await makeFixture([{ role: "operators", label: "operator-01" }]);
+  t.after(() => rm(fixture.dir, { recursive: true, force: true }));
+  await rm(join(fixture.dir, "wallets", "operator-01.nightowl.json"));
+  await rm(join(fixture.dir, "wallets", "operator-01.evm.json"));
+
+  const signer = loadDrughubSigner({ indexPath: fixture.indexPath, baseDir: fixture.dir });
+  assert.equal(signer.get("operator-01").nightowlAddress, fixture.rows[0]!.nightowlAddress);
+  assert.equal(signer.get("operator-01").evmAddress, fixture.rows[0]!.evmAddress);
+  assert.throws(
+    () =>
+      signer.signNightowl("operator-01", {
+        to: createWallet("recipient").address,
+        amount: 100_000_000n,
+        fee: 1_000_000n,
+        nonce: 0,
+      }),
+    (error: unknown) =>
+      error instanceof ChainError &&
+      error.code === "drughub_wallet_invalid" &&
+      !fixture.secrets.some((secret) => error.message.includes(secret)),
+  );
 });
 
 test("reads NIGHTOWL balances by label for wallet and EVM chain addresses", async (t) => {
