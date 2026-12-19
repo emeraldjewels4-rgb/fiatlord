@@ -3,6 +3,7 @@
  * started and stopped as one unit.
  */
 
+import type { AdvisorDailyBudgetStore } from "./advisor-budget.ts";
 import { createAiAdvisor } from "./advisor.mjs";
 import type { AiAdvisor } from "./advisor.mjs";
 import { openAudLiquidityLedger } from "./aud-liquidity.ts";
@@ -46,6 +47,8 @@ export interface NodeOptions {
   advisor?: AiAdvisor;
   /** maximum advisor POST requests per UTC day; default reads AI_DAILY_BUDGET or 200 */
   advisorDailyBudget?: number;
+  /** injected advisor daily-budget store; default loads from the data directory */
+  advisorBudget?: AdvisorDailyBudgetStore;
 }
 
 export interface RunningNode {
@@ -107,6 +110,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     operatorToken,
     advisor,
     advisorDailyBudget: options.advisorDailyBudget,
+    advisorBudget: options.advisorBudget,
     onTransaction: (tx) => p2p.broadcastTransaction(tx),
     mineOnce: async () => {
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");

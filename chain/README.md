@@ -317,7 +317,9 @@ advisor has reached its daily budget. Try again tomorrow (UTC).", plus
 `retryAfter`, `resetsAt`, and a `Retry-After` header before any upstream call.
 The daily count is saved in `advisor-daily-budget.json` in the node data
 directory, so a restart on the same UTC day keeps the count. A new UTC day
-starts at zero. `GET /api/ai/advisor` stays public, is not rate-limited, and
+starts at zero. If the state cannot be saved, POST returns 500
+`advisor_budget_store_failed` before any upstream call and keeps the count
+unchanged. `GET /api/ai/advisor` stays public, is not rate-limited, and
 reports `dailyBudget`. A missing key is reported by GET as `configured: false`;
 with access, POST returns 503 with code `advisor_not_configured`.
 

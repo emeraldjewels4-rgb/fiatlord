@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ADVISOR_DAILY_BUDGET_FILE } from "../src/advisor-budget.ts";
+import {
+  ADVISOR_DAILY_BUDGET_FILE,
+  AdvisorDailyBudgetStore,
+} from "../src/advisor-budget.ts";
+import { ChainError } from "../src/errors.ts";
 import {
   AI_SYSTEM_PROMPT,
   advisorSettings,
@@ -744,6 +748,63 @@ test("advisor daily budget UTC rollover resets the persisted count across a rest
   } finally {
     Date.now = realNow;
     if (node) await node.stop();
+  }
+});
+
+test("advisor budget save failure returns 500 without an upstream call or count increase", async () => {
+  let upstreamCalls = 0;
+  const advisor = createAiAdvisor(
+    { AI_API_KEY: "paid-key" },
+    {
+      fetchImpl: async () => {
+        upstreamCalls += 1;
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "Must not run." } }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    },
+  );
+  const config = await testConfig({ rpc: { advisorEnabled: true } });
+  const realNow = Date.now;
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  let failSave = true;
+  const saved: { version: 1; day: string; count: number }[] = [];
+  const budgetStore = new AdvisorDailyBudgetStore(config.dataDir, async (state) => {
+    if (failSave) {
+      throw new ChainError("could not save AI advisor daily budget", "advisor_budget_store_failed");
+    }
+    saved.push(state);
+  });
+  const node = await startNode({
+    config,
+    nodeId: "f8f8f8f8f8f8f8f8",
+    log: silentLogger,
+    advisor,
+    advisorDailyBudget: 2,
+    advisorBudget: budgetStore,
+  });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  try {
+    Date.now = () => now;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const failed = await postJson(`${base}/api/ai/advisor`, {
+        question: `save must fail ${attempt}`,
+      });
+      assert.equal(failed.status, 500);
+      assert.equal(failed.body.code, "advisor_budget_store_failed");
+    }
+    assert.equal(upstreamCalls, 0);
+    assert.equal(saved.length, 0);
+
+    failSave = false;
+    const allowed = await postJson(`${base}/api/ai/advisor`, { question: "after save recovers" });
+    assert.equal(allowed.status, 200);
+    assert.equal(upstreamCalls, 1);
+    assert.deepEqual(saved, [{ version: 1, day: "2026-12-19", count: 1 }]);
+  } finally {
+    Date.now = realNow;
+    await node.stop();
   }
 });
 

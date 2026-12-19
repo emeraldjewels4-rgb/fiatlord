@@ -58,6 +58,8 @@ export interface RpcDeps {
   advisor?: AiAdvisor;
   /** maximum advisor POST requests per UTC day; default reads AI_DAILY_BUDGET or 200 */
   advisorDailyBudget?: number;
+  /** injected budget store; default loads from the node data directory */
+  advisorBudget?: AdvisorDailyBudgetStore;
   metrics?: QuoteMetrics;
   log?: Logger;
   version?: string;
@@ -103,7 +105,7 @@ export class RpcServer {
     this.advisorDailyBudget = parseAdvisorDailyBudget(
       deps.advisorDailyBudget !== undefined ? deps.advisorDailyBudget : process.env.AI_DAILY_BUDGET,
     );
-    this.advisorBudget = new AdvisorDailyBudgetStore(config.dataDir);
+    this.advisorBudget = deps.advisorBudget ?? new AdvisorDailyBudgetStore(config.dataDir);
     this.quoteService =
       deps.quoteService ??
       (config.fiat.enabled
