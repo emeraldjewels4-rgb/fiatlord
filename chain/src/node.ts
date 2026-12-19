@@ -40,7 +40,7 @@ export interface NodeOptions {
   metrics?: QuoteMetrics;
   /** injected external AUD liquidity ledger; default loads from the data directory */
   liquidity?: AudLiquidityLedger;
-  /** operator token for POST /api/liquidity/place; default from CHAIN_OPERATOR_TOKEN */
+  /** operator token for POST /api/liquidity/place and POST /api/ai/advisor; default from CHAIN_OPERATOR_TOKEN */
   operatorToken?: string;
   /** injected AI advisor; default reads AI_API_KEY from the environment */
   advisor?: AiAdvisor;

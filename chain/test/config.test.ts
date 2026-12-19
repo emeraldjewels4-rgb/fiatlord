@@ -58,6 +58,7 @@ test("the shipped config loads and pins the documented genesis instant", () => {
   assert.equal(config.p2p.port, 20100);
   assert.equal(config.rpc.port, 8545);
   assert.equal(config.rpc.liquidityPlaceEnabled, false);
+  assert.equal(config.rpc.advisorEnabled, false);
   assert.equal(config.mining.enabled, false);
   assert.deepEqual(
     config.fiat.venues.map((venue) => venue.kind),
@@ -276,6 +277,7 @@ test("environment overrides win over the file", async () => {
     CHAIN_P2P_PORT: "21000",
     CHAIN_RPC_PORT: "8600",
     CHAIN_RPC_LIQUIDITY_PLACE: "1",
+    CHAIN_RPC_ADVISOR: "1",
     CHAIN_MINE: "1",
     CHAIN_P2P_PEERS: "10.0.0.1:20100, 10.0.0.2:20100",
     CHAIN_P2P_DENY: "127.0.0.1, aaaabbbbccccdddd",
@@ -284,6 +286,7 @@ test("environment overrides win over the file", async () => {
   assert.equal(config.p2p.port, 21000);
   assert.equal(config.rpc.port, 8600);
   assert.equal(config.rpc.liquidityPlaceEnabled, true);
+  assert.equal(config.rpc.advisorEnabled, true);
   assert.equal(config.mining.enabled, true);
   assert.deepEqual(config.p2p.peers, ["10.0.0.1:20100", "10.0.0.2:20100"]);
   assert.deepEqual(config.p2p.deny, ["127.0.0.1", "aaaabbbbccccdddd"]);

@@ -176,8 +176,10 @@ balance is exactly `0`; a nonzero top-up skips the timer.
 `http://127.0.0.1:8555`, EVM JSON-RPC on `http://127.0.0.1:8556`, P2P on
 `127.0.0.1:20200`, and data in `./data/rpc-node`. It uses the existing
 `chain.config.json` genesis and does not copy wallet keys. Stop it with Ctrl-C.
-Set `AI_API_KEY` before starting to enable `POST /api/ai/advisor`. Set
-`CHAIN_OPERATOR_TOKEN` before starting to allow `POST /api/liquidity/place`.
+Set `AI_API_KEY` before starting to allow advisor answers. `POST /api/ai/advisor`
+and `POST /api/liquidity/place` are locked by default. Set
+`CHAIN_OPERATOR_TOKEN` before starting, or use `CHAIN_RPC_ADVISOR=1` or
+`CHAIN_RPC_LIQUIDITY_PLACE=1` on a private node.
 
 ## Consensus rules
 
@@ -232,7 +234,7 @@ or change chain state.
 | POST | `/api/liquidity/place` | Record an external AUD placement (`aud` or `audCents`; needs an operator flag or token) |
 | POST | `/api/liquidity/move-quote` | Assessment-only move quote; returns liquidity and fee, does not move funds |
 | GET | `/api/ai/advisor` | Advisor configured status (never exposes the key) |
-| POST | `/api/ai/advisor` | Ask the shared AI advisor with chain and liquidity context |
+| POST | `/api/ai/advisor` | Ask the shared AI advisor with chain and liquidity context (needs an operator flag or token) |
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/mining` | Local miner state, chain head, mempool size and difficulty |
 | GET | `/api/peers` | Connected peers |
@@ -277,9 +279,17 @@ request. `POST /api/ai/advisor` takes
 `{"question":"..."}` and sends the chain status, mempool size and liquidity
 summary as context. It returns
 `{ok:true, answer, model, snapshotTimes:{chainAt, liquidityAt}}` and never
-returns or logs the key. Questions are limited to 1,000 characters. Without a
-key, `GET /api/ai/advisor` reports `configured: false` and `POST` returns 503
-with code `advisor_not_configured`.
+returns or logs the key. Questions are limited to 1,000 characters.
+
+`GET /api/ai/advisor` stays public. `POST /api/ai/advisor` uses the same gate as
+placement: set `CHAIN_OPERATOR_TOKEN` and send `Authorization: Bearer <token>`
+or `x-operator-token: <token>`. A missing or wrong token returns 401
+`operator_auth_required`. If no token is set, the operator can explicitly allow
+tokenless requests with `rpc.advisorEnabled` or `CHAIN_RPC_ADVISOR=1`; without
+either setting the route returns 403 `advisor_disabled`. When a token is set, it
+is always required. Denied requests make no upstream request. A missing key is
+reported by GET as `configured: false`; with access, POST returns 503 with code
+`advisor_not_configured`.
 
 ### EVM JSON-RPC (wallets)
 

@@ -195,9 +195,25 @@ test("the RPC exposes AUD liquidity placement, assessment-only move quotes and t
     assert.equal(status.model, "rpc-model");
     assert.equal(JSON.stringify(status).includes("rpc-secret"), false);
 
-    const answer = await postJson(`${base}/api/ai/advisor`, {
+    const anonymous = await postJson(`${base}/api/ai/advisor`, {
       question: "What is the chain height?",
     });
+    assert.equal(anonymous.status, 401);
+    assert.equal(anonymous.body.code, "operator_auth_required");
+    const wrongToken = await postJson(
+      `${base}/api/ai/advisor`,
+      { question: "What is the chain height?" },
+      { authorization: "Bearer wrong-token" },
+    );
+    assert.equal(wrongToken.status, 401);
+    assert.equal(wrongToken.body.code, "operator_auth_required");
+    assert.equal(calls.length, 0);
+
+    const answer = await postJson(
+      `${base}/api/ai/advisor`,
+      { question: "What is the chain height?" },
+      { authorization: "Bearer rpc-operator-token" },
+    );
     assert.equal(answer.status, 200);
     assert.equal(answer.body.ok, true);
     assert.equal(answer.body.answer, "Chain height is zero.");
@@ -321,8 +337,78 @@ test("liquidity placement token auth rejects missing or wrong tokens and accepts
   }
 });
 
-test("the RPC advisor returns 503 when no key is configured", async () => {
+test("advisor post is locked by default while GET status stays public", async () => {
+  const calls: string[] = [];
+  const advisor = createAiAdvisor(
+    { AI_API_KEY: "paid-key" },
+    {
+      fetchImpl: async (input) => {
+        calls.push(String(input));
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "must not run" } }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    },
+  );
   const config = await testConfig();
+  assert.equal(config.rpc.advisorEnabled, false);
+  const node = await startNode({
+    config,
+    nodeId: "f0f0f0f0f0f0f0f0",
+    log: silentLogger,
+    advisor,
+  });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  try {
+    const status = await getJson<any>(`${base}/api/ai/advisor`);
+    assert.equal(status.ok, true);
+    assert.equal(status.configured, true);
+    assert.equal(JSON.stringify(status).includes("paid-key"), false);
+
+    const denied = await postJson(`${base}/api/ai/advisor`, { question: "hello" });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.code, "advisor_disabled");
+    assert.equal(calls.length, 0);
+  } finally {
+    await node.stop();
+  }
+});
+
+test("advisor post accepts an explicit operator flag without a token", async () => {
+  const calls: string[] = [];
+  const advisor = createAiAdvisor(
+    { AI_API_KEY: "paid-key" },
+    {
+      fetchImpl: async (input) => {
+        calls.push(String(input));
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "Flag answer." } }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    },
+  );
+  const config = await testConfig({ rpc: { advisorEnabled: true } });
+  const node = await startNode({
+    config,
+    nodeId: "f1f1f1f1f1f1f1f1",
+    log: silentLogger,
+    advisor,
+  });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  try {
+    const answer = await postJson(`${base}/api/ai/advisor`, { question: "hello" });
+    assert.equal(answer.status, 200);
+    assert.equal(answer.body.answer, "Flag answer.");
+    assert.equal(calls.length, 1);
+  } finally {
+    await node.stop();
+  }
+});
+
+test("the RPC advisor returns 503 when no key is configured", async () => {
+  const config = await testConfig({ rpc: { advisorEnabled: true } });
   const node = await startNode({
     config,
     nodeId: "bbbbbbbbbbbbbbbb",

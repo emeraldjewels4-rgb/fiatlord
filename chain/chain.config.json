@@ -40020,7 +40020,8 @@
     "host": "0.0.0.0",
     "port": 8545,
     "mineEnabled": false,
-    "liquidityPlaceEnabled": false
+    "liquidityPlaceEnabled": false,
+    "advisorEnabled": false
   },
   "evm": {
     "enabled": false,

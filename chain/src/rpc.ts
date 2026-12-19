@@ -144,6 +144,7 @@ export class RpcServer {
       port: this.listeningPort,
       mineEnabled: this.config.rpc.mineEnabled,
       liquidityPlaceEnabled: this.config.rpc.liquidityPlaceEnabled,
+      advisorEnabled: this.config.rpc.advisorEnabled,
       operatorTokenConfigured: this.operatorToken !== null,
     });
     return this.listeningPort;
@@ -331,7 +332,13 @@ export class RpcServer {
       }
 
       if (method === "POST" && path === "/api/liquidity/place") {
-        this.requireLiquidityPlaceAccess(request);
+        this.requireOperatorAccess(request, {
+          enabled: this.config.rpc.liquidityPlaceEnabled,
+          action: "AUD liquidity placement",
+          disabledCode: "liquidity_place_disabled",
+          disabledMessage:
+            "AUD liquidity placement is disabled on this node; set rpc.liquidityPlaceEnabled or CHAIN_RPC_LIQUIDITY_PLACE=1, or set CHAIN_OPERATOR_TOKEN",
+        });
         const body = readBodyObject(await readJson(request));
         const audCents = body.audCents !== undefined
           ? parseAudCents(body.audCents)
@@ -348,6 +355,13 @@ export class RpcServer {
         return;
       }
       if (method === "POST" && path === "/api/ai/advisor") {
+        this.requireOperatorAccess(request, {
+          enabled: this.config.rpc.advisorEnabled,
+          action: "AI advisor requests",
+          disabledCode: "advisor_disabled",
+          disabledMessage:
+            "AI advisor requests are disabled on this node; set rpc.advisorEnabled or CHAIN_RPC_ADVISOR=1, or set CHAIN_OPERATOR_TOKEN",
+        });
         const body = readBodyObject(await readJson(request));
         const asOf = new Date().toISOString();
         const context = {
@@ -505,21 +519,26 @@ export class RpcServer {
   // -------------------------------------------------------------------------
   // responses
 
-  private requireLiquidityPlaceAccess(request: IncomingMessage): void {
+  private requireOperatorAccess(
+    request: IncomingMessage,
+    options: {
+      enabled: boolean;
+      action: string;
+      disabledCode: string;
+      disabledMessage: string;
+    },
+  ): void {
     if (this.operatorToken !== null) {
       if (!operatorTokenMatches(request, this.operatorToken)) {
         throw new ChainError(
-          "a valid operator token is required for AUD liquidity placement",
+          `a valid operator token is required for ${options.action}`,
           "operator_auth_required",
         );
       }
       return;
     }
-    if (!this.config.rpc.liquidityPlaceEnabled) {
-      throw new ChainError(
-        "AUD liquidity placement is disabled on this node; set rpc.liquidityPlaceEnabled or CHAIN_RPC_LIQUIDITY_PLACE=1, or set CHAIN_OPERATOR_TOKEN",
-        "liquidity_place_disabled",
-      );
+    if (!options.enabled) {
+      throw new ChainError(options.disabledMessage, options.disabledCode);
     }
   }
 
@@ -566,7 +585,7 @@ function errorStatus(error: unknown): number {
   const code = errorCode(error);
   if (code === "not_found") return 404;
   if (code === "operator_auth_required") return 401;
-  if (code === "liquidity_place_disabled" || code === "mining_disabled" || code === "no_miner") return 403;
+  if (code === "liquidity_place_disabled" || code === "advisor_disabled" || code === "mining_disabled" || code === "no_miner") return 403;
   if (code === "advisor_not_configured") return 503;
   if (code === "advisor_upstream" || code === "advisor_empty") return 502;
   if (code === "bad_liquidity_state" || code === "liquidity_store_failed") return 500;
