@@ -18,6 +18,8 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { Mempool } from "./mempool.ts";
 import { Miner } from "./miner.ts";
+import { openOrdiscanLedger } from "./ordiscan.ts";
+import type { OrdiscanLedger } from "./ordiscan.ts";
 import { P2P } from "./p2p.ts";
 import type { QuoteMetrics } from "./quote-metrics.ts";
 import type { QuoteService } from "./quote-service.ts";
@@ -49,6 +51,8 @@ export interface NodeOptions {
   advisorDailyBudget?: number;
   /** injected advisor daily-budget store; default loads from the data directory */
   advisorBudget?: AdvisorDailyBudgetStore;
+  /** injected internal Ordiscan wallet/shard ledger; default loads from the data directory */
+  ordiscan?: OrdiscanLedger;
 }
 
 export interface RunningNode {
@@ -60,6 +64,7 @@ export interface RunningNode {
   evmRpc: EvmRpcServer | null;
   miner: Miner | null;
   liquidity: AudLiquidityLedger;
+  ordiscan: OrdiscanLedger;
   advisor: AiAdvisor;
   ports: { p2p: number; rpc: number; evmRpc: number | null };
   stop(): Promise<void>;
@@ -75,6 +80,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
 
   const chain = await Chain.open(config, { store, log: log.child("chain") });
   const liquidity = options.liquidity ?? (await openAudLiquidityLedger(config.dataDir));
+  const ordiscan = options.ordiscan ?? (await openOrdiscanLedger(config.dataDir));
   const operatorToken = options.operatorToken ?? process.env.CHAIN_OPERATOR_TOKEN;
   const advisor = options.advisor ?? createAiAdvisor(process.env);
 
@@ -111,6 +117,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     advisor,
     advisorDailyBudget: options.advisorDailyBudget,
     advisorBudget: options.advisorBudget,
+    ordiscan,
     onTransaction: (tx) => p2p.broadcastTransaction(tx),
     mineOnce: async () => {
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");
@@ -165,6 +172,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     evmRpc,
     miner,
     liquidity,
+    ordiscan,
     advisor,
     ports: { p2p: p2p.port, rpc: rpc.port, evmRpc: evmRpc?.port ?? null },
     stop,

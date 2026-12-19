@@ -66,6 +66,8 @@ export interface RpcConfig {
   liquidityPlaceEnabled: boolean;
   /** allow POST /api/ai/advisor without an operator token; keep off on public nodes */
   advisorEnabled: boolean;
+  /** allow Ordiscan internal wallet writes without an operator token; keep off on public nodes */
+  ordiscanEnabled: boolean;
 }
 
 /**
@@ -243,6 +245,7 @@ export function defaultConfig(): ChainConfig {
       mineEnabled: false,
       liquidityPlaceEnabled: false,
       advisorEnabled: false,
+      ordiscanEnabled: false,
     },
     evm: {
       enabled: false,
@@ -418,6 +421,9 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
   }
   if (env.CHAIN_RPC_ADVISOR !== undefined) {
     config.rpc.advisorEnabled = env.CHAIN_RPC_ADVISOR === "1" || env.CHAIN_RPC_ADVISOR === "true";
+  }
+  if (env.CHAIN_RPC_ORDISCAN !== undefined) {
+    config.rpc.ordiscanEnabled = env.CHAIN_RPC_ORDISCAN === "1" || env.CHAIN_RPC_ORDISCAN === "true";
   }
 
   if (env.CHAIN_EVM_RPC_ENABLED !== undefined) {
@@ -670,6 +676,9 @@ export function validateConfig(config: ChainConfig): void {
   }
   if (typeof config.rpc.advisorEnabled !== "boolean") {
     fail("rpc.advisorEnabled must be a boolean");
+  }
+  if (typeof config.rpc.ordiscanEnabled !== "boolean") {
+    fail("rpc.ordiscanEnabled must be a boolean");
   }
   if (typeof config.rpc.mineEnabled !== "boolean") fail("rpc.mineEnabled must be a boolean");
   if (config.p2p.port !== 0 && config.p2p.port === config.rpc.port) fail("p2p.port and rpc.port must differ");

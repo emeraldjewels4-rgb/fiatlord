@@ -237,6 +237,14 @@ only; they do not issue AUD or change chain state.
 | POST | `/api/liquidity/move-quote` | Assessment-only move quote; returns liquidity and fee, does not move funds |
 | GET | `/api/ai/advisor` | Advisor configured status (never exposes the key) |
 | POST | `/api/ai/advisor` | Ask the shared AI advisor with chain and liquidity context (needs an operator flag or token; tokenless calls are rate-limited) |
+| GET | `/api/ordiscan` | Ordiscan catalog, rarity colours, internal wallet summary and rules |
+| GET | `/api/ordiscan/catalog` | Ordiscan coin, minerals and shards with rarity colours and movement metadata |
+| GET | `/api/ordiscan/preview.svg` | Public SVG movement preview of the Ordiscan minerals and shards (`/api/ordiscan/movement.svg` is an alias) |
+| GET | `/api/ordiscan/wallets` | Internal wallet currency and shard particle ledger |
+| GET | `/api/ordiscan/wallets/:address` | One internal Ordiscan wallet summary |
+| POST | `/api/ordiscan/wallets` | Register a wallet and assign starter shard particles (needs an operator flag or token) |
+| POST | `/api/ordiscan/place` | Place internal currency units into a wallet (needs an operator flag or token) |
+| POST | `/api/ordiscan/place-shards` | Place shard particles into a wallet (needs an operator flag or token) |
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/mining` | Local miner state, chain head, mempool size and difficulty |
 | GET | `/api/peers` | Connected peers |
@@ -295,6 +303,35 @@ liquidity units. A zero fee is rejected with 400 `bad_request`. This is an
 internal AUD accounting settlement: external AUD payment and custody remain
 outside the node.
 The earlier `/api/liquidity/move` path is removed to avoid a settlement claim.
+
+### Ordiscan catalog and internal wallet ledger
+
+The local Ordiscan registry describes the Ordiscan coin, minerals and shards as
+uncommon goods. Each entry has a rarity colour, internal trade value, liquidity
+per shard particle and movement metadata for a visual preview. `GET
+/api/ordiscan` and `GET /api/ordiscan/catalog` are public. `GET
+/api/ordiscan/preview.svg` (also `/api/ordiscan/movement.svg`) is public and
+returns an SVG image of the mineral and shard names, rarity colours, values and
+movement metadata with a simple animated movement preview. `GET
+/api/ordiscan` and the advisor context return the latest 100 wallet summaries;
+totals cover every wallet. `GET /api/ordiscan/wallets` lists capped wallet
+records, and `GET /api/ordiscan/wallets/:address` can look up any wallet.
+
+Every registered wallet receives starter shard particles for each shard. The
+counts are deterministic from the wallet address, and each shard uses its
+rarity colour. `POST /api/ordiscan/place-shards` adds particles to a wallet and
+increases its internal `liquidityUnits` and `tradeValueUnits` from the catalog.
+`POST /api/ordiscan/place` places internal currency units with an integer or
+integer string from 1 to 999999999999999999 into a wallet record. Wallets are
+created on the first placement when they were not registered first.
+
+The internal ledger is saved as `ordiscan-ledger.json` in the node data
+directory with mode `0600`, and survives node restarts. Writes need
+`CHAIN_OPERATOR_TOKEN` or the explicit `rpc.ordiscanEnabled` setting (also
+`CHAIN_RPC_ORDISCAN=1`); without either, writes return 403 `ordiscan_disabled`.
+This is internal accounting only: it does not sign or send transfers, create
+fiat backing, merge consensus with Monero, or mirror external chains. The AI
+advisor receives the Ordiscan summary as context.
 
 ### AI advisor in the RPC
 

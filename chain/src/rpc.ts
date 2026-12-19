@@ -25,6 +25,13 @@ import { renderExplorer } from "./explorer.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
+import {
+  ORDISCAN_CATALOG,
+  ORDISCAN_RARITY_COLORS,
+  ORDISCAN_UNIT_MAX_STRING,
+  OrdiscanLedger,
+  renderOrdiscanMovementSvg,
+} from "./ordiscan.ts";
 import type { P2P } from "./p2p.ts";
 import { QuoteGuard } from "./quote-guard.ts";
 import { quoteHttpResponse } from "./quote-http.ts";
@@ -60,6 +67,8 @@ export interface RpcDeps {
   advisorDailyBudget?: number;
   /** injected budget store; default loads from the node data directory */
   advisorBudget?: AdvisorDailyBudgetStore;
+  /** internal Ordiscan catalog and wallet/shard ledger */
+  ordiscan?: OrdiscanLedger;
   metrics?: QuoteMetrics;
   log?: Logger;
   version?: string;
@@ -86,6 +95,7 @@ export class RpcServer {
   private readonly advisor: AiAdvisor;
   private readonly advisorDailyBudget: number;
   private readonly advisorBudget: AdvisorDailyBudgetStore;
+  private readonly ordiscan: OrdiscanLedger;
   private readonly advisorRate = new Map<string, { start: number; count: number }>();
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
@@ -106,6 +116,7 @@ export class RpcServer {
       deps.advisorDailyBudget !== undefined ? deps.advisorDailyBudget : process.env.AI_DAILY_BUDGET,
     );
     this.advisorBudget = deps.advisorBudget ?? new AdvisorDailyBudgetStore(config.dataDir);
+    this.ordiscan = deps.ordiscan ?? new OrdiscanLedger();
     this.quoteService =
       deps.quoteService ??
       (config.fiat.enabled
@@ -162,6 +173,7 @@ export class RpcServer {
       mineEnabled: this.config.rpc.mineEnabled,
       liquidityPlaceEnabled: this.config.rpc.liquidityPlaceEnabled,
       advisorEnabled: this.config.rpc.advisorEnabled,
+      ordiscanEnabled: this.config.rpc.ordiscanEnabled,
       operatorTokenConfigured: this.operatorToken !== null,
       advisorDailyBudget: this.advisorDailyBudget,
     });
@@ -271,6 +283,46 @@ export class RpcServer {
           ...this.advisor.status(),
           dailyBudget: this.advisorDailyBudget,
         });
+        return;
+      }
+      if (method === "GET" && path === "/api/ordiscan") {
+        this.sendJson(response, 200, { ok: true, ...this.ordiscan.summary() });
+        return;
+      }
+      if (method === "GET" && path === "/api/ordiscan/catalog") {
+        this.sendJson(response, 200, {
+          ok: true,
+          catalog: ORDISCAN_CATALOG,
+          rarityColors: ORDISCAN_RARITY_COLORS,
+          unitMax: ORDISCAN_UNIT_MAX_STRING,
+        });
+        return;
+      }
+      if (
+        method === "GET" &&
+        (path === "/api/ordiscan/preview.svg" || path === "/api/ordiscan/movement.svg")
+      ) {
+        this.sendSvg(response, renderOrdiscanMovementSvg());
+        return;
+      }
+      if (method === "GET" && path === "/api/ordiscan/wallets") {
+        const summary = this.ordiscan.summary();
+        this.sendJson(response, 200, {
+          ok: true,
+          wallets: summary.wallets,
+          walletLimit: summary.walletLimit,
+          walletsTruncated: summary.walletsTruncated,
+          totals: summary.totals,
+          rules: summary.rules,
+        });
+        return;
+      }
+      const ordiscanWalletMatch = /^\/api\/ordiscan\/wallets\/([^/]+)$/.exec(path);
+      if (method === "GET" && ordiscanWalletMatch) {
+        const address = decodeURIComponent(ordiscanWalletMatch[1]!);
+        const wallet = this.ordiscan.wallet(address);
+        if (!wallet) throw new ChainError("Ordiscan wallet not found", "not_found");
+        this.sendJson(response, 200, { ok: true, wallet });
         return;
       }
       if (method === "GET" && path === "/api/fiat/metrics") {
@@ -391,6 +443,38 @@ export class RpcServer {
         this.sendJson(response, 200, { ok: true, ...quote });
         return;
       }
+      if (
+        method === "POST" &&
+        (path === "/api/ordiscan/wallets" ||
+          path === "/api/ordiscan/place" ||
+          path === "/api/ordiscan/place-shards")
+      ) {
+        this.requireOperatorAccess(request, {
+          enabled: this.config.rpc.ordiscanEnabled,
+          action: "Ordiscan wallet writes",
+          disabledCode: "ordiscan_disabled",
+          disabledMessage:
+            "Ordiscan wallet writes are disabled on this node; set rpc.ordiscanEnabled or CHAIN_RPC_ORDISCAN=1, or set CHAIN_OPERATOR_TOKEN",
+        });
+        const body = readBodyObject(await readJson(request));
+        const address = body.address !== undefined ? body.address : body.wallet;
+        if (path === "/api/ordiscan/wallets") {
+          const result = await this.ordiscan.registerWallet(address);
+          this.sendJson(response, 200, { ok: true, ...result });
+          return;
+        }
+        if (path === "/api/ordiscan/place") {
+          const result = await this.ordiscan.placeCurrency(address, body.currency, body.amount);
+          this.sendJson(response, 200, { ok: true, ...result });
+          return;
+        }
+        const shardId = body.shardId !== undefined ? body.shardId : body.shard;
+        const particles = body.particles !== undefined ? body.particles : body.amount;
+        const result = await this.ordiscan.placeShards(address, shardId, particles);
+        this.sendJson(response, 200, { ok: true, ...result });
+        return;
+      }
+
       if (method === "POST" && path === "/api/ai/advisor") {
         this.requireOperatorAccess(request, {
           enabled: this.config.rpc.advisorEnabled,
@@ -409,6 +493,7 @@ export class RpcServer {
           chain: this.chain.status(),
           mempool: { size: this.mempool.size },
           liquidity: this.liquidity.publicSummary(),
+          ordiscan: this.ordiscan.summary(),
         };
         const answer = await this.advisor.ask(
           typeof body.question === "string" ? body.question : "",
@@ -631,6 +716,18 @@ export class RpcServer {
     response.end(body);
   }
 
+  private sendSvg(response: ServerResponse, svg: string): void {
+    const body = Buffer.from(svg, "utf8");
+    response.writeHead(200, {
+      ...corsHeaders(),
+      "content-type": "image/svg+xml; charset=utf-8",
+      "content-length": String(body.length),
+      "cache-control": "public, max-age=60",
+      "x-content-type-options": "nosniff",
+    });
+    response.end(body);
+  }
+
   private sendJson(
     response: ServerResponse,
     status: number,
@@ -692,6 +789,7 @@ function errorStatus(error: unknown): number {
     code === "liquidity_place_disabled" ||
     code === "liquidity_settle_disabled" ||
     code === "advisor_disabled" ||
+    code === "ordiscan_disabled" ||
     code === "mining_disabled" ||
     code === "no_miner"
   ) {
@@ -703,7 +801,9 @@ function errorStatus(error: unknown): number {
     code === "bad_liquidity_state" ||
     code === "liquidity_store_failed" ||
     code === "bad_advisor_budget_state" ||
-    code === "advisor_budget_store_failed"
+    code === "advisor_budget_store_failed" ||
+    code === "bad_ordiscan_state" ||
+    code === "ordiscan_store_failed"
   ) {
     return 500;
   }
