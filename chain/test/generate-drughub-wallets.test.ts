@@ -21,8 +21,10 @@ test("generator refills wait at zero, skip wait on nonzero top-ups, and never ha
   const outDir = await mkdtemp(join(tmpdir(), "drughub-generator-test-"));
   t.after(() => rm(outDir, { recursive: true, force: true }));
 
-  // Five 6-entry batches spend 99,999,999,990.1 NIGHTOWL per operator, so the
-  // next refill starts from exactly 0. Batch 6 is the first refill round.
+  // One operator, 69 recipient entries, one entry per batch. Each batch spends
+  // 19,999,999,998.02 NIGHTOWL; a 39,999,999,996.04 operator target empties every
+  // second batch, so odd batches from 3 through 69 refill from zero, leaving a
+  // nonzero final balance for one top-up that must skip the wait.
   const { stdout, stderr } = await execFileAsync(
     process.execPath,
     [
@@ -30,9 +32,11 @@ test("generator refills wait at zero, skip wait on nonzero top-ups, and never ha
       "--out",
       outDir,
       "--batch",
-      "6",
+      "1",
+      "--counts",
+      "1,1,1,1,66",
       "--operator-amount",
-      "99999999990.1",
+      "39999999996.04",
     ],
     { cwd: CHAIN_DIR, timeout: 120_000, maxBuffer: 5 * 1024 * 1024 },
   );
@@ -53,7 +57,7 @@ test("generator refills wait at zero, skip wait on nonzero top-ups, and never ha
   };
   const fill = summary.fill;
 
-  assert.equal(fill.batchEntries, 6);
+  assert.equal(fill.batchEntries, 1);
   assert.equal(fill.halvingInterval, 0);
   assert.ok(fill.blocksMined > 100, `expected more than 100 blocks, got ${fill.blocksMined}`);
   assert.ok(fill.operatorRefills > 0, "operator refills must run");

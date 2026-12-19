@@ -1,6 +1,6 @@
 // Generate the Drughub NIGHTOWL + EVM wallet set and fund it on a local chain.
 //
-//   node scripts/generate-drughub-wallets.mjs [--out <dir>] [--batch <entries>] [--operator-amount <NIGHTOWL>]
+//   node scripts/generate-drughub-wallets.mjs [--out <dir>] [--batch <entries>] [--counts <operators,admins,deployment,treasury,users>] [--operator-amount <NIGHTOWL>]
 //
 // Wallets stay under chain/keys/generated/drughub (ignored by git) with mode
 // 0600. Private keys are never printed. A faucet wallet is allocated at
@@ -116,6 +116,21 @@ async function main() {
   const operatorAmount = operatorAmountFlag === -1
     ? OPERATOR_AMOUNT
     : parseUnits(process.argv[operatorAmountFlag + 1]);
+  const countsFlag = process.argv.indexOf("--counts");
+  let roleCounts = ROLE_COUNTS;
+  if (countsFlag !== -1) {
+    const values = String(process.argv[countsFlag + 1]).split(",").map(Number);
+    if (
+      values.length !== ROLE_COUNTS.length ||
+      values.some((value) => !Number.isInteger(value) || value < 0) ||
+      values[0] < 1
+    ) {
+      throw new Error(
+        "--counts must list non-negative integers for operators,admins,deployment,treasury,users with at least one operator",
+      );
+    }
+    roleCounts = ROLE_COUNTS.map((config, index) => ({ ...config, count: values[index] }));
+  }
 
   if (await exists(join(outputDir, "index.csv")) || await exists(join(outputDir, "nightowl"))) {
     throw new Error(
@@ -156,7 +171,7 @@ async function main() {
   };
 
   const entries = [];
-  for (const config of ROLE_COUNTS) {
+  for (const config of roleCounts) {
     for (let index = 1; index <= config.count; index += 1) {
       const suffix = String(index).padStart(config.pad, "0");
       const label = `${config.prefix}-${suffix}`;
@@ -367,7 +382,7 @@ async function main() {
   const indexPath = join(outputDir, "index.csv");
   await writePublic(indexPath, `${lines.join("\n")}\n`);
 
-  const counts = Object.fromEntries(ROLE_COUNTS.map((config) => [config.role, config.count]));
+  const counts = Object.fromEntries(roleCounts.map((config) => [config.role, config.count]));
   const summary = {
     generatedAt: new Date().toISOString(),
     outputDir: rel(outputDir),
