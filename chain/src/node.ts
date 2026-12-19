@@ -18,6 +18,8 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { Mempool } from "./mempool.ts";
 import { Miner } from "./miner.ts";
+import { createOrdiscanRpcClient } from "./ordiscan-rpc.ts";
+import type { OrdiscanRpcClient } from "./ordiscan-rpc.ts";
 import { openOrdiscanLedger } from "./ordiscan.ts";
 import type { OrdiscanLedger } from "./ordiscan.ts";
 import { P2P } from "./p2p.ts";
@@ -53,6 +55,8 @@ export interface NodeOptions {
   advisorBudget?: AdvisorDailyBudgetStore;
   /** injected internal Ordiscan wallet/shard ledger; default loads from the data directory */
   ordiscan?: OrdiscanLedger;
+  /** injected read-only Ordiscan Ordinals / Electrs JSON-RPC gateway */
+  ordiscanRpc?: OrdiscanRpcClient;
 }
 
 export interface RunningNode {
@@ -81,6 +85,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
   const chain = await Chain.open(config, { store, log: log.child("chain") });
   const liquidity = options.liquidity ?? (await openAudLiquidityLedger(config.dataDir));
   const ordiscan = options.ordiscan ?? (await openOrdiscanLedger(config.dataDir));
+  const ordiscanRpc = options.ordiscanRpc ?? createOrdiscanRpcClient(process.env);
   const operatorToken = options.operatorToken ?? process.env.CHAIN_OPERATOR_TOKEN;
   const advisor = options.advisor ?? createAiAdvisor(process.env);
 
@@ -118,6 +123,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     advisorDailyBudget: options.advisorDailyBudget,
     advisorBudget: options.advisorBudget,
     ordiscan,
+    ordiscanRpc,
     onTransaction: (tx) => p2p.broadcastTransaction(tx),
     mineOnce: async () => {
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");

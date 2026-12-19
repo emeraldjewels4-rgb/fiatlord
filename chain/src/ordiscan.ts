@@ -107,7 +107,9 @@ export function renderOrdiscanMovementSvg(): string {
   const cards = items.map((item, index) => {
     const column = index % 4;
     const row = Math.floor(index / 4);
-    const x = 30 + column * 230;
+    const rowItems = row === 0 ? Math.min(4, items.length) : items.length - 4;
+    const rowOffset = ((4 - rowItems) * 230) / 2;
+    const x = 30 + rowOffset + column * 230;
     const y = 96 + row * 254;
     const centerX = x + 105;
     const centerY = y + 68;
@@ -127,9 +129,11 @@ export function renderOrdiscanMovementSvg(): string {
           </g>
         </g>`;
     } else if (item.movement.pattern === "drift") {
-      motion = `<g>
-          <animateTransform attributeName="transform" type="translate" values="${centerX} ${centerY}; ${centerX + amplitude} ${centerY - amplitude * 0.5}; ${centerX} ${centerY}; ${centerX - amplitude} ${centerY + amplitude * 0.5}; ${centerX} ${centerY}" dur="${duration}s" repeatCount="indefinite"/>
-          <g transform="translate(${centerX} ${centerY})">${shape}</g>
+      motion = `<g transform="translate(${centerX} ${centerY})">
+          <g>
+            <animateTransform attributeName="transform" type="translate" values="0 0; ${amplitude} ${-amplitude * 0.5}; 0 0; ${-amplitude} ${amplitude * 0.5}; 0 0" dur="${duration}s" repeatCount="indefinite"/>
+            ${shape}
+          </g>
         </g>`;
     } else if (item.movement.pattern === "pulse") {
       motion = `<g transform="translate(${centerX} ${centerY})">
@@ -159,7 +163,7 @@ export function renderOrdiscanMovementSvg(): string {
       </g>`;
   }).join("\n");
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" width="960" height="620" role="img" aria-labelledby="ordiscan-preview-title ordiscan-preview-desc">
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" width="960" height="620" style="background:#070b14" role="img" aria-labelledby="ordiscan-preview-title ordiscan-preview-desc">
   <title id="ordiscan-preview-title">Ordiscan mineral and shard movement preview</title>
   <desc id="ordiscan-preview-desc">Rarity colours and movement metadata for the Ordiscan minerals and shards. Internal accounting only.</desc>
   <style>

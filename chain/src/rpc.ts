@@ -25,6 +25,8 @@ import { renderExplorer } from "./explorer.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
+import { createOrdiscanRpcClient } from "./ordiscan-rpc.ts";
+import type { OrdiscanRpcClient } from "./ordiscan-rpc.ts";
 import {
   ORDISCAN_CATALOG,
   ORDISCAN_RARITY_COLORS,
@@ -69,6 +71,8 @@ export interface RpcDeps {
   advisorBudget?: AdvisorDailyBudgetStore;
   /** internal Ordiscan catalog and wallet/shard ledger */
   ordiscan?: OrdiscanLedger;
+  /** read-only Ordiscan Ordinals / Electrs JSON-RPC gateway */
+  ordiscanRpc?: OrdiscanRpcClient;
   metrics?: QuoteMetrics;
   log?: Logger;
   version?: string;
@@ -96,6 +100,7 @@ export class RpcServer {
   private readonly advisorDailyBudget: number;
   private readonly advisorBudget: AdvisorDailyBudgetStore;
   private readonly ordiscan: OrdiscanLedger;
+  private readonly ordiscanRpc: OrdiscanRpcClient;
   private readonly advisorRate = new Map<string, { start: number; count: number }>();
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
@@ -117,6 +122,7 @@ export class RpcServer {
     );
     this.advisorBudget = deps.advisorBudget ?? new AdvisorDailyBudgetStore(config.dataDir);
     this.ordiscan = deps.ordiscan ?? new OrdiscanLedger();
+    this.ordiscanRpc = deps.ordiscanRpc ?? createOrdiscanRpcClient(process.env);
     this.quoteService =
       deps.quoteService ??
       (config.fiat.enabled
@@ -305,6 +311,10 @@ export class RpcServer {
         this.sendSvg(response, renderOrdiscanMovementSvg());
         return;
       }
+      if (method === "GET" && path === "/api/ordiscan/rpc") {
+        this.sendJson(response, 200, { ok: true, ...this.ordiscanRpc.status() });
+        return;
+      }
       if (method === "GET" && path === "/api/ordiscan/wallets") {
         const summary = this.ordiscan.summary();
         this.sendJson(response, 200, {
@@ -441,6 +451,22 @@ export class RpcServer {
         const tradeCents = body.tradeCents !== undefined ? body.tradeCents : body.audCents;
         const quote = this.liquidity.quoteMove(body.from, body.to, tradeCents);
         this.sendJson(response, 200, { ok: true, ...quote });
+        return;
+      }
+      if (method === "POST" && path === "/api/ordiscan/rpc") {
+        const body = readBodyObject(await readJson(request));
+        const methodName = typeof body.method === "string" ? body.method.trim() : "";
+        const result = await this.ordiscanRpc.call(
+          methodName,
+          body.params === undefined ? [] : body.params,
+        );
+        this.sendJson(response, 200, {
+          ok: true,
+          jsonrpc: "2.0",
+          id: body.id === undefined ? 1 : body.id,
+          method: methodName,
+          result,
+        });
         return;
       }
       if (
@@ -796,7 +822,18 @@ function errorStatus(error: unknown): number {
     return 403;
   }
   if (code === "advisor_not_configured") return 503;
-  if (code === "advisor_upstream" || code === "advisor_empty") return 502;
+  if (
+    code === "advisor_upstream" ||
+    code === "advisor_empty" ||
+    code === "ordiscan_rpc_unreachable" ||
+    code === "ordiscan_rpc_bad_response" ||
+    code === "ordiscan_rpc_unauthorized" ||
+    code === "ordiscan_rpc_error"
+  ) {
+    return 502;
+  }
+  if (code === "ordiscan_rpc_rate_limited") return 429;
+  if (code === "ordiscan_rpc_timeout") return 504;
   if (
     code === "bad_liquidity_state" ||
     code === "liquidity_store_failed" ||

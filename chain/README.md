@@ -240,6 +240,8 @@ only; they do not issue AUD or change chain state.
 | GET | `/api/ordiscan` | Ordiscan catalog, rarity colours, internal wallet summary and rules |
 | GET | `/api/ordiscan/catalog` | Ordiscan coin, minerals and shards with rarity colours and movement metadata |
 | GET | `/api/ordiscan/preview.svg` | Public SVG movement preview of the Ordiscan minerals and shards (`/api/ordiscan/movement.svg` is an alias) |
+| GET | `/api/ordiscan/rpc` | Read-only Ordiscan Ordinals / Electrs JSON-RPC status and allowed methods |
+| POST | `/api/ordiscan/rpc` | Read-only JSON-RPC call to the Ordiscan Ordinals / Electrs gateway |
 | GET | `/api/ordiscan/wallets` | Internal wallet currency and shard particle ledger |
 | GET | `/api/ordiscan/wallets/:address` | One internal Ordiscan wallet summary |
 | POST | `/api/ordiscan/wallets` | Register a wallet and assign starter shard particles (needs an operator flag or token) |
@@ -332,6 +334,23 @@ directory with mode `0600`, and survives node restarts. Writes need
 This is internal accounting only: it does not sign or send transfers, create
 fiat backing, merge consensus with Monero, or mirror external chains. The AI
 advisor receives the Ordiscan summary as context.
+
+### Ordiscan Ordinals RPC (read-only)
+
+`/api/ordiscan/rpc` is a read-only front end for a Bitcoin Electrs JSON-RPC
+gateway. The default endpoint is Tatum's public mainnet Electrs gateway at
+`https://bitcoin-mainnet-electrs.gateway.tatum.io`; set `ORDISCAN_RPC_URL` to
+use another endpoint. `GET /api/ordiscan/rpc` returns the endpoint and allowed
+methods. `POST /api/ordiscan/rpc` takes
+`{"method":"blockchain.headers.subscribe","params":[]}` and returns
+`{ok:true, jsonrpc:"2.0", id, method, result}`. The same method returns the
+current chain tip height and header through the client helper. Address, block,
+transaction, scripthash, mempool and server read methods are allowed. The write
+method `blockchain.transaction.broadcast` and subscription methods are blocked.
+The public gateway allows about five requests per minute and needs no key
+today; set `ORDISCAN_RPC_URL` for a higher limit or a local Electrs node. The
+route is public because it is read-only; it does not change the local Ordiscan
+ledger or this chain.
 
 ### AI advisor in the RPC
 
