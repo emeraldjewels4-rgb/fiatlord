@@ -4,15 +4,16 @@
 // and supplies refills. When an admin is empty, the mining wallet sends it a
 // refill; the admin then pays its share of the batch. Admins take turns in
 // order, and each batch of 50 sends lands in one block, so the order is easy to
-// follow. Refills are constant and continuous: rewards never halve, and an
-// empty wallet waits 0.00001 seconds before it is topped up to its maximum
-// target. Pass --cap to enforce a supply cap as well.
+// follow. Refills are constant and continuous: rewards never halve. An empty
+// wallet requests a 0.00001 second wait; Node's timer floor makes the real wait
+// 1 ms before it is topped up to its maximum target. Pass --cap to enforce a
+// supply cap as well.
 //
 // Run: node scripts/fill-wallets.mjs --per-wallet 0.1 --batch 50
 import {
   fillWallets,
   formatUnits,
-  REFILL_DELAY_SECONDS,
+  REFILL_TIMER_MS,
   UNIT,
 } from "../src/fill-wallets.ts";
 
@@ -38,7 +39,7 @@ const dataDir = flag("data", undefined);
 
 console.log(`cap       ${cap === undefined ? "unlimited" : `${formatUnits(cap)} NIGHTOWL`}`);
 console.log(`reward    1 NIGHTOWL per block, no halving`);
-console.log(`refill    empty wallets wait ${REFILL_DELAY_SECONDS} seconds, then top up to maximum`);
+console.log(`refill    empty wallets wait ${REFILL_TIMER_MS / 1000} seconds (Node timer floor), then top up to maximum`);
 console.log(`users     ${userCount}, ${formatUnits(perWallet)} NIGHTOWL each`);
 console.log(`batch     ${batchSize} user wallets per block\n`);
 

@@ -1,6 +1,6 @@
 // Generate the Drughub NIGHTOWL + EVM wallet set and fund it on a local chain.
 //
-//   node scripts/generate-drughub-wallets.mjs [--batch <entries>]
+//   node scripts/generate-drughub-wallets.mjs [--out <dir>] [--batch <entries>] [--operator-amount <NIGHTOWL>]
 //
 // Wallets stay under chain/keys/generated/drughub (ignored by git) with mode
 // 0600. Private keys are never printed. A faucet wallet is allocated at
@@ -8,8 +8,8 @@
 // operator EVM chain address, then refills operators as they send
 // 9,999,999,999 NIGHTOWL to every admin, deployment, treasury and user wallet
 // and EVM chain address. Refills are constant and continuous: block rewards
-// never halve, and an empty wallet waits 0.00001 seconds before it is topped up
-// to its maximum amount.
+// never halve. An empty wallet requests a 0.00001 second wait; Node's timer
+// floor makes the real wait 1 ms before it is topped up to its maximum amount.
 
 import { chmod, mkdir, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -18,7 +18,11 @@ import { Wallet } from "ethers";
 import { Chain } from "../src/chain.ts";
 import { defaultConfig } from "../src/config.ts";
 import { chainAddressOfEthAddress } from "../src/evm-address.ts";
-import { REFILL_DELAY_SECONDS, waitForEmptyRefill } from "../src/fill-wallets.ts";
+import {
+  REFILL_DELAY_SECONDS,
+  REFILL_TIMER_MS,
+  waitForEmptyRefill,
+} from "../src/fill-wallets.ts";
 import { silentLogger } from "../src/log.ts";
 import { Mempool } from "../src/mempool.ts";
 import { Miner } from "../src/miner.ts";
@@ -53,6 +57,12 @@ function formatUnits(amount) {
   const whole = amount / UNIT;
   const fraction = (amount % UNIT).toString().padStart(8, "0").replace(/0+$/, "");
   return fraction ? `${whole}.${fraction}` : `${whole}`;
+}
+
+function parseUnits(value) {
+  const match = /^(\d+)(?:\.(\d{1,8}))?$/.exec(String(value));
+  if (!match) throw new Error(`invalid NIGHTOWL amount ${value}`);
+  return BigInt(match[1]) * UNIT + BigInt((match[2] ?? "").padEnd(8, "0"));
 }
 
 function csvCell(value) {
@@ -102,6 +112,10 @@ async function main() {
   if (!Number.isInteger(batchEntries) || batchEntries < 1) {
     throw new Error("--batch must be a positive integer");
   }
+  const operatorAmountFlag = process.argv.indexOf("--operator-amount");
+  const operatorAmount = operatorAmountFlag === -1
+    ? OPERATOR_AMOUNT
+    : parseUnits(process.argv[operatorAmountFlag + 1]);
 
   if (await exists(join(outputDir, "index.csv")) || await exists(join(outputDir, "nightowl"))) {
     throw new Error(
@@ -155,7 +169,7 @@ async function main() {
       entries.push({
         role: config.role,
         label,
-        amount: config.amount,
+        amount: config.role === "operators" ? operatorAmount : config.amount,
         nightowl: { address: nightowlWallet.address, file: nightowlFile },
         evm: { address: evmWallet.address, file: evmFile },
         evmChainAddress: chainAddressOfEthAddress(evmWallet.address),
@@ -202,6 +216,8 @@ async function main() {
   let operatorTransfers = 0;
   let refills = 0;
   let finalOperatorTopUps = 0;
+  let zeroBalanceWaits = 0;
+  let nonzeroTopUps = 0;
   const pendingNonces = new Map();
 
   function nonceFor(address) {
@@ -238,8 +254,8 @@ async function main() {
   try {
     // Faucet fills each operator's NIGHTOWL wallet and EVM chain address.
     for (const operator of operatorWallets) {
-      send(faucetWallet, operator.entry.nightowl.address, OPERATOR_AMOUNT);
-      send(faucetWallet, operator.entry.evmChainAddress, OPERATOR_AMOUNT);
+      send(faucetWallet, operator.entry.nightowl.address, operatorAmount);
+      send(faucetWallet, operator.entry.evmChainAddress, operatorAmount);
       faucetTransfers += 2;
     }
     await mineBlock();
@@ -262,9 +278,10 @@ async function main() {
         const need = BigInt(group.length * 2) * (OTHER_AMOUNT + FEE);
         const balance = chain.stateView.balance(operator.wallet.address);
         if (balance < need) {
-          const target = OPERATOR_AMOUNT > need ? OPERATOR_AMOUNT : need;
+          const target = operatorAmount > need ? operatorAmount : need;
           const topUp = target - balance;
-          await waitForEmptyRefill(balance);
+          if (await waitForEmptyRefill(balance)) zeroBalanceWaits += 1;
+          else nonzeroTopUps += 1;
           send(faucetWallet, operator.wallet.address, topUp);
           faucetTransfers += 1;
           refills += 1;
@@ -296,9 +313,10 @@ async function main() {
     // batches, so these final top-ups use that remainder.
     for (const operator of operatorWallets) {
       const balance = chain.stateView.balance(operator.wallet.address);
-      if (balance < OPERATOR_AMOUNT) {
-        await waitForEmptyRefill(balance);
-        send(faucetWallet, operator.wallet.address, OPERATOR_AMOUNT - balance);
+      if (balance < operatorAmount) {
+        if (await waitForEmptyRefill(balance)) zeroBalanceWaits += 1;
+        else nonzeroTopUps += 1;
+        send(faucetWallet, operator.wallet.address, operatorAmount - balance);
         faucetTransfers += 1;
         finalOperatorTopUps += 1;
       }
@@ -364,7 +382,7 @@ async function main() {
     },
     formats: ["nightowl", "evm"],
     amounts: {
-      operator: formatUnits(OPERATOR_AMOUNT),
+      operator: formatUnits(operatorAmount),
       admin: formatUnits(OTHER_AMOUNT),
       deployment: formatUnits(OTHER_AMOUNT),
       treasury: formatUnits(OTHER_AMOUNT),
@@ -375,8 +393,13 @@ async function main() {
       chainId: config.chainId,
       chainDataDir: rel(chainDataDir),
       batchEntries,
+      halvingInterval: config.genesis.halvingInterval,
       fee: "0.01 NIGHTOWL",
       refillDelaySeconds: REFILL_DELAY_SECONDS,
+      refillTimerMs: REFILL_TIMER_MS,
+      realRefillWaitSeconds: REFILL_TIMER_MS / 1000,
+      zeroBalanceWaits,
+      nonzeroTopUps,
       faucetAllocation: formatUnits(faucetAllocation),
       faucetWallet: rel(faucet.nightowl.file),
       faucetEvmWallet: rel(faucet.evm.file),

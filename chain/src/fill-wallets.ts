@@ -4,8 +4,9 @@
 // and supplies refills. When an admin is empty, the mining wallet sends it a
 // refill; the admin then pays its share of the batch. Admins take turns in
 // order, and each batch of sends lands in one block. Refills are constant and
-// continuous: block rewards never halve, and an empty wallet waits 0.00001
-// seconds (well under one second) before it is topped up to its full target.
+// continuous: block rewards never halve. The requested empty-wallet delay is
+// 0.00001 seconds, but Node clamps setTimeout delays below 1 ms to 1 ms, so the
+// real wait is 1 ms; it is still far below one second.
 //
 // The CLI wrapper is scripts/fill-wallets.mjs.
 
@@ -24,27 +25,33 @@ import { readWallet } from "./wallet.ts";
 
 export const UNIT = 100_000_000n; // 8 decimals: 1 NIGHTOWL
 export const FEE = 1_000_000n; // 0.01 NIGHTOWL
-/** Delay before an empty wallet is refilled: 0.00001 seconds (10 microseconds). */
+/** Requested delay before an empty wallet is refilled: 0.00001 seconds. */
 export const REFILL_DELAY_SECONDS = 0.00001;
+export const REFILL_DELAY_MS = REFILL_DELAY_SECONDS * 1000; // 0.01 ms requested
+/** Node setTimeout clamps any delay below 1 ms to 1 ms. */
+export const NODE_TIMER_MIN_MS = 1;
+/** Real timer delay: the requested 0.00001 s is clamped to Node's 1 ms minimum. */
+export const REFILL_TIMER_MS = Math.max(REFILL_DELAY_MS, NODE_TIMER_MIN_MS);
 /** Refills must start in less than one second, so a wallet never stays empty for a second. */
 export const MAX_EMPTY_SECONDS = 1;
-export const REFILL_DELAY_MS = REFILL_DELAY_SECONDS * 1000;
-if (!(REFILL_DELAY_SECONDS > 0 && REFILL_DELAY_SECONDS < MAX_EMPTY_SECONDS)) {
-  throw new Error("REFILL_DELAY_SECONDS must be positive and less than MAX_EMPTY_SECONDS");
+if (!(REFILL_TIMER_MS > 0 && REFILL_TIMER_MS < MAX_EMPTY_SECONDS * 1000)) {
+  throw new Error("REFILL_TIMER_MS must be positive and less than one second");
 }
 
 export async function waitForRefillDelay(): Promise<void> {
-  await new Promise<void>((resolve) => setTimeout(resolve, REFILL_DELAY_MS));
+  await new Promise<void>((resolve) => setTimeout(resolve, REFILL_TIMER_MS));
 }
 
 export type RefillWaiter = (delayMs: number) => Promise<void>;
 
-/** Shared rule: wait 0.00001 seconds only when the balance reaches 0. */
+/** Shared rule: wait only when the balance reaches 0. Returns true when it waited. */
 export async function waitForEmptyRefill(
   balance: bigint,
   wait: RefillWaiter = waitForRefillDelay,
-): Promise<void> {
-  if (balance === 0n) await wait(REFILL_DELAY_MS);
+): Promise<boolean> {
+  if (balance !== 0n) return false;
+  await wait(REFILL_TIMER_MS);
+  return true;
 }
 
 export interface FillOptions {

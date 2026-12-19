@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { REFILL_TIMER_MS, UNIT } from "../src/fill-wallets.ts";
+
+const execFileAsync = promisify(execFile);
+const CHAIN_DIR = fileURLToPath(new URL("..", import.meta.url));
+
+function parseUnits(text: string): bigint {
+  const match = /^(\d+)(?:\.(\d{1,8}))?$/.exec(text);
+  if (!match) throw new Error(`invalid amount ${text}`);
+  return BigInt(match[1]!) * UNIT + BigInt((match[2] ?? "").padEnd(8, "0"));
+}
+
+test("generator refills wait at zero, skip wait on nonzero top-ups, and never halve past 100 blocks", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "drughub-generator-test-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+
+  // Five 6-entry batches spend 99,999,999,990.1 NIGHTOWL per operator, so the
+  // next refill starts from exactly 0. Batch 6 is the first refill round.
+  const { stdout, stderr } = await execFileAsync(
+    process.execPath,
+    [
+      "scripts/generate-drughub-wallets.mjs",
+      "--out",
+      outDir,
+      "--batch",
+      "6",
+      "--operator-amount",
+      "99999999990.1",
+    ],
+    { cwd: CHAIN_DIR, timeout: 120_000, maxBuffer: 5 * 1024 * 1024 },
+  );
+
+  const summary = JSON.parse(await readFile(join(outDir, "summary.json"), "utf8")) as {
+    fill: {
+      batchEntries: number;
+      halvingInterval: number;
+      blocksMined: number;
+      operatorRefills: number;
+      faucetTransfers: number;
+      zeroBalanceWaits: number;
+      nonzeroTopUps: number;
+      refillTimerMs: number;
+      faucetAllocation: string;
+      totalSupply: string;
+    };
+  };
+  const fill = summary.fill;
+
+  assert.equal(fill.batchEntries, 6);
+  assert.equal(fill.halvingInterval, 0);
+  assert.ok(fill.blocksMined > 100, `expected more than 100 blocks, got ${fill.blocksMined}`);
+  assert.ok(fill.operatorRefills > 0, "operator refills must run");
+  assert.ok(fill.faucetTransfers > fill.operatorRefills, "faucet must refill operators");
+  assert.equal(fill.refillTimerMs, REFILL_TIMER_MS);
+  assert.ok(fill.zeroBalanceWaits > 0, "refills from a zero operator balance must wait");
+  assert.ok(fill.nonzeroTopUps > 0, "nonzero operator top-ups must skip the wait");
+
+  const rewards = parseUnits(fill.totalSupply) - parseUnits(fill.faucetAllocation);
+  assert.equal(
+    rewards,
+    BigInt(fill.blocksMined) * UNIT,
+    "every block past 100 must pay the full 1 NIGHTOWL reward",
+  );
+  assert.equal((stdout + stderr).includes("privateKey"), false);
+});

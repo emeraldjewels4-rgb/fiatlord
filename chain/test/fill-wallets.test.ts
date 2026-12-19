@@ -1,19 +1,61 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import {
   FEE,
   fillWallets,
   MAX_EMPTY_SECONDS,
+  NODE_TIMER_MIN_MS,
   REFILL_DELAY_MS,
   REFILL_DELAY_SECONDS,
+  REFILL_TIMER_MS,
   UNIT,
   waitForEmptyRefill,
 } from "../src/fill-wallets.ts";
-import type { RefillWaiter } from "../src/fill-wallets.ts";
 import { createWallet } from "../src/wallet.ts";
 import { tempDir } from "./helpers.ts";
+
+interface TimerMeasurement {
+  requestedMs: number;
+  elapsedMs: number;
+}
+
+async function measureSetTimeout<T>(
+  run: () => Promise<T>,
+): Promise<{ result: T; timers: TimerMeasurement[] }> {
+  const originalSetTimeout = globalThis.setTimeout;
+  const timers: TimerMeasurement[] = [];
+  globalThis.setTimeout = ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    const requestedMs = delay ?? 0;
+    const start = performance.now();
+    return originalSetTimeout(() => {
+      timers.push({ requestedMs, elapsedMs: performance.now() - start });
+      callback(...args);
+    }, requestedMs);
+  }) as typeof setTimeout;
+  try {
+    return { result: await run(), timers };
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+}
+
+async function recordSetTimeout<T>(run: () => Promise<T>): Promise<{ result: T; delays: number[] }> {
+  const originalSetTimeout = globalThis.setTimeout;
+  const delays: number[] = [];
+  globalThis.setTimeout = ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    delays.push(delay ?? 0);
+    queueMicrotask(() => callback(...args));
+    return 0 as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  try {
+    return { result: await run(), delays };
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+}
 
 test("fills every user wallet in small batches", async () => {
   const walletDir = await tempDir();
@@ -49,31 +91,42 @@ test("fills every user wallet in small batches", async () => {
   assert.ok(result.blocks >= 3, `expected at least 3 blocks, got ${result.blocks}`);
 });
 
-test("refill delay is 0.00001 seconds and less than one second", () => {
+test("requested refill delay is 0.00001 seconds and Node timer floor makes the real wait 1 ms", () => {
   assert.equal(REFILL_DELAY_SECONDS, 0.00001);
+  assert.equal(REFILL_DELAY_MS, 0.01);
+  assert.equal(NODE_TIMER_MIN_MS, 1);
+  assert.equal(REFILL_TIMER_MS, 1);
+  assert.equal(REFILL_TIMER_MS / 1000, 0.001);
   assert.equal(MAX_EMPTY_SECONDS, 1);
-  assert.ok(REFILL_DELAY_SECONDS > 0 && REFILL_DELAY_SECONDS < MAX_EMPTY_SECONDS);
+  assert.ok(REFILL_TIMER_MS < MAX_EMPTY_SECONDS * 1000);
 });
 
-test("nonzero top-ups do not wait and zero-balance refills wait 0.00001 seconds", async () => {
-  const waits: number[] = [];
-  const recordWait: RefillWaiter = async (delayMs) => {
-    waits.push(delayMs);
-  };
+test("default timer path schedules one Node-minimum timer only for a zero balance", async () => {
+  const nonzero = await recordSetTimeout(async () => {
+    await waitForEmptyRefill(1n);
+    await waitForEmptyRefill(100_000_000n);
+  });
+  assert.deepEqual(nonzero.delays, [], "nonzero top-ups must schedule no timer");
 
-  await waitForEmptyRefill(1n, recordWait);
-  await waitForEmptyRefill(100_000_000n, recordWait);
-  assert.deepEqual(waits, [], "nonzero top-ups must not wait");
+  assert.equal(REFILL_DELAY_MS, 0.01, "requested delay is 0.00001 seconds");
+  assert.equal(REFILL_TIMER_MS, 1, "Node clamps timer delays below 1 ms to 1 ms");
+  const zero = await recordSetTimeout(() => waitForEmptyRefill(0n));
+  assert.deepEqual(zero.delays, [REFILL_TIMER_MS], "zero balance must schedule one setTimeout");
+});
 
-  await waitForEmptyRefill(0n, recordWait);
-  assert.deepEqual(waits, [REFILL_DELAY_MS], "zero balance must schedule one wait");
-  assert.equal(REFILL_DELAY_MS, 0.01);
-  assert.equal(REFILL_DELAY_MS / 1000, 0.00001);
+test("default timer path actually waits about 1 ms for a zero balance", async () => {
+  for (let run = 0; run < 3; run += 1) {
+    const start = performance.now();
+    await waitForEmptyRefill(0n);
+    const elapsedMs = performance.now() - start;
+    assert.ok(elapsedMs >= 0.8, `expected at least about 1 ms, got ${elapsedMs} ms`);
+    assert.ok(elapsedMs < MAX_EMPTY_SECONDS * 1000, `expected under one second, got ${elapsedMs} ms`);
+  }
 });
 
 test("operator refill wait runs only at zero balance and nonzero top-ups skip it", async () => {
   const scenarios = [
-    { name: "zero balance", initialBalance: 0n, expectedWaits: [REFILL_DELAY_MS] },
+    { name: "zero balance", initialBalance: 0n, expectedWaits: [REFILL_TIMER_MS] },
     { name: "nonzero short balance", initialBalance: UNIT, expectedWaits: [] },
   ];
 
@@ -86,25 +139,64 @@ test("operator refill wait runs only at zero balance and nonzero top-ups skip it
     await writeFile(join(walletDir, "operators", `${operator.label}.json`), JSON.stringify(operator));
     await writeFile(join(walletDir, "users", `${user.label}.json`), JSON.stringify(user));
 
-    const waits: number[] = [];
-    const recordWait: RefillWaiter = async (delayMs) => {
-      waits.push(delayMs);
-    };
-    const result = await fillWallets({
+    const { result, delays } = await recordSetTimeout(async () =>
+      fillWallets({
+        perWallet: UNIT,
+        batchSize: 1,
+        userCount: 1,
+        adminCount: 1,
+        walletDir,
+        dataDir: await tempDir(),
+        initialBalances: { [operator.address]: scenario.initialBalance },
+      }),
+    );
+
+    assert.deepEqual(delays, scenario.expectedWaits, scenario.name);
+    assert.equal(result.refills, 1, scenario.name);
+    assert.equal(result.balances[0], UNIT, scenario.name);
+  }
+});
+
+test("empty operator refills with the real timer in under one second", async () => {
+  const walletDir = await tempDir();
+  await mkdir(join(walletDir, "operators"), { recursive: true });
+  await mkdir(join(walletDir, "users"), { recursive: true });
+  const operator = createWallet("operator-01");
+  const user = createWallet("user-1");
+  await writeFile(join(walletDir, "operators", `${operator.label}.json`), JSON.stringify(operator));
+  await writeFile(join(walletDir, "users", `${user.label}.json`), JSON.stringify(user));
+  const dataDir = await tempDir();
+
+  const totalStart = performance.now();
+  const { result, timers } = await measureSetTimeout(() =>
+    fillWallets({
       perWallet: UNIT,
       batchSize: 1,
       userCount: 1,
       adminCount: 1,
       walletDir,
-      dataDir: await tempDir(),
-      initialBalances: { [operator.address]: scenario.initialBalance },
-      wait: recordWait,
-    });
+      dataDir,
+      initialBalances: { [operator.address]: 0n },
+    }),
+  );
+  const totalElapsedMs = performance.now() - totalStart;
 
-    assert.deepEqual(waits, scenario.expectedWaits, scenario.name);
-    assert.equal(result.refills, 1, scenario.name);
-    assert.equal(result.balances[0], UNIT, scenario.name);
-  }
+  assert.equal(result.refills, 1);
+  assert.equal(result.balances[0], UNIT);
+  assert.equal(timers.length, 1, "zero-balance refill must use one real timer");
+  assert.equal(timers[0]!.requestedMs, REFILL_TIMER_MS);
+  assert.ok(
+    timers[0]!.elapsedMs >= 0.8,
+    `expected the real timer to wait at least about 1 ms, got ${timers[0]!.elapsedMs} ms`,
+  );
+  assert.ok(
+    timers[0]!.elapsedMs < MAX_EMPTY_SECONDS * 1000,
+    `expected the real timer under one second, got ${timers[0]!.elapsedMs} ms`,
+  );
+  assert.ok(
+    totalElapsedMs < MAX_EMPTY_SECONDS * 1000,
+    `expected the refill under one second, got ${totalElapsedMs} ms`,
+  );
 });
 
 test("keeps refilling continuously after many blocks", async () => {
