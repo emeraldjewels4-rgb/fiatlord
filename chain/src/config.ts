@@ -62,7 +62,7 @@ export interface RpcConfig {
   port: number;
   /** allow POST /api/mine; keep off on public nodes */
   mineEnabled: boolean;
-  /** allow POST /api/liquidity/place without an operator token; keep off on public nodes */
+  /** allow liquidity writes (placement and fee settlement) without an operator token; keep off on public nodes */
   liquidityPlaceEnabled: boolean;
   /** allow POST /api/ai/advisor without an operator token; keep off on public nodes */
   advisorEnabled: boolean;

@@ -176,10 +176,10 @@ balance is exactly `0`; a nonzero top-up skips the timer.
 `http://127.0.0.1:8555`, EVM JSON-RPC on `http://127.0.0.1:8556`, P2P on
 `127.0.0.1:20200`, and data in `./data/rpc-node`. It uses the existing
 `chain.config.json` genesis and does not copy wallet keys. Stop it with Ctrl-C.
-Set `AI_API_KEY` before starting to allow advisor answers. `POST /api/ai/advisor`
-and `POST /api/liquidity/place` are locked by default. Set
-`CHAIN_OPERATOR_TOKEN` before starting, or use `CHAIN_RPC_ADVISOR=1` or
-`CHAIN_RPC_LIQUIDITY_PLACE=1` on a private node.
+Set `AI_API_KEY` before starting to allow advisor answers. `POST /api/ai/advisor`,
+`POST /api/liquidity/place` and `POST /api/liquidity/settle-fee` are locked by
+default. Set `CHAIN_OPERATOR_TOKEN` before starting, or use
+`CHAIN_RPC_ADVISOR=1` or `CHAIN_RPC_LIQUIDITY_PLACE=1` on a private node.
 
 ## Consensus rules
 
@@ -213,8 +213,8 @@ Every block pays 1 NIGHTOWL and the reward never halves. One NIGHTOWL is
 
 Read endpoints are public and `no-store`. Writes to chain state are a signed
 transaction and, when the operator allows it, one mining round. The AUD
-liquidity placement route records external backing only; it does not issue AUD
-or change chain state.
+liquidity placement and fee-settlement routes record external AUD accounting
+only; they do not issue AUD or change chain state.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -232,6 +232,7 @@ or change chain state.
 | GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`) |
 | GET | `/api/liquidity` | External AUD backing and trade-liquidity summary |
 | POST | `/api/liquidity/place` | Record an external AUD placement (`aud` or `audCents`; needs an operator flag or token) |
+| POST | `/api/liquidity/settle-fee` | Collect the AUD trade fee for a move quote (`from`, `to`, `tradeCents`; needs an operator flag or token) |
 | POST | `/api/liquidity/move-quote` | Assessment-only move quote; returns liquidity and fee, does not move funds |
 | GET | `/api/ai/advisor` | Advisor configured status (never exposes the key) |
 | POST | `/api/ai/advisor` | Ask the shared AI advisor with chain and liquidity context (needs an operator flag or token; tokenless calls are rate-limited) |
@@ -244,7 +245,7 @@ or change chain state.
 The list endpoints clamp nothing: `limit` accepts any positive integer and
 returns as many rows as exist.
 
-### External AUD liquidity and move quotes
+### External AUD liquidity, move quotes and fee settlement
 
 AUD remains an external asset. The chain does not issue, mint or custody AUD.
 `GET /api/liquidity` returns the persisted AUD backing ledger and stays public.
@@ -253,13 +254,14 @@ adds AUD 1:1 reserve backing and 2,000,000,000 trade liquidity units. The
 ledger is saved as `aud-liquidity.json` in the node data directory with mode
 `0600`; a damaged state file refuses to load.
 
-Placement is locked by default. Set `CHAIN_OPERATOR_TOKEN` and send
-`Authorization: Bearer <token>` or `x-operator-token: <token>`. A missing or
-wrong token returns 401 `operator_auth_required`. If no token is set, the
-operator can explicitly allow tokenless placement with
+Placement and fee settlement are locked by default. Set `CHAIN_OPERATOR_TOKEN`
+and send `Authorization: Bearer <token>` or `x-operator-token: <token>`. A
+missing or wrong token returns 401 `operator_auth_required`. If no token is
+set, the operator can explicitly allow tokenless liquidity writes with
 `rpc.liquidityPlaceEnabled` or `CHAIN_RPC_LIQUIDITY_PLACE=1`; without either
-setting the route returns 403 `liquidity_place_disabled`. When a token is set,
-it is always required. Keep this flag off on a public RPC.
+setting, placement returns 403 `liquidity_place_disabled` and fee settlement
+returns 403 `liquidity_settle_disabled`. When a token is set, it is always
+required. Keep this flag off on a public RPC.
 
 `POST /api/liquidity/move-quote` takes
 `{"from":"AUD","to":"BTC","tradeCents":"100000000"}`. It is an assessment-only
@@ -268,6 +270,23 @@ has `quote: true`, `assessmentOnly: true`, and `settled: false`. The quote does
 not require liquidity: `basis` is `"fee-only"` when the ledger is empty and
 `"liquidity-and-fee"` after a placement. Every quote returns the existing
 316.66 bps AUD trade-fee assessment (`status: "assessed-not-collected"`).
+
+`POST /api/liquidity/settle-fee` takes the same `from`, `to` and `tradeCents`
+and collects the assessed AUD trade fee as a persisted ledger settlement. It
+accepts an optional operator payment `reference` (also `paymentReference`). A
+repeated reference for the same move returns the original settlement with
+`duplicate: true` and does not collect again; reusing a reference for a
+different move returns 409 `settlement_reference_conflict`. Each settlement
+records `settlementId`, `reference`, `settledAt`, the move details and the fee
+split, and `GET /api/liquidity` exposes the persisted records in
+`feeSettlementHistory`. The response has `settlement.settled: true`,
+`settlement.assessmentOnly: false`, and `settlement.fee.status: "collected"`;
+the fee is split into NIGHTOWL and Loveriver buckets and counted in
+`summary.feesCollected` (`collectedCents`, `nightowlCents`, `loveriverCents`,
+`settlements`). Settlement does not change reserve backing, placements or trade
+liquidity units. A zero fee is rejected with 400 `bad_request`. This is an
+internal AUD accounting settlement: external AUD payment and custody remain
+outside the node.
 The earlier `/api/liquidity/move` path is removed to avoid a settlement claim.
 
 ### AI advisor in the RPC
@@ -1363,10 +1382,10 @@ curl -s http://127.0.0.1:8545/api/status | jq
 - Mining is single-threaded JavaScript. One CPU per node is the practical shape.
 - There is no peer discovery, no light client and no encrypted transport; run
   peers on a private network or tunnel them if that matters to you.
-- Most API reads are public. `POST /api/mine`, `POST /api/liquidity/place`, and
-  `POST /api/ai/advisor` have operator or rate-limit guards, but the API is meant
-  to sit behind a reverse proxy, and only the transaction endpoint needs to be
-  public.
+- Most API reads are public. `POST /api/mine`, `POST /api/liquidity/place`,
+  `POST /api/liquidity/settle-fee`, and `POST /api/ai/advisor` have operator or
+  rate-limit guards, but the API is meant to sit behind a reverse proxy, and
+  only the transaction endpoint needs to be public.
 - Reorgs replay state from the fork point, so a deep reorg is slow by design.
 
 ## Development
@@ -1398,9 +1417,12 @@ Half goes to NIGHTOWL and half to the Loveriver allocation, with any odd cent
 assigned to Loveriver. Missing or unsafe AUD valuation returns a null assessment, never a
 fabricated price. The integer fee calculator has no trade-size cap.
 
-These are `assessed-not-collected` amounts: quote output and executable route
-amounts are unchanged, and no wallet transfers are constructed. Actual collection
-needs configured destinations and a settlement implementation; AUD allocations
-are not BTC transfers. Protocol fees remain governed by the existing chain policy.
-Invalid spreads are rejected explicitly instead of silently clamped. Balance,
-fresh-price, slippage and public request-budget checks remain enforced.
+Quotes return `assessed-not-collected` amounts and executable route amounts are
+unchanged; no wallet transfers are constructed. `POST /api/liquidity/settle-fee`
+records the fee as collected in the persisted AUD ledger, split into NIGHTOWL
+and Loveriver buckets, and returns `fee.status: "collected"`. The node does not
+custody or transfer external AUD; external payment remains an operator action.
+AUD allocations are not BTC transfers. Protocol fees remain governed by the
+existing chain policy. Invalid spreads are rejected explicitly instead of
+silently clamped. Balance, fresh-price, slippage and public request-budget
+checks remain enforced.

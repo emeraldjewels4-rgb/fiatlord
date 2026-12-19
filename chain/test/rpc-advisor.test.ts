@@ -135,6 +135,8 @@ test("the RPC exposes AUD liquidity placement, assessment-only move quotes and t
     assert.equal(initial.moveQuote.settled, false);
     assert.equal(initial.moveQuote.requiresLiquidity, false);
     assert.equal(initial.moveQuote.feeOnlyWithoutLiquidity, true);
+    assert.equal(initial.feesCollected.collectedCents, "0");
+    assert.equal(initial.feesCollected.settlements, 0);
 
     const placed = await postJson(
       `${base}/api/liquidity/place`,
@@ -168,6 +170,87 @@ test("the RPC exposes AUD liquidity placement, assessment-only move quotes and t
     assert.equal(quoted.body.basis, "liquidity-and-fee");
     assert.equal(quoted.body.requiresLiquidity, false);
     assert.equal(quoted.body.fee.totalCents, "3166600");
+    const afterQuote = await getJson<any>(`${base}/api/liquidity`);
+    assert.equal(afterQuote.feesCollected.collectedCents, "0");
+
+    const anonymousSettle = await postJson(`${base}/api/liquidity/settle-fee`, {
+      from: "AUD",
+      to: "BTC",
+      tradeCents: "100000000",
+    });
+    assert.equal(anonymousSettle.status, 401);
+    assert.equal(anonymousSettle.body.code, "operator_auth_required");
+
+    const settled = await postJson(
+      `${base}/api/liquidity/settle-fee`,
+      {
+        from: "AUD",
+        to: "BTC",
+        tradeCents: "100000000",
+        reference: "rpc-payment-1",
+      },
+      { authorization: "Bearer rpc-operator-token" },
+    );
+    assert.equal(settled.status, 200);
+    assert.equal(settled.body.ok, true);
+    assert.equal(settled.body.duplicate, false);
+    assert.equal(settled.body.settlement.reference, "rpc-payment-1");
+    assert.equal(settled.body.settlement.settled, true);
+    assert.equal(settled.body.settlement.assessmentOnly, false);
+    assert.equal(settled.body.settlement.fee.status, "collected");
+    assert.equal(settled.body.settlement.fee.totalCents, "3166600");
+    assert.equal(settled.body.feesCollected.collectedCents, "3166600");
+    assert.equal(settled.body.feesCollected.settlements, 1);
+    assert.equal(settled.body.summary.audCents, "150");
+    assert.equal(settled.body.summary.liquidityUnits, "3000000000");
+    assert.equal(settled.body.summary.feesCollected.collectedCents, "3166600");
+    assert.equal(settled.body.summary.feeSettlementHistory.length, 1);
+    assert.equal(settled.body.summary.feeSettlementHistory[0].reference, "rpc-payment-1");
+
+    const retried = await postJson(
+      `${base}/api/liquidity/settle-fee`,
+      {
+        from: "AUD",
+        to: "BTC",
+        tradeCents: "100000000",
+        reference: "rpc-payment-1",
+      },
+      { authorization: "Bearer rpc-operator-token" },
+    );
+    assert.equal(retried.status, 200);
+    assert.equal(retried.body.duplicate, true);
+    assert.equal(retried.body.settlement.settlementId, settled.body.settlement.settlementId);
+    assert.equal(retried.body.settlement.settledAt, settled.body.settlement.settledAt);
+    assert.equal(retried.body.feesCollected.collectedCents, "3166600");
+    assert.equal(retried.body.feesCollected.settlements, 1);
+    assert.equal(retried.body.summary.feeSettlementHistory.length, 1);
+
+    const conflict = await postJson(
+      `${base}/api/liquidity/settle-fee`,
+      {
+        from: "AUD",
+        to: "BTC",
+        tradeCents: "200000000",
+        reference: "rpc-payment-1",
+      },
+      { authorization: "Bearer rpc-operator-token" },
+    );
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.code, "settlement_reference_conflict");
+    const settledState = await getJson<any>(`${base}/api/liquidity`);
+    assert.equal(settledState.feesCollected.collectedCents, "3166600");
+    assert.equal(settledState.feesCollected.settlements, 1);
+    assert.equal(settledState.feeSettlementHistory.length, 1);
+    assert.equal(settledState.feeSettlementHistory[0].reference, "rpc-payment-1");
+    assert.equal(settledState.moveQuote.assessmentOnly, true);
+    assert.equal(settledState.moveQuote.settled, false);
+
+    const badSettle = await postJson(
+      `${base}/api/liquidity/settle-fee`,
+      { from: "AUD", to: "BTC", tradeCents: "1" },
+      { authorization: "Bearer rpc-operator-token" },
+    );
+    assert.equal(badSettle.status, 400);
 
     const badPlace = await postJson(
       `${base}/api/liquidity/place`,
@@ -248,6 +331,14 @@ test("liquidity placement is locked by default while the summary stays public", 
     assert.equal(denied.status, 403);
     assert.equal(denied.body.code, "liquidity_place_disabled");
 
+    const deniedSettle = await postJson(`${base}/api/liquidity/settle-fee`, {
+      from: "AUD",
+      to: "BTC",
+      tradeCents: "100000000",
+    });
+    assert.equal(deniedSettle.status, 403);
+    assert.equal(deniedSettle.body.code, "liquidity_settle_disabled");
+
     const deniedWithToken = await postJson(
       `${base}/api/liquidity/place`,
       { aud: "1.00" },
@@ -278,6 +369,16 @@ test("liquidity placement accepts an explicit operator flag without a token", as
     const summary = await getJson<any>(`${base}/api/liquidity`);
     assert.equal(summary.audCents, "100");
     assert.equal(summary.liquidityUnits, "2000000000");
+
+    const settled = await postJson(`${base}/api/liquidity/settle-fee`, {
+      from: "AUD",
+      to: "BTC",
+      tradeCents: "100000000",
+    });
+    assert.equal(settled.status, 200);
+    assert.equal(settled.body.settlement.fee.status, "collected");
+    assert.equal(settled.body.summary.audCents, "100");
+    assert.equal(settled.body.summary.feesCollected.collectedCents, "3166600");
   } finally {
     await node.stop();
   }

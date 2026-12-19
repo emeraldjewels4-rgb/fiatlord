@@ -4,9 +4,10 @@
  * Read endpoints are public and cacheable by nobody (no-store): this is live
  * chain data, and a stale height is worse than no answer. Writes to chain
  * state are a signed transaction or a single mining round when the operator
- * opted in with `rpc.mineEnabled`. The AUD liquidity route records external
- * backing only; it never issues AUD or changes chain state. Placement needs an
- * operator flag or an operator token, while the liquidity summary is public.
+ * opted in with `rpc.mineEnabled`. The AUD liquidity routes record external
+ * backing and collected fees only; they never issue AUD or change chain state.
+ * Placement and fee settlement need an operator flag or an operator token,
+ * while the liquidity summary and move quotes stay public.
  */
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
@@ -350,6 +351,21 @@ export class RpcServer {
         this.sendJson(response, 200, { ok: true, ...result });
         return;
       }
+      if (method === "POST" && path === "/api/liquidity/settle-fee") {
+        this.requireOperatorAccess(request, {
+          enabled: this.config.rpc.liquidityPlaceEnabled,
+          action: "AUD fee settlement",
+          disabledCode: "liquidity_settle_disabled",
+          disabledMessage:
+            "AUD fee settlement is disabled on this node; set rpc.liquidityPlaceEnabled or CHAIN_RPC_LIQUIDITY_PLACE=1, or set CHAIN_OPERATOR_TOKEN",
+        });
+        const body = readBodyObject(await readJson(request));
+        const tradeCents = body.tradeCents !== undefined ? body.tradeCents : body.audCents;
+        const reference = body.reference !== undefined ? body.reference : body.paymentReference;
+        const result = await this.liquidity.settleMoveFee(body.from, body.to, tradeCents, reference);
+        this.sendJson(response, 200, { ok: true, ...result });
+        return;
+      }
       if (method === "POST" && path === "/api/liquidity/move-quote") {
         const body = readBodyObject(await readJson(request));
         const tradeCents = body.tradeCents !== undefined ? body.tradeCents : body.audCents;
@@ -608,7 +624,16 @@ function errorStatus(error: unknown): number {
   const code = errorCode(error);
   if (code === "not_found") return 404;
   if (code === "operator_auth_required") return 401;
-  if (code === "liquidity_place_disabled" || code === "advisor_disabled" || code === "mining_disabled" || code === "no_miner") return 403;
+  if (code === "settlement_reference_conflict") return 409;
+  if (
+    code === "liquidity_place_disabled" ||
+    code === "liquidity_settle_disabled" ||
+    code === "advisor_disabled" ||
+    code === "mining_disabled" ||
+    code === "no_miner"
+  ) {
+    return 403;
+  }
   if (code === "advisor_not_configured") return 503;
   if (code === "advisor_upstream" || code === "advisor_empty") return 502;
   if (code === "bad_liquidity_state" || code === "liquidity_store_failed") return 500;

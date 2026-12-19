@@ -46,7 +46,9 @@ one is not a claim on NIGHTOWL, and quoting it does not make it part of this cha
 The RPC can record external AUD placements for trade accounting. Each AUD adds
 1:1 reserve backing and 2,000,000,000 trade liquidity units. This ledger does
 not issue, mint or custody AUD. A move quote can assess the fee even when the
-liquidity ledger is empty. It does not move funds or settle a trade.
+liquidity ledger is empty. It does not move funds or settle a trade. An operator
+can collect the quoted fee with the AUD fee-settlement route, which records it
+in the ledger as collected without changing reserve backing or liquidity units.
 
 ## Fee wallets
 

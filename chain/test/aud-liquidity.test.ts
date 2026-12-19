@@ -74,6 +74,148 @@ test("move quotes assess liquidity and fee without moving funds", async () => {
   assert.equal(ledger.state.placements, 1);
 });
 
+test("move fee settlement collects AUD split buckets without changing backing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "aud-fee-"));
+  try {
+    const ledger = await openAudLiquidityLedger(dir);
+    const initial = ledger.summary();
+    assert.deepEqual(initial.feesCollected, {
+      currency: "AUD",
+      collectedCents: "0",
+      nightowlCents: "0",
+      loveriverCents: "0",
+      settlements: 0,
+    });
+
+    const feeOnly = await ledger.settleMoveFee("BTC", "AUD", 95n);
+    assert.equal(feeOnly.settlement.settlementId, "aud-fee-1");
+    assert.equal(feeOnly.settlement.reference, null);
+    assert.equal(feeOnly.duplicate, false);
+    assert.equal(feeOnly.settlement.settled, true);
+    assert.equal(feeOnly.settlement.assessmentOnly, false);
+    assert.equal(feeOnly.settlement.basis, "fee-only");
+    assert.equal(feeOnly.settlement.fee.status, "collected");
+    assert.equal(feeOnly.settlement.fee.totalCents, "3");
+    assert.equal(feeOnly.settlement.fee.nightowlCents, "1");
+    assert.equal(feeOnly.settlement.fee.loveriverCents, "2");
+    assert.equal(feeOnly.feesCollected.collectedCents, "3");
+    assert.equal(feeOnly.summary.audCents, "0");
+    assert.equal(typeof feeOnly.settlement.settledAt, "string");
+
+    await ledger.place(250n);
+    const before = ledger.summary();
+    const quote = ledger.quoteMove("BTC", "AUD", 100_000_000);
+    assert.equal(quote.settled, false);
+    assert.equal(quote.fee.status, "assessed-not-collected");
+    assert.equal(ledger.summary().feesCollected.collectedCents, "3");
+
+    const settled = await ledger.settleMoveFee("btc", "aud", "100000000");
+    assert.equal(settled.settlement.settlementId, "aud-fee-2");
+    assert.equal(settled.settlement.from, "BTC");
+    assert.equal(settled.settlement.to, "AUD");
+    assert.equal(settled.settlement.tradeCents, "100000000");
+    assert.equal(settled.settlement.basis, "liquidity-and-fee");
+    assert.equal(settled.settlement.fee.status, "collected");
+    assert.equal(settled.settlement.fee.totalCents, "3166600");
+    assert.equal(settled.settlement.fee.nightowlCents, "1583300");
+    assert.equal(settled.settlement.fee.loveriverCents, "1583300");
+    assert.deepEqual(settled.feesCollected, {
+      currency: "AUD",
+      collectedCents: "3166603",
+      nightowlCents: "1583301",
+      loveriverCents: "1583302",
+      settlements: 2,
+    });
+    assert.equal(settled.summary.audCents, before.audCents);
+    assert.equal(settled.summary.reserveCents, before.reserveCents);
+    assert.equal(settled.summary.liquidityUnits, before.liquidityUnits);
+    assert.equal(settled.summary.placements, before.placements);
+    assert.equal(
+      BigInt(settled.feesCollected.nightowlCents) + BigInt(settled.feesCollected.loveriverCents),
+      BigInt(settled.feesCollected.collectedCents),
+    );
+
+    const reopened = await openAudLiquidityLedger(dir);
+    assert.equal((await stat(join(dir, AUD_STATE_FILE))).mode & 0o777, 0o600);
+    assert.equal(reopened.summary().feesCollected.collectedCents, "3166603");
+    assert.equal(reopened.summary().feesCollected.settlements, 2);
+    assert.equal(reopened.summary().audCents, "250");
+    assert.equal(reopened.quoteMove("BTC", "AUD", 100_000_000).fee.status, "assessed-not-collected");
+    assert.equal(reopened.summary().feesCollected.collectedCents, "3166603");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("move fee settlement references are idempotent and persisted in history", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "aud-fee-reference-"));
+  try {
+    const ledger = await openAudLiquidityLedger(dir);
+    const first = await ledger.settleMoveFee("BTC", "AUD", "100000000", "bank-ref-001");
+    assert.equal(first.duplicate, false);
+    assert.equal(first.settlement.reference, "bank-ref-001");
+    assert.equal(first.settlement.settlementId, "aud-fee-1");
+    assert.equal(first.feesCollected.collectedCents, "3166600");
+    assert.equal(first.feesCollected.settlements, 1);
+    assert.equal(first.summary.feeSettlementHistory.length, 1);
+    assert.equal(first.summary.feeSettlementHistory[0]!.reference, "bank-ref-001");
+
+    const retry = await ledger.settleMoveFee("btc", "aud", 100_000_000, "  bank-ref-001  ");
+    assert.equal(retry.duplicate, true);
+    assert.deepEqual(retry.settlement, first.settlement);
+    assert.equal(retry.feesCollected.collectedCents, "3166600");
+    assert.equal(retry.feesCollected.settlements, 1);
+    assert.equal(retry.summary.feeSettlementHistory.length, 1);
+
+    await assert.rejects(
+      ledger.settleMoveFee("BTC", "AUD", "200000000", "bank-ref-001"),
+      (error: any) => error.code === "settlement_reference_conflict",
+    );
+    assert.equal(ledger.summary().feesCollected.collectedCents, "3166600");
+
+    const concurrent = await Promise.all([
+      ledger.settleMoveFee("BTC", "AUD", "100000000", "bank-ref-002"),
+      ledger.settleMoveFee("BTC", "AUD", "100000000", "bank-ref-002"),
+    ]);
+    assert.deepEqual(concurrent.map((result) => result.duplicate), [false, true]);
+    assert.equal(ledger.summary().feesCollected.settlements, 2);
+    assert.equal(ledger.summary().feesCollected.collectedCents, "6333200");
+    assert.equal(ledger.summary().feeSettlementHistory.length, 2);
+
+    const reopened = await openAudLiquidityLedger(dir);
+    const history = reopened.summary().feeSettlementHistory;
+    assert.equal(history.length, 2);
+    assert.equal(history[0]!.reference, "bank-ref-001");
+    assert.equal(history[1]!.reference, "bank-ref-002");
+    assert.equal(history[1]!.settlementId, "aud-fee-2");
+
+    const retryAfterReopen = await reopened.settleMoveFee("BTC", "AUD", "100000000", "bank-ref-001");
+    assert.equal(retryAfterReopen.duplicate, true);
+    assert.equal(retryAfterReopen.settlement.settlementId, "aud-fee-1");
+    assert.equal(reopened.summary().feesCollected.settlements, 2);
+    assert.equal(reopened.summary().feesCollected.collectedCents, "6333200");
+    assert.equal(reopened.summary().feeSettlementHistory.length, 2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("move fee settlement rejects zero fees and invalid inputs", async () => {
+  const ledger = new AudLiquidityLedger();
+  await assert.rejects(
+    ledger.settleMoveFee("BTC", "AUD", 1n),
+    (error: any) => error.code === "bad_request" && /zero/.test(error.message),
+  );
+  await assert.rejects(ledger.settleMoveFee("", "AUD", 100_000_000), /asset code/);
+  await assert.rejects(ledger.settleMoveFee("BTC", "AUD", -1), /non-negative/);
+  await assert.rejects(ledger.settleMoveFee("BTC", "AUD", 100_000_000, 123), /reference must be a string/);
+  await assert.rejects(
+    ledger.settleMoveFee("BTC", "AUD", 100_000_000, "x".repeat(201)),
+    /200 characters or fewer/,
+  );
+  assert.equal(ledger.summary().feesCollected.collectedCents, "0");
+});
+
 test("AUD input parsers accept only non-negative cent amounts", () => {
   assert.equal(parseAudCents("123"), 123n);
   assert.equal(parseAudCents(5), 5n);
@@ -93,6 +235,59 @@ test("AUD input parsers accept only non-negative cent amounts", () => {
   const ledger = new AudLiquidityLedger();
   assert.throws(() => ledger.quoteMove("", "BTC", 1), /asset code/);
   assert.throws(() => ledger.quoteMove("AUD", "BTC", -1), /non-negative/);
+});
+
+test("a legacy ledger file loads with zero collected fees and damaged fee state fails closed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "aud-fee-legacy-"));
+  try {
+    const file = join(dir, AUD_STATE_FILE);
+    await writeFile(file, JSON.stringify({ version: 1, audCents: "5", placements: 1 }), "utf8");
+    const ledger = await openAudLiquidityLedger(dir);
+    assert.equal(ledger.summary().audCents, "5");
+    assert.deepEqual(ledger.summary().feesCollected, {
+      currency: "AUD",
+      collectedCents: "0",
+      nightowlCents: "0",
+      loveriverCents: "0",
+      settlements: 0,
+    });
+    assert.deepEqual(ledger.summary().feeSettlementHistory, []);
+
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 1,
+        audCents: "5",
+        placements: 1,
+        feeCollectedCents: "5",
+        feeNightowlCents: "2",
+        feeLoveriverCents: "3",
+        feeSettlements: 1,
+      }),
+      "utf8",
+    );
+    const feeLegacy = await openAudLiquidityLedger(dir);
+    assert.equal(feeLegacy.summary().feesCollected.collectedCents, "5");
+    assert.equal(feeLegacy.summary().feesCollected.settlements, 1);
+    assert.deepEqual(feeLegacy.summary().feeSettlementHistory, []);
+
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 1,
+        audCents: "5",
+        placements: 1,
+        feeCollectedCents: "5",
+        feeNightowlCents: "1",
+        feeLoveriverCents: "1",
+        feeSettlements: 1,
+      }),
+      "utf8",
+    );
+    await assert.rejects(openAudLiquidityLedger(dir), /fee split/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("the AUD liquidity ledger persists across restarts and fails closed on damage", async () => {
