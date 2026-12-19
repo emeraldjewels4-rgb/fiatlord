@@ -11,6 +11,7 @@
 // never halve. An empty wallet requests a 0.00001 second wait; Node's timer
 // floor makes the real wait 1 ms before it is topped up to its maximum amount.
 
+import { rmSync } from "node:fs";
 import { chmod, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -47,6 +48,19 @@ const ROLE_COUNTS = [
 ];
 
 let stagingDirToRemove = null;
+let stopSignal = null;
+
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+  process.on(signal, () => {
+    if (stopSignal !== null) return;
+    stopSignal = signal;
+    if (stagingDirToRemove !== null) {
+      rmSync(stagingDirToRemove, { recursive: true, force: true });
+      stagingDirToRemove = null;
+    }
+    process.exit(code);
+  });
+}
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const CHAIN_ROOT = resolve(SCRIPT_DIR, "..");

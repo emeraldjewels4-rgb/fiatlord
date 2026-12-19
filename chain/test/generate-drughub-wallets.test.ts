@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { Wallet } from "ethers";
 import { Chain } from "../src/chain.ts";
 import { defaultConfig } from "../src/config.ts";
+import { addressFromPublicKey, publicKeyFromPrivate } from "../src/crypto.ts";
+import { chainAddressOfEthAddress } from "../src/evm-address.ts";
 import { MAX_EMPTY_SECONDS, REFILL_TIMER_MS, UNIT } from "../src/fill-wallets.ts";
 import { silentLogger } from "../src/log.ts";
 
@@ -309,6 +312,126 @@ test("reopened saved chain matches every index row balance and total supply inde
   }
 });
 
+test("derives every saved NIGHTOWL and EVM address and checks unique keys and addresses", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "drughub-generator-keys-test-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+
+  await execFileAsync(
+    process.execPath,
+    [
+      "scripts/generate-drughub-wallets.mjs",
+      "--out",
+      outDir,
+      "--batch",
+      "3",
+      "--counts",
+      "3,2,1,1,5",
+    ],
+    { cwd: CHAIN_DIR, timeout: 120_000, maxBuffer: 5 * 1024 * 1024 },
+  );
+
+  const repoRoot = resolve(CHAIN_DIR, "..");
+  const lines = (await readFile(join(outDir, "index.csv"), "utf8")).trim().split("\n");
+  const headers = lines[0]!.split(",");
+  const rows = lines.slice(1).map((line) => {
+    const cells = line.split(",");
+    assert.equal(cells.length, headers.length, `index row column count: ${line}`);
+    return Object.fromEntries(headers.map((header, position) => [header, cells[position]!])) as {
+      role: string;
+      label: string;
+      nightowl_address: string;
+      nightowl_file: string;
+      evm_address: string;
+      evm_file: string;
+      evm_chain_address: string;
+    };
+  });
+  assert.equal(rows.length, 3 + 2 + 1 + 1 + 5 + 1, "wallet rows plus the faucet row");
+
+  function addUnique(set: Set<string>, value: string, label: string): void {
+    const before = set.size;
+    set.add(value);
+    assert.equal(set.size, before + 1, `duplicate ${label}`);
+  }
+
+  const allKeys = new Set<string>();
+  const nightowlAddresses = new Set<string>();
+  const evmAddresses = new Set<string>();
+  const evmChainAddresses = new Set<string>();
+  const listedFiles = new Set<string>();
+
+  for (const row of rows) {
+    const nightowlPath = resolve(repoRoot, row.nightowl_file);
+    const evmPath = resolve(repoRoot, row.evm_file);
+    assert.ok(nightowlPath.startsWith(outDir), `index NIGHTOWL file is inside the output: ${row.nightowl_file}`);
+    assert.ok(evmPath.startsWith(outDir), `index EVM file is inside the output: ${row.evm_file}`);
+    listedFiles.add(nightowlPath);
+    listedFiles.add(evmPath);
+
+    const nightowl = JSON.parse(await readFile(nightowlPath, "utf8")) as {
+      address?: unknown;
+      publicKey?: unknown;
+      privateKey?: unknown;
+    };
+    assert.equal(typeof nightowl.privateKey, "string", `${row.label} NIGHTOWL file has a private key`);
+    assert.equal(typeof nightowl.publicKey, "string", `${row.label} NIGHTOWL file has a public key`);
+    const nightowlPublicKey = publicKeyFromPrivate(nightowl.privateKey as string);
+    assert.equal(nightowl.publicKey, nightowlPublicKey, `${row.label} saved NIGHTOWL public key`);
+    const nightowlAddress = addressFromPublicKey(nightowlPublicKey);
+    assert.equal(nightowl.address, nightowlAddress, `${row.label} saved NIGHTOWL address`);
+    assert.equal(nightowlAddress, row.nightowl_address, `${row.label} index NIGHTOWL address`);
+
+    const evm = JSON.parse(await readFile(evmPath, "utf8")) as {
+      address?: unknown;
+      privateKey?: unknown;
+    };
+    assert.equal(typeof evm.privateKey, "string", `${row.label} EVM file has a private key`);
+    assert.match(evm.privateKey as string, /^0x[0-9a-fA-F]{64}$/, `${row.label} EVM private key format`);
+    const evmWallet = new Wallet(evm.privateKey as string);
+    assert.equal(evm.address, evmWallet.address, `${row.label} saved EVM address`);
+    assert.equal(evmWallet.address, row.evm_address, `${row.label} index EVM address`);
+    assert.equal(
+      chainAddressOfEthAddress(evmWallet.address),
+      row.evm_chain_address,
+      `${row.label} index EVM chain address`,
+    );
+
+    addUnique(allKeys, nightowl.privateKey as string, `${row.label} NIGHTOWL private key`);
+    addUnique(allKeys, (evm.privateKey as string).toLowerCase(), `${row.label} EVM private key`);
+    addUnique(nightowlAddresses, nightowlAddress, `${row.label} NIGHTOWL address`);
+    addUnique(evmAddresses, evmWallet.address.toLowerCase(), `${row.label} EVM address`);
+    addUnique(
+      evmChainAddresses,
+      chainAddressOfEthAddress(evmWallet.address),
+      `${row.label} EVM chain address`,
+    );
+  }
+
+  assert.equal(allKeys.size, rows.length * 2, "one unique private key per NIGHTOWL and EVM wallet");
+  assert.equal(nightowlAddresses.size, rows.length, "one unique NIGHTOWL address per row");
+  assert.equal(evmAddresses.size, rows.length, "one unique EVM address per row");
+  assert.equal(evmChainAddresses.size, rows.length, "one unique EVM chain address per row");
+
+  const savedFiles = new Set<string>();
+  async function collect(savedDir: string): Promise<void> {
+    for (const entry of await readdir(savedDir, { withFileTypes: true })) {
+      const path = join(savedDir, entry.name);
+      if (entry.isDirectory()) {
+        await collect(path);
+      } else if (entry.name.endsWith(".json")) {
+        savedFiles.add(path);
+      }
+    }
+  }
+  await collect(join(outDir, "nightowl"));
+  await collect(join(outDir, "evm"));
+  assert.deepEqual(
+    [...savedFiles].sort(),
+    [...listedFiles].sort(),
+    "every saved wallet file must have an index row and every index file must exist",
+  );
+});
+
 test("failed fill removes partial keys and leaves the output folder usable", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "drughub-generator-fail-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -351,6 +474,73 @@ test("failed fill removes partial keys and leaves the output folder usable", asy
   };
   assert.ok(summary.fill.blocksMined > 0, "the retry must fill the chain");
   await assertSecretModes(outDir);
+});
+
+test("removes staged output when stopped by SIGINT or SIGTERM", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "drughub-generator-signal-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cases: [string, number][] = [
+    ["SIGTERM", 143],
+    ["SIGINT", 130],
+  ];
+
+  for (const [signal, expectedCode] of cases) {
+    const outDir = join(root, `out-${signal}`);
+    const child = spawn(
+      process.execPath,
+      [
+        "scripts/generate-drughub-wallets.mjs",
+        "--out",
+        outDir,
+        "--batch",
+        "4",
+        "--counts",
+        "4,4,4,4,120",
+      ],
+      { cwd: CHAIN_DIR, stdio: "ignore" },
+    );
+    let exitResult: { code: number | null; signal: string | null } | null = null;
+    const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+      child.on("exit", (code, exitSignal) => {
+        exitResult = { code, signal: exitSignal };
+        resolve(exitResult);
+      });
+    });
+
+    const deadline = Date.now() + 20_000;
+    let stagingDir: string | null = null;
+    while (Date.now() < deadline && exitResult === null) {
+      const entries = await readdir(root);
+      for (const entry of entries) {
+        if (!entry.startsWith(`out-${signal}.staging-`)) continue;
+        try {
+          await stat(join(root, entry, "chain", "blocks.jsonl"));
+          stagingDir = join(root, entry);
+        } catch {
+          // Not filled yet; keep polling.
+        }
+      }
+      if (stagingDir !== null) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(stagingDir !== null, `${signal}: staging folder with a saved chain must exist before the signal`);
+    child.kill(signal as NodeJS.Signals);
+    let timer: NodeJS.Timeout | undefined;
+    const result = await Promise.race([
+      exited,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${signal}: generator did not exit after signal`)),
+          10_000,
+        );
+      }),
+    ]);
+    clearTimeout(timer);
+    assert.equal(result.code, expectedCode, `${signal}: exit code`);
+    assert.equal(result.signal, null, `${signal}: process exits from its handler`);
+    await assert.rejects(stat(outDir), { code: "ENOENT" }, `${signal}: final output must not exist`);
+    assert.deepEqual(await readdir(root), [], `${signal}: staged keys and folders must be removed`);
+  }
 });
 
 test("rejects invalid generator flags before creating output", async (t) => {
