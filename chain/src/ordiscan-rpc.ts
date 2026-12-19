@@ -31,7 +31,6 @@ export const ORDISCAN_RPC_READ_METHODS = [
   "blockchain.block.headers",
   "blockchain.estimatefee",
   "blockchain.headers.subscribe",
-  "blockchain.headers.tip",
   "blockchain.relayfee",
   "blockchain.scripthash.get_balance",
   "blockchain.scripthash.get_history",

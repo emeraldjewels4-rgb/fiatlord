@@ -287,9 +287,6 @@ function boundSettlementHistory(
       references.push(referenceRecordFromSettlement(evicted));
     }
   }
-  if (references.length > AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT) {
-    references.splice(0, references.length - AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT);
-  }
   return { records, references };
 }
 
@@ -502,6 +499,12 @@ function parseState(value: unknown): AudLiquidityState {
   if (feeSettlementRecords.length + feeSettlementReferences.length > feeSettlements) {
     throw new ChainError("AUD liquidity state fee settlement records are invalid", "bad_liquidity_state");
   }
+  if (feeSettlementReferences.length > AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT) {
+    throw new ChainError(
+      "AUD liquidity state fee settlement reference index exceeds the limit",
+      "bad_liquidity_state",
+    );
+  }
   return {
     version: 1,
     audCents: state.audCents,
@@ -539,6 +542,12 @@ export class AudLiquidityLedger {
       state.feeSettlementRecords.map(copySettlement),
       (state.feeSettlementReferences ?? []).map(copyReferenceRecord),
     );
+    if (bounded.references.length > AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT) {
+      throw new ChainError(
+        "AUD liquidity state fee settlement reference index exceeds the limit",
+        "bad_liquidity_state",
+      );
+    }
     this.feeSettlementRecords = bounded.records;
     this.feeSettlementReferences = bounded.references;
     this.persist = persist;
@@ -715,6 +724,12 @@ export class AudLiquidityLedger {
       );
       const nextRecords = bounded.records;
       const nextReferences = bounded.references;
+      if (nextReferences.length > AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT) {
+        throw new ChainError(
+          `settlement reference index is full (${AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT} entries); cannot record a new settlement`,
+          "settlement_reference_index_full",
+        );
+      }
       const nextState: AudLiquidityState = {
         version: 1,
         audCents: this.audCents.toString(),

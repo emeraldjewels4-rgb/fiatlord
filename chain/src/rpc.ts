@@ -810,7 +810,7 @@ function errorStatus(error: unknown): number {
   const code = errorCode(error);
   if (code === "not_found") return 404;
   if (code === "operator_auth_required") return 401;
-  if (code === "settlement_reference_conflict") return 409;
+  if (code === "settlement_reference_conflict" || code === "settlement_reference_index_full") return 409;
   if (
     code === "liquidity_place_disabled" ||
     code === "liquidity_settle_disabled" ||

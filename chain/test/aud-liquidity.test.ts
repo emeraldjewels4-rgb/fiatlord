@@ -12,6 +12,51 @@ import {
   parseAudAmount,
   parseAudCents,
 } from "../src/aud-liquidity.ts";
+import type {
+  AudFeeSettlement,
+  AudLiquidityState,
+  AudSettlementReferenceRecord,
+} from "../src/aud-liquidity.ts";
+
+function storedSettlement(id: number, reference: string): AudFeeSettlement {
+  return {
+    settlementId: `aud-fee-${id}`,
+    reference,
+    settledAt: "2026-12-19T00:00:00.000Z",
+    from: "BTC",
+    to: "AUD",
+    tradeCents: "100000000",
+    basis: "fee-only",
+    assessmentOnly: false,
+    settled: true,
+    fee: {
+      status: "collected",
+      currency: "AUD",
+      basis: "input-market-value",
+      rateBps: "316.66",
+      tradeCents: "100000000",
+      totalCents: "3166600",
+      nightowlCents: "1583300",
+      loveriverCents: "1583300",
+      rounding: "floor-total-cents; odd-cent-to-loveriver",
+    },
+  };
+}
+
+function storedReference(id: number, reference: string): AudSettlementReferenceRecord {
+  return {
+    settlementId: `aud-fee-${id}`,
+    reference,
+    settledAt: "2026-12-19T00:00:00.000Z",
+    from: "BTC",
+    to: "AUD",
+    tradeCents: "100000000",
+    basis: "fee-only",
+    feeTotalCents: "3166600",
+    feeNightowlCents: "1583300",
+    feeLoveriverCents: "1583300",
+  };
+}
 
 test("one AUD backs one reserve AUD and adds two billion liquidity units", async () => {
   const ledger = new AudLiquidityLedger();
@@ -268,6 +313,91 @@ test("fee settlement history is bounded while trimmed references stay idempotent
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("settlement reference index rejects new settlements at the cap without losing old references", async () => {
+  const records = Array.from({ length: AUD_SETTLEMENT_HISTORY_LIMIT }, (_, index) =>
+    storedSettlement(index + 1, `record-ref-${index + 1}`),
+  );
+  const references = Array.from(
+    { length: AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT - 1 },
+    (_, index) => storedReference(records.length + index + 1, `old-ref-${index + 1}`),
+  );
+  const initial: AudLiquidityState = {
+    version: 1,
+    audCents: "0",
+    placements: 0,
+    feeCollectedCents: "0",
+    feeNightowlCents: "0",
+    feeLoveriverCents: "0",
+    feeSettlements: records.length + references.length,
+    feeSettlementRecords: records,
+    feeSettlementReferences: references,
+  };
+  const saved: AudLiquidityState[] = [];
+  const ledger = new AudLiquidityLedger(initial, async (state) => {
+    saved.push(state);
+  });
+
+  const accepted = await ledger.settleMoveFee("BTC", "AUD", "100000000", "cap-ref-accepted");
+  assert.equal(accepted.duplicate, false);
+  assert.equal(accepted.settlement.settlementId, `aud-fee-${records.length + references.length + 1}`);
+  assert.equal(accepted.feesCollected.settlements, records.length + references.length + 1);
+  assert.equal(accepted.feesCollected.collectedCents, "3166600");
+  assert.equal(saved.length, 1);
+
+  const atCap = ledger.state;
+  assert.equal(atCap.feeSettlementRecords?.length, AUD_SETTLEMENT_HISTORY_LIMIT);
+  assert.equal(atCap.feeSettlementReferences?.length, AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT);
+  assert.equal(atCap.feeSettlementReferences?.[0]?.reference, "old-ref-1");
+  assert.equal(
+    atCap.feeSettlementReferences?.some((record) => record.reference === "record-ref-1"),
+    true,
+  );
+  assert.equal(
+    atCap.feeSettlementRecords?.some((record) => record.reference === "cap-ref-accepted"),
+    true,
+  );
+  assert.deepEqual(
+    atCap.feeSettlementRecords?.map((record) => record.reference),
+    [
+      ...records.slice(1).map((record) => record.reference),
+      "cap-ref-accepted",
+    ],
+  );
+
+  await assert.rejects(
+    ledger.settleMoveFee("BTC", "AUD", "100000000", "cap-ref-rejected"),
+    (error: any) => error.code === "settlement_reference_index_full" && /full/.test(error.message),
+  );
+  assert.deepEqual(ledger.state, atCap);
+  assert.equal(saved.length, 1);
+  assert.equal(ledger.state.feeSettlements, records.length + references.length + 1);
+  assert.equal(ledger.state.feeCollectedCents, "3166600");
+
+  await assert.rejects(
+    ledger.settleMoveFee("BTC", "AUD", "200000000", "record-ref-1"),
+    (error: any) => error.code === "settlement_reference_conflict",
+  );
+  const replayOld = await ledger.settleMoveFee("BTC", "AUD", "100000000", "old-ref-1");
+  assert.equal(replayOld.duplicate, true);
+  assert.equal(replayOld.settlement.reference, "old-ref-1");
+  assert.equal(ledger.state.feeSettlements, records.length + references.length + 1);
+  assert.deepEqual(ledger.state, atCap);
+
+  const oversized: AudLiquidityState = {
+    ...initial,
+    feeSettlements: records.length + AUD_SETTLEMENT_REFERENCE_INDEX_LIMIT + 1,
+    feeSettlementReferences: [
+      ...references,
+      storedReference(records.length + references.length + 1, "extra-ref-1"),
+      storedReference(records.length + references.length + 2, "extra-ref-2"),
+    ],
+  };
+  assert.throws(
+    () => new AudLiquidityLedger(oversized),
+    (error: any) => error.code === "bad_liquidity_state" && /index exceeds/.test(error.message),
+  );
 });
 
 test("move fee settlement rejects missing or invalid references and zero fees", async () => {

@@ -296,7 +296,11 @@ split. The protected ledger and operator responses keep `reference`.
 `feeSettlementHistory` without `reference`; settlement IDs, timestamps and fee
 totals stay public. The ledger keeps a compact reference index for up to 10,000
 older references, so trimmed payment references stay idempotent and the ledger
-file and response stay bounded. The response has `settlement.settled: true`,
+file and response stay bounded. References are never dropped from the index. If
+the index is full, a new settlement returns 409
+`settlement_reference_index_full` and collects no fee. Retries for known
+references still return the original settlement. The response has
+`settlement.settled: true`,
 `settlement.assessmentOnly: false`, and `settlement.fee.status: "collected"`;
 the fee is split into NIGHTOWL and Loveriver buckets and counted in
 `summary.feesCollected` (`collectedCents`, `nightowlCents`, `loveriverCents`,
@@ -345,9 +349,11 @@ methods. `POST /api/ordiscan/rpc` takes
 `{"method":"blockchain.headers.subscribe","params":[]}` and returns
 `{ok:true, jsonrpc:"2.0", id, method, result}`. The same method returns the
 current chain tip height and header through the client helper. Address, block,
-transaction, scripthash, mempool and server read methods are allowed. The write
-method `blockchain.transaction.broadcast` and subscription methods are blocked.
-The public gateway allows about five requests per minute and needs no key
+transaction, scripthash, mempool and server read methods are allowed.
+`blockchain.headers.subscribe` returns the current tip; `blockchain.headers.tip`
+is not allowed because the live Tatum gateway returns method not found for it.
+The write method `blockchain.transaction.broadcast` and address/scripthash
+subscription methods are blocked. The public gateway allows about five requests per minute and needs no key
 today; set `ORDISCAN_RPC_URL` for a higher limit or a local Electrs node. The
 route is public because it is read-only; it does not change the local Ordiscan
 ledger or this chain.

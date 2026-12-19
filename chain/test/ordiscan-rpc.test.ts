@@ -148,8 +148,12 @@ test("Ordiscan Electrs RPC client blocks writes and maps upstream failures", asy
     client.call("blockchain.address.subscribe", [ADDRESS]),
     (error: any) => error.code === "bad_request" && /not allowed/.test(error.message),
   );
+  await assert.rejects(
+    client.call("blockchain.headers.tip", []),
+    (error: any) => error.code === "bad_request" && /not allowed/.test(error.message),
+  );
   await assert.rejects(client.call("", []), /method is required/);
-  await assert.rejects(client.call("blockchain.headers.tip", "bad"), /params must be a JSON array/);
+  await assert.rejects(client.call("blockchain.headers.subscribe", "bad"), /params must be a JSON array/);
   await assert.rejects(client.transaction("not-a-txid"), /64-character hexadecimal/);
   await assert.rejects(client.block(-1), /non-negative integer/);
   assert.equal(fetched, 0);
@@ -235,6 +239,7 @@ test("Ordiscan RPC endpoint is public, read-only and returns upstream JSON-RPC r
     assert.equal(status.body.url, "https://electrs.example");
     assert.equal(status.body.readOnly, true);
     assert.ok(status.body.methods.includes("blockchain.headers.subscribe"));
+    assert.equal(status.body.methods.includes("blockchain.headers.tip"), false);
     assert.equal(status.body.methods.includes("blockchain.transaction.broadcast"), false);
 
     const tip = await postJson(
