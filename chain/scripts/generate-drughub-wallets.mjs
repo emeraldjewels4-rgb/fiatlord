@@ -11,7 +11,7 @@
 // never halve. An empty wallet requests a 0.00001 second wait; Node's timer
 // floor makes the real wait 1 ms before it is topped up to its maximum amount.
 
-import { chmod, mkdir, readdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,8 @@ const ROLE_COUNTS = [
   { role: "treasury", prefix: "treasury", count: 6, amount: OTHER_AMOUNT, pad: 2 },
   { role: "users", prefix: "user", count: 666, amount: OTHER_AMOUNT, pad: 5 },
 ];
+
+let stagingDirToRemove = null;
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const CHAIN_ROOT = resolve(SCRIPT_DIR, "..");
@@ -103,24 +105,60 @@ function createEvmWallet(label) {
   };
 }
 
+const OPTION_REQUIREMENTS = new Map([
+  ["--out", "a directory path"],
+  ["--batch", "a positive integer"],
+  ["--counts", "five comma-separated counts for operators,admins,deployment,treasury,users"],
+  ["--operator-amount", "a NIGHTOWL amount"],
+]);
+
+function parseOptions(argv) {
+  const options = new Map();
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (!token.startsWith("--")) {
+      throw new Error(`unexpected generator argument ${token}; expected a --flag`);
+    }
+    if (!OPTION_REQUIREMENTS.has(token)) {
+      throw new Error(`unknown generator flag ${token}`);
+    }
+    if (options.has(token)) {
+      throw new Error(`duplicate generator flag ${token}`);
+    }
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith("--")) {
+      throw new Error(`${token} requires ${OPTION_REQUIREMENTS.get(token)}`);
+    }
+    options.set(token, value);
+    index += 1;
+  }
+  return options;
+}
+
 async function main() {
-  const outputDirFlag = process.argv.indexOf("--out");
-  const outputDir = outputDirFlag === -1
+  const options = parseOptions(process.argv.slice(2));
+  const outputDirValue = options.get("--out");
+  const finalOutputDir = outputDirValue === undefined
     ? join(CHAIN_ROOT, "keys", "generated", "drughub")
-    : resolve(process.argv[outputDirFlag + 1]);
-  const batchFlag = process.argv.indexOf("--batch");
-  const batchEntries = batchFlag === -1 ? BATCH_ENTRIES : Number(process.argv[batchFlag + 1]);
+    : resolve(outputDirValue);
+  const batchValue = options.get("--batch");
+  const batchEntries = batchValue === undefined ? BATCH_ENTRIES : Number(batchValue);
   if (!Number.isInteger(batchEntries) || batchEntries < 1) {
     throw new Error("--batch must be a positive integer");
   }
-  const operatorAmountFlag = process.argv.indexOf("--operator-amount");
-  const operatorAmount = operatorAmountFlag === -1
-    ? OPERATOR_AMOUNT
-    : parseUnits(process.argv[operatorAmountFlag + 1]);
-  const countsFlag = process.argv.indexOf("--counts");
+  const operatorAmountValue = options.get("--operator-amount");
+  let operatorAmount = OPERATOR_AMOUNT;
+  if (operatorAmountValue !== undefined) {
+    try {
+      operatorAmount = parseUnits(operatorAmountValue);
+    } catch {
+      throw new Error(`--operator-amount has an invalid NIGHTOWL amount ${operatorAmountValue}`);
+    }
+  }
+  const countsValue = options.get("--counts");
   let roleCounts = ROLE_COUNTS;
-  if (countsFlag !== -1) {
-    const values = String(process.argv[countsFlag + 1]).split(",").map(Number);
+  if (countsValue !== undefined) {
+    const values = countsValue.split(",").map(Number);
     if (
       values.length !== ROLE_COUNTS.length ||
       values.some((value) => !Number.isInteger(value) || value < 0) ||
@@ -133,11 +171,25 @@ async function main() {
     roleCounts = ROLE_COUNTS.map((config, index) => ({ ...config, count: values[index] }));
   }
 
-  if (await exists(join(outputDir, "index.csv")) || await exists(join(outputDir, "nightowl"))) {
+  if (await exists(join(finalOutputDir, "index.csv")) || await exists(join(finalOutputDir, "nightowl"))) {
     throw new Error(
-      `wallet output already exists at ${rel(outputDir)}; choose another --out directory`,
+      `wallet output already exists at ${rel(finalOutputDir)}; choose another --out directory`,
     );
   }
+
+  // Write into a sibling staging directory. Rename it to the final output
+  // directory only after filling succeeds, so a failed run leaves no partial
+  // wallet files and does not block a later run into the same --out path.
+  const stagingDir = `${finalOutputDir}.staging-${process.pid}-${Date.now()}`;
+  const outputDir = stagingDir;
+  const finalRel = (path) => {
+    if (path === stagingDir || path.startsWith(`${stagingDir}${sep}`)) {
+      return rel(join(finalOutputDir, relative(stagingDir, path)));
+    }
+    return rel(path);
+  };
+
+  stagingDirToRemove = stagingDir;
 
   for (const directory of [
     "nightowl/operators",
@@ -283,6 +335,9 @@ async function main() {
   let faucetBalance = 0n;
   let supply = 0n;
   try {
+    if (process.env.DRUGHUB_GENERATOR_TEST_FAIL_FILL === "1") {
+      throw new Error("simulated fill failure");
+    }
     // Faucet fills each operator's NIGHTOWL wallet and EVM chain address.
     for (const operator of operatorWallets) {
       send(faucetWallet, operator.entry.nightowl.address, operatorAmount);
@@ -383,9 +438,9 @@ async function main() {
         entry.role,
         entry.label,
         entry.nightowl.address,
-        rel(entry.nightowl.file),
+        finalRel(entry.nightowl.file),
         entry.evm.address,
-        rel(entry.evm.file),
+        finalRel(entry.evm.file),
         entry.evmChainAddress,
         entry.role === "faucet" ? "" : formatUnits(entry.amount),
       ]
@@ -399,7 +454,7 @@ async function main() {
   const counts = Object.fromEntries(roleCounts.map((config) => [config.role, config.count]));
   const summary = {
     generatedAt: new Date().toISOString(),
-    outputDir: rel(outputDir),
+    outputDir: finalRel(outputDir),
     network: "local-chain",
     counts: {
       ...counts,
@@ -420,7 +475,7 @@ async function main() {
     fill: {
       method: "local chain genesis allocation to faucet, then faucet and operator transfers",
       chainId: config.chainId,
-      chainDataDir: rel(chainDataDir),
+      chainDataDir: finalRel(chainDataDir),
       batchEntries,
       halvingInterval: config.genesis.halvingInterval,
       fee: "0.01 NIGHTOWL",
@@ -432,8 +487,8 @@ async function main() {
       zeroBalanceWaitMs,
       maxZeroBalanceWaitMs,
       faucetAllocation: formatUnits(faucetAllocation),
-      faucetWallet: rel(faucet.nightowl.file),
-      faucetEvmWallet: rel(faucet.evm.file),
+      faucetWallet: finalRel(faucet.nightowl.file),
+      faucetEvmWallet: finalRel(faucet.evm.file),
       filledNighowlWallets: entries.length,
       filledEvmChainAddresses: entries.length,
       faucetTransfers,
@@ -451,10 +506,13 @@ async function main() {
   const summaryPath = join(outputDir, "summary.json");
   await writePublic(summaryPath, `${JSON.stringify(summary, null, 2)}\n`);
 
+  await rename(stagingDir, finalOutputDir);
+  stagingDirToRemove = null;
+
   console.log("");
-  console.log(`output       ${rel(outputDir)}`);
-  console.log(`index        ${rel(indexPath)} (${entries.length + 1} rows)`);
-  console.log(`summary      ${rel(summaryPath)}`);
+  console.log(`output       ${finalRel(outputDir)}`);
+  console.log(`index        ${finalRel(indexPath)} (${entries.length + 1} rows)`);
+  console.log(`summary      ${finalRel(summaryPath)}`);
   console.log(`counts       operators ${counts.operators}, admins ${counts.admins}, deployment ${counts.deployment}, treasury ${counts.treasury}, users ${counts.users}`);
   console.log(`faucet       ${faucet.nightowl.address} / ${faucet.evm.address}`);
   for (const entry of entries.filter((item) => item.role !== "users")) {
@@ -462,12 +520,15 @@ async function main() {
       `${entry.role.padEnd(10)} ${entry.label.padEnd(12)} ${entry.nightowl.address} / ${entry.evm.address} / chain ${entry.evmChainAddress} = ${formatUnits(entry.amount)} NIGHTOWL each`,
     );
   }
-  console.log(`users        ${counts.users} wallets in ${rel(indexPath)} (all ${formatUnits(OTHER_AMOUNT)} NIGHTOWL each)`);
+  console.log(`users        ${counts.users} wallets in ${finalRel(indexPath)} (all ${formatUnits(OTHER_AMOUNT)} NIGHTOWL each)`);
   console.log(`blocks       ${blocksMined} mined, ${refills} operator refills, ${transfers} transfers`);
   console.log(`faucet left  ${formatUnits(faucetBalance)} NIGHTOWL`);
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
+  if (stagingDirToRemove !== null) {
+    await rm(stagingDirToRemove, { recursive: true, force: true });
+  }
   console.error(error && error.message ? error.message : error);
   process.exit(1);
 });

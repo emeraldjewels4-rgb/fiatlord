@@ -6,7 +6,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { Chain } from "../src/chain.ts";
+import { defaultConfig } from "../src/config.ts";
 import { MAX_EMPTY_SECONDS, REFILL_TIMER_MS, UNIT } from "../src/fill-wallets.ts";
+import { silentLogger } from "../src/log.ts";
 
 const execFileAsync = promisify(execFile);
 const CHAIN_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -28,6 +31,24 @@ async function collectPrivateKeys(dir: string, keys: Set<string>): Promise<void>
       if (typeof parsed.privateKey === "string" && parsed.privateKey.length > 0) {
         keys.add(parsed.privateKey);
       }
+    }
+  }
+}
+
+async function assertNoPrivateKeyLeak(
+  outDir: string,
+  output: string,
+  keys: Set<string>,
+): Promise<void> {
+  const sources: [string, string][] = [
+    ["stdout and stderr", output],
+    ["index.csv", await readFile(join(outDir, "index.csv"), "utf8")],
+    ["summary.json", await readFile(join(outDir, "summary.json"), "utf8")],
+  ];
+  for (const [name, text] of sources) {
+    assert.equal(text.includes("privateKey"), false, `${name} must not mention privateKey`);
+    for (const key of keys) {
+      assert.equal(text.includes(key), false, `${name} must not include a private key`);
     }
   }
 }
@@ -127,11 +148,7 @@ test("generator refills wait at zero, skip wait on nonzero top-ups, and never ha
   const keys = new Set<string>();
   await collectPrivateKeys(outDir, keys);
   assert.ok(keys.size > 0, "expected generated private keys to check");
-  const output = stdout + stderr;
-  for (const key of keys) {
-    assert.equal(output.includes(key), false, "generator output must not include a private key");
-  }
-  assert.equal(output.includes("privateKey"), false);
+  await assertNoPrivateKeyLeak(outDir, stdout + stderr, keys);
   await assertSecretModes(outDir);
 });
 
@@ -194,6 +211,148 @@ test("rotates operators across batches and groups refills per operator", async (
   await assertSecretModes(outDir);
 });
 
+test("reopened saved chain matches every index row balance and total supply independently", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "drughub-generator-reopen-test-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+
+  await execFileAsync(
+    process.execPath,
+    [
+      "scripts/generate-drughub-wallets.mjs",
+      "--out",
+      outDir,
+      "--batch",
+      "2",
+      "--counts",
+      "2,1,1,1,3",
+    ],
+    { cwd: CHAIN_DIR, timeout: 120_000, maxBuffer: 5 * 1024 * 1024 },
+  );
+
+  // Read only public outputs and the saved block file. Do not use summary.json
+  // for expected values; compute them from the index rows, the generator's
+  // faucet buffer, and the block count.
+  const FAUCET_BUFFER = 1_000n * UNIT;
+  const indexLines = (await readFile(join(outDir, "index.csv"), "utf8")).trim().split("\n");
+  const headers = indexLines[0]!.split(",");
+  const rows = indexLines.slice(1).map((line) => {
+    const cells = line.split(",");
+    assert.equal(cells.length, headers.length, `index row column count: ${line}`);
+    return Object.fromEntries(headers.map((header, position) => [header, cells[position]!])) as {
+      role: string;
+      nightowl_address: string;
+      evm_chain_address: string;
+      amount_nightowl: string;
+    };
+  });
+  assert.equal(rows.length, 2 + 1 + 1 + 1 + 3 + 1, "wallet rows plus the faucet row");
+  assert.equal(rows.filter((row) => row.role === "faucet").length, 1, "one faucet row");
+
+  const blocksLines = (await readFile(join(outDir, "chain", "blocks.jsonl"), "utf8"))
+    .trim()
+    .split("\n");
+  const savedHeight = blocksLines.length - 1;
+  const genesis = JSON.parse(blocksLines[0]!) as {
+    header: { chainId: string; timestamp: number; difficulty: number };
+  };
+  const faucetRow = rows.find((row) => row.role === "faucet")!;
+  let totalTarget = 0n;
+  for (const row of rows) {
+    if (row.role !== "faucet") totalTarget += parseUnits(row.amount_nightowl) * 2n;
+  }
+  const expectedAllocation = totalTarget + FAUCET_BUFFER;
+  const expectedTotalSupply = expectedAllocation + BigInt(savedHeight) * UNIT;
+
+  const config = defaultConfig();
+  config.chainId = genesis.header.chainId;
+  config.dataDir = join(outDir, "chain");
+  config.genesis = {
+    ...config.genesis,
+    timestamp: genesis.header.timestamp,
+    difficulty: genesis.header.difficulty,
+    minDifficulty: 1,
+    blockTimeMs: 1_000,
+    retargetInterval: 1_000_000,
+    blockReward: UNIT.toString(),
+    halvingInterval: 0,
+    allocations: [
+      {
+        address: faucetRow.nightowl_address,
+        amount: expectedAllocation.toString(),
+      },
+    ],
+  };
+
+  const chain = await Chain.open(config, { log: silentLogger });
+  try {
+    assert.equal(chain.height, savedHeight, "reopened chain height matches the saved blocks");
+    assert.ok(savedHeight > 0, "the saved chain must include mined blocks");
+    for (const row of rows) {
+      const nightowlBalance = chain.stateView.balance(row.nightowl_address);
+      const evmChainBalance = chain.stateView.balance(row.evm_chain_address);
+      if (row.role === "faucet") {
+        assert.equal(
+          nightowlBalance,
+          FAUCET_BUFFER + BigInt(savedHeight) * UNIT,
+          "faucet row NIGHTOWL balance",
+        );
+        assert.equal(evmChainBalance, 0n, "faucet row EVM chain balance");
+      } else {
+        const expected = parseUnits(row.amount_nightowl);
+        assert.equal(nightowlBalance, expected, `${row.role} ${row.nightowl_address} NIGHTOWL balance`);
+        assert.equal(evmChainBalance, expected, `${row.role} ${row.evm_chain_address} EVM chain balance`);
+      }
+    }
+    assert.equal(chain.stateView.totalSupply(), expectedTotalSupply, "reopened chain total supply");
+  } finally {
+    await chain.close();
+  }
+});
+
+test("failed fill removes partial keys and leaves the output folder usable", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "drughub-generator-fail-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const outDir = join(root, "out");
+  const args = [
+    "scripts/generate-drughub-wallets.mjs",
+    "--out",
+    outDir,
+    "--batch",
+    "2",
+    "--counts",
+    "2,1,1,1,3",
+  ];
+
+  await assert.rejects(
+    execFileAsync(process.execPath, args, {
+      cwd: CHAIN_DIR,
+      timeout: 60_000,
+      maxBuffer: 5 * 1024 * 1024,
+      env: { ...process.env, DRUGHUB_GENERATOR_TEST_FAIL_FILL: "1" },
+    }),
+    (error: Error & { code?: number; stderr?: string }) => {
+      assert.equal(error.code, 1, "failed fill: exit code");
+      assert.match(error.stderr ?? "", /simulated fill failure/, "failed fill: error message");
+      return true;
+    },
+  );
+  await assert.rejects(stat(outDir), { code: "ENOENT" }, "failed fill must not leave the output directory");
+  assert.deepEqual(await readdir(root), [], "failed fill must remove every staged key file and folder");
+
+  // A later run into the same path must succeed; no keys or folders block it.
+  await execFileAsync(process.execPath, args, {
+    cwd: CHAIN_DIR,
+    timeout: 120_000,
+    maxBuffer: 5 * 1024 * 1024,
+  });
+  assert.equal((await readdir(join(outDir, "nightowl", "operators"))).length, 2);
+  const summary = JSON.parse(await readFile(join(outDir, "summary.json"), "utf8")) as {
+    fill: { blocksMined: number };
+  };
+  assert.ok(summary.fill.blocksMined > 0, "the retry must fill the chain");
+  await assertSecretModes(outDir);
+});
+
 test("rejects invalid generator flags before creating output", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "drughub-generator-invalid-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -220,6 +379,131 @@ test("rejects invalid generator flags before creating output", async (t) => {
       execFileAsync(
         process.execPath,
         ["scripts/generate-drughub-wallets.mjs", "--out", outDir, ...scenario.args],
+        { cwd: CHAIN_DIR, timeout: 30_000, maxBuffer: 5 * 1024 * 1024 },
+      ),
+      (error: Error & { code?: number; stderr?: string }) => {
+        assert.equal(error.code, 1, `${scenario.name}: exit code`);
+        assert.match(error.stderr ?? "", scenario.error, scenario.name);
+        return true;
+      },
+    );
+    await assert.rejects(stat(outDir), { code: "ENOENT" }, `${scenario.name}: must not create output`);
+  }
+});
+
+test("rejects missing values after generator options before creating output", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "drughub-generator-missing-value-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cases: { name: string; args: (outDir: string) => string[]; error: RegExp }[] = [
+    {
+      name: "missing batch value",
+      args: (outDir) => ["--out", outDir, "--batch"],
+      error: /--batch requires a positive integer/,
+    },
+    {
+      name: "missing counts value",
+      args: (outDir) => ["--out", outDir, "--counts"],
+      error: /--counts requires five comma-separated counts for operators,admins,deployment,treasury,users/,
+    },
+    {
+      name: "missing operator amount value",
+      args: (outDir) => ["--out", outDir, "--operator-amount"],
+      error: /--operator-amount requires a NIGHTOWL amount/,
+    },
+    {
+      name: "missing out value",
+      args: () => ["--out"],
+      error: /--out requires a directory path/,
+    },
+  ];
+
+  for (const [index, scenario] of cases.entries()) {
+    const outDir = join(root, `out-${index}`);
+    const args = scenario.args(outDir);
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        ["scripts/generate-drughub-wallets.mjs", ...args],
+        { cwd: CHAIN_DIR, timeout: 30_000, maxBuffer: 5 * 1024 * 1024 },
+      ),
+      (error: Error & { code?: number; stderr?: string }) => {
+        assert.equal(error.code, 1, `${scenario.name}: exit code`);
+        assert.match(error.stderr ?? "", scenario.error, scenario.name);
+        return true;
+      },
+    );
+    if (args.includes(outDir)) {
+      await assert.rejects(stat(outDir), { code: "ENOENT" }, `${scenario.name}: must not create output`);
+    }
+  }
+});
+
+test("rejects unknown and duplicate generator flags before creating output", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "drughub-generator-flags-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cases: {
+    name: string;
+    args: (outDir: string) => string[];
+    error: RegExp;
+  }[] = [
+    {
+      name: "unknown long flag",
+      args: (outDir) => ["--out", outDir, "--bogus", "1"],
+      error: /unknown generator flag --bogus/,
+    },
+    {
+      name: "unknown near-match flag",
+      args: (outDir) => ["--out", outDir, "--batches", "1"],
+      error: /unknown generator flag --batches/,
+    },
+    {
+      name: "unknown short flag",
+      args: (outDir) => ["--out", outDir, "-x"],
+      error: /unexpected generator argument -x/,
+    },
+    {
+      name: "duplicate out flag",
+      args: (outDir) => ["--out", outDir, "--out", outDir],
+      error: /duplicate generator flag --out/,
+    },
+    {
+      name: "duplicate batch flag",
+      args: (outDir) => ["--out", outDir, "--batch", "1", "--batch", "2"],
+      error: /duplicate generator flag --batch/,
+    },
+    {
+      name: "duplicate counts flag",
+      args: (outDir) => [
+        "--out",
+        outDir,
+        "--counts",
+        "1,1,1,1,1",
+        "--counts",
+        "1,1,1,1,2",
+      ],
+      error: /duplicate generator flag --counts/,
+    },
+    {
+      name: "duplicate operator amount flag",
+      args: (outDir) => [
+        "--out",
+        outDir,
+        "--operator-amount",
+        "10",
+        "--operator-amount",
+        "20",
+      ],
+      error: /duplicate generator flag --operator-amount/,
+    },
+  ];
+
+  for (const [index, scenario] of cases.entries()) {
+    const outDir = join(root, `out-${index}`);
+    const args = scenario.args(outDir);
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        ["scripts/generate-drughub-wallets.mjs", ...args],
         { cwd: CHAIN_DIR, timeout: 30_000, maxBuffer: 5 * 1024 * 1024 },
       ),
       (error: Error & { code?: number; stderr?: string }) => {
@@ -311,11 +595,7 @@ if (RUN_FULL_SCALE) {
     const keys = new Set<string>();
     await collectPrivateKeys(outDir, keys);
     assert.equal(keys.size, 1382, "six operators, 684 recipients and one faucet pair");
-    const output = stdout + stderr;
-    for (const key of keys) {
-      assert.equal(output.includes(key), false, "generator output must not include a private key");
-    }
-    assert.equal(output.includes("privateKey"), false);
+    await assertNoPrivateKeyLeak(outDir, stdout + stderr, keys);
     await assertSecretModes(outDir);
   });
 }
