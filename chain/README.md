@@ -120,6 +120,39 @@ node src/cli.ts wallet send --key keys/node1.json \
 node src/cli.ts status
 ```
 
+## Drughub wallet generator and refills
+
+`scripts/generate-drughub-wallets.mjs` creates the Drughub NIGHTOWL and EVM
+wallet files, funds them on a local chain, and writes public `index.csv` and
+`summary.json` files. Wallet files stay under `keys/generated/drughub` by
+default, are mode `0600`, and are ignored by git. The generator never prints
+private keys.
+
+```bash
+node scripts/generate-drughub-wallets.mjs --out /tmp/drughub-check --batch 6
+node scripts/generate-drughub-wallets.mjs --out /tmp/drughub-check --batch 1 \
+  --counts 1,1,1,1,66 --operator-amount 39999999996.04
+```
+
+Useful flags:
+
+- `--out <dir>` writes the wallet set to another folder.
+- `--batch <entries>` sets the number of wallet pairs per block (default `24`).
+  Smaller batches make verification runs cross 100 blocks; the value must be a
+  positive integer.
+- `--operator-amount <NIGHTOWL>` sets each operator wallet's target and initial
+  funding (default `99,999,999,999` NIGHTOWL). It accepts up to 8 decimals. For
+  example, `39999999996.04` makes an operator empty every second batch of one
+  entry, so verification can check zero-balance refills and nonzero top-ups.
+- `--counts <operators,admins,deployment,treasury,users>` overrides the role
+  wallet counts for smaller verification runs.
+
+Refills continue with no reward halving. The requested empty-wallet delay is
+`0.00001` seconds (`0.01` ms), but Node's `setTimeout` timer floor clamps delays
+below `1` ms to `1` ms. The real refill wait is therefore `1` ms (`0.001`
+seconds), still well under the one-second limit. A wallet waits only when its
+balance is exactly `0`; a nonzero top-up skips the timer.
+
 ## Consensus rules
 
 - **Genesis.** Block 0 is derived from `chain.config.json`: chain id, timestamp

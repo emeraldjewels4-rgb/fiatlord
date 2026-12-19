@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,6 +15,20 @@ function parseUnits(text: string): bigint {
   const match = /^(\d+)(?:\.(\d{1,8}))?$/.exec(text);
   if (!match) throw new Error(`invalid amount ${text}`);
   return BigInt(match[1]!) * UNIT + BigInt((match[2] ?? "").padEnd(8, "0"));
+}
+
+async function collectPrivateKeys(dir: string, keys: Set<string>): Promise<void> {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await collectPrivateKeys(path, keys);
+    } else if (entry.name.endsWith(".json")) {
+      const parsed = JSON.parse(await readFile(path, "utf8")) as { privateKey?: unknown };
+      if (typeof parsed.privateKey === "string" && parsed.privateKey.length > 0) {
+        keys.add(parsed.privateKey);
+      }
+    }
+  }
 }
 
 test("generator refills wait at zero, skip wait on nonzero top-ups, and never halve past 100 blocks", async (t) => {
@@ -72,5 +86,12 @@ test("generator refills wait at zero, skip wait on nonzero top-ups, and never ha
     BigInt(fill.blocksMined) * UNIT,
     "every block past 100 must pay the full 1 NIGHTOWL reward",
   );
-  assert.equal((stdout + stderr).includes("privateKey"), false);
+  const keys = new Set<string>();
+  await collectPrivateKeys(outDir, keys);
+  assert.ok(keys.size > 0, "expected generated private keys to check");
+  const output = stdout + stderr;
+  for (const key of keys) {
+    assert.equal(output.includes(key), false, "generator output must not include a private key");
+  }
+  assert.equal(output.includes("privateKey"), false);
 });
