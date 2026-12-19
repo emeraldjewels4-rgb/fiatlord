@@ -1,6 +1,6 @@
 // Generate the Drughub NIGHTOWL + EVM wallet set and fund it on a local chain.
 //
-//   node scripts/generate-drughub-wallets.mjs
+//   node scripts/generate-drughub-wallets.mjs [--batch <entries>]
 //
 // Wallets stay under chain/keys/generated/drughub (ignored by git) with mode
 // 0600. Private keys are never printed. A faucet wallet is allocated at
@@ -97,6 +97,11 @@ async function main() {
   const outputDir = outputDirFlag === -1
     ? join(CHAIN_ROOT, "keys", "generated", "drughub")
     : resolve(process.argv[outputDirFlag + 1]);
+  const batchFlag = process.argv.indexOf("--batch");
+  const batchEntries = batchFlag === -1 ? BATCH_ENTRIES : Number(process.argv[batchFlag + 1]);
+  if (!Number.isInteger(batchEntries) || batchEntries < 1) {
+    throw new Error("--batch must be a positive integer");
+  }
 
   if (await exists(join(outputDir, "index.csv")) || await exists(join(outputDir, "nightowl"))) {
     throw new Error(
@@ -241,8 +246,8 @@ async function main() {
 
     // Operators fill admins, deployment, treasury and users, in batches.
     // Faucet refills an operator before a batch when its balance is too low.
-    for (let start = 0; start < recipientEntries.length; start += BATCH_ENTRIES) {
-      const batch = recipientEntries.slice(start, start + BATCH_ENTRIES);
+    for (let start = 0; start < recipientEntries.length; start += batchEntries) {
+      const batch = recipientEntries.slice(start, start + batchEntries);
       const groups = new Map();
       for (const [offset, entry] of batch.entries()) {
         const operatorIndex = (start + offset) % operatorWallets.length;
@@ -369,7 +374,7 @@ async function main() {
       method: "local chain genesis allocation to faucet, then faucet and operator transfers",
       chainId: config.chainId,
       chainDataDir: rel(chainDataDir),
-      batchEntries: BATCH_ENTRIES,
+      batchEntries,
       fee: "0.01 NIGHTOWL",
       refillDelaySeconds: REFILL_DELAY_SECONDS,
       faucetAllocation: formatUnits(faucetAllocation),
