@@ -70,6 +70,44 @@ jobs:
       - name: Line endings in the working tree
         run: git status --short
 
+  worker-checks:
+    name: Worker checks (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.13.0", "23.4.0", "24"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      # The worker checks import the worker and its pinned Supabase SDK.
+      - name: Install worker dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Show Node version
+        run: node --version
+
+      - name: Build the Worker bundle
+        run: npm run build:worker
+
+      - name: Worker behavioural checks
+        run: node build/check_site_worker.mjs
+
+      - name: Supabase Worker checks
+        run: npm run test:supabase
+
+      - name: Advisor SQL checks
+        run: npm run test:advisor:sqlite
+
+      - name: Local hub checks
+        run: npm run test:hub:local
+
   hub-local:
     name: Local hub migration and routes
     runs-on: ubuntu-latest
