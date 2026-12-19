@@ -49,6 +49,10 @@ not issue, mint or custody AUD. A move quote can assess the fee even when the
 liquidity ledger is empty. It does not move funds or settle a trade. An operator
 can collect the quoted fee with the AUD fee-settlement route, which records it
 in the ledger as collected without changing reserve backing or liquidity units.
+`GET /api/liquidity/aud-coin` gives a read-only XE.com AUD/USDC valuation of
+that external AUD, with optional integer inflation correction. It stays a quote
+only: it does not support USDC redemption and does not issue, mint or custody
+AUD or send USDC.
 
 ## Fee wallets
 

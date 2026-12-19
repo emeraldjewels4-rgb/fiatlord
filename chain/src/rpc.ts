@@ -16,6 +16,8 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { AdvisorDailyBudgetStore } from "./advisor-budget.ts";
 import { createAiAdvisor } from "./advisor.mjs";
 import type { AiAdvisor } from "./advisor.mjs";
+import { createXeAudValuationClient, parseAudInflationBps } from "./aud-coin.ts";
+import type { AudCoinValuation } from "./aud-coin.ts";
 import { AudLiquidityLedger, parseAudAmount, parseAudCents } from "./aud-liquidity.ts";
 import type { Chain, BlockSummary } from "./chain.ts";
 import type { ChainConfig } from "./config.ts";
@@ -61,6 +63,8 @@ export interface RpcDeps {
   quoteGuard?: QuoteGuard;
   /** external AUD backing and trade-liquidity ledger */
   liquidity?: AudLiquidityLedger;
+  /** read-only XE.com AUD/USDC valuation; default reads XE_API_KEY from the environment */
+  audValuation?: AudCoinValuation;
   /** shared secret for operator-only routes; default from CHAIN_OPERATOR_TOKEN */
   operatorToken?: string;
   /** shared AI advisor; default reads AI_API_KEY from the environment */
@@ -95,6 +99,7 @@ export class RpcServer {
   private readonly quoteGuard: QuoteGuard;
   private readonly quoteMetrics: QuoteMetrics;
   private readonly liquidity: AudLiquidityLedger;
+  private readonly audValuation: AudCoinValuation;
   private readonly operatorToken: string | null;
   private readonly advisor: AiAdvisor;
   private readonly advisorDailyBudget: number;
@@ -114,6 +119,7 @@ export class RpcServer {
     this.startedAt = deps.startedAt ?? Date.now();
     this.quoteMetrics = deps.metrics ?? new QuoteMetrics();
     this.liquidity = deps.liquidity ?? new AudLiquidityLedger();
+    this.audValuation = deps.audValuation ?? createXeAudValuationClient(process.env);
     const operatorToken = deps.operatorToken?.trim();
     this.operatorToken = operatorToken ? operatorToken : null;
     this.advisor = deps.advisor ?? createAiAdvisor();
@@ -281,6 +287,34 @@ export class RpcServer {
       }
       if (method === "GET" && path === "/api/liquidity") {
         this.sendJson(response, 200, this.liquidity.publicSummary());
+        return;
+      }
+      if (path === "/api/liquidity/aud-coin" && method !== "GET") {
+        this.sendJson(
+          response,
+          405,
+          {
+            error: "method not allowed: /api/liquidity/aud-coin is quote-only and does not support USDC redemption",
+            code: "method_not_allowed",
+          },
+          { allow: "GET" },
+        );
+        return;
+      }
+      if (method === "GET" && path === "/api/liquidity/aud-coin") {
+        const aud = url.searchParams.get("aud");
+        const audCents = url.searchParams.get("audCents");
+        if (aud !== null && audCents !== null) {
+          throw new ChainError("use aud or audCents, not both", "bad_request");
+        }
+        const amountCents =
+          aud !== null
+            ? parseAudAmount(aud)
+            : audCents !== null
+              ? parseAudCents(audCents)
+              : parseAudCents(this.liquidity.publicSummary().audCents);
+        const inflationBps = parseAudInflationBps(url.searchParams.get("inflationBps") ?? 0);
+        this.sendJson(response, 200, await this.audValuation.quote(amountCents, inflationBps));
         return;
       }
       if (method === "GET" && path === "/api/ai/advisor") {
@@ -821,10 +855,12 @@ function errorStatus(error: unknown): number {
   ) {
     return 403;
   }
-  if (code === "advisor_not_configured") return 503;
+  if (code === "advisor_not_configured" || code === "xe_not_configured") return 503;
   if (
     code === "advisor_upstream" ||
     code === "advisor_empty" ||
+    code === "xe_unavailable" ||
+    code === "xe_auth_failed" ||
     code === "ordiscan_rpc_unreachable" ||
     code === "ordiscan_rpc_bad_response" ||
     code === "ordiscan_rpc_unauthorized" ||

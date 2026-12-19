@@ -6,6 +6,8 @@
 import type { AdvisorDailyBudgetStore } from "./advisor-budget.ts";
 import { createAiAdvisor } from "./advisor.mjs";
 import type { AiAdvisor } from "./advisor.mjs";
+import { createXeAudValuationClient } from "./aud-coin.ts";
+import type { AudCoinValuation } from "./aud-coin.ts";
 import { openAudLiquidityLedger } from "./aud-liquidity.ts";
 import type { AudLiquidityLedger } from "./aud-liquidity.ts";
 import { Chain } from "./chain.ts";
@@ -45,6 +47,8 @@ export interface NodeOptions {
   metrics?: QuoteMetrics;
   /** injected external AUD liquidity ledger; default loads from the data directory */
   liquidity?: AudLiquidityLedger;
+  /** read-only XE.com AUD/USDC valuation; default reads XE_API_KEY from the environment */
+  audValuation?: AudCoinValuation;
   /** operator token for POST /api/liquidity/place, settle-fee, and ai/advisor; default from CHAIN_OPERATOR_TOKEN */
   operatorToken?: string;
   /** injected AI advisor; default reads AI_API_KEY from the environment */
@@ -84,6 +88,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
 
   const chain = await Chain.open(config, { store, log: log.child("chain") });
   const liquidity = options.liquidity ?? (await openAudLiquidityLedger(config.dataDir));
+  const audValuation = options.audValuation ?? createXeAudValuationClient(process.env);
   const ordiscan = options.ordiscan ?? (await openOrdiscanLedger(config.dataDir));
   const ordiscanRpc = options.ordiscanRpc ?? createOrdiscanRpcClient(process.env);
   const operatorToken = options.operatorToken ?? process.env.CHAIN_OPERATOR_TOKEN;
@@ -118,6 +123,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     quoteService: options.quoteService,
     metrics: options.metrics,
     liquidity,
+    audValuation,
     operatorToken,
     advisor,
     advisorDailyBudget: options.advisorDailyBudget,

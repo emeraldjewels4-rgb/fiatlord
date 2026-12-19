@@ -66,6 +66,7 @@ repositories. Treat every external response as untrusted data.
 - `upgrade-planner.ts` — `parseUpgradeManifest`, `planUpgrades`, `renderFusionPolicy`, `UPGRADE_BOUNDARY` (height-gated schedule and empty automatic-update boundary; never applies)
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
 - `abort.ts` — `raceWithSignal` (one waiter's cancellation does not cancel a shared fetch)
+- `aud-coin.ts` — `XeAudValuationClient`, `createXeAudValuationClient` (read-only XE.com AUD/USDC valuation with integer inflation correction)
 - `fiat.ts` — `FiatPrice`, `FiatPriceBook`, `quoteFiatSwap`, freshness/bid/ask, outlier and spread helpers
 - `prices.ts` — `fiatPriceSource`, per-venue sources and `mergePriceBooks`
 - `generic-venue.ts` — `fetchGenericPrices` (config-mapped JSON AUD ticker)
@@ -129,10 +130,19 @@ the saved genesis and the chain data folder, so the chain can be reopened with
 it. Wallet files stay under `keys/generated/drughub` by default, are mode
 `0600`, and are ignored by git. The generator never prints private keys.
 
+The default set has 6 operators, 6 admins, 6 deployment, 6 treasury and 9,999
+user wallets. User wallets use the short transaction labels `user-00001`
+through `user-09999` for `drughub send`, `drughub balance` and the index. Each
+user, admin, deployment and treasury wallet starts with `999,999,999` NIGHTOWL,
+and each operator starts with `9,999,999` NIGHTOWL. The faucet fills every
+operator, admin, deployment, treasury, user and EVM chain address. It refills
+operators with no refill cap whenever their balance is short, then tops each
+operator back up to its target.
+
 ```bash
 node scripts/generate-drughub-wallets.mjs --out /tmp/drughub-check --batch 6
 node scripts/generate-drughub-wallets.mjs --out /tmp/drughub-check --batch 1 \
-  --counts 1,1,1,1,66 --operator-amount 39999999996.04
+  --counts 1,1,1,1,66 --operator-amount 3999999996.04
 node scripts/generate-drughub-wallets.mjs --verify --out /tmp/drughub-check
 ```
 
@@ -143,8 +153,8 @@ Useful flags:
   Smaller batches make verification runs cross 100 blocks; the value must be a
   positive integer.
 - `--operator-amount <NIGHTOWL>` sets each operator wallet's target and initial
-  funding (default `99,999,999,999` NIGHTOWL). It accepts up to 8 decimals. For
-  example, `39999999996.04` makes an operator empty every second batch of one
+  funding (default `9,999,999` NIGHTOWL). It accepts up to 8 decimals. For
+  example, `3999999996.04` makes an operator empty every second batch of one
   entry, so verification can check zero-balance refills and nonzero top-ups.
 - `--counts <operators,admins,deployment,treasury,users>` overrides the role
   wallet counts for smaller verification runs.
@@ -161,14 +171,16 @@ or on `SIGINT`/`SIGTERM`, it removes the staging folder and leaves no partial
 output.
 
 Run the optional full-scale smoke test with `npm run test:generator:full`. It
-uses the default 6 operators and 690 wallet pairs, takes about 12 seconds, and
-is not part of the fast `npm test` run.
+uses the default 6 operators and 10,023 wallet pairs (20,048 keys) and is not
+part of the fast `npm test` run.
 
-Refills continue with no reward halving. The requested empty-wallet delay is
-`0.00001` seconds (`0.01` ms), but Node's `setTimeout` timer floor clamps delays
-below `1` ms to `1` ms. The real refill wait is therefore `1` ms (`0.001`
-seconds), still well under the one-second limit. A wallet waits only when its
-balance is exactly `0`; a nonzero top-up skips the timer.
+Refills continue with no reward halving and no refill count limit: the faucet
+tops up an operator each time it is short, and the block reward stays at 1
+NIGHTOWL after 100 blocks. The requested empty-wallet delay is `0.00001`
+seconds (`0.01` ms), but Node's `setTimeout` timer floor clamps delays below
+`1` ms to `1` ms. The real refill wait is therefore `1` ms (`0.001` seconds),
+still well under the one-second limit. A wallet waits only when its balance is
+exactly `0`; a nonzero top-up skips the timer.
 
 ## Local RPC node
 
@@ -232,6 +244,7 @@ only; they do not issue AUD or change chain state.
 | GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`) |
 | GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`) |
 | GET | `/api/liquidity` | External AUD backing and trade-liquidity summary |
+| GET | `/api/liquidity/aud-coin` | Quote-only XE.com AUD/USDC valuation of external AUD (`?aud`, `?audCents`, optional `?inflationBps`); no USDC redemption |
 | POST | `/api/liquidity/place` | Record an external AUD placement (`aud` or `audCents`; needs an operator flag or token) |
 | POST | `/api/liquidity/settle-fee` | Collect the AUD trade fee for a move quote (`from`, `to`, `tradeCents` and required `reference` or `paymentReference`; needs an operator flag or token) |
 | POST | `/api/liquidity/move-quote` | Assessment-only move quote; returns liquidity and fee, does not move funds |
@@ -309,6 +322,19 @@ liquidity units. A zero fee is rejected with 400 `bad_request`. This is an
 internal AUD accounting settlement: external AUD payment and custody remain
 outside the node.
 The earlier `/api/liquidity/move` path is removed to avoid a settlement claim.
+
+`GET /api/liquidity/aud-coin` gives a read-only XE.com Currency Data API
+mid-market valuation of external AUD in USDC. With no amount it values the
+current AUD reserve; `?aud=1.00` or `?audCents=100` values another amount. Set
+`XE_API_KEY` for Bearer authentication, or set `XE_ACCOUNT_ID` with `XE_API_KEY`
+for Basic authentication. `XE_API_URL` changes the endpoint. `inflationBps`
+(default 0, maximum 100000) corrects the XE rate with
+`rate * 10000 / (10000 + inflationBps)` using integer math. USDC is floored to
+exact 6-decimal micro-units. The route stays quote-only: each quote returns
+`quoteOnly: true` and `redemption.supported: false`. It does not support real
+USDC redemption, and non-GET requests return 405 `method_not_allowed`. AUD stays
+external, and this route does not issue AUD, redeem AUD, custody funds or send
+USDC.
 
 ### Ordiscan catalog and internal wallet ledger
 

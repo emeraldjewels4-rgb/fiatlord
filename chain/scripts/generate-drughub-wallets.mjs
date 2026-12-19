@@ -4,13 +4,16 @@
 //   node scripts/generate-drughub-wallets.mjs --verify [--out <dir>]
 //
 // Wallets stay under chain/keys/generated/drughub (ignored by git) with mode
-// 0600. Private keys are never printed. A faucet wallet is allocated at
-// genesis, sends 99,999,999,999 NIGHTOWL to each operator wallet and each
-// operator EVM chain address, then refills operators as they send
-// 9,999,999,999 NIGHTOWL to every admin, deployment, treasury and user wallet
-// and EVM chain address. Refills are constant and continuous: block rewards
-// never halve. An empty wallet requests a 0.00001 second wait; Node's timer
-// floor makes the real wait 1 ms before it is topped up to its maximum amount.
+// 0600. Private keys are never printed. The default set has 6 operators, 6
+// admins, 6 deployment, 6 treasury and 9,999 user wallets (short transaction
+// labels user-00001 through user-09999). A faucet wallet is allocated at
+// genesis, sends 9,999,999 NIGHTOWL to each operator wallet and each operator
+// EVM chain address, then refills operators as they send 999,999,999 NIGHTOWL
+// to every admin, deployment, treasury and user wallet and EVM chain address.
+// Refills are constant and continuous with no refill cap: block rewards never
+// halve and the faucet refills an operator every time it is short. An empty
+// wallet requests a 0.00001 second wait; Node's timer floor makes the real wait
+// 1 ms before it is topped up to its target.
 
 import { mkdirSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -41,15 +44,15 @@ const BATCH_ENTRIES = 24; // 24 wallet pairs = 48 transfers per block
 const FAUCET_BUFFER = 1_000n * UNIT;
 const INDEX_HEADER = "role,label,nightowl_address,nightowl_file,evm_address,evm_file,evm_chain_address,amount_nightowl";
 
-const OPERATOR_AMOUNT = 99_999_999_999n * UNIT;
-const OTHER_AMOUNT = 9_999_999_999n * UNIT;
+const OPERATOR_AMOUNT = 9_999_999n * UNIT;
+const OTHER_AMOUNT = 999_999_999n * UNIT;
 
 const ROLE_COUNTS = [
   { role: "operators", prefix: "operator", count: 6, amount: OPERATOR_AMOUNT, pad: 2 },
   { role: "admins", prefix: "admin", count: 6, amount: OTHER_AMOUNT, pad: 2 },
   { role: "deployment", prefix: "deployment", count: 6, amount: OTHER_AMOUNT, pad: 2 },
   { role: "treasury", prefix: "treasury", count: 6, amount: OTHER_AMOUNT, pad: 2 },
-  { role: "users", prefix: "user", count: 666, amount: OTHER_AMOUNT, pad: 5 },
+  { role: "users", prefix: "user", count: 9999, amount: OTHER_AMOUNT, pad: 5 },
 ];
 
 let stagingDirToRemove = null;
@@ -276,12 +279,39 @@ async function verifyWalletTree(root, listedFiles) {
   return foundFiles;
 }
 
+function textContainsCandidateKey(text, candidates, directScan) {
+  if (directScan) {
+    for (const key of candidates) {
+      if (text.includes(key)) return true;
+    }
+    return false;
+  }
+  // Large sets hold hex EVM keys (64 hex digits, optional 0x) and base58
+  // NightOwl keys (longer than any address). Scan each public file once and
+  // compare each token with the key set instead of scanning once per key.
+  for (const match of text.matchAll(/(?:0x)?[0-9a-fA-F]{64}/g)) {
+    const token = match[0];
+    const bare = token.startsWith("0x") ? token.slice(2) : token;
+    for (const value of [token, bare, token.toLowerCase(), bare.toLowerCase(), token.toUpperCase(), bare.toUpperCase()]) {
+      if (candidates.has(value)) return true;
+    }
+  }
+  for (const match of text.matchAll(/[1-9A-HJ-NP-Za-km-z]{40,}/g)) {
+    const token = match[0];
+    if (candidates.has(token) || candidates.has(token.toLowerCase()) || candidates.has(token.toUpperCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function verifyKeyLeaks(outputDir, keys) {
   const candidates = new Set(keys);
   for (const key of keys) {
     candidates.add(key.toLowerCase());
     candidates.add(key.toUpperCase());
   }
+  const directScan = candidates.size <= 1000;
   async function walk(dir, topLevel) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (topLevel && (entry.name === "nightowl" || entry.name === "evm")) continue;
@@ -291,9 +321,10 @@ async function verifyKeyLeaks(outputDir, keys) {
       } else {
         const text = await readFile(path, "utf8");
         verifyCheck(!text.includes("privateKey"), `public file must not mention privateKey: ${path}`);
-        for (const key of candidates) {
-          verifyCheck(!text.includes(key), `public file must not contain a private key: ${path}`);
-        }
+        verifyCheck(
+          !textContainsCandidateKey(text, candidates, directScan),
+          `public file must not contain a private key: ${path}`,
+        );
       }
     }
   }
@@ -470,12 +501,12 @@ async function verifyOutput(outputDir) {
     verifyCheck(chain.genesisHash === blockHashes[0], "reopened chain genesis hash does not match the saved genesis block");
     verifyCheck(chain.bestHash === blockHashes[savedHeight], "reopened chain best hash does not match the saved tip block");
     verifyCheck(chain.totalWork === totalWork, `reopened chain work ${chain.totalWork} does not match saved work ${totalWork}`);
-    for (let height = 0; height <= savedHeight; height += 1) {
-      verifyCheck(
-        chain.stateAt(height).root() === blocks[height].header.stateRoot,
-        `block ${height} state root does not match the saved state`,
-      );
-    }
+    // Chain.open already revalidated every block's state root during replay.
+    // Check the tip here without replaying the chain once per height.
+    verifyCheck(
+      chain.stateView.root() === blocks[savedHeight].header.stateRoot,
+      `tip state root does not match the saved state at height ${savedHeight}`,
+    );
     for (const row of rows) {
       const nightowlBalance = chain.stateView.balance(row.nightowlAddress);
       const evmChainBalance = chain.stateView.balance(row.evmChainAddress);
@@ -783,7 +814,7 @@ async function main() {
       );
     }
 
-    // Leave each operator wallet at its full 99,999,999,999 NIGHTOWL target.
+    // Leave each operator wallet at its full target.
     // The faucet holds the small remainder of the operator allocation after the
     // batches, so these final top-ups use that remainder.
     for (const operator of operatorWallets) {
@@ -818,7 +849,7 @@ async function main() {
     await chain.close();
   }
 
-  // Write index.csv: 690 wallet pairs, then the faucet row.
+  // Write index.csv: one row per wallet pair, then the faucet row.
   const lines = [
     "role,label,nightowl_address,nightowl_file,evm_address,evm_file,evm_chain_address,amount_nightowl",
   ];

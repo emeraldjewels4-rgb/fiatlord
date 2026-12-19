@@ -49,11 +49,35 @@ async function assertNoPrivateKeyLeak(
     ["index.csv", await readFile(join(outDir, "index.csv"), "utf8")],
     ["summary.json", await readFile(join(outDir, "summary.json"), "utf8")],
   ];
+  const candidates = new Set<string>();
+  for (const key of keys) {
+    candidates.add(key);
+    candidates.add(key.toLowerCase());
+    candidates.add(key.toUpperCase());
+  }
+  function containsKey(text: string): boolean {
+    if (candidates.size <= 1000) {
+      for (const key of candidates) if (text.includes(key)) return true;
+      return false;
+    }
+    for (const match of text.matchAll(/(?:0x)?[0-9a-fA-F]{64}/g)) {
+      const token = match[0];
+      const bare = token.startsWith("0x") ? token.slice(2) : token;
+      for (const value of [token, bare, token.toLowerCase(), bare.toLowerCase(), token.toUpperCase(), bare.toUpperCase()]) {
+        if (candidates.has(value)) return true;
+      }
+    }
+    for (const match of text.matchAll(/[1-9A-HJ-NP-Za-km-z]{40,}/g)) {
+      const token = match[0];
+      if (candidates.has(token) || candidates.has(token.toLowerCase()) || candidates.has(token.toUpperCase())) {
+        return true;
+      }
+    }
+    return false;
+  }
   for (const [name, text] of sources) {
     assert.equal(text.includes("privateKey"), false, `${name} must not mention privateKey`);
-    for (const key of keys) {
-      assert.equal(text.includes(key), false, `${name} must not include a private key`);
-    }
+    assert.equal(containsKey(text), false, `${name} must not include a private key`);
   }
 }
 
@@ -391,7 +415,7 @@ test("generator refills wait at zero, skip wait on nonzero top-ups, and never ha
   t.after(() => rm(outDir, { recursive: true, force: true }));
 
   // One operator, 69 recipient entries, one entry per batch. Each batch spends
-  // 19,999,999,998.02 NIGHTOWL; a 39,999,999,996.04 operator target empties every
+  // 1,999,999,998.02 NIGHTOWL; a 3,999,999,996.04 operator target empties every
   // second batch, so 34 refills on odd batches 3 through 69 wait from zero,
   // leaving a nonzero final balance for one top-up that must skip the wait.
   const { stdout, stderr } = await execFileAsync(
@@ -405,7 +429,7 @@ test("generator refills wait at zero, skip wait on nonzero top-ups, and never ha
       "--counts",
       "1,1,1,1,66",
       "--operator-amount",
-      "39999999996.04",
+      "3999999996.04",
     ],
     { cwd: CHAIN_DIR, timeout: 120_000, maxBuffer: 5 * 1024 * 1024 },
   );
@@ -1174,7 +1198,7 @@ test("rejects unknown and duplicate generator flags before creating output", asy
 });
 
 if (RUN_FULL_SCALE) {
-  test("full-scale default generator fills 6 operators and 690 wallet pairs", async (t) => {
+  test("full-scale default generator fills 6 operators and 10,023 wallet pairs", async (t) => {
     const outDir = await mkdtemp(join(tmpdir(), "drughub-generator-full-test-"));
     t.after(() => rm(outDir, { recursive: true, force: true }));
 
@@ -1224,47 +1248,56 @@ if (RUN_FULL_SCALE) {
       admins: 6,
       deployment: 6,
       treasury: 6,
-      users: 666,
-      total: 690,
-      walletPairs: 690,
+      users: 9999,
+      total: 10023,
+      walletPairs: 10023,
       faucetWallets: 1,
-      nightowlWallets: 691,
-      evmWallets: 691,
+      nightowlWallets: 10024,
+      evmWallets: 10024,
     });
     assert.equal(fill.batchEntries, 24);
     assert.equal(fill.halvingInterval, 0);
     assert.equal(fill.refillTimerMs, REFILL_TIMER_MS);
-    assert.equal(fill.filledNighowlWallets, 690);
-    assert.equal(fill.filledEvmChainAddresses, 690);
-    assert.equal(fill.blocksMined, 59);
-    assert.equal(fill.operatorRefills, 168);
+    assert.equal(fill.filledNighowlWallets, 10023);
+    assert.equal(fill.filledEvmChainAddresses, 10023);
+    assert.equal(fill.blocksMined, 838);
+    assert.equal(fill.operatorRefills, 2508);
     assert.equal(fill.finalOperatorTopUps, 6);
-    assert.equal(fill.faucetTransfers, 186);
-    assert.equal(fill.operatorTransfers, 1368);
-    assert.equal(fill.transfers, 1554);
-    assert.equal(fill.zeroBalanceWaits, 0);
-    assert.equal(fill.nonzeroTopUps, 174);
-    assert.equal(fill.zeroBalanceWaitMs, 0);
-    assert.equal(fill.maxZeroBalanceWaitMs, 0);
+    assert.equal(fill.faucetTransfers, 2526);
+    assert.equal(fill.operatorTransfers, 20034);
+    assert.equal(fill.transfers, 22560);
+    assert.equal(fill.zeroBalanceWaits, 2508);
+    assert.equal(fill.nonzeroTopUps, 6);
+    assert.ok(fill.zeroBalanceWaitMs > 0, "zero-balance refills must record elapsed time");
+    assert.ok(fill.maxZeroBalanceWaitMs > 0);
+    assert.ok(fill.maxZeroBalanceWaitMs < MAX_EMPTY_SECONDS * 1000);
 
     const rewards = parseUnits(fill.totalSupply) - parseUnits(fill.faucetAllocation);
     assert.equal(rewards, BigInt(fill.blocksMined) * UNIT);
     const keys = new Set<string>();
     await collectPrivateKeys(outDir, keys);
-    assert.equal(keys.size, 1382, "six operators, 684 recipients and one faucet pair");
+    assert.equal(keys.size, 20048, "six operators, 10,017 recipients and one faucet pair");
     await assertNoPrivateKeyLeak(outDir, stdout + stderr, keys);
     await assertSecretModes(outDir);
 
     const rows = await readIndexRows(outDir);
-    assert.equal(rows.length, 691, "690 wallet pairs plus the faucet row");
+    assert.equal(rows.length, 10024, "10,023 wallet pairs plus the faucet row");
+    const userRows = rows.filter((row) => row.role === "users");
+    assert.equal(userRows.length, 9999);
+    assert.equal(userRows[0]?.label, "user-00001");
+    assert.equal(userRows.at(-1)?.label, "user-09999");
+    assert.ok(userRows.every((row) => row.amount_nightowl === "999999999"));
+    const operatorRows = rows.filter((row) => row.role === "operators");
+    assert.equal(operatorRows.length, 6);
+    assert.ok(operatorRows.every((row) => row.amount_nightowl === "9999999"));
     const keyCheck = await verifySavedWalletKeys(outDir, rows);
-    assert.equal(keyCheck.derivedNightowlAddresses, 691, "every saved NIGHTOWL address derives from its private key");
-    assert.equal(keyCheck.derivedEvmAddresses, 691, "every saved EVM address derives from its private key");
-    assert.equal(keyCheck.privateKeys.size, 1382, "all 1,382 saved private keys are unique");
+    assert.equal(keyCheck.derivedNightowlAddresses, 10024, "every saved NIGHTOWL address derives from its private key");
+    assert.equal(keyCheck.derivedEvmAddresses, 10024, "every saved EVM address derives from its private key");
+    assert.equal(keyCheck.privateKeys.size, 20048, "all 20,048 saved private keys are unique");
     assert.deepEqual(
       [...keyCheck.privateKeys].sort(),
       [...keys].sort(),
-      "the 1,382 derived keys match the private keys collected from wallet files",
+      "the 20,048 derived keys match the private keys collected from wallet files",
     );
     await verifyReopenedChainIndependent(outDir, rows);
 
@@ -1276,13 +1309,13 @@ if (RUN_FULL_SCALE) {
     assert.match(verifyResult.stdout, /verify PASS/, "full-scale saved output must pass verify mode");
     assert.match(
       verifyResult.stdout,
-      /keys\s+1382 keys match addresses/,
-      "full-scale verify must check all 1,382 keys",
+      /keys\s+20048 keys match addresses/,
+      "full-scale verify must check all 20,048 keys",
     );
     assert.match(
       verifyResult.stdout,
-      /blocks\s+59 mined, work \d+/,
-      "full-scale verify must check all 59 mined blocks",
+      /blocks\s+838 mined, work \d+/,
+      "full-scale verify must check all 838 mined blocks",
     );
   });
 }
