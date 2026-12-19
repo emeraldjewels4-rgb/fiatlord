@@ -156,12 +156,15 @@ Useful flags:
   funding (default `9,999,999` NIGHTOWL). It accepts up to 8 decimals. For
   example, `3999999996.04` makes an operator empty every second batch of one
   entry, so verification can check zero-balance refills and nonzero top-ups.
+- `--user-amount <NIGHTOWL>` sets each user wallet's target and funding
+  (default `999,999,999` NIGHTOWL). It accepts up to 8 decimals. For example,
+  `--user-amount 9999999999` gives every user wallet 9,999,999,999 NIGHTOWL.
 - `--counts <operators,admins,deployment,treasury,users>` overrides the role
   wallet counts for smaller verification runs.
 - `--verify` checks saved output without writing anything: block hashes, work,
   state roots, index balances, total supply, saved key matches, file modes and
   key leaks. Use it with `--out <dir>`; it cannot be combined with `--batch`,
-  `--counts` or `--operator-amount`.
+  `--counts`, `--operator-amount` or `--user-amount`.
 
 The generator writes to a sibling staging folder named
 `<out>.staging-<random hex>`. It creates a missing parent folder first and

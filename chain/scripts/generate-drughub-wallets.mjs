@@ -1,6 +1,6 @@
 // Generate the Drughub NIGHTOWL + EVM wallet set and fund it on a local chain.
 //
-//   node scripts/generate-drughub-wallets.mjs [--out <dir>] [--batch <entries>] [--counts <operators,admins,deployment,treasury,users>] [--operator-amount <NIGHTOWL>]
+//   node scripts/generate-drughub-wallets.mjs [--out <dir>] [--batch <entries>] [--counts <operators,admins,deployment,treasury,users>] [--operator-amount <NIGHTOWL>] [--user-amount <NIGHTOWL>]
 //   node scripts/generate-drughub-wallets.mjs --verify [--out <dir>]
 //
 // Wallets stay under chain/keys/generated/drughub (ignored by git) with mode
@@ -179,6 +179,7 @@ const OPTION_REQUIREMENTS = new Map([
   ["--batch", "a positive integer"],
   ["--counts", "five comma-separated counts for operators,admins,deployment,treasury,users"],
   ["--operator-amount", "a NIGHTOWL amount"],
+  ["--user-amount", "a NIGHTOWL amount"],
   ["--verify", null],
 ]);
 
@@ -542,7 +543,7 @@ async function verifyOutput(outputDir) {
 async function main() {
   const options = parseOptions(process.argv.slice(2));
   if (options.has("--verify")) {
-    for (const flag of ["--batch", "--counts", "--operator-amount"]) {
+    for (const flag of ["--batch", "--counts", "--operator-amount", "--user-amount"]) {
       if (options.has(flag)) throw new Error(`${flag} cannot be used with --verify`);
     }
     const verifyDir = options.has("--out")
@@ -567,6 +568,15 @@ async function main() {
       operatorAmount = parseUnits(operatorAmountValue);
     } catch {
       throw new Error(`--operator-amount has an invalid NIGHTOWL amount ${operatorAmountValue}`);
+    }
+  }
+  const userAmountValue = options.get("--user-amount");
+  let userAmount = OTHER_AMOUNT;
+  if (userAmountValue !== undefined) {
+    try {
+      userAmount = parseUnits(userAmountValue);
+    } catch {
+      throw new Error(`--user-amount has an invalid NIGHTOWL amount ${userAmountValue}`);
     }
   }
   const countsValue = options.get("--counts");
@@ -656,7 +666,7 @@ async function main() {
       entries.push({
         role: config.role,
         label,
-        amount: config.role === "operators" ? operatorAmount : config.amount,
+        amount: config.role === "operators" ? operatorAmount : config.role === "users" ? userAmount : config.amount,
         nightowl: { address: nightowlWallet.address, file: nightowlFile },
         evm: { address: evmWallet.address, file: evmFile },
         evmChainAddress: chainAddressOfEthAddress(evmWallet.address),
@@ -782,7 +792,7 @@ async function main() {
       let refilled = 0;
       for (const [operatorIndex, group] of groups) {
         const operator = operatorWallets[operatorIndex];
-        const need = BigInt(group.length * 2) * (OTHER_AMOUNT + FEE);
+        const need = group.reduce((sum, entry) => sum + (entry.amount + FEE) * 2n, 0n);
         const balance = chain.stateView.balance(operator.wallet.address);
         if (balance < need) {
           const target = operatorAmount > need ? operatorAmount : need;
@@ -799,8 +809,8 @@ async function main() {
       for (const [operatorIndex, group] of groups) {
         const operator = operatorWallets[operatorIndex];
         for (const entry of group) {
-          send(operator.wallet, entry.nightowl.address, OTHER_AMOUNT);
-          send(operator.wallet, entry.evmChainAddress, OTHER_AMOUNT);
+          send(operator.wallet, entry.nightowl.address, entry.amount);
+          send(operator.wallet, entry.evmChainAddress, entry.amount);
           operatorTransfers += 2;
         }
       }
@@ -910,7 +920,7 @@ async function main() {
       admin: formatUnits(OTHER_AMOUNT),
       deployment: formatUnits(OTHER_AMOUNT),
       treasury: formatUnits(OTHER_AMOUNT),
-      user: formatUnits(OTHER_AMOUNT),
+      user: formatUnits(userAmount),
     },
     fill: {
       method: "local chain genesis allocation to faucet, then faucet and operator transfers",
@@ -963,7 +973,7 @@ async function main() {
       `${entry.role.padEnd(10)} ${entry.label.padEnd(12)} ${entry.nightowl.address} / ${entry.evm.address} / chain ${entry.evmChainAddress} = ${formatUnits(entry.amount)} NIGHTOWL each`,
     );
   }
-  console.log(`users        ${counts.users} wallets in ${finalRel(indexPath)} (all ${formatUnits(OTHER_AMOUNT)} NIGHTOWL each)`);
+  console.log(`users        ${counts.users} wallets in ${finalRel(indexPath)} (all ${formatUnits(userAmount)} NIGHTOWL each)`);
   console.log(`blocks       ${blocksMined} mined, ${refills} operator refills, ${transfers} transfers`);
   console.log(`faucet left  ${formatUnits(faucetBalance)} NIGHTOWL`);
 }
