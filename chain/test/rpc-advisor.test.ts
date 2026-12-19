@@ -407,6 +407,45 @@ test("advisor post accepts an explicit operator flag without a token", async () 
   }
 });
 
+test("advisor post without a token is rate limited per client while GET stays public", async () => {
+  let upstreamCalls = 0;
+  const advisor = createAiAdvisor(
+    { AI_API_KEY: "paid-key" },
+    {
+      fetchImpl: async () => {
+        upstreamCalls += 1;
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "Rate-limited answer." } }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    },
+  );
+  const config = await testConfig({ rpc: { advisorEnabled: true } });
+  const node = await startNode({
+    config,
+    nodeId: "f2f2f2f2f2f2f2f2",
+    log: silentLogger,
+    advisor,
+  });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  try {
+    for (let index = 0; index < 10; index += 1) {
+      const answer = await postJson(`${base}/api/ai/advisor`, { question: `q${index}` });
+      assert.equal(answer.status, 200, `request ${index + 1} should be allowed`);
+    }
+    const limited = await postJson(`${base}/api/ai/advisor`, { question: "one more" });
+    assert.equal(limited.status, 429);
+    assert.equal(limited.body.code, "rate_limited");
+    assert.equal(upstreamCalls, 10);
+
+    const status = await getJson<any>(`${base}/api/ai/advisor`);
+    assert.equal(status.ok, true);
+  } finally {
+    await node.stop();
+  }
+});
+
 test("the RPC advisor returns 503 when no key is configured", async () => {
   const config = await testConfig({ rpc: { advisorEnabled: true } });
   const node = await startNode({

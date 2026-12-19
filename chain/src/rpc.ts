@@ -35,6 +35,8 @@ import { upgradePlannerStatus } from "./upgrade-planner.ts";
 import type { Block, SignedTx } from "./types.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
+const ADVISOR_RATE_LIMIT_MAX = 10;
+const ADVISOR_RATE_LIMIT_WINDOW_MS = 60_000;
 
 export interface RpcDeps {
   onTransaction?: (tx: SignedTx) => void;
@@ -75,6 +77,7 @@ export class RpcServer {
   private readonly liquidity: AudLiquidityLedger;
   private readonly operatorToken: string | null;
   private readonly advisor: AiAdvisor;
+  private readonly advisorRate = new Map<string, { start: number; count: number }>();
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
     this.chain = chain;
@@ -362,6 +365,7 @@ export class RpcServer {
           disabledMessage:
             "AI advisor requests are disabled on this node; set rpc.advisorEnabled or CHAIN_RPC_ADVISOR=1, or set CHAIN_OPERATOR_TOKEN",
         });
+        this.checkAdvisorRate(request);
         const body = readBodyObject(await readJson(request));
         const asOf = new Date().toISOString();
         const context = {
@@ -540,6 +544,25 @@ export class RpcServer {
     if (!options.enabled) {
       throw new ChainError(options.disabledMessage, options.disabledCode);
     }
+  }
+
+  private checkAdvisorRate(request: IncomingMessage): void {
+    const client = request.socket.remoteAddress ?? "unknown";
+    const now = Date.now();
+    const bucket = this.advisorRate.get(client);
+    if (!bucket || now - bucket.start >= ADVISOR_RATE_LIMIT_WINDOW_MS) {
+      this.advisorRate.set(client, { start: now, count: 1 });
+      if (this.advisorRate.size > 1_000) {
+        for (const [key, entry] of this.advisorRate) {
+          if (now - entry.start >= ADVISOR_RATE_LIMIT_WINDOW_MS) this.advisorRate.delete(key);
+        }
+      }
+      return;
+    }
+    if (bucket.count >= ADVISOR_RATE_LIMIT_MAX) {
+      throw new ChainError("too many AI advisor requests; try again later", "rate_limited");
+    }
+    bucket.count += 1;
   }
 
   private sendHtml(response: ServerResponse, html: string): void {

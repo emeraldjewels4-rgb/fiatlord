@@ -108,7 +108,8 @@ The dashboard Worker and the chain RPC share one plain-JS advisor module,
 `chain/src/advisor.mjs`, and the same `AI_API_KEY` (or `OPENAI_API_KEY`),
 `AI_API_BASE` and `AI_MODEL` settings and prompt. The RPC serves
 `GET`/`POST /api/ai/advisor` with chain status and AUD liquidity context. `GET`
-stays public; `POST` needs an operator flag or token. See
+stays public; `POST` needs an operator flag or token, and tokenless POST calls
+are rate-limited. See
 [`chain/README.md`](chain/README.md#ai-advisor-in-the-rpc).
 Run `cd chain && npm run rpc:node` to start the local RPC node on
 `http://127.0.0.1:8555`.

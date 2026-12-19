@@ -234,7 +234,7 @@ or change chain state.
 | POST | `/api/liquidity/place` | Record an external AUD placement (`aud` or `audCents`; needs an operator flag or token) |
 | POST | `/api/liquidity/move-quote` | Assessment-only move quote; returns liquidity and fee, does not move funds |
 | GET | `/api/ai/advisor` | Advisor configured status (never exposes the key) |
-| POST | `/api/ai/advisor` | Ask the shared AI advisor with chain and liquidity context (needs an operator flag or token) |
+| POST | `/api/ai/advisor` | Ask the shared AI advisor with chain and liquidity context (needs an operator flag or token; tokenless calls are rate-limited) |
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/mining` | Local miner state, chain head, mempool size and difficulty |
 | GET | `/api/peers` | Connected peers |
@@ -287,8 +287,11 @@ or `x-operator-token: <token>`. A missing or wrong token returns 401
 `operator_auth_required`. If no token is set, the operator can explicitly allow
 tokenless requests with `rpc.advisorEnabled` or `CHAIN_RPC_ADVISOR=1`; without
 either setting the route returns 403 `advisor_disabled`. When a token is set, it
-is always required. Denied requests make no upstream request. A missing key is
-reported by GET as `configured: false`; with access, POST returns 503 with code
+is always required. Denied requests make no upstream request. Allowed POST
+requests are limited to 10 per minute per client address; a blocked request
+returns 429 `rate_limited` before any upstream call. `GET /api/ai/advisor` stays
+public and is not rate-limited. A missing key is reported by GET as
+`configured: false`; with access, POST returns 503 with code
 `advisor_not_configured`.
 
 ### EVM JSON-RPC (wallets)
@@ -1360,8 +1363,10 @@ curl -s http://127.0.0.1:8545/api/status | jq
 - Mining is single-threaded JavaScript. One CPU per node is the practical shape.
 - There is no peer discovery, no light client and no encrypted transport; run
   peers on a private network or tunnel them if that matters to you.
-- The API has no authentication or rate limiting. It is meant to sit behind a
-  reverse proxy, and only the transaction endpoint needs to be public.
+- Most API reads are public. `POST /api/mine`, `POST /api/liquidity/place`, and
+  `POST /api/ai/advisor` have operator or rate-limit guards, but the API is meant
+  to sit behind a reverse proxy, and only the transaction endpoint needs to be
+  public.
 - Reorgs replay state from the fork point, so a deep reorg is slow by design.
 
 ## Development
