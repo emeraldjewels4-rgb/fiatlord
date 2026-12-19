@@ -257,6 +257,56 @@ test("tops an emptied operator up to its refill target", async () => {
   assert.equal(result.balances[0], UNIT);
 });
 
+test("fills wallets when the supply cap is reached exactly", async () => {
+  const walletDir = await tempDir();
+  await mkdir(join(walletDir, "operators"), { recursive: true });
+  await mkdir(join(walletDir, "users"), { recursive: true });
+  const operator = createWallet("operator-01");
+  const user = createWallet("user-1");
+  await writeFile(join(walletDir, "operators", `${operator.label}.json`), JSON.stringify(operator));
+  await writeFile(join(walletDir, "users", `${user.label}.json`), JSON.stringify(user));
+
+  const cap = 4n * UNIT;
+  const result = await fillWallets({
+    cap,
+    perWallet: UNIT,
+    batchSize: 1,
+    userCount: 1,
+    adminCount: 1,
+    walletDir,
+    dataDir: await tempDir(),
+  });
+
+  assert.equal(result.filled, 1);
+  assert.equal(result.refills, 1);
+  assert.equal(result.balances[0], UNIT);
+  assert.equal(result.supply, cap, "all four block rewards use the exact cap");
+  assert.equal(result.blocks, 4);
+});
+
+test("fails with a clear error when the supply cap blocks a refill", async () => {
+  const walletDir = await tempDir();
+  await mkdir(join(walletDir, "operators"), { recursive: true });
+  await mkdir(join(walletDir, "users"), { recursive: true });
+  const operator = createWallet("operator-01");
+  const user = createWallet("user-1");
+  await writeFile(join(walletDir, "operators", `${operator.label}.json`), JSON.stringify(operator));
+  await writeFile(join(walletDir, "users", `${user.label}.json`), JSON.stringify(user));
+
+  await assert.rejects(
+    fillWallets({
+      cap: UNIT,
+      perWallet: UNIT,
+      batchSize: 1,
+      userCount: 1,
+      adminCount: 1,
+      walletDir,
+      dataDir: await tempDir(),
+    }),
+    /supply is at the cap of 1 NIGHTOWL; the mining wallet cannot pay/,
+  );
+});
+
 test("refills an operator each time it is emptied, with no supply cap", async () => {
   const walletDir = await tempDir();
   await mkdir(join(walletDir, "operators"), { recursive: true });
