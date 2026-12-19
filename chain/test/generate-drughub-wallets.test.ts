@@ -603,6 +603,64 @@ test("uses --user-amount for every user row and balance while other roles keep t
   await verifyReopenedChainIndependent(outDir, rows);
 });
 
+test("uses --user-amount with decimals for every user row and chain balance", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "drughub-generator-user-amount-decimal-test-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  const userAmount = "9999999999.5";
+  const userAmountUnits = parseUnits(userAmount);
+
+  await execFileAsync(
+    process.execPath,
+    [
+      "scripts/generate-drughub-wallets.mjs",
+      "--out",
+      outDir,
+      "--batch",
+      "2",
+      "--counts",
+      "1,1,1,1,2",
+      "--user-amount",
+      userAmount,
+    ],
+    { cwd: CHAIN_DIR, timeout: 120_000, maxBuffer: 5 * 1024 * 1024 },
+  );
+
+  const rows = await readIndexRows(outDir);
+  const userRows = rows.filter((row) => row.role === "users");
+  assert.equal(userRows.length, 2);
+  assert.ok(
+    userRows.every((row) => row.amount_nightowl === userAmount),
+    "every user row must keep the exact decimal amount",
+  );
+
+  const summary = JSON.parse(await readFile(join(outDir, "summary.json"), "utf8")) as {
+    amounts: { user: string };
+  };
+  assert.equal(summary.amounts.user, userAmount, "summary must keep the exact decimal amount");
+
+  const chain = await Chain.open(loadConfig(join(outDir, "chain.config.json")), {
+    log: silentLogger,
+  });
+  try {
+    for (const row of userRows) {
+      assert.equal(
+        chain.stateView.balance(row.nightowl_address),
+        userAmountUnits,
+        `${row.label} NIGHTOWL balance must equal the decimal amount`,
+      );
+      assert.equal(
+        chain.stateView.balance(row.evm_chain_address),
+        userAmountUnits,
+        `${row.label} EVM chain balance must equal the decimal amount`,
+      );
+    }
+  } finally {
+    await chain.close();
+  }
+
+  await verifyReopenedChainIndependent(outDir, rows);
+});
+
 test("rejects --user-amount with --verify before creating output", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "drughub-generator-user-amount-verify-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
