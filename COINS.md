@@ -54,6 +54,12 @@ that external AUD, with optional integer inflation correction. It stays a quote
 only: it does not support USDC redemption and does not issue, mint or custody
 AUD or send USDC.
 
+`contracts/Solidarity.sol` records glossary terms that say aud coin is backed
+by the australian dollar and that fiat trade rising makes 1 dollar worth 10
+dollars and more continuing fast. These are glossary text only. They add no
+backing, redemption or price logic. AUD stays an external asset, and the AUD
+route stays quote-only.
+
 ## Fee wallets
 
 Fees are charged in the **asset's own unit**, not converted to NIGHTOWL or AUD. The

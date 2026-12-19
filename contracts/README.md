@@ -33,6 +33,12 @@ decrease, and supply must be greater than zero. It moves no funds.
 `Solidarity.sol` is generated from it and exposes `VERSION`, `NUMBERS`,
 `SHAPES`, `DECIMALS` and `LEXICON`. Do not edit the constants by hand.
 
+The glossary records terms that say aud coin is backed by the australian dollar
+and that fiat trade rising makes 1 dollar worth 10 dollars and more continuing
+fast. These terms are text only. The contract moves no funds and has no backing,
+redemption or price logic. AUD stays an external asset, and the AUD route stays
+quote-only. The terms do not make this project an issuer or custodian of AUD.
+
 For callers that do not want to split the ` = ` text, the contract also has
 structured getters: `numberEntries()` returns `(symbol, value)` pairs,
 `decimalEntries()` and `unitEntries()` return `(name, value)` pairs,
