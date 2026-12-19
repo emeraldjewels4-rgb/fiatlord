@@ -6,9 +6,12 @@ import {
   FEE,
   fillWallets,
   MAX_EMPTY_SECONDS,
+  REFILL_DELAY_MS,
   REFILL_DELAY_SECONDS,
   UNIT,
+  waitForEmptyRefill,
 } from "../src/fill-wallets.ts";
+import type { RefillWaiter } from "../src/fill-wallets.ts";
 import { createWallet } from "../src/wallet.ts";
 import { tempDir } from "./helpers.ts";
 
@@ -50,6 +53,58 @@ test("refill delay is 0.00001 seconds and less than one second", () => {
   assert.equal(REFILL_DELAY_SECONDS, 0.00001);
   assert.equal(MAX_EMPTY_SECONDS, 1);
   assert.ok(REFILL_DELAY_SECONDS > 0 && REFILL_DELAY_SECONDS < MAX_EMPTY_SECONDS);
+});
+
+test("nonzero top-ups do not wait and zero-balance refills wait 0.00001 seconds", async () => {
+  const waits: number[] = [];
+  const recordWait: RefillWaiter = async (delayMs) => {
+    waits.push(delayMs);
+  };
+
+  await waitForEmptyRefill(1n, recordWait);
+  await waitForEmptyRefill(100_000_000n, recordWait);
+  assert.deepEqual(waits, [], "nonzero top-ups must not wait");
+
+  await waitForEmptyRefill(0n, recordWait);
+  assert.deepEqual(waits, [REFILL_DELAY_MS], "zero balance must schedule one wait");
+  assert.equal(REFILL_DELAY_MS, 0.01);
+  assert.equal(REFILL_DELAY_MS / 1000, 0.00001);
+});
+
+test("operator refill wait runs only at zero balance and nonzero top-ups skip it", async () => {
+  const scenarios = [
+    { name: "zero balance", initialBalance: 0n, expectedWaits: [REFILL_DELAY_MS] },
+    { name: "nonzero short balance", initialBalance: UNIT, expectedWaits: [] },
+  ];
+
+  for (const scenario of scenarios) {
+    const walletDir = await tempDir();
+    await mkdir(join(walletDir, "operators"), { recursive: true });
+    await mkdir(join(walletDir, "users"), { recursive: true });
+    const operator = createWallet("operator-01");
+    const user = createWallet("user-1");
+    await writeFile(join(walletDir, "operators", `${operator.label}.json`), JSON.stringify(operator));
+    await writeFile(join(walletDir, "users", `${user.label}.json`), JSON.stringify(user));
+
+    const waits: number[] = [];
+    const recordWait: RefillWaiter = async (delayMs) => {
+      waits.push(delayMs);
+    };
+    const result = await fillWallets({
+      perWallet: UNIT,
+      batchSize: 1,
+      userCount: 1,
+      adminCount: 1,
+      walletDir,
+      dataDir: await tempDir(),
+      initialBalances: { [operator.address]: scenario.initialBalance },
+      wait: recordWait,
+    });
+
+    assert.deepEqual(waits, scenario.expectedWaits, scenario.name);
+    assert.equal(result.refills, 1, scenario.name);
+    assert.equal(result.balances[0], UNIT, scenario.name);
+  }
 });
 
 test("keeps refilling continuously after many blocks", async () => {

@@ -37,14 +37,23 @@ export async function waitForRefillDelay(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, REFILL_DELAY_MS));
 }
 
+export type RefillWaiter = (delayMs: number) => Promise<void>;
+
 /** Shared rule: wait 0.00001 seconds only when the balance reaches 0. */
-export async function waitForEmptyRefill(balance: bigint): Promise<void> {
-  if (balance === 0n) await waitForRefillDelay();
+export async function waitForEmptyRefill(
+  balance: bigint,
+  wait: RefillWaiter = waitForRefillDelay,
+): Promise<void> {
+  if (balance === 0n) await wait(REFILL_DELAY_MS);
 }
 
 export interface FillOptions {
   /** Optional total supply cap in units. */
   cap?: bigint;
+  /** Optional starting balances by address, in units. */
+  initialBalances?: Record<string, bigint>;
+  /** Optional wait used when a wallet reaches zero; defaults to the real timer. */
+  wait?: RefillWaiter;
   /** Maximum amount an emptied admin wallet is topped up to, in units. */
   refillTarget?: bigint;
   /** Amount each user wallet receives, in units. */
@@ -85,8 +94,12 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
   const { cap, perWallet, batchSize, userCount, adminCount, walletDir } = options;
   const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), "nightowl-fill-")));
   const log = options.log ?? (() => {});
+  const wait = options.wait ?? waitForRefillDelay;
 
   if (!Number.isInteger(batchSize) || batchSize < 1) throw new Error("batchSize must be at least 1");
+  for (const amount of Object.values(options.initialBalances ?? {})) {
+    if (amount < 0n) throw new Error("initialBalances must be non-negative");
+  }
   const refillTarget = options.refillTarget ?? BigInt(batchSize) * (perWallet + FEE);
   if (refillTarget <= 0n) throw new Error("refillTarget must be positive");
 
@@ -104,7 +117,9 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
     blockReward: UNIT.toString(), // 1 NIGHTOWL per block
     halvingInterval: 0, // continuous refills: rewards never halve
     ...(cap === undefined ? {} : { maxSupply: cap.toString() }),
-    allocations: [],
+    allocations: Object.entries(options.initialBalances ?? {})
+      .filter(([, amount]) => amount > 0n)
+      .map(([address, amount]) => ({ address, amount: amount.toString() })),
   };
   config.p2p = { ...config.p2p, host: "127.0.0.1", port: 0, peers: [] };
   config.rpc = { ...config.rpc, host: "127.0.0.1", port: 0, mineEnabled: false };
@@ -167,7 +182,7 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
     let mined = 0;
     while (chain.stateView.balance(admin.address) < target) {
       const balance = chain.stateView.balance(admin.address);
-      await waitForEmptyRefill(balance);
+      await waitForEmptyRefill(balance, wait);
       mined += await payFromMiningWallet(admin.address, target - balance);
     }
     return mined;
