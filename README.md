@@ -103,3 +103,11 @@ reloads to show the new interface. Run `node build/check_site_worker.mjs` to
 verify the advisor and version routes locally, and
 `npm run test:advisor:sqlite` to run the advisor rate-limit and budget SQL
 against real `node:sqlite`.
+
+The dashboard Worker and the chain RPC share one plain-JS advisor module,
+`chain/src/advisor.mjs`, and the same `AI_API_KEY` (or `OPENAI_API_KEY`),
+`AI_API_BASE` and `AI_MODEL` settings and prompt. The RPC serves
+`GET`/`POST /api/ai/advisor` with chain status and AUD liquidity context. See
+[`chain/README.md`](chain/README.md#ai-advisor-in-the-rpc).
+Run `cd chain && npm run rpc:node` to start the local RPC node on
+`http://127.0.0.1:8555`.

@@ -19,7 +19,10 @@ export async function tempDir(): Promise<string> {
  * one-second target spacing, ephemeral ports.
  */
 export async function testConfig(
-  overrides: Partial<Omit<ChainConfig, "evm">> & { evm?: Partial<EvmRpcConfig> } = {},
+  overrides: Partial<Omit<ChainConfig, "evm" | "rpc">> & {
+    evm?: Partial<EvmRpcConfig>;
+    rpc?: Partial<ChainConfig["rpc"]>;
+  } = {},
 ): Promise<ChainConfig> {
   const base = defaultConfig();
   const dataDir = overrides.dataDir ?? (await tempDir());

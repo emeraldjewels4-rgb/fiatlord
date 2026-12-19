@@ -11,6 +11,7 @@
   "scripts": {
     "start": "node src/cli.ts node",
     "node": "node src/cli.ts node",
+    "rpc:node": "CHAIN_DATA_DIR=./data/rpc-node CHAIN_P2P_HOST=127.0.0.1 CHAIN_P2P_PORT=20200 CHAIN_RPC_HOST=127.0.0.1 CHAIN_RPC_PORT=8555 CHAIN_EVM_RPC_ENABLED=1 CHAIN_EVM_RPC_HOST=127.0.0.1 CHAIN_EVM_RPC_PORT=8556 CHAIN_MINE=0 node src/cli.ts node",
     "mine": "node src/cli.ts mine",
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-concurrency=1 test/*.test.ts",

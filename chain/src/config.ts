@@ -62,6 +62,8 @@ export interface RpcConfig {
   port: number;
   /** allow POST /api/mine; keep off on public nodes */
   mineEnabled: boolean;
+  /** allow POST /api/liquidity/place without an operator token; keep off on public nodes */
+  liquidityPlaceEnabled: boolean;
 }
 
 /**
@@ -233,7 +235,12 @@ export function defaultConfig(): ChainConfig {
       allocations: [],
     },
     p2p: { host: "0.0.0.0", port: 20100, peers: [], maxPeers: 32, deny: [] },
-    rpc: { host: "0.0.0.0", port: 8545, mineEnabled: false },
+    rpc: {
+      host: "0.0.0.0",
+      port: 8545,
+      mineEnabled: false,
+      liquidityPlaceEnabled: false,
+    },
     evm: {
       enabled: false,
       host: "127.0.0.1",
@@ -402,6 +409,10 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
   if (env.CHAIN_RPC_HOST) config.rpc.host = env.CHAIN_RPC_HOST;
   if (env.CHAIN_RPC_PORT) config.rpc.port = readEnvInt("CHAIN_RPC_PORT", env.CHAIN_RPC_PORT);
   if (env.CHAIN_RPC_MINE !== undefined) config.rpc.mineEnabled = env.CHAIN_RPC_MINE === "1" || env.CHAIN_RPC_MINE === "true";
+  if (env.CHAIN_RPC_LIQUIDITY_PLACE !== undefined) {
+    config.rpc.liquidityPlaceEnabled =
+      env.CHAIN_RPC_LIQUIDITY_PLACE === "1" || env.CHAIN_RPC_LIQUIDITY_PLACE === "true";
+  }
 
   if (env.CHAIN_EVM_RPC_ENABLED !== undefined) {
     config.evm.enabled = env.CHAIN_EVM_RPC_ENABLED === "1" || env.CHAIN_EVM_RPC_ENABLED === "true";
@@ -648,6 +659,10 @@ export function validateConfig(config: ChainConfig): void {
   // Port 0 asks the OS for a free port; useful in tests and for sidecar nodes.
   if (!Number.isInteger(config.p2p.port) || config.p2p.port < 0 || config.p2p.port > 65535) fail("p2p.port must be 0-65535");
   if (!Number.isInteger(config.rpc.port) || config.rpc.port < 0 || config.rpc.port > 65535) fail("rpc.port must be 0-65535");
+  if (typeof config.rpc.liquidityPlaceEnabled !== "boolean") {
+    fail("rpc.liquidityPlaceEnabled must be a boolean");
+  }
+  if (typeof config.rpc.mineEnabled !== "boolean") fail("rpc.mineEnabled must be a boolean");
   if (config.p2p.port !== 0 && config.p2p.port === config.rpc.port) fail("p2p.port and rpc.port must differ");
 
   if (!isPlainObject(config.evm)) fail("evm must be an object");

@@ -3,6 +3,10 @@
  * started and stopped as one unit.
  */
 
+import { createAiAdvisor } from "./advisor.mjs";
+import type { AiAdvisor } from "./advisor.mjs";
+import { openAudLiquidityLedger } from "./aud-liquidity.ts";
+import type { AudLiquidityLedger } from "./aud-liquidity.ts";
 import { Chain } from "./chain.ts";
 import { loadConfig } from "./config.ts";
 import type { ChainConfig } from "./config.ts";
@@ -34,6 +38,12 @@ export interface NodeOptions {
   quoteService?: QuoteService;
   /** share quote counters with an injected service or an external collector */
   metrics?: QuoteMetrics;
+  /** injected external AUD liquidity ledger; default loads from the data directory */
+  liquidity?: AudLiquidityLedger;
+  /** operator token for POST /api/liquidity/place; default from CHAIN_OPERATOR_TOKEN */
+  operatorToken?: string;
+  /** injected AI advisor; default reads AI_API_KEY from the environment */
+  advisor?: AiAdvisor;
 }
 
 export interface RunningNode {
@@ -44,6 +54,8 @@ export interface RunningNode {
   rpc: RpcServer;
   evmRpc: EvmRpcServer | null;
   miner: Miner | null;
+  liquidity: AudLiquidityLedger;
+  advisor: AiAdvisor;
   ports: { p2p: number; rpc: number; evmRpc: number | null };
   stop(): Promise<void>;
 }
@@ -57,6 +69,9 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
   await store.init();
 
   const chain = await Chain.open(config, { store, log: log.child("chain") });
+  const liquidity = options.liquidity ?? (await openAudLiquidityLedger(config.dataDir));
+  const operatorToken = options.operatorToken ?? process.env.CHAIN_OPERATOR_TOKEN;
+  const advisor = options.advisor ?? createAiAdvisor(process.env);
 
   const nodeId = await resolveNodeId(store, options.nodeId);
   const mempool = new Mempool(config.mempool.maxTransactions);
@@ -86,6 +101,9 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     version: options.version,
     quoteService: options.quoteService,
     metrics: options.metrics,
+    liquidity,
+    operatorToken,
+    advisor,
     onTransaction: (tx) => p2p.broadcastTransaction(tx),
     mineOnce: async () => {
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");
@@ -139,6 +157,8 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     rpc,
     evmRpc,
     miner,
+    liquidity,
+    advisor,
     ports: { p2p: p2p.port, rpc: rpc.port, evmRpc: evmRpc?.port ?? null },
     stop,
   };

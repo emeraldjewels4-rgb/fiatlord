@@ -153,6 +153,13 @@ Useful flags:
   key leaks. Use it with `--out <dir>`; it cannot be combined with `--batch`,
   `--counts` or `--operator-amount`.
 
+The generator writes to a sibling staging folder named
+`<out>.staging-<random hex>`. It creates a missing parent folder first and
+creates the staging folder in one exclusive step, so an existing folder is
+never reused. On success it renames the staging folder to `--out`. On an error
+or on `SIGINT`/`SIGTERM`, it removes the staging folder and leaves no partial
+output.
+
 Run the optional full-scale smoke test with `npm run test:generator:full`. It
 uses the default 6 operators and 690 wallet pairs, takes about 12 seconds, and
 is not part of the fast `npm test` run.
@@ -162,6 +169,15 @@ Refills continue with no reward halving. The requested empty-wallet delay is
 below `1` ms to `1` ms. The real refill wait is therefore `1` ms (`0.001`
 seconds), still well under the one-second limit. A wallet waits only when its
 balance is exactly `0`; a nonzero top-up skips the timer.
+
+## Local RPC node
+
+`npm run rpc:node` starts a follow-only node with the REST RPC on
+`http://127.0.0.1:8555`, EVM JSON-RPC on `http://127.0.0.1:8556`, P2P on
+`127.0.0.1:20200`, and data in `./data/rpc-node`. It uses the existing
+`chain.config.json` genesis and does not copy wallet keys. Stop it with Ctrl-C.
+Set `AI_API_KEY` before starting to enable `POST /api/ai/advisor`. Set
+`CHAIN_OPERATOR_TOKEN` before starting to allow `POST /api/liquidity/place`.
 
 ## Consensus rules
 
@@ -193,14 +209,17 @@ Every block pays 1 NIGHTOWL and the reward never halves. One NIGHTOWL is
 
 ## API
 
-Read endpoints are public and `no-store`. Writes are a signed transaction and,
-when the operator allows it, one mining round.
+Read endpoints are public and `no-store`. Writes to chain state are a signed
+transaction and, when the operator allows it, one mining round. The AUD
+liquidity placement route records external backing only; it does not issue AUD
+or change chain state.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/` | Explorer page |
 | GET | `/health` | Liveness probe |
 | GET | `/api/status` | Height, tip, difficulty, supply, peers, mempool |
+| GET | `/api/upgrade` | Current node version and read-only upgrade planner boundary |
 | GET | `/api/blocks?limit=20&from=N` | Recent blocks, or ascending from a height |
 | GET | `/api/block/:heightOrHash` | One block with its transactions |
 | GET | `/api/tx/:hash` | A confirmed or pending transaction |
@@ -209,6 +228,11 @@ when the operator allows it, one mining round.
 | GET | `/api/accounts?limit=50` | Richest accounts |
 | GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`) |
 | GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`) |
+| GET | `/api/liquidity` | External AUD backing and trade-liquidity summary |
+| POST | `/api/liquidity/place` | Record an external AUD placement (`aud` or `audCents`; needs an operator flag or token) |
+| POST | `/api/liquidity/move-quote` | Assessment-only move quote; returns liquidity and fee, does not move funds |
+| GET | `/api/ai/advisor` | Advisor configured status (never exposes the key) |
+| POST | `/api/ai/advisor` | Ask the shared AI advisor with chain and liquidity context |
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/mining` | Local miner state, chain head, mempool size and difficulty |
 | GET | `/api/peers` | Connected peers |
@@ -217,6 +241,45 @@ when the operator allows it, one mining round.
 
 The list endpoints clamp nothing: `limit` accepts any positive integer and
 returns as many rows as exist.
+
+### External AUD liquidity and move quotes
+
+AUD remains an external asset. The chain does not issue, mint or custody AUD.
+`GET /api/liquidity` returns the persisted AUD backing ledger and stays public.
+`POST /api/liquidity/place` takes `{"aud":"1.00"}` or `{"audCents":"100"}`. Each AUD
+adds AUD 1:1 reserve backing and 2,000,000,000 trade liquidity units. The
+ledger is saved as `aud-liquidity.json` in the node data directory with mode
+`0600`; a damaged state file refuses to load.
+
+Placement is locked by default. Set `CHAIN_OPERATOR_TOKEN` and send
+`Authorization: Bearer <token>` or `x-operator-token: <token>`. A missing or
+wrong token returns 401 `operator_auth_required`. If no token is set, the
+operator can explicitly allow tokenless placement with
+`rpc.liquidityPlaceEnabled` or `CHAIN_RPC_LIQUIDITY_PLACE=1`; without either
+setting the route returns 403 `liquidity_place_disabled`. When a token is set,
+it is always required. Keep this flag off on a public RPC.
+
+`POST /api/liquidity/move-quote` takes
+`{"from":"AUD","to":"BTC","tradeCents":"100000000"}`. It is an assessment-only
+quote: it does not move funds, settle a trade, or change the ledger. The answer
+has `quote: true`, `assessmentOnly: true`, and `settled: false`. The quote does
+not require liquidity: `basis` is `"fee-only"` when the ledger is empty and
+`"liquidity-and-fee"` after a placement. Every quote returns the existing
+316.66 bps AUD trade-fee assessment (`status: "assessed-not-collected"`).
+The earlier `/api/liquidity/move` path is removed to avoid a settlement claim.
+
+### AI advisor in the RPC
+
+`chain/src/advisor.mjs` is the single plain-JS advisor module used by both the chain RPC
+and the dashboard Worker. It reads `AI_API_KEY` (or `OPENAI_API_KEY`),
+`AI_API_BASE` and `AI_MODEL`, and owns the shared system prompt and upstream
+request. `POST /api/ai/advisor` takes
+`{"question":"..."}` and sends the chain status, mempool size and liquidity
+summary as context. It returns
+`{ok:true, answer, model, snapshotTimes:{chainAt, liquidityAt}}` and never
+returns or logs the key. Questions are limited to 1,000 characters. Without a
+key, `GET /api/ai/advisor` reports `configured: false` and `POST` returns 503
+with code `advisor_not_configured`.
 
 ### EVM JSON-RPC (wallets)
 
@@ -589,6 +652,12 @@ write the policy to a file. A checked-in example lives at
 running it, and the chain test checks that the planner reproduces it exactly.
 
 ### Upgrade boundary
+
+`GET /api/upgrade` is the read-only status route for the new node. It returns
+the running node `version`, the current `height`, and `upgrade` with the planner
+name and version, `autoApply: false`, `boundary.automatic: []`,
+`boundary.requiresApproval`, and the planner note. It does not read a manifest,
+change the node, or enable automatic updates; write requests are not routed.
 
 No release is applied automatically. `upgrade plan` is a one-shot command that
 reads the manifest and prints or writes the requested plan; it never changes the

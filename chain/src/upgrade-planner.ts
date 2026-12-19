@@ -49,6 +49,33 @@ export const UPGRADE_BOUNDARY: UpgradeBoundary = {
     "applying database migrations",
   ],
 };
+export const UPGRADE_PLANNER = "loveriver-entangle-upgrade-planner" as const;
+export const UPGRADE_PLANNER_VERSION = 1 as const;
+export const UPGRADE_PLANNER_NOTE =
+  "Planning only. activationHeight is a readiness gate, not an automatic activation. " +
+  "No node code, config or consensus rule was changed.";
+
+export interface UpgradePlannerStatus {
+  planner: typeof UPGRADE_PLANNER;
+  version: typeof UPGRADE_PLANNER_VERSION;
+  autoApply: false;
+  boundary: UpgradeBoundary;
+  note: string;
+}
+
+/** Read-only planner boundary for status routes; it never evaluates or applies a manifest. */
+export function upgradePlannerStatus(): UpgradePlannerStatus {
+  return {
+    planner: UPGRADE_PLANNER,
+    version: UPGRADE_PLANNER_VERSION,
+    autoApply: false,
+    boundary: {
+      automatic: [...UPGRADE_BOUNDARY.automatic],
+      requiresApproval: [...UPGRADE_BOUNDARY.requiresApproval],
+    },
+    note: UPGRADE_PLANNER_NOTE,
+  };
+}
 
 export interface UpgradePlan {
   planner: "loveriver-entangle-upgrade-planner";
@@ -140,23 +167,19 @@ export function planUpgrades(manifest: UpgradeManifest, current: UpgradeCurrent)
     return a.id.localeCompare(b.id);
   });
 
+  const status = upgradePlannerStatus();
   return {
-    planner: "loveriver-entangle-upgrade-planner",
-    version: 1,
+    planner: status.planner,
+    version: status.version,
     height: current.height,
     activated,
     ready,
     pending,
     blocked,
     next: ordered[0] ?? null,
-    autoApply: false,
-    boundary: {
-      automatic: [...UPGRADE_BOUNDARY.automatic],
-      requiresApproval: [...UPGRADE_BOUNDARY.requiresApproval],
-    },
-    note:
-      "Planning only. activationHeight is a readiness gate, not an automatic activation. " +
-      "No node code, config or consensus rule was changed.",
+    autoApply: status.autoApply,
+    boundary: status.boundary,
+    note: status.note,
   };
 }
 

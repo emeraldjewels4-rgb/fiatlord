@@ -1,4 +1,9 @@
 import { createClient } from "@supabase/supabase-js";
+import {
+  AiAdvisor,
+  AI_QUESTION_MAX_CHARS,
+  advisorSettings,
+} from "../chain/src/advisor.mjs";
 
 // Static host for the FiatLord shell, plus the prices route and a build-identity
 // answer.
@@ -259,7 +264,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "0660ef4c8af0";
+const WORKER_ID = "1be00fc0d022";
 const VERSION_PATH = "/api/version";
 const HEALTH_PATH = "/api/health";
 
@@ -1220,11 +1225,6 @@ export async function supabaseSessionRoute(request, env) {
 
 const AI_ADVISOR_PATH = "/api/ai/advisor";
 const AI_BODY_MAX_BYTES = 8 * 1024;
-const AI_QUESTION_MAX_CHARS = 1000;
-const AI_DEFAULT_BASE = "https://api.openai.com/v1";
-const AI_DEFAULT_MODEL = "gpt-4o-mini";
-const AI_TIMEOUT_MS = 20_000;
-const AI_ANSWER_MAX_CHARS = 4000;
 // One visitor can spend at most this many questions per minute. The window is
 // kept in module scope, so it resets when an isolate is replaced; that is a
 // simple abuse guard, not a durable billing control.
@@ -1386,14 +1386,7 @@ function aiDailyBudget(env) {
 }
 
 function aiSettings(env) {
-  const key = typeof env?.AI_API_KEY === "string" ? env.AI_API_KEY.trim() : "";
-  const configuredBase = typeof env?.AI_API_BASE === "string" ? env.AI_API_BASE.trim() : "";
-  const configuredModel = typeof env?.AI_MODEL === "string" ? env.AI_MODEL.trim() : "";
-  return {
-    key,
-    base: (configuredBase || AI_DEFAULT_BASE).replace(/\/+$/, ""),
-    model: configuredModel || AI_DEFAULT_MODEL,
-  };
+  return advisorSettings(env ?? {});
 }
 
 async function advisorContext(env) {
@@ -1495,54 +1488,24 @@ async function aiAdvisorRoute(request, env) {
   }
 
   const context = await advisorContext(env);
-  const messages = [
-    {
-      role: "system",
-      content:
-        "You are the FiatLord AI advisor. Answer in plain, short English using only " +
-        "the dashboard context supplied by the user. If the context does not contain " +
-        "the answer, say that you do not know. Do not invent prices, and do not give " +
-        "financial advice.",
-    },
-    {
-      role: "user",
-      content: JSON.stringify({ question, context }).slice(0, 12_000),
-    },
-  ];
-
-  let reply = "";
+  const advisor = new AiAdvisor(cfg, { userAgent: "fiatlord-dashboard/1.0" });
+  let reply;
   try {
-    const response = await fetch(`${cfg.base}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${cfg.key}`,
-        "user-agent": "fiatlord-dashboard/1.0",
-      },
-      body: JSON.stringify({
-        model: cfg.model,
-        messages,
-        temperature: 0.2,
-        max_completion_tokens: 350,
-      }),
-      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
-    });
-    if (!response.ok) return json({ ok: false, error: "AI advisor could not answer" }, 502);
-    const body = await response.json();
-    const content = body?.choices?.[0]?.message?.content;
-    if (typeof content === "string") reply = content.trim();
-  } catch {
+    reply = await advisor.ask(question, context);
+  } catch (error) {
+    if (error?.code === "advisor_empty") {
+      return json({ ok: false, error: "AI advisor returned an empty answer" }, 502);
+    }
     return json({ ok: false, error: "AI advisor could not answer" }, 502);
   }
-  if (!reply) return json({ ok: false, error: "AI advisor returned an empty answer" }, 502);
   const snapshotTimes = {
     pricesAt: context.pricesFetchedAt || null,
     hubAt: context.hubAsOf || null,
   };
   return json({
     ok: true,
-    answer: reply.slice(0, AI_ANSWER_MAX_CHARS),
-    model: cfg.model,
+    answer: reply.answer,
+    model: reply.model,
     snapshotTimes,
   });
 }

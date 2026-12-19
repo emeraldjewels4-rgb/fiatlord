@@ -167,6 +167,54 @@ test("accepts a signed transaction and confirms it in the next block", async () 
   }
 });
 
+test("reports the node version and upgrade planner boundary without auto-apply", async () => {
+  const config = await testConfig();
+  const node = await startNode({
+    config,
+    mine: false,
+    nodeId: "1212121212121212",
+    log: silentLogger,
+    version: "9.9.9-test",
+  });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+
+  try {
+    const result = await getJson<{
+      ok: boolean;
+      version: string;
+      height: number;
+      upgrade: {
+        planner: string;
+        version: number;
+        autoApply: boolean;
+        boundary: { automatic: string[]; requiresApproval: string[] };
+        note: string;
+      };
+    }>(`${base}/api/upgrade`);
+    assert.equal(result.ok, true);
+    assert.equal(result.version, "9.9.9-test");
+    assert.equal(result.height, 0);
+    assert.equal(result.upgrade.planner, "loveriver-entangle-upgrade-planner");
+    assert.equal(result.upgrade.version, 1);
+    assert.equal(result.upgrade.autoApply, false);
+    assert.deepEqual(result.upgrade.boundary, {
+      automatic: [],
+      requiresApproval: [
+        "deploying or restarting chain code",
+        "changing configuration or environment values",
+        "activating a release from the manifest",
+        "applying database migrations",
+      ],
+    });
+    assert.match(result.upgrade.note, /readiness gate, not an automatic activation/);
+
+    const writeAttempt = await postJson(`${base}/api/upgrade`, {});
+    assert.equal(writeAttempt.status, 404);
+  } finally {
+    await node.stop();
+  }
+});
+
 test("rejects malformed transactions and unknown routes", async () => {
   const config = await testConfig();
   const node = await startNode({ config, mine: false, nodeId: "eeeeeeeeeeeeeeee", log: silentLogger });

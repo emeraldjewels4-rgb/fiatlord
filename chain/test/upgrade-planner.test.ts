@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  UPGRADE_BOUNDARY,
   parseUpgradeManifest,
   planUpgrades,
   renderFusionPolicy,
+  upgradePlannerStatus,
 } from "../src/upgrade-planner.ts";
 
 const MANIFEST = {
@@ -54,6 +56,16 @@ test("splits ready, pending and blocked releases by height and prerequisites", (
   });
   assert.match(plan.note, /readiness gate, not an automatic activation/);
   assert.deepEqual(plan.activated, ["mempool"]);
+});
+
+test("planner status exposes the read-only boundary without a manifest", () => {
+  const status = upgradePlannerStatus();
+  assert.equal(status.planner, "loveriver-entangle-upgrade-planner");
+  assert.equal(status.version, 1);
+  assert.equal(status.autoApply, false);
+  assert.deepEqual(status.boundary, UPGRADE_BOUNDARY);
+  assert.deepEqual(status.boundary.automatic, []);
+  assert.match(status.note, /readiness gate, not an automatic activation/);
 });
 
 test("a due release with a missing prerequisite is blocked, not ready", () => {

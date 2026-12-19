@@ -43,6 +43,11 @@ issue, mint or custody them.
 Each asset follows the rules of its own network or issuer. Holding or trading
 one is not a claim on NIGHTOWL, and quoting it does not make it part of this chain.
 
+The RPC can record external AUD placements for trade accounting. Each AUD adds
+1:1 reserve backing and 2,000,000,000 trade liquidity units. This ledger does
+not issue, mint or custody AUD. A move quote can assess the fee even when the
+liquidity ledger is empty. It does not move funds or settle a trade.
+
 ## Fee wallets
 
 Fees are charged in the **asset's own unit**, not converted to NIGHTOWL or AUD. The

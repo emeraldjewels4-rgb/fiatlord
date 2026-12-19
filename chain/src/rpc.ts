@@ -2,14 +2,19 @@
  * HTTP API.
  *
  * Read endpoints are public and cacheable by nobody (no-store): this is live
- * chain data, and a stale height is worse than no answer. The only write the
- * API accepts is a signed transaction, or a single mining round when the
- * operator opted in with `rpc.mineEnabled`.
+ * chain data, and a stale height is worse than no answer. Writes to chain
+ * state are a signed transaction or a single mining round when the operator
+ * opted in with `rpc.mineEnabled`. The AUD liquidity route records external
+ * backing only; it never issues AUD or changes chain state. Placement needs an
+ * operator flag or an operator token, while the liquidity summary is public.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { createAiAdvisor } from "./advisor.mjs";
+import type { AiAdvisor } from "./advisor.mjs";
+import { AudLiquidityLedger, parseAudAmount, parseAudCents } from "./aud-liquidity.ts";
 import type { Chain, BlockSummary } from "./chain.ts";
 import type { ChainConfig } from "./config.ts";
 import { isValidAddress } from "./crypto.ts";
@@ -26,6 +31,7 @@ import { createQuoteService } from "./quote-service.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
 import { parseSignedTx, txHash } from "./tx.ts";
+import { upgradePlannerStatus } from "./upgrade-planner.ts";
 import type { Block, SignedTx } from "./types.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -39,6 +45,12 @@ export interface RpcDeps {
   quoteService?: QuoteService;
   /** injected by tests to exercise the public quote limits */
   quoteGuard?: QuoteGuard;
+  /** external AUD backing and trade-liquidity ledger */
+  liquidity?: AudLiquidityLedger;
+  /** shared secret for operator-only routes; default from CHAIN_OPERATOR_TOKEN */
+  operatorToken?: string;
+  /** shared AI advisor; default reads AI_API_KEY from the environment */
+  advisor?: AiAdvisor;
   metrics?: QuoteMetrics;
   log?: Logger;
   version?: string;
@@ -60,6 +72,9 @@ export class RpcServer {
   private quoteService: QuoteService | null;
   private readonly quoteGuard: QuoteGuard;
   private readonly quoteMetrics: QuoteMetrics;
+  private readonly liquidity: AudLiquidityLedger;
+  private readonly operatorToken: string | null;
+  private readonly advisor: AiAdvisor;
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
     this.chain = chain;
@@ -71,6 +86,10 @@ export class RpcServer {
     this.version = deps.version ?? "0.1.0";
     this.startedAt = deps.startedAt ?? Date.now();
     this.quoteMetrics = deps.metrics ?? new QuoteMetrics();
+    this.liquidity = deps.liquidity ?? new AudLiquidityLedger();
+    const operatorToken = deps.operatorToken?.trim();
+    this.operatorToken = operatorToken ? operatorToken : null;
+    this.advisor = deps.advisor ?? createAiAdvisor();
     this.quoteService =
       deps.quoteService ??
       (config.fiat.enabled
@@ -124,6 +143,8 @@ export class RpcServer {
       host: this.config.rpc.host,
       port: this.listeningPort,
       mineEnabled: this.config.rpc.mineEnabled,
+      liquidityPlaceEnabled: this.config.rpc.liquidityPlaceEnabled,
+      operatorTokenConfigured: this.operatorToken !== null,
     });
     return this.listeningPort;
   }
@@ -173,6 +194,15 @@ export class RpcServer {
         this.sendJson(response, 200, this.status());
         return;
       }
+      if (method === "GET" && path === "/api/upgrade") {
+        this.sendJson(response, 200, {
+          ok: true,
+          version: this.version,
+          height: this.chain.height,
+          upgrade: upgradePlannerStatus(),
+        });
+        return;
+      }
       if (method === "GET" && path === "/api/blocks") {
         this.sendJson(response, 200, this.blocks(url));
         return;
@@ -210,6 +240,14 @@ export class RpcServer {
       }
       if (method === "GET" && path === "/api/peers") {
         this.sendJson(response, 200, { nodeId: this.p2p.nodeId, peers: this.p2p.peers() });
+        return;
+      }
+      if (method === "GET" && path === "/api/liquidity") {
+        this.sendJson(response, 200, this.liquidity.summary());
+        return;
+      }
+      if (method === "GET" && path === "/api/ai/advisor") {
+        this.sendJson(response, 200, { ok: true, ...this.advisor.status() });
         return;
       }
       if (method === "GET" && path === "/api/fiat/metrics") {
@@ -288,6 +326,48 @@ export class RpcServer {
         this.sendJson(response, 200, {
           ...this.chain.account(address),
           chainId: this.config.chainId,
+        });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/liquidity/place") {
+        this.requireLiquidityPlaceAccess(request);
+        const body = readBodyObject(await readJson(request));
+        const audCents = body.audCents !== undefined
+          ? parseAudCents(body.audCents)
+          : parseAudAmount(body.aud);
+        const result = await this.liquidity.place(audCents);
+        this.sendJson(response, 200, { ok: true, ...result });
+        return;
+      }
+      if (method === "POST" && path === "/api/liquidity/move-quote") {
+        const body = readBodyObject(await readJson(request));
+        const tradeCents = body.tradeCents !== undefined ? body.tradeCents : body.audCents;
+        const quote = this.liquidity.quoteMove(body.from, body.to, tradeCents);
+        this.sendJson(response, 200, { ok: true, ...quote });
+        return;
+      }
+      if (method === "POST" && path === "/api/ai/advisor") {
+        const body = readBodyObject(await readJson(request));
+        const asOf = new Date().toISOString();
+        const context = {
+          service: "Loveriver Entangle RPC",
+          asOf,
+          chain: this.chain.status(),
+          mempool: { size: this.mempool.size },
+          liquidity: this.liquidity.summary(),
+        };
+        const answer = await this.advisor.ask(
+          typeof body.question === "string" ? body.question : "",
+          context,
+        );
+        this.sendJson(response, 200, {
+          ok: true,
+          ...answer,
+          snapshotTimes: {
+            chainAt: new Date(this.chain.tip.header.timestamp).toISOString(),
+            liquidityAt: asOf,
+          },
         });
         return;
       }
@@ -425,6 +505,24 @@ export class RpcServer {
   // -------------------------------------------------------------------------
   // responses
 
+  private requireLiquidityPlaceAccess(request: IncomingMessage): void {
+    if (this.operatorToken !== null) {
+      if (!operatorTokenMatches(request, this.operatorToken)) {
+        throw new ChainError(
+          "a valid operator token is required for AUD liquidity placement",
+          "operator_auth_required",
+        );
+      }
+      return;
+    }
+    if (!this.config.rpc.liquidityPlaceEnabled) {
+      throw new ChainError(
+        "AUD liquidity placement is disabled on this node; set rpc.liquidityPlaceEnabled or CHAIN_RPC_LIQUIDITY_PLACE=1, or set CHAIN_OPERATOR_TOKEN",
+        "liquidity_place_disabled",
+      );
+    }
+  }
+
   private sendHtml(response: ServerResponse, html: string): void {
     const body = Buffer.from(html, "utf8");
     response.writeHead(200, {
@@ -467,7 +565,11 @@ function readLimit(raw: string | null, fallback: number): number {
 function errorStatus(error: unknown): number {
   const code = errorCode(error);
   if (code === "not_found") return 404;
-  if (code === "mining_disabled" || code === "no_miner") return 403;
+  if (code === "operator_auth_required") return 401;
+  if (code === "liquidity_place_disabled" || code === "mining_disabled" || code === "no_miner") return 403;
+  if (code === "advisor_not_configured") return 503;
+  if (code === "advisor_upstream" || code === "advisor_empty") return 502;
+  if (code === "bad_liquidity_state" || code === "liquidity_store_failed") return 500;
   if (code === "rate_limited") return 429;
   if (code === "timeout") return 504;
   if (code === "internal_error") return 500;
@@ -478,9 +580,32 @@ function corsHeaders(): Record<string, string> {
   return {
     "access-control-allow-origin": "*",
     "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "content-type",
+    "access-control-allow-headers": "content-type, authorization, x-operator-token",
     "access-control-expose-headers": "x-request-id",
   };
+}
+
+function readOperatorToken(request: IncomingMessage): string | null {
+  const direct = request.headers["x-operator-token"];
+  if (typeof direct === "string" && direct.trim().length > 0) return direct.trim();
+  const header = request.headers.authorization;
+  const match = typeof header === "string" ? /^Bearer\s+(.+)$/i.exec(header.trim()) : null;
+  const token = match?.[1]?.trim();
+  return token ? token : null;
+}
+
+function operatorTokenMatches(request: IncomingMessage, expected: string): boolean {
+  const provided = readOperatorToken(request);
+  if (provided === null) return false;
+  const digest = (value: string) => createHash("sha256").update(value, "utf8").digest();
+  return timingSafeEqual(digest(provided), digest(expected));
+}
+
+function readBodyObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ChainError("request body must be a JSON object", "bad_request");
+  }
+  return value as Record<string, unknown>;
 }
 
 async function readJson(request: IncomingMessage): Promise<unknown> {
