@@ -123,15 +123,17 @@ node src/cli.ts status
 ## Drughub wallet generator and refills
 
 `scripts/generate-drughub-wallets.mjs` creates the Drughub NIGHTOWL and EVM
-wallet files, funds them on a local chain, and writes public `index.csv` and
-`summary.json` files. Wallet files stay under `keys/generated/drughub` by
-default, are mode `0600`, and are ignored by git. The generator never prints
-private keys.
+wallet files, funds them on a local chain, and writes public `index.csv`,
+`summary.json`, and `chain.config.json` files. The saved chain config matches
+the saved genesis and the chain data folder, so the chain can be reopened with
+it. Wallet files stay under `keys/generated/drughub` by default, are mode
+`0600`, and are ignored by git. The generator never prints private keys.
 
 ```bash
 node scripts/generate-drughub-wallets.mjs --out /tmp/drughub-check --batch 6
 node scripts/generate-drughub-wallets.mjs --out /tmp/drughub-check --batch 1 \
   --counts 1,1,1,1,66 --operator-amount 39999999996.04
+node scripts/generate-drughub-wallets.mjs --verify --out /tmp/drughub-check
 ```
 
 Useful flags:
@@ -146,6 +148,10 @@ Useful flags:
   entry, so verification can check zero-balance refills and nonzero top-ups.
 - `--counts <operators,admins,deployment,treasury,users>` overrides the role
   wallet counts for smaller verification runs.
+- `--verify` checks saved output without writing anything: block hashes, work,
+  state roots, index balances, total supply, saved key matches, file modes and
+  key leaks. Use it with `--out <dir>`; it cannot be combined with `--batch`,
+  `--counts` or `--operator-amount`.
 
 Run the optional full-scale smoke test with `npm run test:generator:full`. It
 uses the default 6 operators and 690 wallet pairs, takes about 12 seconds, and
