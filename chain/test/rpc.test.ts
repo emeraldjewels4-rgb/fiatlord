@@ -70,7 +70,10 @@ test("serves status, the explorer, mining and block lookup", async () => {
 
     const page = await fetch(`${base}/`);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /explorer/);
+    const html = await page.text();
+    assert.match(html, /explorer/);
+    assert.match(html, /href="\/api\/ordiscan\/preview\.svg"/);
+    assert.match(html, /Ordiscan movement preview/);
   } finally {
     await node.stop();
   }

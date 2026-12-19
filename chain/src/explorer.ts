@@ -88,6 +88,7 @@ export function renderExplorer(options: ExplorerOptions): string {
 <header>
   <div class="brand"><span class="dot"></span>${escapeHtml(options.chainId)}<small>explorer</small></div>
   <div class="spacer"></div>
+  <a class="pill" href="/api/ordiscan/preview.svg" target="_blank" rel="noopener" title="Open the Ordiscan movement preview SVG">Ordiscan movement preview</a>
   <span class="pill">v${escapeHtml(options.version)}</span>
   <span class="pill" id="peer-pill">peers 0</span>
 </header>
