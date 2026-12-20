@@ -123,13 +123,13 @@ class FusionBytecodeTest(unittest.TestCase):
             ("let ²x = 1", "syntax error"),
             ("print(⁰x)", "expected hexadecimal digits after 0x"),
             ("print(١)", "unexpected character"),
-            ("print(int(\"١\"))", "undefined function"),
+            ("print(foo(\"١\"))", "undefined function"),
             ("print(true)", "integer and string"),
             ("print(2147483648)", "int32"),
             ("print(-2147483649)", "int32"),
             ("let print = 1; print(2)", "shadowed"),
             ("return 1", "outside a function"),
-            ("print([1])", "unsupported expression"),
+            ("print(x)", "undefined binding"),
         )
         with TemporaryDirectory() as directory:
             output = Path(directory) / "invalid.fbc"
@@ -144,7 +144,7 @@ class FusionBytecodeTest(unittest.TestCase):
         with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
             output = Path(directory) / "existing.fbc"
             output.write_bytes(b"keep me")
-            self.assertEqual(main(["--emit-bytecode", str(output), "-e", "print([])"]), 1)
+            self.assertEqual(main(["--emit-bytecode", str(output), "-e", "print(1 / 2)"]), 1)
             self.assertEqual(output.read_bytes(), b"keep me")
 
     def test_treewalker_remains_default_for_non_bytecode_source(self) -> None:

@@ -7,7 +7,7 @@ const MAX_FRAMES = 256;
 const MAX_SLOTS = 65536;
 const MAX_STEPS = 16_000_000;
 
-type Value = bigint | string;
+type Value = bigint | string | Value[] | { [key: string]: Value };
 
 interface Frame {
   pc: number;
@@ -19,11 +19,58 @@ function fail(message: string): never {
 }
 
 const isInt = (value: Value): value is bigint => typeof value === "bigint";
-const truthy = (value: Value): boolean =>
-  isInt(value) ? value !== 0n : value.length > 0;
-const text = (value: Value): string =>
-  isInt(value) ? value.toString() : value;
-const typeName = (value: Value): string => (isInt(value) ? "int" : "string");
+const isString = (value: Value): value is string => typeof value === "string";
+const isArray = (value: Value): value is Value[] => Array.isArray(value);
+const isObject = (value: Value): value is { [key: string]: Value } =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const truthy = (value: Value): boolean => {
+  if (isInt(value)) return value !== 0n;
+  if (isString(value)) return value.length > 0;
+  if (isArray(value)) return value.length > 0;
+  if (isObject(value)) return Object.keys(value).length > 0;
+  return false;
+};
+
+const text = (value: Value): string => {
+  if (isInt(value)) return value.toString();
+  if (isString(value)) return value;
+  if (isArray(value)) return "[" + value.map(text).join(", ") + "]";
+  if (isObject(value)) {
+    return (
+      "{" +
+      Object.entries(value)
+        .map(([k, v]) => `${k}: ${text(v)}`)
+        .join(", ") +
+      "}"
+    );
+  }
+  return String(value);
+};
+
+const typeName = (value: Value): string => {
+  if (isInt(value)) return "int";
+  if (isString(value)) return "string";
+  if (isArray(value)) return "array";
+  if (isObject(value)) return "object";
+  return "unknown";
+};
+
+function deepEqual(a: Value, b: Value): boolean {
+  if (isInt(a) && isInt(b)) return a === b;
+  if (isString(a) && isString(b)) return a === b;
+  if (isArray(a) && isArray(b)) {
+    if (a.length !== b.length) return false;
+    return a.every((v, i) => deepEqual(v, b[i]));
+  }
+  if (isObject(a) && isObject(b)) {
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    return ka.every((k) => k in b && deepEqual(a[k], b[k]));
+  }
+  return false;
+}
 
 export function runBytecode(bytes: Uint8Array): void {
   const input = Buffer.from(bytes);
@@ -128,6 +175,11 @@ export function runBytecode(bytes: Uint8Array): void {
     position = target;
   };
 
+  const staticNumber = (value: bigint): number => {
+    if (value < 0n || value > Number.MAX_SAFE_INTEGER) failHere("index out of range");
+    return Number(value);
+  };
+
   for (;;) {
     steps += 1;
     if (steps > MAX_STEPS) failHere("instruction limit exceeded");
@@ -139,8 +191,6 @@ export function runBytecode(bytes: Uint8Array): void {
     switch (opcode) {
       case 0: // HALT
         if (frames.length !== 1) failHere("HALT inside a function");
-        // FUS2 appends function chunks after the main chunk, so bytes after
-        // HALT are expected there.  Legacy FUS1 has no functions.
         if (legacy && position !== code.length) failHere("trailing bytes after HALT");
         if (stack.length !== 0) failHere("nonempty stack at HALT");
         return;
@@ -151,7 +201,7 @@ export function runBytecode(bytes: Uint8Array): void {
         const right = pop();
         const left = pop();
         if (isInt(left) && isInt(right)) push(checked(left + right));
-        else if (!isInt(left) && !isInt(right)) push(left + right);
+        else if (isString(left) && isString(right)) push(left + right);
         else failHere(`cannot add ${typeName(left)} and ${typeName(right)}`);
         break;
       }
@@ -180,7 +230,6 @@ export function runBytecode(bytes: Uint8Array): void {
         break;
       }
       case 7: { // STORE_U16
-        // Append the next slot, or update a re-declared loop body slot.
         const slot = readU16();
         const currentSlots = slots();
         if (slot > currentSlots.length) failHere("slots must be contiguous");
@@ -193,9 +242,7 @@ export function runBytecode(bytes: Uint8Array): void {
       case 9: // JZ
       case 10: { // JNZ
         const target = Number(readI32()) - jumpBase;
-        if (target < 0 || target >= code.length) {
-          failHere("jump target is outside the bytecode");
-        }
+        if (target < 0 || target >= code.length) failHere("jump target is outside the bytecode");
         const take =
           opcode === 8 ||
           (opcode === 9 && !truthy(pop())) ||
@@ -204,49 +251,54 @@ export function runBytecode(bytes: Uint8Array): void {
         break;
       }
       case 11: // EQ
-      case 12: // NE
+      case 12: { // NE
+        const right = pop();
+        const left = pop();
+        const result = deepEqual(left, right);
+        push(result === (opcode === 11) ? 1n : 0n);
+        break;
+      }
       case 13: // LT
       case 14: // LE
       case 15: // GT
       case 16: { // GE
         const right = pop();
         const left = pop();
-        let result: boolean;
-        if (opcode === 11) result = left === right;
-        else if (opcode === 12) result = left !== right;
-        else {
-          if (typeof left !== typeof right) {
-            failHere(`cannot compare ${typeName(left)} and ${typeName(right)}`);
-          }
-          if (isInt(left) && isInt(right)) {
-            result =
-              opcode === 13 ? left < right :
-              opcode === 14 ? left <= right :
-              opcode === 15 ? left > right : left >= right;
-          } else {
-            const a = left as string;
-            const b = right as string;
-            result =
-              opcode === 13 ? a < b :
-              opcode === 14 ? a <= b :
-              opcode === 15 ? a > b : a >= b;
-          }
+        if (isInt(left) && isInt(right)) {
+          const a = left;
+          const b = right;
+          const result =
+            opcode === 13 ? a < b :
+            opcode === 14 ? a <= b :
+            opcode === 15 ? a > b : a >= b;
+          push(result ? 1n : 0n);
+        } else if (isString(left) && isString(right)) {
+          const a = left;
+          const b = right;
+          const result =
+            opcode === 13 ? a < b :
+            opcode === 14 ? a <= b :
+            opcode === 15 ? a > b : a >= b;
+          push(result ? 1n : 0n);
+        } else {
+          failHere(`cannot compare ${typeName(left)} and ${typeName(right)}`);
         }
-        push(result ? 1n : 0n);
         break;
       }
-      case 17: // NOT
+      case 17: { // NOT
         push(truthy(pop()) ? 0n : 1n);
         break;
-      case 18: // DUP
+      }
+      case 18: { // DUP
         if (stack.length === 0) failHere("stack underflow");
         push(stack[stack.length - 1]);
         break;
+      }
       case 19: // POP
         pop();
         break;
       case 20: { // CALL
-        const target = Number(readI32()) - jumpBase;
+        const target = Number(readI32());
         if (position >= code.length) failHere("truncated bytecode");
         const argc = code[position];
         position += 1;
@@ -256,6 +308,7 @@ export function runBytecode(bytes: Uint8Array): void {
       case 21: { // RET
         const value = pop();
         if (frames.length === 1) failHere("RET outside a function");
+        frames[frames.length - 1].pc = position;
         frames.pop();
         position = frames[frames.length - 1].pc;
         push(value);
@@ -266,23 +319,25 @@ export function runBytecode(bytes: Uint8Array): void {
         const argc = code[position];
         position += 1;
         const target = pop();
-        if (!isInt(target) || target >= 0n) {
-          failHere("call target must be a function reference");
-        }
-        call(Number(-target - 1n), argc);
+        if (!isInt(target) || target >= 0n) failHere("call target must be a function reference");
+        const offset = -Number(target) - 1;
+        if (offset < 0 || offset >= code.length) failHere("call target is outside the bytecode");
+        call(offset, argc);
         break;
       }
       case 23: { // PUSH_STR
         const length = readU16();
-        if (position + length > code.length) failHere("truncated string literal");
+        if (position + length > code.length) failHere("truncated string");
+        let str: string;
         try {
-          push(new TextDecoder("utf-8", { fatal: true }).decode(
+          str = new TextDecoder("utf-8", { fatal: true }).decode(
             code.subarray(position, position + length),
-          ));
+          );
         } catch {
           failHere("string literal is not valid UTF-8");
         }
         position += length;
+        push(str);
         break;
       }
       case 24: { // CONCAT
@@ -303,6 +358,123 @@ export function runBytecode(bytes: Uint8Array): void {
         const left = pop();
         if (!isInt(left) || !isInt(right)) failHere(opcode === 26 ? "min needs two integers" : "max needs two integers");
         push(opcode === 26 ? (left <= right ? left : right) : (left >= right ? left : right));
+        break;
+      }
+      case 28: { // STR_LEN
+        const s = pop();
+        if (!isString(s)) failHere("len needs a string");
+        push(BigInt(s.length));
+        break;
+      }
+      case 29: { // STR_AT
+        const idx = pop();
+        const s = pop();
+        if (!isInt(idx) || !isString(s)) failHere("index needs an integer and a string");
+        if (idx < 0n || idx >= s.length) failHere("index out of range");
+        push(s.substring(Number(idx), Number(idx) + 1));
+        break;
+      }
+      case 30: { // STR_SLICE
+        const end = pop();
+        const start = pop();
+        const s = pop();
+        if (!isInt(start) || !isInt(end) || !isString(s)) failHere("slice needs two integers and a string");
+        if (start < 0n || end > s.length || start > end) failHere("slice out of range");
+        push(s.substring(Number(start), Number(end)));
+        break;
+      }
+      case 31: { // INT_TO_STR
+        const v = pop();
+        if (!isInt(v)) failHere("str needs an integer");
+        push(v.toString());
+        break;
+      }
+      case 32: { // STR_TO_INT
+        const s = pop();
+        if (!isString(s)) failHere("int needs a string");
+        const n = Number(s.trim());
+        if (!Number.isInteger(n)) failHere("invalid integer");
+        push(BigInt(n));
+        break;
+      }
+      case 33: { // NEW_ARRAY
+        const count = readU16();
+        const items: Value[] = [];
+        for (let i = 0; i < count; i++) items.unshift(pop());
+        push(items);
+        break;
+      }
+      case 34: { // NEW_OBJECT
+        const count = readU16();
+        const pairs: { [key: string]: Value } = {};
+        for (let i = 0; i < count; i++) {
+          const val = pop();
+          const key = pop();
+          if (!isString(key)) failHere("object key must be a string");
+          pairs[key] = val;
+        }
+        push(pairs);
+        break;
+      }
+      case 35: { // INDEX_GET
+        const key = pop();
+        const obj = pop();
+        if (isString(obj)) {
+          if (!isInt(key) || key < 0n || key >= obj.length) failHere("string index needs integer in range");
+          push(obj[Number(key)]);
+        } else if (isArray(obj)) {
+          if (!isInt(key) || key < 0n || key >= obj.length) failHere("array index needs integer in range");
+          push(obj[Number(key)]);
+        } else if (isObject(obj)) {
+          if (!isString(key)) failHere("object key must be a string");
+          if (!(key in obj)) failHere("key not found in object");
+          push(obj[key]);
+        } else {
+          failHere("index-get needs a string, array, or object");
+        }
+        break;
+      }
+      case 36: { // INDEX_SET
+        const val = pop();
+        const key = pop();
+        const obj = pop();
+        if (isString(obj)) {
+          failHere("cannot set index on a string (immutable)");
+        } else if (isArray(obj)) {
+          if (!isInt(key) || key < 0n || key >= obj.length) failHere("array index needs integer in range");
+          obj[Number(key)] = val;
+          push(val);
+        } else if (isObject(obj)) {
+          if (!isString(key)) failHere("object key must be a string");
+          obj[key] = val;
+          push(val);
+        } else {
+          failHere("index-set needs a list or object");
+        }
+        break;
+      }
+      case 37: { // LEN
+        const obj = pop();
+        if (isString(obj)) push(BigInt(obj.length));
+        else if (isArray(obj)) push(BigInt(obj.length));
+        else if (isObject(obj)) push(BigInt(Object.keys(obj).length));
+        else failHere("len needs a string, array, or object");
+        break;
+      }
+      case 38: { // LOAD_GLOBAL
+        const slot = readU16();
+        const globalFrame = frames[0].slots;
+        if (slot >= globalFrame.length) failHere("global slot does not exist");
+        push(globalFrame[slot]);
+        break;
+      }
+      case 39: { // STORE_GLOBAL
+        const slot = readU16();
+        const value = pop();
+        const globalFrame = frames[0].slots;
+        if (slot > globalFrame.length) failHere("global slots must be contiguous");
+        if (slot === globalFrame.length) globalFrame.push(value);
+        else globalFrame[slot] = value;
         break;
       }
       default:

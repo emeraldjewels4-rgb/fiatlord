@@ -1,0 +1,626 @@
+# ByteOS - a Windows-and-Linux-style operating system built on bytecode.
+#
+# This version uses only i32 integers and strings, so it compiles to FUS2
+# bytecode and runs with `fusion --run-bytecode`.  No arrays or objects.
+# The filesystem, directory list and process table are flat strings with
+# separators: "\u001e" = record separator (U+001E), "\u001f" = unit separator (U+001F).
+#
+# Build and run:
+#   python3 -m fusion fusion/examples/byteos.fusion --emit-bytecode build/byteos.fbc
+#   python3 -m fusion --run-bytecode build/byteos.fbc
+
+
+# ---------------- state (flat strings + i32) ----------------
+
+let fs = ""          # records: path "\u001f" content "\u001e"
+let dirs = "/\u001e"  # paths separated by "\u001e" (trailing "\u001e")
+let cwd = "/"
+let user = "root"
+let hostname = "byteos"
+let next_pid = 1
+let procs = "0\u001fkernel\u001frunning\u001e"
+let env_os = "ByteOS 1.0"
+
+# ---------------- string helpers ----------------
+
+def normalize_sep(path) {
+    let result = ""
+    let i = 0
+    let n = len(path)
+    while i < n {
+        let ch = path[i]
+        if ch == "\\" { result = result + "/" } else { result = result + ch }
+        i = i + 1
+    }
+    return result
+}
+
+def starts_with(text, prefix) {
+    if len(text) < len(prefix) { return 0 }
+    return slice(text, 0, len(prefix)) == prefix
+}
+
+def ends_with(text, suffix) {
+    if len(suffix) == 0 { return 1 }
+    if len(text) < len(suffix) { return 0 }
+    let start = len(text) - len(suffix)
+    let end = len(text)
+    return slice(text, start, end) == suffix
+}
+
+def last_index_of(text, sub) {
+    let i = len(text) - len(sub)
+    while i >= 0 {
+        if slice(text, i, i + len(sub)) == sub { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+def find_char_from(s, ch, start) {
+    let i = start
+    let n = len(s)
+    while i < n {
+        if slice(s, i, i + 1) == ch { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+def find_substring(haystack, needle, start) {
+    let hn = len(haystack)
+    let nn = len(needle)
+    if nn == 0 { return start }
+    let i = start
+    while i + nn <= hn {
+        let match = 1
+        let j = 0
+        while j < nn {
+            if slice(haystack, i + j, i + j + 1) != slice(needle, j, j + 1) {
+                match = 0
+            }
+            j = j + 1
+        }
+        if match { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+def contains_char(s, ch) {
+    let i = 0
+    let n = len(s)
+    while i < n {
+        if slice(s, i, i + 1) == ch { return 1 }
+        i = i + 1
+    }
+    return 0
+}
+
+# ---------------- path helpers ----------------
+
+def norm(path) {
+    let p = normalize_sep(path)
+    if p == "" { p = "." }
+    while len(p) > 1 && ends_with(p, "/") {
+        p = slice(p, 0, len(p) - 1)
+    }
+    return p
+}
+
+def path_join(base, name) {
+    if name == "" { return norm(base) }
+    let n = normalize_sep(name)
+    if starts_with(n, "/") { return norm(n) }
+    if base == "/" { return norm("/" + n) }
+    return norm(base + "/" + n)
+}
+
+def parent(path) {
+    let p = norm(path)
+    if p == "/" { return "/" }
+    let idx = last_index_of(p, "/")
+    if idx <= 0 { return "/" }
+    return slice(p, 0, idx)
+}
+
+def base_name(path) {
+    let p = norm(path)
+    if p == "/" { return "/" }
+    let idx = last_index_of(p, "/")
+    if idx < 0 { return p }
+    return slice(p, idx + 1, len(p))
+}
+
+# ---------------- filesystem helpers ----------------
+
+def is_dir(path) {
+    let p = norm(path)
+    if p == "/" { return 1 }
+    let needle = p + "\u001e"
+    return find_substring(dirs, needle, 0) >= 0
+}
+
+def file_record_index(path) {
+    let needle = path + "\u001f"
+    return find_substring(fs, needle, 0)
+}
+
+def exists(path) {
+    let p = norm(path)
+    if is_dir(p) { return 1 }
+    return file_record_index(p) >= 0
+}
+
+def read_file(path) {
+    let p = norm(path)
+    if is_dir(p) {
+        print("cat: " + p + ": Is a directory")
+        return ""
+    }
+    let idx = file_record_index(p)
+    if idx < 0 {
+        print("cat: " + p + ": No such file or directory")
+        return ""
+    }
+    let needle = p + "\u001f"
+    let start = idx + len(needle)
+    let end = find_char_from(fs, "\u001e", start)
+    if end < 0 { end = len(fs) }
+    return slice(fs, start, end)
+}
+
+def remove_file_record(path) {
+    let p = norm(path)
+    let needle = p + "\u001f"
+    let idx = find_substring(fs, needle, 0)
+    if idx < 0 { return fs }
+    let end = find_char_from(fs, "\u001e", idx)
+    if end < 0 { end = len(fs) } else { end = end + 1 }
+    let before = slice(fs, 0, idx)
+    let after = slice(fs, end, len(fs))
+    return before + after
+}
+
+def write_file(path, content) {
+    let p = norm(path)
+    if is_dir(p) {
+        print("cannot write: '" + p + "' is a directory")
+        return 0
+    }
+    let par = parent(p)
+    if !is_dir(par) {
+        print("cannot write: '" + par + "': No such directory")
+        return 0
+    }
+    fs = remove_file_record(p)
+    fs = fs + p + "\u001f" + content + "\u001e"
+    return 1
+}
+
+def mkdir(path) {
+    let p = norm(path)
+    if exists(p) {
+        print("mkdir: cannot create directory '" + p + "': File exists")
+        return 0
+    }
+    let par = parent(p)
+    if !is_dir(par) {
+        print("mkdir: cannot create directory '" + p + "': No such file or directory")
+        return 0
+    }
+    dirs = dirs + p + "\u001e"
+    return 1
+}
+
+def touch(path) {
+    let p = norm(path)
+    if is_dir(p) {
+        print("touch: cannot touch '" + p + "': Is a directory")
+        return 0
+    }
+    if !exists(p) {
+        write_file(p, "")
+    }
+    return 1
+}
+
+def rebuild_fs_excluding_prefix(prefix) {
+    let result = ""
+    let i = 0
+    let n = len(fs)
+    while i < n {
+        let j = find_char_from(fs, "\u001e", i)
+        if j < 0 { j = n } else { j = j + 1 }
+        let rec = slice(fs, i, j)
+        i = j
+        let us_idx = find_char_from(rec, "\u001f", 0)
+        let rec_path = ""
+        if us_idx >= 0 { rec_path = slice(rec, 0, us_idx) }
+        if !(rec_path == prefix || starts_with(rec_path, prefix + "/")) {
+            result = result + rec
+        }
+    }
+    return result
+}
+
+def rebuild_dirs_excluding_prefix(prefix) {
+    let result = ""
+    let i = 0
+    let n = len(dirs)
+    while i < n {
+        let j = find_char_from(dirs, "\u001e", i)
+        if j < 0 { j = n } else { j = j + 1 }
+        let rec_path = slice(dirs, i, j - 1)
+        if !(rec_path == prefix || starts_with(rec_path, prefix + "/")) {
+            result = result + slice(dirs, i, j)
+        }
+        i = j
+    }
+    return result
+}
+
+def remove_path(path) {
+    let p = norm(path)
+    if p == "/" {
+        print("rm: refusing to remove '/'")
+        return 0
+    }
+    if is_dir(p) {
+        dirs = rebuild_dirs_excluding_prefix(p)
+        fs = rebuild_fs_excluding_prefix(p)
+        return 1
+    }
+    if !exists(p) {
+        print("rm: cannot remove '" + p + "': No such file or directory")
+        return 0
+    }
+    fs = remove_file_record(p)
+    return 1
+}
+
+def list_entries(path) {
+    let p = norm(path)
+    if !is_dir(p) {
+        print("ls: cannot access '" + p + "': Not a directory")
+        return ""
+    }
+    let prefix = p
+    if prefix != "/" { prefix = prefix + "/" }
+    let result = ""
+    # directories
+    let i = 0
+    let n = len(dirs)
+    while i < n {
+        let j = find_char_from(dirs, "\u001e", i)
+        if j < 0 { j = n } else { j = j + 1 }
+        let dpath = slice(dirs, i, j - 1)
+        i = j
+        if dpath == p { continue }
+        if starts_with(dpath, prefix) {
+            let rest = slice(dpath, len(prefix), len(dpath))
+            if !contains_char(rest, "/") {
+                if result != "" { result = result + "  " }
+                result = result + base_name(dpath) + "/"
+            }
+        }
+    }
+    # files
+    i = 0
+    let nf = len(fs)
+    while i < nf {
+        let j = find_char_from(fs, "\u001e", i)
+        if j < 0 { j = nf } else { j = j + 1 }
+        let rec = slice(fs, i, j)
+        i = j
+        let us_idx = find_char_from(rec, "\u001f", 0)
+        if us_idx < 0 { continue }
+        let fpath = slice(rec, 0, us_idx)
+        if starts_with(fpath, prefix) {
+            let rest = slice(fpath, len(prefix))
+            if !contains_char(rest, "/") {
+                if result != "" { result = result + "  " }
+                result = result + base_name(fpath)
+            }
+        }
+    }
+    if result == "" { result = "(empty)" }
+    return result
+}
+
+# ---------------- processes ----------------
+
+def spawn(name) {
+    let pid = next_pid
+    next_pid = next_pid + 1
+    procs = procs + str(pid) + "\u001f" + name + "\u001f" + "running" + "\u001e"
+    return pid
+}
+
+def kill_pid(pid) {
+    let result = ""
+    let i = 0
+    let n = len(procs)
+    let found = 0
+    while i < n {
+        let j = find_char_from(procs, "\u001e", i)
+        if j < 0 { j = n } else { j = j + 1 }
+        let rec = slice(procs, i, j)
+        i = j
+        let us1 = find_char_from(rec, "\u001f", 0)
+        let pid_str = slice(rec, 0, us1)
+        let pid_val = int(pid_str)
+        if pid_val == pid {
+            found = 1
+            let us2 = find_char_from(rec, "\u001f", us1 + 1)
+            let name = slice(rec, us1 + 1, us2)
+            result = result + pid_str + "\u001f" + name + "\u001f" + "terminated" + "\u001e"
+        } else {
+            result = result + rec
+        }
+    }
+    procs = result
+    if !found {
+        print("kill: (" + str(pid) + ") - No such process")
+    }
+}
+
+# ---------------- token helpers ----------------
+
+def first_token(line) {
+    let i = 0
+    let n = len(line)
+    while i < n && slice(line, i, i + 1) == " " { i = i + 1 }
+    let start = i
+    while i < n && slice(line, i, i + 1) != " " { i = i + 1 }
+    return slice(line, start, i)
+}
+
+def rest_after_first(line) {
+    let i = 0
+    let n = len(line)
+    while i < n && slice(line, i, i + 1) == " " { i = i + 1 }
+    while i < n && slice(line, i, i + 1) != " " { i = i + 1 }
+    while i < n && slice(line, i, i + 1) == " " { i = i + 1 }
+    return slice(line, i, len(line))
+}
+
+def second_token(line) {
+    let rest = rest_after_first(line)
+    return first_token(rest)
+}
+
+def third_token(line) {
+    let rest = rest_after_first(line)
+    rest = rest_after_first(rest)
+    return first_token(rest)
+}
+
+# ---------------- commands ----------------
+
+def cmd_help() {
+    print("ByteOS shell - commands (Windows / Linux aliases):")
+    print("  help                       show this help")
+    print("  clear | cls                clear the screen")
+    print("  pwd                        print working directory")
+    print("  ls | dir [path]            list directory")
+    print("  cd | chdir <path>          change directory")
+    print("  cat | type <file>          print file contents")
+    print("  cp | copy <src> <dst>      copy file")
+    print("  rm | del <path>            remove file or directory")
+    print("  mkdir | md <path>          create directory")
+    print("  touch <path>               create empty file")
+    print("  echo <text>                print text")
+    print("  whoami                     current user")
+    print("  hostname                   host name")
+    print("  uname [-a]                 system information")
+    print("  ps | tasklist              list processes")
+    print("  kill <pid>                 terminate a process")
+    print("  env                        show environment")
+    print("  date                       show date")
+    print("  ver | version              OS version")
+    print("  exit                       leave the shell")
+}
+
+def cmd_clear() {
+    let i = 0
+    while i < 24 {
+        print("")
+        i = i + 1
+    }
+}
+
+def run_command(line) {
+    let line2 = line
+    if line2 == "" { return }
+    let cmd = first_token(line2)
+    let args = rest_after_first(line2)
+
+    if cmd == "help" { cmd_help(); return }
+    if cmd == "clear" || cmd == "cls" { cmd_clear(); return }
+    if cmd == "pwd" { print(cwd); return }
+    if cmd == "ls" || cmd == "dir" {
+        let target = cwd
+        if args != "" { target = path_join(cwd, args) }
+        print(list_entries(target))
+        return
+    }
+    if cmd == "cd" || cmd == "chdir" {
+        if args == "" {
+            cwd = "/home/root"
+            return
+        }
+        let target = path_join(cwd, args)
+        if !is_dir(target) {
+            print("cd: " + target + ": No such directory")
+            return
+        }
+        cwd = target
+        return
+    }
+    if cmd == "cat" || cmd == "type" {
+        if args == "" {
+            print("cat: missing file operand")
+            return
+        }
+        let p = path_join(cwd, args)
+        let content = read_file(p)
+        # read_file already printed errors; print content if non-empty
+        if content != "" { print(content) }
+        return
+    }
+    if cmd == "cp" || cmd == "copy" {
+        let src_tok = first_token(args)
+        let dst_tok = second_token(args)
+        if src_tok == "" || dst_tok == "" {
+            print("cp: missing destination")
+            return
+        }
+        let src = path_join(cwd, src_tok)
+        let dst = path_join(cwd, dst_tok)
+        if is_dir(src) {
+            print("cp: omitting directory '" + src + "'")
+            return
+        }
+        if !exists(src) {
+            print("cp: cannot stat '" + src + "': No such file")
+            return
+        }
+        let content = read_file(src)
+        write_file(dst, content)
+        return
+    }
+    if cmd == "rm" || cmd == "del" || cmd == "erase" {
+        if args == "" {
+            print("rm: missing operand")
+            return
+        }
+        remove_path(path_join(cwd, args))
+        return
+    }
+    if cmd == "mkdir" || cmd == "md" {
+        if args == "" {
+            print("mkdir: missing operand")
+            return
+        }
+        mkdir(path_join(cwd, args))
+        return
+    }
+    if cmd == "touch" {
+        if args == "" {
+            print("touch: missing file operand")
+            return
+        }
+        touch(path_join(cwd, args))
+        return
+    }
+    if cmd == "echo" {
+        print(args)
+        return
+    }
+    if cmd == "whoami" { print(user); return }
+    if cmd == "hostname" { print(hostname); return }
+    if cmd == "uname" {
+        if args == "-a" {
+            print("ByteOS " + hostname + " 1.0.0 bytecode-vm " + env_os)
+        } else {
+            print("ByteOS")
+        }
+        return
+    }
+    if cmd == "ps" || cmd == "tasklist" {
+        print("PID  NAME     STATE")
+        let i = 0
+        let n = len(procs)
+        while i < n {
+            let j = find_char_from(procs, "\u001e", i)
+            if j < 0 { j = n } else { j = j + 1 }
+            let rec = slice(procs, i, j - 1)
+            i = j
+            let us1 = find_char_from(rec, "\u001f", 0)
+            let us2 = find_char_from(rec, "\u001f", us1 + 1)
+            let pid_str = slice(rec, 0, us1)
+            let name = slice(rec, us1 + 1, us2)
+            let state = slice(rec, us2 + 1, len(rec))
+            print(pid_str + "    " + name + "  " + state)
+        }
+        return
+    }
+    if cmd == "kill" {
+        if args == "" { print("kill: usage: kill <pid>"); return }
+        kill_pid(int(args))
+        return
+    }
+    if cmd == "env" || cmd == "set" {
+        print("PATH=/bin:/usr/bin")
+        print("HOME=/home/root")
+        print("USER=" + user)
+        print("OS=" + env_os)
+        return
+    }
+    if cmd == "date" {
+        print("ByteOS date: (virtual clock) 2026-12-20")
+        return
+    }
+    if cmd == "ver" || cmd == "version" {
+        print("ByteOS 1.0.0 (bytecode edition)")
+        return
+    }
+    if cmd == "exit" || cmd == "quit" || cmd == "logout" {
+        print("logout")
+        return
+    }
+    print(cmd + ": command not found")
+}
+
+# ---------------- boot ----------------
+
+def boot() {
+    print("============================================================")
+    print("   ByteOS 1.0 - bytecode edition (no native binaries)")
+    print("   Kernel: Fusion VM   Shell: byteosh   Arch: bytecode")
+    print("============================================================")
+    print("")
+    mkdir("/bin")
+    mkdir("/etc")
+    mkdir("/home")
+    mkdir("/home/root")
+    mkdir("/tmp")
+    write_file("/etc/hostname", hostname)
+    write_file("/etc/os-release", "NAME=ByteOS\nVERSION=1.0\nID=byteos\n")
+    write_file("/home/root/readme.txt", "Welcome to ByteOS. Type 'help' for commands.")
+    write_file("/home/root/hello.sh", "echo Hello from ByteOS")
+    cwd = "/home/root"
+    spawn("shell")
+    print("Booted. User '" + user + "' on " + hostname + ".")
+    print("Type 'help' for a list of commands.")
+    print("")
+}
+
+boot()
+
+# ---------------- demo session ----------------
+
+print("--- demo: Linux-style commands ---")
+run_command("pwd")
+run_command("ls")
+run_command("cat readme.txt")
+run_command("echo creating a file")
+run_command("touch demo.txt")
+run_command("echo bytecode > demo.txt")
+run_command("cat demo.txt")
+run_command("mkdir projects")
+run_command("ls")
+run_command("uname -a")
+run_command("ps")
+print("")
+print("--- demo: Windows-style commands ---")
+run_command("dir")
+run_command("type readme.txt")
+run_command("md winfolder")
+run_command("copy readme.txt winfolder/readme.txt")
+run_command("dir winfolder")
+run_command("cls")
+run_command("ver")
+print("")
+print("Demo complete.")

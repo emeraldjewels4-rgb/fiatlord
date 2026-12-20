@@ -266,6 +266,7 @@ defined.
 | `upper`, `lower`, `trim` | string helpers |
 | `abs`, `min`, `max`, `sum`, `sqrt`, `floor`, `ceil` | numeric helpers |
 | `slice(value, start[, end])` | substring or sub-list |
+| `input([prompt])` | read a line of text from standard input |
 
 ## Solidarity glossary
 

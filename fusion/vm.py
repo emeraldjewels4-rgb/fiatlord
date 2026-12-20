@@ -26,10 +26,15 @@ from .bytecode import (
     HALT,
     I32_MAX,
     I32_MIN,
+    INDEX_GET,
+    INDEX_SET,
+    INT_TO_STR,
     JMP,
     JNZ,
     JZ,
     LE,
+    LEN,
+    LOAD_GLOBAL,
     LOAD_U16,
     LT,
     MAX,
@@ -40,13 +45,20 @@ from .bytecode import (
     MIN,
     MUL,
     NE,
+    NEW_ARRAY,
+    NEW_OBJECT,
     NOT,
     POP,
     PRINT,
     PUSH_I32,
     PUSH_STR,
     RET,
+    STORE_GLOBAL,
     STORE_U16,
+    STR_LEN,
+    STR_AT,
+    STR_SLICE,
+    STR_TO_INT,
     SUB,
     FusionBytecodeError,
     _read_i32,
@@ -76,7 +88,15 @@ def _truthy(value: Value) -> bool:
 
 
 def _text(value: Value) -> str:
-    return str(value) if type(value) is int else value
+    if type(value) is int:
+        return str(value)
+    if type(value) is str:
+        return value
+    if type(value) is list:
+        return "[" + ", ".join(_text(x) for x in value) + "]"
+    if type(value) is dict:
+        return "{" + ", ".join(f"{k}: {_text(v)}" for k, v in value.items()) + "}"
+    return str(value)
 
 
 def run_bytecode(
@@ -219,6 +239,22 @@ def run_bytecode(
             # Append the next slot, or update a re-declared loop body slot.
             slot = read_u16()
             store(slot, pop())
+        elif opcode == LOAD_GLOBAL:
+            slot = read_u16()
+            global_frame = frames[0][1]  # type: ignore[index]
+            if slot >= len(global_frame):
+                fail("global slot does not exist")
+            push(global_frame[slot])
+        elif opcode == STORE_GLOBAL:
+            slot = read_u16()
+            value = pop()
+            global_frame = frames[0][1]  # type: ignore[index]
+            if slot > len(global_frame):
+                fail("global slots must be contiguous")
+            if slot == len(global_frame):
+                global_frame.append(value)
+            else:
+                global_frame[slot] = value
         elif opcode in (JMP, JZ, JNZ):
             target = read_i32() - decoded.jump_base
             if target < 0 or target >= len(code):
@@ -313,6 +349,98 @@ def run_bytecode(
             right = pop()
             left = pop()
             push(_text(left) + _text(right))
+        elif opcode == STR_LEN:
+            s = pop()
+            if type(s) is not str:
+                fail("len needs a string")
+            push(len(s))
+        elif opcode == STR_AT:
+            idx = pop()
+            s = pop()
+            if type(idx) is not int or type(s) is not str:
+                fail("index needs an integer and a string")
+            if idx < 0 or idx >= len(s):
+                fail("index out of range")
+            push(s[idx])
+        elif opcode == STR_SLICE:
+            end = pop()
+            start = pop()
+            s = pop()
+            if type(start) is not int or type(end) is not int or type(s) is not str:
+                fail("slice needs two integers and a string")
+            if start < 0 or end > len(s) or start > end:
+                fail("slice out of range")
+            push(s[start:end])
+        elif opcode == NEW_ARRAY:
+            count = read_u16()
+            items = []
+            for _ in range(count):
+                items.insert(0, pop())
+            push(items)
+        elif opcode == NEW_OBJECT:
+            count = read_u16()
+            pairs = {}
+            for _ in range(count):
+                val = pop()
+                key = pop()
+                if type(key) is not str:
+                    fail("object key must be a string")
+                pairs[key] = val
+            push(pairs)
+        elif opcode == INDEX_GET:
+            key = pop()
+            obj = pop()
+            if type(obj) is str:
+                if type(key) is not int or key < 0 or key >= len(obj):
+                    fail("string index needs integer in range")
+                push(obj[key])
+            elif type(obj) is list:
+                if type(key) is not int or key < 0 or key >= len(obj):
+                    fail("array index needs integer in range")
+                push(obj[key])
+            elif type(obj) is dict:
+                if key not in obj:
+                    fail("key not found in object")
+                push(obj[key])
+            else:
+                fail("index-get needs a string, array, or object")
+        elif opcode == INDEX_SET:
+            val = pop()
+            key = pop()
+            obj = pop()
+            if type(obj) is str:
+                fail("cannot set index on a string (immutable)")
+            elif type(obj) is list:
+                if type(key) is not int or key < 0 or key >= len(obj):
+                    fail("array index needs integer in range")
+                obj[key] = val
+                push(val)
+            elif type(obj) is dict:
+                if type(key) is not str:
+                    fail("object key must be a string")
+                obj[key] = val
+                push(val)
+            else:
+                fail("index-set needs a list or object")
+        elif opcode == LEN:
+            obj = pop()
+            if type(obj) is str or type(obj) is list or type(obj) is dict:
+                push(len(obj))
+            else:
+                fail("len needs a string, array, or object")
+        elif opcode == INT_TO_STR:
+            v = pop()
+            if type(v) is not int:
+                fail("str needs an integer")
+            push(str(v))
+        elif opcode == STR_TO_INT:
+            s = pop()
+            if type(s) is not str:
+                fail("int needs a string")
+            try:
+                push(int(s.strip()))
+            except ValueError:
+                fail("invalid integer")
         elif opcode == ABS:
             value = pop()
             if type(value) is not int:

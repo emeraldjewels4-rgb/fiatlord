@@ -67,13 +67,29 @@ VERSION = 1
     ABS,
     MIN,
     MAX,
-) = range(28)
+    STR_LEN,
+    STR_AT,
+    STR_SLICE,
+    INT_TO_STR,
+    STR_TO_INT,
+    NEW_ARRAY,
+    NEW_OBJECT,
+    INDEX_GET,
+    INDEX_SET,
+    LEN,
+    LOAD_GLOBAL,
+    STORE_GLOBAL,
+) = range(40)
 
 MNEMONICS = (
     "HALT", "PUSH_I32", "ADD", "SUB", "MUL", "PRINT", "LOAD_U16",
     "STORE_U16", "JMP", "JZ", "JNZ", "EQ", "NE", "LT", "LE", "GT",
     "GE", "NOT", "DUP", "POP", "CALL", "RET", "CALL_INDIRECT",
     "PUSH_STR", "CONCAT", "ABS", "MIN", "MAX",
+    "STR_LEN", "STR_AT", "STR_SLICE",
+    "INT_TO_STR", "STR_TO_INT",
+    "NEW_ARRAY", "NEW_OBJECT", "INDEX_GET", "INDEX_SET", "LEN",
+    "LOAD_GLOBAL", "STORE_GLOBAL",
 )
 
 BINARY_OPS = {
@@ -187,6 +203,7 @@ class _Compiler:
         self.slots: dict[str, int] = {}
         self.next_slot = 0
         self.constants: set[str] = set()
+        self.globals: dict[str, int] = {}
         self.loops: list[_Loop] = []
         self.in_function = False
         self.line = 1
@@ -291,7 +308,7 @@ class _Compiler:
         opcode = code[position]
         if opcode == PUSH_I32:
             return 5
-        if opcode in (LOAD_U16, STORE_U16):
+        if opcode in (LOAD_U16, STORE_U16, NEW_ARRAY, NEW_OBJECT, LOAD_GLOBAL, STORE_GLOBAL):
             return 3
         if opcode in (JMP, JZ, JNZ):
             return 5
@@ -496,13 +513,15 @@ class _Compiler:
 
     def _scoped_block(self, body: list[ast.Stmt]) -> None:
         """Compile a nested block and drop its bindings afterwards."""
-        saved = self.slots.copy()
+        saved_slots = self.slots.copy()
+        saved_globals = self.globals.copy()
         for statement in body:
             self.statement(statement)
         # Restore the visible bindings.  `next_slot` keeps its high-water mark on
         # purpose: the function prologue initialises every slot up to it, so a
         # declaration inside a skipped branch still reserves its index.
-        self.slots = saved
+        self.slots = saved_slots
+        self.globals = saved_globals
 
     def statement(self, node: ast.Stmt) -> None:
         self._set_line(node)
@@ -575,15 +594,31 @@ class _Compiler:
         self.expression(node.value)
         self._emit_slot(STORE_U16, slot)
         self.slots[node.name] = slot
+        if not self.in_function:
+            self.globals[node.name] = slot
         if node.const:
             self.constants.add(node.name)
 
     def assign(self, node: ast.Assign) -> None:
-        if not isinstance(node.target, ast.Identifier):
-            raise FusionBytecodeError("only simple name assignment is supported")
+        if isinstance(node.target, ast.Identifier):
+            self._assign_identifier(node)
+            return
+        if isinstance(node.target, ast.Index):
+            self._assign_index(node)
+            return
+        if isinstance(node.target, ast.Member):
+            self._assign_member(node)
+            return
+        raise FusionBytecodeError("unsupported assignment target")
+
+    def _assign_identifier(self, node: ast.Assign) -> None:
+        is_global = False
         slot = self.slots.get(node.target.name)
         if slot is None:
-            raise FusionBytecodeError(f"undefined binding {node.target.name!r}")
+            slot = self.globals.get(node.target.name)
+            if slot is None:
+                raise FusionBytecodeError(f"undefined binding {node.target.name!r}")
+            is_global = True
         if node.target.name in self.constants:
             raise FusionBytecodeError(f"cannot reassign constant {node.target.name!r}")
         if node.op == "=":
@@ -592,10 +627,85 @@ class _Compiler:
             opcode = BINARY_OPS.get(node.op[:-1])
             if opcode is None:
                 raise FusionBytecodeError(f"unsupported assignment operator {node.op!r}")
-            self._emit_slot(LOAD_U16, slot)
+            if is_global:
+                self._emit_slot(LOAD_GLOBAL, slot)
+            else:
+                self._emit_slot(LOAD_U16, slot)
             self.expression(node.value)
             self._emit(opcode)
-        self._emit_slot(STORE_U16, slot)
+        if is_global:
+            self._emit_slot(STORE_GLOBAL, slot)
+        else:
+            self._emit_slot(STORE_U16, slot)
+
+    def _alloc_temp_slot(self) -> int:
+        slot = self.next_slot
+        if slot >= MAX_SLOTS:
+            raise FusionBytecodeError("too many bindings for 16-bit slots")
+        self.next_slot += 1
+        return slot
+
+    def _assign_index(self, node: ast.Assign) -> None:
+        target = node.target
+        if node.op == "=":
+            self.expression(target.obj)
+            self.expression(target.index)
+            self.expression(node.value)
+            self._emit(INDEX_SET)
+            self._emit(POP)
+            return
+        # Compound assignment: resolve target once via temp slots.
+        opcode = BINARY_OPS.get(node.op[:-1])
+        if opcode is None:
+            raise FusionBytecodeError(f"unsupported assignment operator {node.op!r}")
+        obj_slot = self._alloc_temp_slot()
+        idx_slot = self._alloc_temp_slot()
+        self.expression(target.obj)
+        self._emit_slot(STORE_U16, obj_slot)
+        self.expression(target.index)
+        self._emit_slot(STORE_U16, idx_slot)
+        self._emit_slot(LOAD_U16, obj_slot)
+        self._emit_slot(LOAD_U16, idx_slot)
+        self._emit(INDEX_GET)
+        self.expression(node.value)
+        self._emit(opcode)
+        # Store result back.
+        res_slot = self._alloc_temp_slot()
+        self._emit_slot(STORE_U16, res_slot)
+        self._emit_slot(LOAD_U16, obj_slot)
+        self._emit_slot(LOAD_U16, idx_slot)
+        self._emit_slot(LOAD_U16, res_slot)
+        self._emit(INDEX_SET)
+        self._emit(POP)
+
+    def _assign_member(self, node: ast.Assign) -> None:
+        target = node.target
+        if node.op == "=":
+            self.expression(target.obj)
+            self._emit_str(target.name)
+            self.expression(node.value)
+            self._emit(INDEX_SET)
+            self._emit(POP)
+            return
+        # Compound assignment: resolve target once via temp slots.
+        opcode = BINARY_OPS.get(node.op[:-1])
+        if opcode is None:
+            raise FusionBytecodeError(f"unsupported assignment operator {node.op!r}")
+        obj_slot = self._alloc_temp_slot()
+        self.expression(target.obj)
+        self._emit_slot(STORE_U16, obj_slot)
+        self._emit_slot(LOAD_U16, obj_slot)
+        self._emit_str(target.name)
+        self._emit(INDEX_GET)
+        self.expression(node.value)
+        self._emit(opcode)
+        res_slot = self._alloc_temp_slot()
+        self._emit_slot(STORE_U16, res_slot)
+        self._emit_slot(LOAD_U16, obj_slot)
+        self._emit_str(target.name)
+        self._emit_slot(LOAD_U16, res_slot)
+        self._emit(INDEX_SET)
+        self._emit(POP)
 
     def if_statement(self, node: ast.If) -> None:
         end_jumps: list[str] = []
@@ -712,10 +822,54 @@ class _Compiler:
             if slot is not None:
                 self._emit_slot(LOAD_U16, slot)
                 return
+            slot = self.globals.get(node.name)
+            if slot is not None:
+                self._emit_slot(LOAD_GLOBAL, slot)
+                return
             if node.name in self.functions:
                 self._emit_label_ref(f"fn:{node.name}")
                 return
             raise FusionBytecodeError(f"undefined binding {node.name!r}")
+        if isinstance(node, ast.Index):
+            # Index into strings, arrays, or objects.
+            self.expression(node.obj)
+            self.expression(node.index)
+            self._emit(INDEX_GET)
+            return
+        if isinstance(node, ast.Member):
+            if node.name == "length":
+                self.expression(node.obj)
+                self._emit(LEN)
+                return
+            # obj.member
+            self.expression(node.obj)
+            self._emit_str(node.name)
+            self._emit(INDEX_GET)
+            return
+        if isinstance(node, ast.ArrayLiteral):
+            # Compile each item then build array
+            for item in node.items:
+                self.expression(item)
+            self._emit(NEW_ARRAY)
+            self.code.extend(pack("<H", len(node.items)))
+            return
+        if isinstance(node, ast.ObjectLiteral):
+            # Compile each key/value pair then build object
+            for key, value in node.pairs:
+                self._emit_str(key)
+                self.expression(value)
+            self._emit(NEW_OBJECT)
+            self.code.extend(pack("<H", len(node.pairs)))
+            return
+        if isinstance(node, ast.Binary):
+            opcode = BINARY_OPS.get(node.op)
+            if opcode is None:
+                raise FusionBytecodeError(f"unsupported binary operator {node.op!r}")
+            self.expression(node.left)
+            self.expression(node.right)
+            self._emit(opcode)
+            return
+
         if isinstance(node, ast.Unary):
             if node.op == "+":
                 self.expression(node.operand)
@@ -750,14 +904,6 @@ class _Compiler:
             self.expression(node.right)
             self._mark(jump)
             return
-        if isinstance(node, ast.Binary):
-            opcode = BINARY_OPS.get(node.op)
-            if opcode is None:
-                raise FusionBytecodeError(f"unsupported binary operator {node.op!r}")
-            self.expression(node.left)
-            self.expression(node.right)
-            self._emit(opcode)
-            return
         if isinstance(node, ast.Call):
             self.call(node)
             return
@@ -789,6 +935,31 @@ class _Compiler:
             if name == "abs" and len(node.args) == 1:
                 self.expression(node.args[0])
                 self._emit(ABS)
+                return
+            if name == "len" and len(node.args) == 1:
+                self.expression(node.args[0])
+                self._emit(LEN)
+                return
+            if name == "str" and len(node.args) == 1:
+                self.expression(node.args[0])
+                self._emit(INT_TO_STR)
+                return
+            if name == "int" and len(node.args) == 1:
+                self.expression(node.args[0])
+                self._emit(STR_TO_INT)
+                return
+            if name == "slice" and len(node.args) == 2:
+                self.expression(node.args[0])
+                self.expression(node.args[1])
+                self.expression(node.args[0])
+                self._emit(LEN)
+                self._emit(STR_SLICE)
+                return
+            if name == "slice" and len(node.args) == 3:
+                self.expression(node.args[0])
+                self.expression(node.args[1])
+                self.expression(node.args[2])
+                self._emit(STR_SLICE)
                 return
             if name in ("min", "max") and len(node.args) == 2:
                 self.expression(node.args[0])
@@ -935,7 +1106,7 @@ def decode_instructions(data: bytes) -> Decoded:
             argc = code[position]
             position += 1
             operands = (argc,)
-        elif opcode in (LOAD_U16, STORE_U16):
+        elif opcode in (LOAD_U16, STORE_U16, NEW_ARRAY, NEW_OBJECT, LOAD_GLOBAL, STORE_GLOBAL):
             value, position = _read_u16(code, position)
             operands = (value,)
         elif opcode == PUSH_STR:
@@ -949,7 +1120,11 @@ def decode_instructions(data: bytes) -> Decoded:
             operands = (text,)
             position += length
         elif opcode in (HALT, ADD, SUB, MUL, PRINT, EQ, NE, LT, LE, GT, GE,
-                        NOT, DUP, POP, RET, CONCAT, ABS, MIN, MAX):
+                        NOT, DUP, POP, RET, CONCAT, ABS, MIN, MAX,
+                        STR_LEN, STR_AT, STR_SLICE,
+                        INT_TO_STR, STR_TO_INT,
+                        NEW_ARRAY, NEW_OBJECT, INDEX_GET, INDEX_SET, LEN,
+                        LOAD_GLOBAL, STORE_GLOBAL):
             pass
         else:
             raise FusionBytecodeError(f"unknown opcode {opcode} at code offset {offset}")
