@@ -62,7 +62,9 @@ The script:
 6. Creates the miner wallet at `C:\ProgramData\loveriver-entangle\miner.json`.
 7. Writes `chain\start-node.cmd` with the node settings.
 8. Starts the node once and checks the API. If it fails, no task is registered.
-9. Registers the task `LoveriverEntangle` and starts it.
+9. Registers the task `LoveriverEntangle`, the watchdog task
+   `LoveriverEntangleWatchdog`, turns off sleep on AC power, and starts the node
+   task.
 10. Waits for the API and prints the chain id, height, genesis hash and miner
    address.
 11. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
@@ -76,6 +78,7 @@ Run `Install.exe` from Command Prompt or PowerShell in the unzipped folder to pa
 .\Install.exe --fee-burn-task
 .\Install.exe --fee-wallet-key C:\keys\nightowl.json --fee-burn-task
 .\Install.exe --peers 93.127.143.110:20100,203.0.113.5:20100 --fee-wallet-key C:\keys\nightowl.json --fee-burn-task
+.\Install.exe --no-mine --peers 93.127.143.110:20100
 ```
 
 `--peers` passes comma-separated `host:port` seed peers to `-Peers` in
@@ -83,8 +86,9 @@ Run `Install.exe` from Command Prompt or PowerShell in the unzipped folder to pa
 `-FeeWalletKey`; the script copies it to
 `C:\ProgramData\loveriver-entangle\fee-wallets\nightowl.json` and checks that
 its address matches the fee wallet in `chain.config.json`. `--fee-burn-task`
-passes `-FeeBurnTask`. The launcher also always passes `-OpenFirewall` and uses
-the packaged local chain source.
+passes `-FeeBurnTask`. `--no-mine` passes `-NoMine` for a node that follows the
+chain and does not mine. The launcher also always passes `-OpenFirewall` and
+uses the packaged local chain source.
 
 ## Options
 
@@ -121,6 +125,49 @@ Get-Content C:\ProgramData\loveriver-entangle\logs\node.log -Tail 50
 
 The API is on loopback only. To read it from another machine, use an SSH tunnel
 or a firewall rule for `127.0.0.1`. Do not expose port `8545` to the internet.
+
+## Watchdog and always-on settings
+
+The installer turns off sleep and hibernate on AC power and registers the task
+`LoveriverEntangleWatchdog`. It runs every 5 minutes and writes to
+`C:\ProgramData\loveriver-entangle\logs\watchdog.log`.
+
+- If `http://127.0.0.1:8545/api/status` does not answer, it restarts the node
+  task.
+- If the block height does not change for 15 minutes, it writes an `ALERT`
+  line and restarts the node task.
+
+Read the height yourself with
+`Invoke-RestMethod http://127.0.0.1:8545/api/status` or check the log.
+
+## Encrypted backup and restore test
+
+The node data, miner key and fee wallet key live in
+`C:\ProgramData\loveriver-entangle`. `chain\scripts\backup.mjs` makes one
+encrypted file of that folder. Copy the file off the machine, for example to a
+network share or a cloud-synced folder.
+
+Set the passphrase in the environment only. Do not put it in a file or on the
+command line. Use at least 12 characters.
+
+```powershell
+$secure = Read-Host -AsSecureString
+$env:NIGHTOWL_BACKUP_PASSPHRASE = [pscredential]::new("backup", $secure).GetNetworkCredential().Password
+cd C:\loveriver-entangle\chain
+node scripts\backup.mjs create --source C:\ProgramData\loveriver-entangle --out D:\backups\nightowl.bak
+```
+
+Test a restore into an empty folder and compare the files:
+
+```powershell
+node scripts\backup.mjs restore --in D:\backups\nightowl.bak --dest C:\restore-test
+Compare-Object (Get-FileHash C:\restore-test\miner.json) (Get-FileHash C:\ProgramData\loveriver-entangle\miner.json) -Property Hash
+```
+
+The backup uses AES-256-GCM with a key from scrypt. A wrong passphrase or a
+changed file stops the restore before any file is written. The archive needs
+`tar.exe`, which ships with Windows Server 2019 and newer. Keep the passphrase
+somewhere safe: without it the backup cannot be opened.
 
 The explorer is at `http://127.0.0.1:8545/` on the server.
 
@@ -174,6 +221,7 @@ The manual command also deletes the fee key after a confirmed transfer. Keep the
 ```powershell
 Stop-ScheduledTask -TaskName LoveriverEntangle
 Unregister-ScheduledTask -TaskName LoveriverEntangle -Confirm:$false
+Unregister-ScheduledTask -TaskName LoveriverEntangleWatchdog -Confirm:$false -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName LoveriverEntangleFeeBurn -Confirm:$false -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "NIGHTOWL peer 20100"
 ```
@@ -191,4 +239,5 @@ after you back up the keys.
 | `wallet_unreadable` | The miner key ACL or path in `start-node.cmd` |
 | Wrong chain | The `genesis` hash must be `000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942` |
 | Fee burn fails | `logs\fee-burn.log`; the fee key must be in `fee-wallets`; the API must answer on `8545` |
+| Node stops or height stalls | `logs\watchdog.log` shows restarts and alerts; `Get-ScheduledTask LoveriverEntangleWatchdog` |
 | Old data after a genesis change | Stop the task and move `C:\ProgramData\loveriver-entangle\data` aside |

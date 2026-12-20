@@ -30,6 +30,7 @@ import x10_fuse
 HERE = x10_fuse.HERE
 WEB = os.path.join(HERE, "build", "web")
 REMOTE_COPY = os.path.join(WEB, "remote")
+BACKUP_DIR = os.path.join(REMOTE_COPY, ".backups")
 
 def _derived(base, *parts):
     """A path under the account's home, or None: .env names the home, not this file."""
@@ -164,9 +165,22 @@ def remote_text(name, remote_dir=None):
     return data
 
 
-def compare():
+def _select_files(only=None):
+    files = managed_files()
+    if not only:
+        return files
+    unknown = sorted(set(only) - set(files))
+    if unknown:
+        raise SystemExit(
+            f"unknown file(s) for --only: {', '.join(unknown)}; choose from {', '.join(sorted(files))}"
+        )
+    return {name: files[name] for name in only}
+
+
+def compare(only=None):
     rows = []
-    for name, info in managed_files().items():
+    files = _select_files(only)
+    for name, info in files.items():
         text = remote_text(info["remote_file"], info["remote_dir"])
         if text is None:
             state = "missing"
@@ -208,14 +222,80 @@ def record(file_name, action, sha256, size):
         conn.close()
 
 
-def push(force=False):
+def _manifest_path(stamp):
+    return os.path.join(BACKUP_DIR, stamp, "manifest.json")
+
+
+def _read_manifest(stamp):
+    path = _manifest_path(stamp)
+    if not os.path.isfile(path):
+        return {"stamp": stamp, "files": {}}
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        data = {"stamp": stamp, "files": {}}
+    data.setdefault("files", {})
+    return data
+
+
+def _write_manifest(stamp, manifest):
+    path = _manifest_path(stamp)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=2, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def backup_stamps():
+    if not os.path.isdir(BACKUP_DIR):
+        return []
+    return sorted(
+        name for name in os.listdir(BACKUP_DIR)
+        if os.path.isfile(_manifest_path(name))
+    )
+
+
+def backup_remote(name, info, stamp):
+    """Keep the current remote copy of one file before it is replaced.
+
+    A file that is missing on the host is not backed up: rollback then leaves
+    it alone instead of deleting it.
+    """
+    text = remote_text(info["remote_file"], info["remote_dir"])
+    if text is None:
+        return False
+    raw = text.encode("utf-8")
+    folder = os.path.join(BACKUP_DIR, stamp, *name.split("/"))
+    os.makedirs(os.path.dirname(folder), exist_ok=True)
+    with open(folder, "wb") as fh:
+        fh.write(raw)
+    manifest = _read_manifest(stamp)
+    manifest["files"][name] = {
+        "remote_dir": info["remote_dir"],
+        "remote_file": info["remote_file"],
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "bytes": len(raw),
+        "path": os.path.relpath(folder, os.path.join(BACKUP_DIR, stamp)).replace(os.sep, "/"),
+    }
+    _write_manifest(stamp, manifest)
+    return True
+
+
+def push(force=False, only=None):
+    files = _select_files(only)
     changed = 0
-    states = {row["file"]: row for row in compare()}
-    for name, info in managed_files().items():
+    states = {row["file"]: row for row in compare(list(files))}
+    stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + str(os.getpid())
+    kept = []
+    for name, info in files.items():
         row = states.get(name)
         if row and row["state"] == "same" and not force:
             print(f"  {name}: already up to date")
             continue
+        if row and row["state"] != "missing":
+            if backup_remote(name, info, stamp):
+                kept.append(name)
         call(
             "Fileman",
             "save_file_content",
@@ -227,7 +307,55 @@ def push(force=False):
         print(f"  {name}: uploaded ({len(info['bytes'])} bytes)")
         record(name, "upload", info["sha256"], len(info["bytes"]))
         changed += 1
+    if kept:
+        print(f"  previous copies kept in backup {stamp}: {', '.join(sorted(kept))}")
     return changed
+
+
+def rollback(stamp=None, only=None):
+    """Put back the remote copies kept before the last upload (or a chosen one)."""
+    stamps = backup_stamps()
+    if not stamps:
+        raise SystemExit("no backup to roll back to")
+    if stamp is None:
+        stamp = stamps[-1]
+    elif stamp not in stamps:
+        raise SystemExit(f"no backup {stamp}; available: {', '.join(stamps)}")
+    manifest = _read_manifest(stamp)
+    names = sorted(manifest["files"])
+    if only:
+        unknown = sorted(set(only) - set(names))
+        if unknown:
+            raise SystemExit(f"backup {stamp} has no copy of: {', '.join(unknown)}")
+        names = only
+    if not names:
+        raise SystemExit(f"backup {stamp} has no files")
+    stamp_dir = os.path.realpath(os.path.join(BACKUP_DIR, stamp))
+    for name in names:
+        info = manifest["files"][name]
+        path = os.path.realpath(os.path.join(stamp_dir, *str(info["path"]).split("/")))
+        try:
+            inside = os.path.commonpath([stamp_dir, path]) == stamp_dir
+        except ValueError:
+            inside = False
+        if not inside:
+            raise SystemExit(f"backup {stamp} has an unsafe path for {name}")
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != info["sha256"]:
+            raise SystemExit(f"backup copy of {name} does not match its recorded hash")
+        call(
+            "Fileman",
+            "save_file_content",
+            dir=info["remote_dir"],
+            file=info["remote_file"],
+            content=raw.decode("utf-8"),
+            **{"from_charset": "UTF-8", "to_charset": "UTF-8"},
+        )
+        record(name, "rollback", digest, len(raw))
+        print(f"  {name}: restored from backup {stamp}")
+    return len(names)
 
 
 def api_local_files():
@@ -413,8 +541,8 @@ def verify():
     return 0 if ok else 1
 
 
-def cmd_status(_args):
-    rows = compare()
+def cmd_status(args):
+    rows = compare(getattr(args, "only", None))
     for row in rows:
         print(f"  {row['file']:<18} {row['state']:<8} local {row['local'][:12]}  remote {(row['remote'] or '-')[:12]}")
     differing = [r for r in rows if r["state"] != "same"]
@@ -423,8 +551,14 @@ def cmd_status(_args):
 
 
 def cmd_push(args):
-    changed = push(force=args.force)
+    changed = push(force=args.force, only=args.only)
     print(f"\n{changed} file(s) uploaded")
+    return 0
+
+
+def cmd_rollback(args):
+    count = rollback(stamp=args.stamp, only=args.only)
+    print(f"\n{count} file(s) restored")
     return 0
 
 
@@ -436,13 +570,27 @@ def cmd_verify(_args):
     return verify()
 
 
+def _only_list(value):
+    names = [part.strip() for part in value.split(",") if part.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError("expected one or more file names separated by commas")
+    return names
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Upload, download and verify the hosted web files.")
     sub = ap.add_subparsers(dest="command", required=True)
-    sub.add_parser("status").set_defaults(func=cmd_status)
+    status_cmd = sub.add_parser("status")
+    status_cmd.add_argument("--only", type=_only_list, help="check only these managed files")
+    status_cmd.set_defaults(func=cmd_status)
     push_cmd = sub.add_parser("push")
     push_cmd.add_argument("--force", action="store_true", help="upload even when the hash matches")
+    push_cmd.add_argument("--only", type=_only_list, help="upload only these managed files, for example nightowl.php,web9999/index.html")
     push_cmd.set_defaults(func=cmd_push)
+    rollback_cmd = sub.add_parser("rollback")
+    rollback_cmd.add_argument("--stamp", help="backup to restore; default is the newest")
+    rollback_cmd.add_argument("--only", type=_only_list, help="restore only these files from the backup")
+    rollback_cmd.set_defaults(func=cmd_rollback)
     sub.add_parser("pull").set_defaults(func=cmd_pull)
     sub.add_parser("verify").set_defaults(func=cmd_verify)
     args = ap.parse_args(argv)

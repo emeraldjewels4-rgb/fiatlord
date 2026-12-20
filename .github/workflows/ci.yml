@@ -24,3 +24,19 @@ jobs:
           bunx tsc -p chain/tsconfig.json --noEmit
       - name: Run chain tests
         run: cd chain && node --test --test-concurrency=1 test/*.test.ts
+
+  relay:
+    name: NIGHTOWL relay and X10 deploy tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: none
+      - name: Run relay and deploy regression tests
+        run: |
+          php -v
+          python3 test_nightowl_relay.py
+          python3 test_x10_deploy.py

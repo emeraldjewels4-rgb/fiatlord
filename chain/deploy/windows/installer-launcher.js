@@ -6,11 +6,12 @@ const PEER_PATTERN = /^([A-Za-z0-9._-]+):(\d{1,5})$/;
 
 function usage() {
   return [
-    "Usage: Install.exe [--peers <host:port[,host:port...]>] [--fee-wallet-key <path>] [--fee-burn-task]",
+    "Usage: Install.exe [--peers <host:port[,host:port...]>] [--fee-wallet-key <path>] [--fee-burn-task] [--no-mine]",
     "",
     "  --peers <list>             Comma-separated host:port seed peers.",
     "  --fee-wallet-key <path>    Path to nightowl.json for the fee wallet.",
     "  --fee-burn-task            Add the monthly fee-wallet burn task.",
+    "  --no-mine                  Follow the chain only, do not mine.",
     "  --help                     Show this help.",
   ].join("\n");
 }
@@ -48,10 +49,11 @@ function parseArgs(argv) {
   let peers = "";
   let feeWalletKey = "";
   let feeBurnTask = false;
+  let noMine = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h" || arg === "/?") {
-      return { help: true, peers: "", feeWalletKey: "", feeBurnTask: false };
+      return { help: true, peers: "", feeWalletKey: "", feeBurnTask: false, noMine: false };
     }
     if (arg === "--peers" || arg === "-Peers") {
       const value = argv[index + 1];
@@ -73,14 +75,16 @@ function parseArgs(argv) {
       feeWalletKey = normalizeFeeWalletKey(arg.slice("--fee-wallet-key=".length));
     } else if (arg === "--fee-burn-task" || arg === "-FeeBurnTask") {
       feeBurnTask = true;
+    } else if (arg === "--no-mine" || arg === "-NoMine") {
+      noMine = true;
     } else {
       throw new Error(`unknown option ${arg}\n${usage()}`);
     }
   }
-  return { help: false, peers, feeWalletKey, feeBurnTask };
+  return { help: false, peers, feeWalletKey, feeBurnTask, noMine };
 }
 
-function buildArgument({ script, directory, peers, feeWalletKey, feeBurnTask }) {
+function buildArgument({ script, directory, peers, feeWalletKey, feeBurnTask, noMine }) {
   const parts = [
     "-NoProfile",
     "-ExecutionPolicy",
@@ -94,6 +98,7 @@ function buildArgument({ script, directory, peers, feeWalletKey, feeBurnTask }) 
   if (peers) parts.push("-Peers", `"${peers}"`);
   if (feeWalletKey) parts.push("-FeeWalletKey", `"${feeWalletKey}"`);
   if (feeBurnTask) parts.push("-FeeBurnTask");
+  if (noMine) parts.push("-NoMine");
   return parts.join(" ");
 }
 
@@ -133,6 +138,7 @@ function main() {
     peers: options.peers,
     feeWalletKey,
     feeBurnTask: options.feeBurnTask,
+    noMine: options.noMine,
   });
   const command = `Start-Process -FilePath 'powershell.exe' -ArgumentList ${quote(argument)} -Verb RunAs -Wait`;
   const result = spawnSync(

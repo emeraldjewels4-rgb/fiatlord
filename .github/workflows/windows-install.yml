@@ -34,20 +34,25 @@ jobs:
           if ($PSVersionTable.PSVersion.Major -ne 5) {
             throw "Expected Windows PowerShell 5.1, got $($PSVersionTable.PSVersion)"
           }
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
+          foreach ($file in @(
             "chain/deploy/windows/install-service.ps1",
-            [ref]$tokens,
-            [ref]$errors
-          ) | Out-Null
-          if ($errors.Count -gt 0) {
-            $errors | ForEach-Object {
-              Write-Host ("{0}:{1} {2}" -f $_.Extent.StartLineNumber, $_.Extent.StartColumnNumber, $_.Message)
+            "chain/deploy/windows/watchdog.ps1"
+          )) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              $file,
+              [ref]$tokens,
+              [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object {
+                Write-Host ("{0}:{1}:{2} {3}" -f $file, $_.Extent.StartLineNumber, $_.Extent.StartColumnNumber, $_.Message)
+              }
+              throw "$($errors.Count) parse error(s) in $file"
             }
-            throw "$($errors.Count) parse error(s) in install-service.ps1"
+            Write-Host "PowerShell $($PSVersionTable.PSVersion) parsed $file"
           }
-          Write-Host "PowerShell $($PSVersionTable.PSVersion) parsed install-service.ps1"
 
       - name: Check branch zip and config URLs
         shell: powershell
@@ -130,6 +135,15 @@ jobs:
               -FeeBurnTask
 
             $startTask = Get-ScheduledTask -TaskName "LoveriverEntangle" -ErrorAction Stop
+            $watchTask = Get-ScheduledTask -TaskName "LoveriverEntangleWatchdog" -ErrorAction Stop
+            $watchFile = Join-Path $dataDir "watchdog.ps1"
+            if (-not (Test-Path $watchFile)) { throw "watchdog.ps1 was not written: $watchFile" }
+            if (-not (Select-String -Path $watchFile -Pattern "api/status" -Quiet)) {
+              throw "watchdog.ps1 does not read /api/status."
+            }
+            if (@($watchTask.Actions)[0].Execute -notlike "*powershell.exe*") {
+              throw "The watchdog task does not run powershell.exe."
+            }
             $burnTask = Get-ScheduledTask -TaskName "LoveriverEntangleFeeBurn" -ErrorAction Stop
             $burnFile = Join-Path $installDir "chain\burn-fees.cmd"
             if (-not (Test-Path $burnFile)) { throw "burn-fees.cmd was not written: $burnFile" }
@@ -186,6 +200,7 @@ jobs:
           } finally {
             Stop-ScheduledTask -TaskName "LoveriverEntangle" -ErrorAction SilentlyContinue
             Unregister-ScheduledTask -TaskName "LoveriverEntangle" -Confirm:$false -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName "LoveriverEntangleWatchdog" -Confirm:$false -ErrorAction SilentlyContinue
             Stop-ScheduledTask -TaskName "LoveriverEntangleFeeBurn" -ErrorAction SilentlyContinue
             Unregister-ScheduledTask -TaskName "LoveriverEntangleFeeBurn" -Confirm:$false -ErrorAction SilentlyContinue
           }

@@ -552,6 +552,14 @@
       /* ---------------------------------------------------- Loveriver Entangle */
 
       const NIGHTOWL_DECIMALS = 8;
+      const NIGHTOWL_REFRESH_MS = 30_000;
+      const NIGHTOWL_TICK_MS = 5_000;
+      const NIGHTOWL_STALE_MS = 90_000;
+      let nightowlLastOk = 0;
+      let nightowlLastError = false;
+      let nightowlLoading = false;
+      let nightowlRefreshTimer = null;
+      let nightowlTickTimer = null;
 
       /** Format a base-unit integer string as NIGHTOWL without floating point. */
       function formatNightowl(baseUnits) {
@@ -577,7 +585,38 @@
         return tr;
       }
 
+      function nightowlAge(ms) {
+        const seconds = Math.max(0, Math.round(ms / 1000));
+        if (seconds < 5) return 'just now';
+        if (seconds < 60) return `${seconds}s ago`;
+        return `${Math.floor(seconds / 60)}m ${seconds % 60}s ago`;
+      }
+
+      function updateNightowlStatus() {
+        const status = $('nightowl-status');
+        if (!status || !nightowlLastOk) return;
+        const age = Date.now() - nightowlLastOk;
+        const when = new Date(nightowlLastOk).toLocaleString();
+        if (age > NIGHTOWL_STALE_MS) {
+          status.textContent = `stale — last good read ${when} (${nightowlAge(age)})`;
+          status.classList.add('warn');
+        } else if (nightowlLastError) {
+          status.textContent = `unavailable — showing last good read from ${when}`;
+          status.classList.add('warn');
+        } else {
+          status.textContent = `read ${when} · updated ${nightowlAge(age)}`;
+          status.classList.remove('warn');
+        }
+      }
+
       function renderNightowlError(error) {
+        const status = $('nightowl-status');
+        nightowlLastError = true;
+        if (nightowlLastOk) {
+          // Keep the last good table and say that it is old, rather than wiping it.
+          updateNightowlStatus();
+          return;
+        }
         const body = $('nightowl').querySelector('tbody');
         const tr = document.createElement('tr');
         const td = document.createElement('td');
@@ -586,7 +625,8 @@
         td.textContent = `the chain relay did not answer: ${error?.message ?? error}`;
         tr.appendChild(td);
         body.replaceChildren(tr);
-        $('nightowl-status').textContent = 'unavailable';
+        status.textContent = 'unavailable';
+        status.classList.add('warn');
       }
 
       function applyNightowl(payload) {
@@ -611,17 +651,46 @@
           nightowlRow('Last read', when, 'Time the host relay read the node.', false),
         ];
         $('nightowl').querySelector('tbody').replaceChildren(...rows);
-        $('nightowl-status').textContent = `read ${when}`;
+        nightowlLastOk = Date.now();
+        nightowlLastError = false;
+        updateNightowlStatus();
       }
 
       async function loadNightowl() {
+        if (nightowlLoading) return;
+        nightowlLoading = true;
         try {
-          const response = await fetch('/nightowl.php', { headers: { Accept: 'application/json' } });
+          const response = await fetch('/nightowl.php', { headers: { Accept: 'application/json' }, cache: 'no-store' });
           applyNightowl(await readJson(response, '/nightowl.php'));
         } catch (error) {
           renderNightowlError(error);
+        } finally {
+          nightowlLoading = false;
         }
       }
+
+      function nightowlAutoRefresh(on) {
+        if (nightowlRefreshTimer !== null) {
+          clearInterval(nightowlRefreshTimer);
+          nightowlRefreshTimer = null;
+        }
+        if (nightowlTickTimer !== null) {
+          clearInterval(nightowlTickTimer);
+          nightowlTickTimer = null;
+        }
+        if (!on) return;
+        nightowlRefreshTimer = setInterval(() => loadNightowl(), NIGHTOWL_REFRESH_MS);
+        nightowlTickTimer = setInterval(updateNightowlStatus, NIGHTOWL_TICK_MS);
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          nightowlAutoRefresh(false);
+        } else {
+          loadNightowl();
+          nightowlAutoRefresh(true);
+        }
+      });
 
       /* ---------------------------------------------------------------- chains */
 
@@ -1770,6 +1839,7 @@
 
       loadStatus();
       loadNightowl();
+      if (!document.hidden) nightowlAutoRefresh(true);
       loadChains();
       loadMonero();
       loadCoinsDb();

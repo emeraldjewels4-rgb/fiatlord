@@ -91,6 +91,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $TaskName = "LoveriverEntangle"
+$WatchTaskName = "LoveriverEntangleWatchdog"
 $BurnTaskName = "LoveriverEntangleFeeBurn"
 $Repo = "https://github.com/emeraldjewels4-rgb/fiatlord.git"
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -438,6 +439,38 @@ $settings = New-ScheduledTaskSettingsSet `
 $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
 
+Write-Step "Registering the watchdog task"
+$watchdogFile = Join-Path $PSScriptRoot "watchdog.ps1"
+if (-not (Test-Path $watchdogFile)) {
+  $watchdogFile = Join-Path $chainDir "deploy\windows\watchdog.ps1"
+}
+if (-not (Test-Path $watchdogFile)) {
+  $watchdogUrl = "https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/$Branch/chain/deploy/windows/watchdog.ps1"
+  $watchdogFile = Join-Path $env:TEMP ("nightowl-watchdog-" + [guid]::NewGuid().ToString("N") + ".ps1")
+  Invoke-WebRequest -Uri $watchdogUrl -OutFile $watchdogFile -UseBasicParsing
+}
+$watchdogTemplate = Get-Content -Path $watchdogFile -Raw -Encoding UTF8
+$watchdogSource = $watchdogTemplate.Replace("__DATA_DIR__", $DataDir).Replace("__RPC_PORT__", [string]$RpcPort).Replace("__TASK_NAME__", $TaskName)
+$watchdogPath = Join-Path $DataDir "watchdog.ps1"
+Set-Content -Path $watchdogPath -Value $watchdogSource -Encoding ASCII
+$watchAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$watchdogPath`""
+$watchTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
+$watchSettings = New-ScheduledTaskSettingsSet `
+  -AllowStartIfOnBatteries `
+  -DontStopIfGoingOnBatteries `
+  -StartWhenAvailable `
+  -MultipleInstances IgnoreNew `
+  -ExecutionTimeLimit (New-TimeSpan -Minutes 4)
+Register-ScheduledTask -TaskName $WatchTaskName -Action $watchAction -Trigger $watchTrigger -Settings $watchSettings -Principal $principal -Force | Out-Null
+
+try {
+  & powercfg.exe /change standby-timeout-ac 0 | Out-Null
+  & powercfg.exe /change hibernate-timeout-ac 0 | Out-Null
+  Write-Host "Sleep and hibernate are off while the server is on AC power."
+} catch {
+  Write-Warning "Could not change sleep settings. Set sleep to Never by hand."
+}
+
 if ($OpenFirewall) {
   Write-Step "Opening TCP $P2PPort in Windows Firewall"
   $ruleName = "NIGHTOWL peer $P2PPort"
@@ -540,6 +573,8 @@ Write-Host "  log        $(Join-Path $DataDir 'logs\node.log')"
 if ($FeeBurnTask) {
   Write-Host "  burn       $BurnTaskName (day 1, 03:00; logs\fee-burn.log)"
 }
+Write-Host "  watchdog   $WatchTaskName (every 5 min; logs\watchdog.log)"
 Write-Host ""
 Write-Host "Back up $(Join-Path $DataDir 'miner.json'). It is the only copy of the node key."
+Write-Host "For an encrypted backup of keys and data, see chain\scripts\backup.mjs."
 Write-Host "Open TCP $P2PPort in the VPS provider firewall too, if it has one."

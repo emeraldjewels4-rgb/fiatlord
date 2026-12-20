@@ -28,9 +28,11 @@ npx --yes @yao-pkg/pkg \
   "$HERE/installer-launcher.js"
 
 cp "$HERE/install-service.ps1" "$OUT/install-service.ps1"
+cp "$HERE/watchdog.ps1" "$OUT/watchdog.ps1"
 cp "$ROOT/chain/package.json" "$ROOT/chain/package-lock.json" "$ROOT/chain/chain.config.json" "$OUT/chain/"
 cp "$ROOT/chain/tsconfig.json" "$OUT/chain/"
 cp -R "$ROOT/chain/src" "$OUT/chain/src"
+cp -R "$ROOT/chain/scripts" "$OUT/chain/scripts"
 
 cat > "$OUT/README.txt" <<'EOF'
 NIGHTOWL (Loveriver Entangle) Windows installer
@@ -48,13 +50,19 @@ Options (run from Command Prompt or PowerShell in this folder):
   Install.exe --fee-burn-task
   Install.exe --fee-wallet-key C:\keys\nightowl.json --fee-burn-task
   Install.exe --peers 93.127.143.110:20100,203.0.113.5:20100 --fee-wallet-key C:\keys\nightowl.json --fee-burn-task
+  Install.exe --no-mine --peers 93.127.143.110:20100
 
 `--peers` passes comma-separated host:port seed peers to install-service.ps1.
 `--fee-wallet-key` passes a path to nightowl.json as -FeeWalletKey; the script
 copies it to C:\ProgramData\loveriver-entangle\fee-wallets\nightowl.json.
 `--fee-burn-task` adds the monthly fee-wallet burn task. The burn deletes each
-fee-wallet key after a confirmed transfer. Install.exe passes -OpenFirewall
-always; without --peers the node starts with no seed peers.
+fee-wallet key after a confirmed transfer. `--no-mine` installs a node that
+follows the chain and does not mine. Install.exe passes -OpenFirewall always;
+without --peers the node starts with no seed peers.
+
+The installer registers a watchdog task that restarts the node when the API
+stops answering or the height stops rising, and turns off sleep on AC power.
+The watchdog writes to C:\ProgramData\loveriver-entangle\logs\watchdog.log.
 
 The installer needs internet access for Node.js 24 and npm packages. It keeps
 data, the miner key and the fee key under C:\ProgramData\loveriver-entangle.
@@ -66,7 +74,13 @@ The API stays on http://127.0.0.1:8545 (loopback only). Open TCP 20100 in the
 VPS provider firewall too.
 
 Back up C:\ProgramData\loveriver-entangle\miner.json. It is the only copy of
-the node key.
+the node key. For an encrypted backup of the keys and chain data, run:
+
+  set NIGHTOWL_BACKUP_PASSPHRASE=<long passphrase>
+  node chain\scripts\backup.mjs create --source C:\ProgramData\loveriver-entangle --out D:\backups\nightowl.bak
+
+Restore with: node chain\scripts\backup.mjs restore --in D:\backups\nightowl.bak --dest C:\restore-test
+Do not write the passphrase into a file or pass it on the command line.
 EOF
 
 (

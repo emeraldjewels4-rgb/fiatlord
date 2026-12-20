@@ -15,6 +15,7 @@ interface ParsedArgs {
   peers: string;
   feeWalletKey: string;
   feeBurnTask: boolean;
+  noMine: boolean;
 }
 
 interface BuildArgumentOptions {
@@ -23,6 +24,7 @@ interface BuildArgumentOptions {
   peers: string;
   feeWalletKey: string;
   feeBurnTask: boolean;
+  noMine?: boolean;
 }
 
 interface Launcher {
@@ -45,6 +47,7 @@ test("parseArgs returns defaults and parses --peers", () => {
     peers: "",
     feeWalletKey: "",
     feeBurnTask: false,
+    noMine: false,
   });
   assert.equal(
     launcher.parseArgs(["--peers", "93.127.143.110:20100, 203.0.113.5:20100"]).peers,
@@ -90,8 +93,15 @@ test("parseArgs handles --help", () => {
       peers: "",
       feeWalletKey: "",
       feeBurnTask: false,
+      noMine: false,
     });
   }
+});
+
+test("parseArgs sets --no-mine", () => {
+  assert.equal(launcher.parseArgs(["--no-mine"]).noMine, true);
+  assert.equal(launcher.parseArgs(["-NoMine"]).noMine, true);
+  assert.equal(launcher.parseArgs([]).noMine, false);
 });
 
 test("parseArgs rejects invalid peers", () => {
@@ -156,6 +166,10 @@ test("buildArgument passes options to install-service.ps1", () => {
       feeBurnTask: true,
     }),
     '-NoProfile -ExecutionPolicy Bypass -File "C:\\pkg\\install-service.ps1" -SourceRoot "C:\\pkg" -OpenFirewall -Peers "93.127.143.110:20100" -FeeWalletKey "C:\\keys\\nightowl.json" -FeeBurnTask',
+  );
+  assert.equal(
+    launcher.buildArgument({ ...base, noMine: true }),
+    '-NoProfile -ExecutionPolicy Bypass -File "C:\\pkg\\install-service.ps1" -SourceRoot "C:\\pkg" -OpenFirewall -NoMine',
   );
 });
 

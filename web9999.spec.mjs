@@ -14,6 +14,7 @@ const origin = 'http://web9999.test';
  * fetch and JSON handling in Chromium.
  */
 async function openPage(page, options = {}) {
+  if (options.fakeClock) await page.clock.install();
   await page.addInitScript(() => {
     try {
       localStorage.clear();
@@ -22,6 +23,7 @@ async function openPage(page, options = {}) {
     }
   });
 
+  let nightowlReads = 0;
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
@@ -37,6 +39,14 @@ async function openPage(page, options = {}) {
     }
     if (pathname === '/api/hub/health' && options.hubHealth) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(options.hubHealth) });
+    }
+    if (pathname === '/nightowl.php' && options.nightowl !== undefined) {
+      const reply = typeof options.nightowl === 'function'
+        ? options.nightowl(nightowlReads++)
+        : options.nightowl;
+      const status = reply?.status ?? (reply ? 200 : 503);
+      const body = reply?.body ?? reply ?? { ok: false, error: 'the chain node did not answer' };
+      return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     }
     return route.fulfill({
       status: 404,
@@ -82,6 +92,61 @@ test('rapid Space presses advance to unique consecutive blocks', async ({ page }
 
   expect(rows.map((row) => row.block)).toEqual([5, 4, 3, 2, 1]);
   expect(new Set(rows.map((row) => row.hash)).size).toBe(5);
+});
+
+const NIGHTOWL_PAYLOAD = {
+  ok: true,
+  chain: {
+    name: 'Loveriver Entangle',
+    id: 'loveriver-entangle-1',
+    head: 42,
+    genesisHash: '000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942',
+  },
+  coin: {
+    symbol: 'NIGHTOWL',
+    decimals: 8,
+    supply: '9998999990001000000000',
+    blockReward: '100000000',
+    accounts: 9999,
+  },
+  readAt: 1797000000,
+};
+
+test('nightowl table shows chain and coin from the relay', async ({ page }) => {
+  await openPage(page, { nightowl: NIGHTOWL_PAYLOAD });
+
+  const table = page.locator('#nightowl tbody');
+  await expect(table).toContainText('Loveriver Entangle · loveriver-entangle-1');
+  await expect(table).toContainText('99,989,999,900,010');
+  await expect(table).toContainText('1 NIGHTOWL');
+  await expect(table).toContainText('9,999');
+  await expect(table).toContainText('000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942');
+  await expect(page.locator('#nightowl-status')).toContainText('read');
+});
+
+test('nightowl relay error shows an error row when no data was read', async ({ page }) => {
+  await openPage(page, { nightowl: () => null });
+
+  await expect(page.locator('#nightowl tbody')).toContainText('the chain relay did not answer');
+  await expect(page.locator('#nightowl-status')).toHaveText('unavailable');
+});
+
+test('nightowl table refreshes, keeps last data on failure and marks it stale', async ({ page }) => {
+  await openPage(page, {
+    fakeClock: true,
+    nightowl: (reads) => (reads === 0 ? NIGHTOWL_PAYLOAD : null),
+  });
+
+  const status = page.locator('#nightowl-status');
+  await expect(page.locator('#nightowl tbody')).toContainText('9,999');
+  await expect(status).toContainText('read');
+
+  await page.clock.fastForward(31_000);
+  await expect(status).toContainText('unavailable — showing last good read');
+  await expect(page.locator('#nightowl tbody')).toContainText('9,999');
+
+  await page.clock.fastForward(66_000);
+  await expect(status).toContainText('stale — last good read');
 });
 
 test('stale hub health shows the stale marker and snapshot age', async ({ page }) => {
