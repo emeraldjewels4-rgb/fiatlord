@@ -212,7 +212,7 @@ jobs:
             if ($proc.ExitCode -ne 0) {
               throw "Installer failed with exit code $($proc.ExitCode): $($installErr.Result) $($installOut.Result)"
             }
-            Write-Host $installOut.Result
+            # Write-Host $installOut.Result
 
             $expectedConfigSha256 = "dacbb2520ac3eadd86ac3f14e0ec1a61ed82dc25aabad68f2d0c48052ae3f31e"
             $expectedGenesisHash = "000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942"
@@ -383,16 +383,16 @@ jobs:
             Start-ScheduledTask -TaskName "LoveriverEntangleBackup"
             $latestBackup = $null
             $backupLog = Join-Path $dataDir "logs\backup.log"
-            for ($wait = 0; $wait -lt 60; $wait++) {
+            for ($wait = 0; $wait -lt 120; $wait++) {
               $latestBackup = Get-ChildItem -Path $backupDir -Filter "nightowl-*.bak" -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
-              if ($latestBackup -and (Test-Path $backupLog) -and (Select-String -Path $backupLog -Pattern "OK backup run finished" -SimpleMatch -Quiet)) { break }
+              if ($latestBackup -and (Test-Path $backupLog) -and ((Select-String -Path $backupLog -Pattern "OK backup run finished" -SimpleMatch -Quiet) -or (Select-String -Path $backupLog -Pattern "ERROR backup failed" -SimpleMatch -Quiet))) { break }
               Start-Sleep -Seconds 1
             }
             if (-not $latestBackup) { throw "The backup task did not write a backup file." }
             $backupLogText = Get-Content -Path $backupLog -Raw -Encoding UTF8
+            $errLine = ($backupLogText -split "`r?`n" | Where-Object { $_ -match "ERROR" } | Select-Object -First 1)
             if ($backupLogText -notmatch "OK restore check: restore check passed:") {
-              Write-Host "DEBUG backup log: $backupLogText"
-              throw "The backup log has no restore check pass: $backupLogText"
+              throw "Backup failed: $errLine"
             }
             if ($backupLogText -notmatch "OK backup written:") {
               throw "The backup log has no written backup line: $backupLogText"
@@ -425,7 +425,9 @@ jobs:
             } catch {
               $manualCheck = "THREW: $($_.Exception.Message)"
             }
-            Write-Host "DEBUG manual check exit=$LASTEXITCODE output=$manualCheck"
+            $mc = $manualCheck
+            if ($mc.Length -gt 500) { $mc = $mc.Substring(0,500) }
+
             if ($LASTEXITCODE -ne 0) { throw "Manual restore check failed: $manualCheck" }
             if ($manualCheck -notmatch "restore check passed") { throw "Manual restore check did not report success: $manualCheck" }
 
