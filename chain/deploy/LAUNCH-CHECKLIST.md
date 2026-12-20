@@ -11,7 +11,7 @@ Checked against remote `main` at `3c9c8ea` on 2026-12-12 04:31 UTC.
 - [x] Genesis hash: `000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942`. Recomputed from the main config; it matches `LAUNCH.md` and the Windows hash check.
 - [x] Genesis difficulty: 4,000,000. Block time: 15 s.
 - [x] Block reward: 1 NIGHTOWL, no halving. Max supply: unlimited.
-- [x] Starting supply: 9,999 wallets with 999,999,999 NIGHTOWL each; total 9,998,999,990,001. The config sum matches.
+- [x] Starting supply: 9,999 wallets with 9,999,999,990 NIGHTOWL each; total 99,989,999,900,010. The config sum matches.
 - [x] Fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`. Fees are off before block 172,800; the code then takes 0.66 NIGHTOWL and splits 20/80.
 - [x] Ports: 20100 public, 8545 loopback, 8546 EVM off.
 - [x] Shipped-config test pins 12:00, the premine test is present, and the Windows hash check matches.

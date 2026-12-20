@@ -217,9 +217,9 @@ if ($Check) {
     if ($wrong -ne 0) { $problems += "wallet amount" }
     if ($unique -ne 9999) { $problems += "duplicate addresses" }
     if ($null -ne $cfg.genesis.maxSupply) { $problems += "max supply" }
-    if ($cfg.fees.enabled) { $problems += "fees enabled" }
+    if (-not $cfg.fees.enabled) { $problems += "fees disabled" }
     if ([string]::IsNullOrWhiteSpace($cfg.fees.wallets.nightowl)) { $problems += "fee wallet" }
-    $detail = "chain $($cfg.chainId); $($allocations.Count) wallets; $unique unique; 999999999 NIGHTOWL each; total $total units; maxSupply $(if ($null -eq $cfg.genesis.maxSupply) { 'none' } else { $cfg.genesis.maxSupply }); fees $(if ($cfg.fees.enabled) { 'on' } else { 'off' })"
+    $detail = "chain $($cfg.chainId); $($allocations.Count) wallets; $unique unique; 9999999990 NIGHTOWL each; total $total units; maxSupply $(if ($null -eq $cfg.genesis.maxSupply) { 'none' } else { $cfg.genesis.maxSupply }); fees $(if ($cfg.fees.enabled) { 'on' } else { 'off' })"
     if ($problems.Count -gt 0) { $detail = "problems: $($problems -join ', '); $detail" }
     $results += [pscustomobject]@{
       Check = "chain.config.json"

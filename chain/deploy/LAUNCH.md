@@ -8,14 +8,14 @@
 - Genesis difficulty: 4,000,000
 - Block reward: 1 NIGHTOWL, no halving
 - Max supply: unlimited, no cap
-- Starting supply: 9,998,999,990,001 NIGHTOWL: 9,999 wallets hold 999,999,999 NIGHTOWL each
+- Starting supply: 99,989,999,900,010 NIGHTOWL: 9,999 wallets hold 9,999,999,990 NIGHTOWL each
 - Fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
 - Protocol fee: none before block 172,800; 0.66 NIGHTOWL from block 172,800
 - Genesis time: 2026-12-12 12:00:00 UTC
 
 ## Starting balances
 
-The first block credits 9,999 addresses with 999,999,999 NIGHTOWL each. The total is 9,998,999,990,001 NIGHTOWL.
+The first block credits 9,999 addresses with 9,999,999,990 NIGHTOWL each. The total is 99,989,999,900,010 NIGHTOWL.
 
 The addresses are in `chain.config.json`. The private keys are in `chain/keys/generated/users/` on the deploy machine. They are not in git.
 

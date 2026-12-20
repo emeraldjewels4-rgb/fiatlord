@@ -25,7 +25,7 @@ It checks:
 - Node.js 24. It does not install it.
 - At least 1 GB free on the install drive and the system drive.
 - TCP `20100` and `8545` are not in use. The installer itself stops with an error when either port is busy.
-- `chain.config.json`: chain id, 9,999 unique wallets at 999,999,999 NIGHTOWL each, no supply cap, fees off and a fee wallet.
+- `chain.config.json`: chain id, 9,999 unique wallets at 9,999,999,990 NIGHTOWL each, no supply cap, fees on and a NIGHTOWL fee wallet.
 
 It reads `InstallDir\chain\chain.config.json` if that file exists. Otherwise it reads the config from the branch.
 
