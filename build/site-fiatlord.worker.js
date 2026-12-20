@@ -264,7 +264,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "1be00fc0d022";
+const WORKER_ID = "9df6996541fe";
 const VERSION_PATH = "/api/version";
 const HEALTH_PATH = "/api/health";
 
@@ -1216,6 +1216,80 @@ export async function supabaseSessionRoute(request, env) {
   }
 }
 
+const SUPABASE_DATABASE_CACHE_MS = 15_000;
+// One upstream check per configuration, reused briefly so public calls cannot
+// spend the project's Data API quota. A changed URL or key is checked at once.
+let supabaseDatabaseCache = null;
+
+function supabaseDatabaseSettings(env) {
+  const url = typeof env?.SUPABASE_URL === "string" ? env.SUPABASE_URL.trim() : "";
+  const key = typeof env?.SUPABASE_SECRET_KEY === "string" ? env.SUPABASE_SECRET_KEY.trim() : "";
+  if (!url || !key || !/^https?:\/\//i.test(url)) return null;
+  return { url, key };
+}
+
+// Server-side Supabase client for Postgres through the Data API. The secret
+// key bypasses Row Level Security, so it must stay in Worker secrets and must
+// never be sent to a page. Returns null when the URL or key is missing.
+export function supabaseDatabaseClient(env) {
+  const settings = supabaseDatabaseSettings(env);
+  if (!settings) return null;
+  try {
+    return createClient(settings.url, settings.key, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      db: { retry: false, timeout: 8000 },
+    });
+  } catch {
+    return null;
+  }
+}
+
+// Check the Supabase database connection without returning data. PostgREST's
+// OpenAPI description needs a secret key and a reachable Postgres database;
+// the description is discarded so no table names or rows leave the Worker.
+// `now` lets the checks cover the short cache without waiting.
+export async function supabaseDatabaseRoute(request, env, now = Date.now()) {
+  const privateHeaders = { "cache-control": "private, no-store" };
+  if (request.method !== "GET") {
+    return json({ ok: false, error: "method not allowed" }, 405, privateHeaders);
+  }
+  const settings = supabaseDatabaseSettings(env);
+  const client = supabaseDatabaseClient(env);
+  if (!settings || !client) {
+    return json({ ok: false, error: "Supabase database is not configured" }, 503, privateHeaders);
+  }
+  const configId = `${settings.url}\u0000${settings.key}`;
+  if (supabaseDatabaseCache && supabaseDatabaseCache.configId === configId) {
+    const age = now - supabaseDatabaseCache.at;
+    if (age >= 0 && age < SUPABASE_DATABASE_CACHE_MS) {
+      return json(supabaseDatabaseCache.body, supabaseDatabaseCache.status, privateHeaders);
+    }
+  }
+  const checkedAt = new Date(now).toISOString();
+  let status;
+  let body;
+  try {
+    const { error, status: upstreamStatus } = await client.getOpenApiSpec();
+    if (error) {
+      const rejected = upstreamStatus === 401 || upstreamStatus === 403;
+      status = 502;
+      body = {
+        ok: false,
+        error: rejected ? "Supabase database rejected the configured key" : "Supabase database unavailable",
+        checkedAt,
+      };
+    } else {
+      status = 200;
+      body = { ok: true, database: { connected: true }, checkedAt };
+    }
+  } catch {
+    status = 502;
+    body = { ok: false, error: "Supabase database unavailable or misconfigured", checkedAt };
+  }
+  supabaseDatabaseCache = { configId, at: now, status, body };
+  return json(body, status, privateHeaders);
+}
+
 // --- AI advisor --------------------------------------------------------------
 //
 // Read-only helper for the dashboard. It sends a short question plus the latest
@@ -1520,6 +1594,9 @@ export default {
     const path = pathname.toLowerCase();
     if (path === "/api/supabase/session" || path === "/api/supabase/session/") {
       return supabaseSessionRoute(request, env);
+    }
+    if (path === "/api/supabase/database" || path === "/api/supabase/database/") {
+      return supabaseDatabaseRoute(request, env);
     }
     if (path === HEALTH_PATH || path === `${HEALTH_PATH}/`) {
       try {

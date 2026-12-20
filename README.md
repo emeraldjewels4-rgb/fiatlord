@@ -49,21 +49,38 @@ with Supabase Auth and returns only the verified user ID. This endpoint does not
 create accounts, add a login screen, or change the existing D1/MariaDB storage.
 No Supabase schema is assumed.
 
+The Worker also provides `GET /api/supabase/database` as a server-side database
+connection check. Set `SUPABASE_SECRET_KEY` to a secret key (`sb_secret_...`) from
+Supabase Project Settings → API Keys; the legacy `service_role` key works as the
+value too. The route asks the Supabase Data API for its OpenAPI description with
+that key, discards the description, and returns
+`{ok:true,database:{connected:true},checkedAt}` when the key works and Postgres
+answers. It returns 503 when `SUPABASE_URL` or `SUPABASE_SECRET_KEY` is missing,
+and 502 when the key is rejected or the database is unreachable. A changed URL or
+key is checked at once; the same answer is reused for 15 seconds so public calls
+do not spend the project's API quota. The secret key stays in the Worker and is
+never returned. A publishable key cannot run this check, so it stays the key for
+`/api/supabase/session`. No table or schema is assumed. The exported
+`supabaseDatabaseClient(env)` helper returns the same server-side client for
+table queries.
+
 Install with `npm ci`. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` from
-Supabase Project Settings → API; `.env.example` documents their names. For local
-Wrangler development, copy the example to the ignored `.dev.vars` file and fill
-in your own project values. In hosting, configure the same names as Worker
-variables/secrets. A service-role key is not needed. Missing configuration returns
-503 for authenticated requests; missing or invalid tokens return 401. Responses
-are private and never cached.
+Supabase Project Settings → API, and `SUPABASE_SECRET_KEY` for database access;
+`.env.example` documents their names. For local Wrangler development, copy the
+example to the ignored `.dev.vars` file and fill in your own project values. In
+hosting, configure the same names as Worker variables/secrets. A service-role key
+is not needed for the session route. Missing configuration returns 503 for
+authenticated requests; missing or invalid tokens return 401. Responses are
+private and never cached.
 
 Run `npm run test:supabase` and `node build/check_site_worker.mjs` to verify locally.
 Run `npm run build:worker` before using `build/site-fiatlord.deploy.json`: it now
 uploads the bundled Worker, including the pinned Supabase SDK. The staging check
 (`make_site_fiatlord.py --check`) fails when the bundle is missing or its Worker
 id does not match the source. Wrangler's normal build bundles the source
-entrypoint automatically. This setup does not deploy or
-contact a live Supabase project until a token is submitted to the endpoint.
+entrypoint automatically. This setup does not deploy or contact a live Supabase
+project until a token is submitted to the session endpoint or the database check
+is called.
 
 ### AI advisor
 
