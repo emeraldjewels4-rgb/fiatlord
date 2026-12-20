@@ -391,8 +391,10 @@ jobs:
             if (-not $latestBackup) { throw "The backup task did not write a backup file." }
             $backupLogText = Get-Content -Path $backupLog -Raw -Encoding UTF8
             if ($backupLogText -notmatch "OK restore check: restore check passed:") {
-              Write-Host "DEBUG backup log: $backupLogText"
-              throw "The backup log has no restore check pass: $backupLogText"
+              $tail = $backupLogText
+              if ($tail.Length -gt 800) { $tail = $tail.Substring($tail.Length - 800) }
+              Write-Host "DEBUG backup log tail: $tail"
+              throw "The backup log has no restore check pass (tail): $tail"
             }
             if ($backupLogText -notmatch "OK backup written:") {
               throw "The backup log has no written backup line: $backupLogText"
@@ -425,7 +427,9 @@ jobs:
             } catch {
               $manualCheck = "THREW: $($_.Exception.Message)"
             }
-            Write-Host "DEBUG manual check exit=$LASTEXITCODE output=$manualCheck"
+            $mc = $manualCheck
+            if ($mc.Length -gt 500) { $mc = $mc.Substring(0,500) }
+            Write-Host "DEBUG manual check exit=$LASTEXITCODE output=$mc"
             if ($LASTEXITCODE -ne 0) { throw "Manual restore check failed: $manualCheck" }
             if ($manualCheck -notmatch "restore check passed") { throw "Manual restore check did not report success: $manualCheck" }
 
