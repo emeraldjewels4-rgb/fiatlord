@@ -748,7 +748,10 @@ if ($BackupTask) {
     } finally {
       $stdinReader.Close()
     }
-    if ($null -ne $backupPlain) { $backupPlain = $backupPlain.TrimEnd([char[]]@("`r", "`n")) }
+    if ($null -ne $backupPlain) {
+      if ($backupPlain.Length -gt 0 -and $backupPlain[0] -eq [char]0xFEFF) { $backupPlain = $backupPlain.Substring(1) }
+      $backupPlain = $backupPlain.TrimEnd([char[]]@("`r", "`n"))
+    }
   } else {
     if ([Console]::IsInputRedirected) {
       throw "The backup passphrase needs an interactive console. Use -BackupPassphraseStdin from a pipe for automation."

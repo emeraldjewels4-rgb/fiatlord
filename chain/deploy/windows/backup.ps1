@@ -111,6 +111,7 @@ function Read-BackupPassphraseFromStdin {
     $stdinReader.Close()
   }
   if ($null -eq $text) { return "" }
+  if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
   return $text.TrimEnd([char[]]@("`r", "`n"))
 }
 
@@ -276,6 +277,7 @@ function Invoke-BackupNode {
   $info.RedirectStandardInput = $true
   $info.RedirectStandardOutput = $true
   $info.RedirectStandardError = $true
+  $info.StandardInputEncoding = New-Object System.Text.UTF8Encoding($false)
   $process = New-Object System.Diagnostics.Process
   $process.StartInfo = $info
   if (-not $process.Start()) {
@@ -378,7 +380,6 @@ function Invoke-BackupRun {
     Write-BackupLog "OK backup run finished"
     return 0
   } catch {
-    Write-Host "DEBUG backup failed: $($_.Exception.Message)"
     Write-BackupLog "ERROR backup failed: $($_.Exception.Message)"
     return 1
   }
