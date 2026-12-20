@@ -156,7 +156,11 @@ Invoke-Test "a scheduled run creates an encrypted backup and passes the restore 
   Assert-Equal 3 $script:backupKeep "the keep limit is unchanged"
 
   $backupScript = Join-Path $repoChainDir (Join-Path "scripts" "backup.mjs")
-  $verifyOut = $script:MockPassphrase | & $nodeExe $backupScript check --in $backupFile --source $testData --require miner.json --require data --match miner.json --match fee-wallets --passphrase-stdin 2>&1 | Out-String
+  try {
+    $verifyOut = $script:MockPassphrase | & $nodeExe $backupScript check --in $backupFile --source $testData --require miner.json --require data --match miner.json --match fee-wallets --passphrase-stdin 2>&1 | Out-String
+  } catch {
+    $verifyOut = "THREW: $($_.Exception.Message)"
+  }
   Assert-Equal 0 $LASTEXITCODE "the backup opens with the stdin passphrase and matches the key files"
   Assert-Contains $verifyOut "restore check passed:" "the independent check reports success"
   Assert-NotContains $verifyOut "correct horse battery staple" "the independent check prints no passphrase"
