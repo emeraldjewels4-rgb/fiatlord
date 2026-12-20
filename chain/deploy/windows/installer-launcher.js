@@ -6,13 +6,20 @@ const PEER_PATTERN = /^([A-Za-z0-9._-]+):(\d{1,5})$/;
 
 function usage() {
   return [
-    "Usage: Install.exe [--peers <host:port[,host:port...]>] [--fee-wallet-key <path>] [--fee-burn-task] [--no-mine]",
+    "Usage: Install.exe [--peers <host:port[,host:port...]>] [--fee-wallet-key <path>] [--fee-burn-task]",
+    "                   [--backup-task] [--backup-dir <path>] [--backup-keep <days>] [--no-mine]",
     "",
     "  --peers <list>             Comma-separated host:port seed peers.",
     "  --fee-wallet-key <path>    Path to nightowl.json for the fee wallet.",
     "  --fee-burn-task            Add the monthly fee-wallet burn task.",
+    "  --backup-task              Add the daily encrypted backup task and restore check.",
+    "  --backup-dir <path>        Folder for backup files. Default: C:\\ProgramData\\loveriver-entangle-backups.",
+    "  --backup-keep <days>       Number of daily backups to keep (1-3650). Default: 14.",
     "  --no-mine                  Follow the chain only, do not mine.",
     "  --help                     Show this help.",
+    "",
+    "With --backup-task the installer asks for the backup passphrase in a masked",
+    "prompt. The passphrase is not accepted as an argument.",
   ].join("\n");
 }
 
@@ -23,6 +30,27 @@ function normalizeFeeWalletKey(value) {
     throw new Error(`invalid --fee-wallet-key value ${JSON.stringify(value)}`);
   }
   return raw;
+}
+
+function normalizeBackupDir(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) throw new Error("--backup-dir requires a folder path");
+  if (/["\r\n]/.test(raw)) {
+    throw new Error(`invalid --backup-dir value ${JSON.stringify(value)}`);
+  }
+  return raw;
+}
+
+function normalizeBackupKeep(value) {
+  const raw = String(value ?? "").trim();
+  if (!/^\d+$/.test(raw)) {
+    throw new Error("--backup-keep requires a whole number of days between 1 and 3650");
+  }
+  const days = Number(raw);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    throw new Error("--backup-keep requires a whole number of days between 1 and 3650");
+  }
+  return days;
 }
 
 function normalizePeers(value) {
@@ -49,11 +77,23 @@ function parseArgs(argv) {
   let peers = "";
   let feeWalletKey = "";
   let feeBurnTask = false;
+  let backupTask = false;
+  let backupDir = "";
+  let backupKeep = 0;
   let noMine = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h" || arg === "/?") {
-      return { help: true, peers: "", feeWalletKey: "", feeBurnTask: false, noMine: false };
+      return {
+        help: true,
+        peers: "",
+        feeWalletKey: "",
+        feeBurnTask: false,
+        backupTask: false,
+        backupDir: "",
+        backupKeep: 0,
+        noMine: false,
+      };
     }
     if (arg === "--peers" || arg === "-Peers") {
       const value = argv[index + 1];
@@ -75,16 +115,36 @@ function parseArgs(argv) {
       feeWalletKey = normalizeFeeWalletKey(arg.slice("--fee-wallet-key=".length));
     } else if (arg === "--fee-burn-task" || arg === "-FeeBurnTask") {
       feeBurnTask = true;
+    } else if (arg === "--backup-task" || arg === "-BackupTask") {
+      backupTask = true;
+    } else if (arg === "--backup-dir" || arg === "-BackupDir") {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith("-")) {
+        throw new Error(`${arg} requires a folder path`);
+      }
+      backupDir = normalizeBackupDir(value);
+      index += 1;
+    } else if (arg.startsWith("--backup-dir=")) {
+      backupDir = normalizeBackupDir(arg.slice("--backup-dir=".length));
+    } else if (arg === "--backup-keep" || arg === "-BackupKeep") {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith("-")) {
+        throw new Error(`${arg} requires a whole number of days between 1 and 3650`);
+      }
+      backupKeep = normalizeBackupKeep(value);
+      index += 1;
+    } else if (arg.startsWith("--backup-keep=")) {
+      backupKeep = normalizeBackupKeep(arg.slice("--backup-keep=".length));
     } else if (arg === "--no-mine" || arg === "-NoMine") {
       noMine = true;
     } else {
       throw new Error(`unknown option ${arg}\n${usage()}`);
     }
   }
-  return { help: false, peers, feeWalletKey, feeBurnTask, noMine };
+  return { help: false, peers, feeWalletKey, feeBurnTask, backupTask, backupDir, backupKeep, noMine };
 }
 
-function buildArgument({ script, directory, peers, feeWalletKey, feeBurnTask, noMine }) {
+function buildArgument({ script, directory, peers, feeWalletKey, feeBurnTask, backupTask, backupDir, backupKeep, noMine }) {
   const parts = [
     "-NoProfile",
     "-ExecutionPolicy",
@@ -98,6 +158,9 @@ function buildArgument({ script, directory, peers, feeWalletKey, feeBurnTask, no
   if (peers) parts.push("-Peers", `"${peers}"`);
   if (feeWalletKey) parts.push("-FeeWalletKey", `"${feeWalletKey}"`);
   if (feeBurnTask) parts.push("-FeeBurnTask");
+  if (backupTask) parts.push("-BackupTask");
+  if (backupDir) parts.push("-BackupDir", `"${backupDir}"`);
+  if (backupKeep) parts.push("-BackupKeep", String(backupKeep));
   if (noMine) parts.push("-NoMine");
   return parts.join(" ");
 }
@@ -138,6 +201,9 @@ function main() {
     peers: options.peers,
     feeWalletKey,
     feeBurnTask: options.feeBurnTask,
+    backupTask: options.backupTask,
+    backupDir: options.backupDir,
+    backupKeep: options.backupKeep,
     noMine: options.noMine,
   });
   const command = `Start-Process -FilePath 'powershell.exe' -ArgumentList ${quote(argument)} -Verb RunAs -Wait`;
@@ -153,4 +219,12 @@ if (require.main === module || process.pkg) {
   main();
 }
 
-module.exports = { buildArgument, normalizeFeeWalletKey, normalizePeers, parseArgs, usage };
+module.exports = {
+  buildArgument,
+  normalizeBackupDir,
+  normalizeBackupKeep,
+  normalizeFeeWalletKey,
+  normalizePeers,
+  parseArgs,
+  usage,
+};

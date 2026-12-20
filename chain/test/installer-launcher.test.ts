@@ -15,6 +15,9 @@ interface ParsedArgs {
   peers: string;
   feeWalletKey: string;
   feeBurnTask: boolean;
+  backupTask: boolean;
+  backupDir: string;
+  backupKeep: number;
   noMine: boolean;
 }
 
@@ -24,6 +27,9 @@ interface BuildArgumentOptions {
   peers: string;
   feeWalletKey: string;
   feeBurnTask: boolean;
+  backupTask?: boolean;
+  backupDir?: string;
+  backupKeep?: number;
   noMine?: boolean;
 }
 
@@ -31,6 +37,8 @@ interface Launcher {
   parseArgs(argv: string[]): ParsedArgs;
   normalizePeers(value: string): string;
   normalizeFeeWalletKey(value: string): string;
+  normalizeBackupDir(value: string): string;
+  normalizeBackupKeep(value: string): number;
   buildArgument(options: BuildArgumentOptions): string;
 }
 
@@ -41,14 +49,19 @@ const launcherCopy = join(launcherDir, "installer-launcher.cjs");
 await copyFile(LAUNCHER_SOURCE, launcherCopy);
 const launcher = createRequire(import.meta.url)(launcherCopy) as Launcher;
 
+const DEFAULT_ARGS: ParsedArgs = {
+  help: false,
+  peers: "",
+  feeWalletKey: "",
+  feeBurnTask: false,
+  backupTask: false,
+  backupDir: "",
+  backupKeep: 0,
+  noMine: false,
+};
+
 test("parseArgs returns defaults and parses --peers", () => {
-  assert.deepEqual(launcher.parseArgs([]), {
-    help: false,
-    peers: "",
-    feeWalletKey: "",
-    feeBurnTask: false,
-    noMine: false,
-  });
+  assert.deepEqual(launcher.parseArgs([]), DEFAULT_ARGS);
   assert.equal(
     launcher.parseArgs(["--peers", "93.127.143.110:20100, 203.0.113.5:20100"]).peers,
     "93.127.143.110:20100,203.0.113.5:20100",
@@ -88,13 +101,7 @@ test("parseArgs parses --fee-wallet-key", () => {
 
 test("parseArgs handles --help", () => {
   for (const flag of ["--help", "-h", "/?"]) {
-    assert.deepEqual(launcher.parseArgs([flag]), {
-      help: true,
-      peers: "",
-      feeWalletKey: "",
-      feeBurnTask: false,
-      noMine: false,
-    });
+    assert.deepEqual(launcher.parseArgs([flag]), { ...DEFAULT_ARGS, help: true });
   }
 });
 
@@ -171,6 +178,64 @@ test("buildArgument passes options to install-service.ps1", () => {
     launcher.buildArgument({ ...base, noMine: true }),
     '-NoProfile -ExecutionPolicy Bypass -File "C:\\pkg\\install-service.ps1" -SourceRoot "C:\\pkg" -OpenFirewall -NoMine',
   );
+  assert.equal(
+    launcher.buildArgument({
+      ...base,
+      feeBurnTask: true,
+      backupTask: true,
+      backupDir: "D:\\nightowl-backups",
+      backupKeep: 14,
+    }),
+    '-NoProfile -ExecutionPolicy Bypass -File "C:\\pkg\\install-service.ps1" -SourceRoot "C:\\pkg" -OpenFirewall -FeeBurnTask -BackupTask -BackupDir "D:\\nightowl-backups" -BackupKeep 14',
+  );
+});
+
+test("parseArgs sets backup options and never accepts a passphrase option", () => {
+  const defaults = launcher.parseArgs(["--backup-task"]);
+  assert.equal(defaults.backupTask, true);
+  assert.equal(defaults.backupDir, "");
+  assert.equal(defaults.backupKeep, 0);
+  assert.equal(launcher.parseArgs(["-BackupTask"]).backupTask, true);
+
+  const full = launcher.parseArgs([
+    "--backup-task",
+    "--backup-dir",
+    "D:\\nightowl-backups",
+    "--backup-keep",
+    "21",
+  ]);
+  assert.equal(full.backupTask, true);
+  assert.equal(full.backupDir, "D:\\nightowl-backups");
+  assert.equal(full.backupKeep, 21);
+  assert.equal(launcher.parseArgs(["-BackupDir", "E:\\b k"]).backupDir, "E:\\b k");
+  assert.equal(launcher.parseArgs(["--backup-dir=E:\\backups"]).backupDir, "E:\\backups");
+  assert.equal(launcher.parseArgs(["-BackupKeep", "7"]).backupKeep, 7);
+  assert.equal(launcher.parseArgs(["--backup-keep=30"]).backupKeep, 30);
+
+  for (const argv of [
+    ["--backup-dir"],
+    ["--backup-dir", "--backup-task"],
+    ["--backup-dir="],
+    ["--backup-keep"],
+    ["--backup-keep", "0"],
+    ["--backup-keep", "3651"],
+    ["--backup-keep", "ten"],
+    ["--backup-passphrase", "correct horse battery staple"],
+    ["-BackupPassphrase", "correct horse battery staple"],
+  ]) {
+    assert.throws(() => launcher.parseArgs(argv), Error, argv.join(" "));
+  }
+});
+
+test("normalizeBackupDir and normalizeBackupKeep validate values", () => {
+  assert.equal(launcher.normalizeBackupDir("  D:\\backups  "), "D:\\backups");
+  assert.throws(() => launcher.normalizeBackupDir(""), /requires a folder path/);
+  assert.throws(() => launcher.normalizeBackupDir('D:\\bad"dir'), /invalid --backup-dir value/);
+  assert.equal(launcher.normalizeBackupKeep("1"), 1);
+  assert.equal(launcher.normalizeBackupKeep("3650"), 3650);
+  for (const bad of ["", "0", "3651", "-1", "1.5", "ten"]) {
+    assert.throws(() => launcher.normalizeBackupKeep(bad), /whole number of days between 1 and 3650/);
+  }
 });
 
 test("normalizePeers trims, joins, and validates peers", () => {

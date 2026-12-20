@@ -13,7 +13,7 @@ at-startup scheduled task under `SYSTEM`. No Docker and no WSL are needed.
 
 ## Check before you install
 
-`-Check` tests the server and the branch config. It installs nothing and changes no task, firewall rule or file.
+`-Check` tests the server and the chain config: the installed config if it exists, otherwise the branch config. It checks the fixed SHA-256 and the figures above. It installs nothing and changes no task, firewall rule or file.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File $script -Check
@@ -25,9 +25,10 @@ It checks:
 - Node.js 24. It does not install it.
 - At least 1 GB free on the install drive and the system drive.
 - TCP `20100` and `8545` are not in use. The installer itself stops with an error when either port is busy.
-- `chain.config.json`: chain id, 9,999 unique wallets at 9,999,999,990 NIGHTOWL each, no supply cap, fees on and a NIGHTOWL fee wallet.
+- `chain.config.json`: fixed SHA-256 `dacbb2520ac3eadd86ac3f14e0ec1a61ed82dc25aabad68f2d0c48052ae3f31e`, chain id, 9,999 unique wallets at 9,999,999,990 NIGHTOWL each, total 99,989,999,900,010 NIGHTOWL, no supply cap (`maxSupply` is null), fees on and a NIGHTOWL fee wallet.
+- `tar.exe` when you also pass `-BackupTask`; Windows Server 2019 and newer ships it.
 
-It reads `InstallDir\chain\chain.config.json` if that file exists. Otherwise it reads the config from the branch.
+It reads `InstallDir\chain\chain.config.json` if that file exists. Otherwise it reads the config from the branch. The SHA-256 must match the fixed value before the installer copies the chain.
 
 Each line prints `PASS` or `FAIL`. Exit code 0 means ready. Exit code 1 means a check failed; fix it and run again.
 
@@ -55,8 +56,8 @@ powershell -ExecutionPolicy Bypass -File $script -OpenFirewall
 The script:
 
 1. Installs Node.js 24 if it is missing.
-2. Downloads branch `main`.
-3. Copies the chain code to `C:\loveriver-entangle\chain`.
+2. Downloads branch `main` and checks the fixed SHA-256 of `chain.config.json`.
+3. Copies the chain code to `C:\loveriver-entangle\chain` and checks the installed config SHA-256 again.
 4. Creates the data folder `C:\ProgramData\loveriver-entangle`.
 5. Installs the chain dependencies with `npm ci`.
 6. Creates the miner wallet at `C:\ProgramData\loveriver-entangle\miner.json`.
@@ -68,6 +69,8 @@ The script:
 10. Waits for the API and prints the chain id, height, genesis hash and miner
    address.
 11. Adds the monthly fee-burn task when you pass `-FeeBurnTask`.
+12. Adds the daily encrypted backup task and restore check when you pass
+    `-BackupTask`, with a masked passphrase prompt.
 
 ### Packaged Install.exe options
 
@@ -78,6 +81,8 @@ Run `Install.exe` from Command Prompt or PowerShell in the unzipped folder to pa
 .\Install.exe --fee-burn-task
 .\Install.exe --fee-wallet-key C:\keys\nightowl.json --fee-burn-task
 .\Install.exe --peers 93.127.143.110:20100,203.0.113.5:20100 --fee-wallet-key C:\keys\nightowl.json --fee-burn-task
+.\Install.exe --backup-task --backup-dir D:\nightowl-backups --backup-keep 14
+.\Install.exe --fee-wallet-key C:\keys\nightowl.json --fee-burn-task --backup-task
 .\Install.exe --no-mine --peers 93.127.143.110:20100
 ```
 
@@ -86,9 +91,13 @@ Run `Install.exe` from Command Prompt or PowerShell in the unzipped folder to pa
 `-FeeWalletKey`; the script copies it to
 `C:\ProgramData\loveriver-entangle\fee-wallets\nightowl.json` and checks that
 its address matches the fee wallet in `chain.config.json`. `--fee-burn-task`
-passes `-FeeBurnTask`. `--no-mine` passes `-NoMine` for a node that follows the
-chain and does not mine. The launcher also always passes `-OpenFirewall` and
-uses the packaged local chain source.
+passes `-FeeBurnTask`. `--backup-task` passes `-BackupTask`; the installer asks
+for the backup passphrase in a masked prompt. `--backup-dir` passes
+`-BackupDir` (default `C:\ProgramData\loveriver-entangle-backups`) and
+`--backup-keep` passes `-BackupKeep` (1-3650, default 14). There is no
+passphrase option: it is never accepted as an argument. `--no-mine` passes
+`-NoMine` for a node that follows the chain and does not mine. The launcher
+also always passes `-OpenFirewall` and uses the packaged local chain source.
 
 ## Options
 
@@ -106,6 +115,10 @@ uses the packaged local chain source.
 | `-FeeWalletKey` | empty | Path to `nightowl.json` for the fee wallet |
 | `-FeeBurnTask` | off | Add the monthly fee-wallet burn task |
 | `-FeeBurnEvmRpc` | Tatum endpoint | EVM endpoint for EVM fee-wallet burns |
+| `-BackupTask` | off | Add the daily encrypted backup task and restore check |
+| `-BackupDir` | `C:\ProgramData\loveriver-entangle-backups` | Folder for encrypted backups; must be outside `-DataDir` |
+| `-BackupKeep` | `14` | Number of daily backups to keep (1-3650) |
+| `-BackupPassphraseStdin` | off | Read the backup passphrase from redirected stdin for automation; used only with `-BackupTask` |
 | `-Force` | off | Replace the code folder, keep data and keys |
 | `-Check` | off | Run the checks and exit; changes nothing |
 
@@ -129,42 +142,232 @@ or a firewall rule for `127.0.0.1`. Do not expose port `8545` to the internet.
 ## Watchdog and always-on settings
 
 The installer turns off sleep and hibernate on AC power and registers the task
-`LoveriverEntangleWatchdog`. It runs every 5 minutes and writes to
-`C:\ProgramData\loveriver-entangle\logs\watchdog.log`.
+`LoveriverEntangleWatchdog`. It runs every 5 minutes as `SYSTEM`, has a 4-minute
+time limit and does not start a second copy while one is still running. It
+writes to `C:\ProgramData\loveriver-entangle\logs\watchdog.log` and keeps its
+timer and restart history in
+`C:\ProgramData\loveriver-entangle\watchdog-state.json`.
 
-- If `http://127.0.0.1:8545/api/status` does not answer, it restarts the node
-  task.
-- If the block height does not change for 15 minutes, it writes an `ALERT`
-  line and restarts the node task.
+Exit code 0 means the node is healthy or a restart was handled. Exit code 1
+means a fault needs attention. Read `logs\watchdog.log` and
+`Get-ScheduledTaskInfo -TaskName LoveriverEntangleWatchdog` when you check the
+node.
 
-Read the height yourself with
-`Invoke-RestMethod http://127.0.0.1:8545/api/status` or check the log.
+### What each run checks
 
-## Encrypted backup and restore test
+- **Chain config.** The installed `C:\loveriver-entangle\chain\chain.config.json`
+  must have SHA-256
+  `dacbb2520ac3eadd86ac3f14e0ec1a61ed82dc25aabad68f2d0c48052ae3f31e`. That hash
+  pins the file and its genesis hash, including the 9,999 starting wallets at
+  9,999,999,990 NIGHTOWL each and `genesis.maxSupply: null`. A missing file logs
+  `ALERT chain config check failed`; a different hash logs
+  `ALERT chain config mismatch`. Both exit 1 and do not restart the node.
+- **Chain identity.** `/api/status` must report chain id
+  `loveriver-entangle-1` and genesis hash
+  `000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942`. A mismatch
+  logs `ALERT chain mismatch` and exits 1. The watchdog does not restart a node
+  on the wrong chain, because a restart cannot fix it.
+- **API.** `http://127.0.0.1:8545/api/status` must answer in 5 seconds with a
+  valid height. No answer or no valid height triggers a restart.
+- **Stall, with peers and mining.** The watchdog reads `/api/peers` and
+  `/api/mining` too. If a peer reports a higher height than this node, the node
+  is behind and must catch up: 15 minutes at the same height triggers a
+  restart, even when the local miner is running. If no peer is ahead and the
+  local miner is running, height may stay flat for up to 60 minutes while the
+  miner works; the watchdog logs a waiting line after 15 minutes and restarts
+  after 60. If no peer is ahead and mining is off, flat height is not a node
+  fault: after 15 minutes it logs `OK no stall`, resets the timer and does not
+  restart. When there are also no peers, it logs `ALERT isolated` and exits 1
+  instead.
+- **Disk space.** The watchdog checks free space on the drive that holds the
+  data folder. Less than 1 GB free logs `ALERT low disk space` and exits 1. A
+  check that cannot read the drive logs a warning and does not restart the
+  node.
+
+### Restart cleanup
+
+Before the watchdog restarts the node task it:
+
+1. Stops `LoveriverEntangle` and waits 2 seconds.
+2. Stops leftover `node.exe` processes whose command line runs `src\cli.ts node`.
+3. Waits up to 10 seconds for TCP `8545` and TCP `20100` to be free. A node
+   process still holding a port is stopped. A port held by any other program
+   aborts the restart with `ALERT restart aborted` and exit 1; the watchdog
+   never stops another program.
+4. Rotates `node.log` if it is at least 20 MB.
+5. Starts `LoveriverEntangle` and waits up to 30 seconds for `/api/status` to
+   answer with the expected chain id and genesis hash. A timeout or a wrong
+   chain logs an alert and exits 1.
+
+### Restart limits and backoff
+
+The watchdog makes at most 3 restart attempts in any rolling 60 minutes. Every
+attempt counts, including one aborted by a foreign port owner. After the first,
+second and third attempt in the window, the next attempt waits 10, 20 and 30
+minutes. While a restart waits for backoff, it logs an alert and exits 0. When
+the limit is reached, it logs `ALERT restart limit reached`, exits 1 and does
+not restart until the oldest attempt leaves the 60-minute window.
+
+### Log rotation
+
+When a log reaches its size limit, it becomes `.1`, older files move up to `.3`,
+and the oldest `.4` is deleted. Three backups are kept.
+
+- `watchdog.log` rotates at 1 MB on each run.
+- `fee-burn.log` rotates at 5 MB on each run.
+- `node.log` rotates at 20 MB during restart cleanup, while the node is stopped.
+  Windows does not let the watchdog rename `node.log` while the node keeps it
+  open, so a busy log waits for the next restart.
+
+The tests for this logic are in `chain/deploy/windows/watchdog.tests.ps1`; the
+Windows installer workflow runs them on every change to this folder.
+`backup.log` rotates at 1 MB on each backup run.
+
+## External monitoring
+
+In the node data folder (default `C:\ProgramData\loveriver-entangle`), create
+`watchdog-monitoring.json` with either or both settings:
+
+```json
+{
+  "heartbeatUrl": "https://heartbeat.example.com/replace-with-your-ping-token",
+  "alertWebhookUrl": "https://alerts.example.com/replace-with-your-webhook-token"
+}
+```
+
+The watchdog reads this file on each run. Omit a setting to turn it off. Both
+URLs must use HTTPS, accept POST requests, and respond with a `2xx` status
+without a redirect. Give only `SYSTEM` and Administrators access to the file.
+Do not let other accounts write to the data folder. Treat the URLs as secrets:
+do not put the file in Git or share it. Encrypted node backups include this file.
+
+- **Dead-man heartbeat:** Set up a heartbeat monitor outside the Windows host.
+  Set its expected interval to 5 minutes and its grace period to at least 5
+  minutes. The watchdog sends an empty POST after each completed check, even
+  if it finds a node fault. A missed heartbeat can mean the host, watchdog, or
+  outbound connection is down. It does not check node health.
+- **Alert webhook:** The watchdog sends one JSON POST per run when it finds
+  faults. The body has `node`, `chainId`, a UTC `timestamp`, and an `events`
+  array. Each event has a `code`: `api_failure` for no status response or an
+  invalid height, `height_stall` at the existing restart thresholds,
+  `zero_peers` when the peer count is known to be zero, or `low_disk` below
+  1 GB on the data drive. Set up the receiver to group repeated events by node
+  and code. There are no recovery messages. Delivery failures are logged in
+  `logs\watchdog.log` and do not change the watchdog's restart decisions or
+  exit code.
+
+Start `LoveriverEntangleWatchdog` once from Task Scheduler and confirm the
+heartbeat arrives. Allow outbound HTTPS to your monitoring services.
+
+For a separate uptime check, use a monitor on another host or network. Set up a
+TCP check to the node's public host name or IP address on port `20100` (or the
+configured `-P2PPort`). From another Windows host you can test it with
+`Test-NetConnection <public-host> -Port 20100`. A successful connection shows
+that the peer port is reachable, not that blocks are advancing. Keep the API
+on `127.0.0.1`; do not expose port `8545` for monitoring.
+
+## Scheduled encrypted backups and restore check
 
 The node data, miner key and fee wallet key live in
 `C:\ProgramData\loveriver-entangle`. `chain\scripts\backup.mjs` makes one
-encrypted file of that folder. Copy the file off the machine, for example to a
-network share or a cloud-synced folder.
+AES-256-GCM encrypted file of that folder. Copy the backup files off the
+machine too, for example to a network share or a cloud-synced folder.
 
-Set the passphrase in the environment only. Do not put it in a file or on the
-command line. Use at least 12 characters.
+Pass `-BackupTask` (or `--backup-task` to `Install.exe`) to register the daily
+task `LoveriverEntangleBackup`. By default it writes
+`C:\ProgramData\loveriver-entangle-backups\nightowl-YYYYMMDD-HHMMSS.bak`,
+keeps the newest 14 backups, and logs to
+`C:\ProgramData\loveriver-entangle\logs\backup.log`. `-BackupDir` changes the
+folder and `-BackupKeep` changes the keep count (1-3650). The backup folder must
+be outside `-DataDir` so backups do not include themselves.
+
+The task runs as `SYSTEM` daily at 03:30 server local time with a random delay
+of up to 15 minutes and catches up after downtime. Each run:
+
+1. Creates one encrypted backup.
+2. Runs the restore check: `scripts\backup.mjs check --in <file> --source
+   <DataDir> --require miner.json --require data --match miner.json --match
+   fee-wallets --passphrase-stdin` decrypts and unpacks the new backup into a
+   temporary folder, checks the required entries, checks that `miner.json` and
+   the `fee-wallets` files match the current data, and deletes the temporary
+   folder. Mutable `data` and logs are checked for presence and archive
+   integrity, not matched against the live folder. If the check fails, it
+   deletes the new backup, writes `ERROR` to `logs\backup.log` and exits 1.
+3. Removes backups older than the keep count.
+
+### Passphrase handling
+
+The backup passphrase is never written to a file and never put on a command
+line or in an environment variable. With `-BackupTask`, the installer asks for
+it twice in a masked prompt. For automation, `-BackupPassphraseStdin` (used
+only with `-BackupTask`) reads one line from redirected standard input, for
+example from a pipe. The installer stores only a Windows DPAPI-encrypted blob
+in `HKLM\SOFTWARE\LoveriverEntangle` value `BackupPassphrase`; access to that
+registry key is limited to `SYSTEM` and `Administrators`. Each backup run
+decrypts the passphrase in memory and sends it to Node.js over standard input.
+
+Use 12 to 256 printable ASCII characters (letters, digits, spaces or symbols).
+Keep the passphrase somewhere safe off the server, such as a password manager:
+without it the backup cannot be opened. Changing the passphrase on a later
+install run does not re-encrypt old backups; keep the old passphrase until old
+backups expire.
+
+### Manual backup, restore check and restore
+
+Run this from an elevated PowerShell. To run the scheduled backup logic by
+hand, using the stored secret:
 
 ```powershell
-$secure = Read-Host -AsSecureString
-$env:NIGHTOWL_BACKUP_PASSPHRASE = [pscredential]::new("backup", $secure).GetNetworkCredential().Password
-cd C:\loveriver-entangle\chain
-node scripts\backup.mjs create --source C:\ProgramData\loveriver-entangle --out D:\backups\nightowl.bak
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\loveriver-entangle\backup.ps1
 ```
 
-Test a restore into an empty folder and compare the files:
+To store a new passphrase with a masked prompt:
 
 ```powershell
-node scripts\backup.mjs restore --in D:\backups\nightowl.bak --dest C:\restore-test
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\loveriver-entangle\backup.ps1 -SetPassphrase
+```
+
+For a manual backup that does not use the stored secret, read the passphrase
+with a masked prompt and pipe it to `--passphrase-stdin`. Do not put it in a
+file, an environment variable, or the command line:
+
+```powershell
+cd C:\loveriver-entangle\chain
+$secure = Read-Host -AsSecureString "Backup passphrase"
+$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+$pass = [Runtime.InteropServices.Marshal]::PtrToStringUni($bstr)
+[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+$pass | & "C:\Program Files\nodejs\node.exe" scripts\backup.mjs create --source C:\ProgramData\loveriver-entangle --out D:\nightowl-backups\nightowl-manual.bak --passphrase-stdin
+$pass | & "C:\Program Files\nodejs\node.exe" scripts\backup.mjs check --in D:\nightowl-backups\nightowl-manual.bak --source C:\ProgramData\loveriver-entangle --require miner.json --require data --match miner.json --match fee-wallets --passphrase-stdin
+Remove-Variable pass
+```
+
+`check` decrypts and unpacks the file into a temporary folder, checks the
+required entries, and deletes the temporary folder. With `--source
+C:\ProgramData\loveriver-entangle`, add `--match miner.json --match
+fee-wallets` to compare only those key files with the source, as the scheduled
+check does; omit `--match` to compare every restored file, and stop the node
+first for that exact comparison. `check` never changes the backup file.
+
+Restore into an empty folder while the node task is stopped:
+
+```powershell
+Stop-ScheduledTask -TaskName LoveriverEntangle -ErrorAction SilentlyContinue
+cd C:\loveriver-entangle\chain
+$secure = Read-Host -AsSecureString "Backup passphrase"
+$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+$pass = [Runtime.InteropServices.Marshal]::PtrToStringUni($bstr)
+[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+$pass | & "C:\Program Files\nodejs\node.exe" scripts\backup.mjs restore --in D:\nightowl-backups\nightowl-YYYYMMDD-HHMMSS.bak --dest C:\restore-test --passphrase-stdin
+Remove-Variable pass
 Compare-Object (Get-FileHash C:\restore-test\miner.json) (Get-FileHash C:\ProgramData\loveriver-entangle\miner.json) -Property Hash
 ```
 
-The backup uses AES-256-GCM with a key from scrypt. A wrong passphrase or a
+The restored folder holds `miner.json`, `fee-wallets`, `data` and logs. To
+recover, copy those back to `C:\ProgramData\loveriver-entangle` while
+`LoveriverEntangle` is stopped, start the task, and check `/api/status`.
+
+The archive uses AES-256-GCM with a key from scrypt. A wrong passphrase or a
 changed file stops the restore before any file is written. The archive needs
 `tar.exe`, which ships with Windows Server 2019 and newer. Keep the passphrase
 somewhere safe: without it the backup cannot be opened.
@@ -185,7 +388,8 @@ The install applies `icacls` so only `SYSTEM` and `Administrators` can read the 
 ## Update
 
 Run the installer again with `-Force`. It replaces the code and keeps the data,
-the miner key and the fee key.
+the miner key and the fee key. Add `-BackupTask` again to update the backup
+script and task; the installer asks for the backup passphrase again.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File $script -Force
@@ -225,7 +429,10 @@ Stop-ScheduledTask -TaskName LoveriverEntangle
 Unregister-ScheduledTask -TaskName LoveriverEntangle -Confirm:$false
 Unregister-ScheduledTask -TaskName LoveriverEntangleWatchdog -Confirm:$false -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName LoveriverEntangleFeeBurn -Confirm:$false -ErrorAction SilentlyContinue
+Stop-ScheduledTask -TaskName LoveriverEntangleBackup -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName LoveriverEntangleBackup -Confirm:$false -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "NIGHTOWL peer 20100"
+Remove-Item -Path HKLM:\SOFTWARE\LoveriverEntangle -Recurse -Force -ErrorAction SilentlyContinue
 ```
 
 Remove `C:\loveriver-entangle` and `C:\ProgramData\loveriver-entangle` by hand
@@ -239,7 +446,16 @@ after you back up the keys.
 | `EADDRINUSE` | Another process uses port `20100` or `8545` |
 | Peers cannot connect | TCP `20100` in Windows Firewall and the provider firewall |
 | `wallet_unreadable` | The miner key ACL or path in `start-node.cmd` |
-| Wrong chain | The `genesis` hash must be `000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942` |
+| Wrong chain | `logs\watchdog.log` shows `ALERT chain mismatch`; the `genesis` hash must be `000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942` |
+| `ALERT chain config` | The installed `C:\loveriver-entangle\chain\chain.config.json` is missing or has the wrong SHA-256; it must be `dacbb2520ac3eadd86ac3f14e0ec1a61ed82dc25aabad68f2d0c48052ae3f31e`; reinstall the shipped config |
 | Fee burn fails | `logs\fee-burn.log`; the fee key must be in `fee-wallets`; the API must answer on `8545` |
-| Node stops or height stalls | `logs\watchdog.log` shows restarts and alerts; `Get-ScheduledTask LoveriverEntangleWatchdog` |
+| Backup task fails | `logs\backup.log` shows `ERROR backup failed`; check `Get-ScheduledTaskInfo -TaskName LoveriverEntangleBackup`; `tar.exe` and `miner.json` must exist; run `backup.ps1` by hand for the full message |
+| Backup passphrase missing or wrong | Run `backup.ps1 -SetPassphrase` (masked prompt), or reinstall with `-Force -BackupTask`; old backups still need the old passphrase |
+| Restore check fails | The new backup is deleted and the task exits 1; read `logs\backup.log`; check free space, `miner.json`, `data` and `tar.exe` |
+| Node stops or height stalls | `logs\watchdog.log` shows restarts, stall details and alerts; `Get-ScheduledTaskInfo LoveriverEntangleWatchdog` shows the last exit code |
+| `ALERT restart limit reached` | The watchdog made 3 attempts in 60 minutes; fix the cause and wait for the window to clear |
+| `ALERT restart aborted` | Another program holds TCP `8545` or `20100`; stop it. The watchdog does not stop foreign processes |
+| `ALERT low disk space` | Free space on the data drive until at least 1 GB is free |
+| `ALERT isolated` | No peers and mining is off; check `-Peers` and `-NoMine` |
+| Logs grow | `watchdog.log` and `fee-burn.log` rotate on a watchdog run; `node.log` rotates on the next restart cleanup |
 | Old data after a genesis change | Stop the task and move `C:\ProgramData\loveriver-entangle\data` aside |
