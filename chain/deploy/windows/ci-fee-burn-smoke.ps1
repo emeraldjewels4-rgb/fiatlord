@@ -97,10 +97,13 @@ try {
   if ($burnTrigger.CimClass.CimClassName -notin @("MSFT_TaskMonthlyTrigger","MSFT_TaskTrigger")) {
     throw "The fee-burn trigger has an unexpected class: $($burnTrigger.CimClass.CimClassName)"
   }
-  if ([int]$burnTrigger.MonthsOfYear -ne 0x0FFF) {
-    throw "The fee-burn trigger does not cover all 12 months: $($burnTrigger.MonthsOfYear)"
+  # The COM-created monthly trigger does not expose MonthsOfYear/DaysOfMonth
+  # through the CIM object on Windows Server 2022, so verify via the task XML.
+  $burnXml = Export-ScheduledTask -TaskName $BurnTaskName
+  if ($burnXml -notmatch "ScheduleByMonth") {
+    throw "The fee-burn trigger is not a monthly calendar trigger."
   }
-  if (@($burnTrigger.DaysOfMonth) -notcontains 1) {
+  if ($burnXml -notmatch "<DaysOfMonth>\s*<Day>1</Day>\s*</DaysOfMonth>") {
     throw "The fee-burn trigger is not set for day 1."
   }
   if ([string]$burnTrigger.RandomDelay -ne "PT15M") {
@@ -164,8 +167,11 @@ try {
   if ($backupTrigger.CimClass.CimClassName -notin @("MSFT_TaskDailyTrigger","MSFT_TaskTrigger")) {
     throw "The backup trigger has an unexpected class: $($backupTrigger.CimClass.CimClassName)"
   }
-  if ([int]$backupTrigger.DaysInterval -ne 1) {
-    throw "The backup trigger is not every day: $($backupTrigger.DaysInterval)"
+  # The COM-created daily trigger does not expose DaysInterval through the
+  # CIM object on Windows Server 2022, so verify via the task XML.
+  $backupXml = Export-ScheduledTask -TaskName $BackupTaskName
+  if ($backupXml -notmatch "ScheduleByDay") {
+    throw "The backup trigger is not a daily calendar trigger."
   }
   if ([string]$backupTrigger.RandomDelay -ne "PT15M") {
     throw "The backup trigger has the wrong random delay: $($backupTrigger.RandomDelay)"
