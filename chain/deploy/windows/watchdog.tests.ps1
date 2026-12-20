@@ -219,6 +219,14 @@ function Get-SavedState {
   return (Get-Content -LiteralPath $testStatePath -Raw -Encoding UTF8 | ConvertFrom-Json)
 }
 
+function Convert-SavedTimestamp($Value) {
+  # ConvertFrom-Json converts ISO-8601 strings to DateTime on PowerShell 7,
+  # but keeps them as strings on Windows PowerShell 5.1. Normalize both cases
+  # through the watchdog's round-trip parser so the comparison is stable.
+  if ($Value -is [datetime]) { return $Value }
+  return (ConvertTo-WatchDate ([string]$Value))
+}
+
 function Set-MiningMock {
   param([bool]$Running, [bool]$Configured = $true)
   $script:Mock.Api["/api/mining"] = New-ApiAnswer ([pscustomobject]@{
@@ -332,7 +340,7 @@ Invoke-Test "height change updates state without a restart" {
   Assert-Contains $log "OK height 42 (was 41); peers 1; mining running" "log records the new height"
   $state = Get-SavedState
   Assert-Equal 42 ([int]$state.height) "state stores the new height"
-  Assert-Equal $script:Mock.Now.ToString("o") ([datetime]$state.since).ToString("o") "state resets the stall time"
+  Assert-Equal $script:Mock.Now.ToString("o") (Convert-SavedTimestamp $state.since).ToString("o") "state resets the stall time"
 }
 
 Invoke-Test "API failure restarts with process and port cleanup and backoff" {
@@ -354,8 +362,8 @@ Invoke-Test "API failure restarts with process and port cleanup and backoff" {
   Assert-Contains $log "OK restarted task LoveriverEntangleTest; API answers: height 43, peers 1" "log records the recovered API"
   $state = Get-SavedState
   Assert-Equal 1 (@($state.restarts).Count) "state records one restart"
-  Assert-Equal $script:Mock.Now.AddMinutes(10).ToString("o") ([datetime]$state.nextRestartAt).ToString("o") "first restart backs off 10 minutes"
-  Assert-Equal $script:Mock.Now.ToString("o") ([datetime]$state.since).ToString("o") "stall timer resets after a restart"
+  Assert-Equal $script:Mock.Now.AddMinutes(10).ToString("o") (Convert-SavedTimestamp $state.nextRestartAt).ToString("o") "first restart backs off 10 minutes"
+  Assert-Equal $script:Mock.Now.ToString("o") (Convert-SavedTimestamp $state.since).ToString("o") "stall timer resets after a restart"
 }
 
 Invoke-Test "node process still holding a port is stopped before start" {
@@ -401,7 +409,7 @@ Invoke-Test "backoff delays the next restart" {
   Assert-Equal 1 $script:Mock.Started "restart runs when the backoff expires"
   $state = Get-SavedState
   Assert-Equal 2 (@($state.restarts).Count) "state holds two restarts"
-  Assert-Equal $script:Mock.Now.AddMinutes(20).ToString("o") ([datetime]$state.nextRestartAt).ToString("o") "second restart backs off 20 minutes"
+  Assert-Equal $script:Mock.Now.AddMinutes(20).ToString("o") (Convert-SavedTimestamp $state.nextRestartAt).ToString("o") "second restart backs off 20 minutes"
 }
 
 Invoke-Test "restart limit blocks further restarts until the window clears" {
@@ -459,7 +467,7 @@ Invoke-Test "idle network with peers and no local miner does not restart" {
   Assert-Equal 0 $script:Mock.Started "idle network is not restarted"
   Assert-Contains (Get-WatchdogLog) "OK no stall: height 42 unchanged for 20 min; peers 2; peer height 42; mining stopped; peers are not ahead and no local miner; not restarting" "log records the idle network"
   $state = Get-SavedState
-  Assert-Equal $script:Mock.Now.ToString("o") ([datetime]$state.since).ToString("o") "idle check resets the stall timer"
+  Assert-Equal $script:Mock.Now.ToString("o") (Convert-SavedTimestamp $state.since).ToString("o") "idle check resets the stall timer"
 }
 
 Invoke-Test "no peers and mining off raises an isolated alert without restart" {

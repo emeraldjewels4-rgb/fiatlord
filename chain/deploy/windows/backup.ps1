@@ -99,11 +99,11 @@ function Read-BackupPassphraseFromStdin {
   if (-not [Console]::IsInputRedirected) {
     throw "-PassphraseStdin needs one line on redirected standard input; run without it for a masked prompt."
   }
-  $line = [Console]::In.ReadLine()
-  if ($null -eq $line) { return "" }
-  # [Console]::In.ReadLine() may retain a trailing carriage return when stdin
-  # is redirected through a pipe on Windows PowerShell 5.1.
-  return $line.TrimEnd([char[]]@("`r"))
+  # Read the whole redirected stream (not just one line) so a trailing CR/LF
+  # added by the caller's WriteLine cannot survive into the passphrase.
+  $text = [Console]::In.ReadToEnd()
+  if ($null -eq $text) { return "" }
+  return $text.TrimEnd([char[]]@("`r", "`n"))
 }
 
 function Read-BackupPassphraseInteractive {

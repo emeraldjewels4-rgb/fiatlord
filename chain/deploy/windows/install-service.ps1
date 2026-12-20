@@ -737,8 +737,10 @@ if ($BackupTask) {
     if (-not [Console]::IsInputRedirected) {
       throw "-BackupPassphraseStdin needs one line on redirected standard input. Run without it for a masked prompt."
     }
-    $backupPlain = [Console]::In.ReadLine()
-    if ($null -ne $backupPlain) { $backupPlain = $backupPlain.TrimEnd([char[]]@("`r")) }
+    # Read the whole redirected stream so a trailing CR/LF from the caller's
+    # WriteLine cannot survive into the passphrase on Windows PowerShell 5.1.
+    $backupPlain = [Console]::In.ReadToEnd()
+    if ($null -ne $backupPlain) { $backupPlain = $backupPlain.TrimEnd([char[]]@("`r", "`n")) }
   } else {
     if ([Console]::IsInputRedirected) {
       throw "The backup passphrase needs an interactive console. Use -BackupPassphraseStdin from a pipe for automation."
