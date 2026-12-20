@@ -286,9 +286,14 @@ function Invoke-BackupNode {
     $outTask = $process.StandardOutput.ReadToEndAsync()
     $errTask = $process.StandardError.ReadToEndAsync()
     try {
-      $process.StandardInput.Write($Passphrase)
-      $process.StandardInput.Flush()
-      $process.StandardInput.Close()
+      # Write the passphrase bytes directly to the underlying stream so no
+      # UTF-8 BOM is emitted (the .NET Process StreamWriter adds a BOM on
+      # .NET Framework, which would corrupt the passphrase).
+      $stdinBytes = [Text.Encoding]::UTF8.GetBytes($Passphrase)
+      $stdinStream = $process.StandardInput.BaseStream
+      $stdinStream.Write($stdinBytes, 0, $stdinBytes.Length)
+      $stdinStream.Flush()
+      $stdinStream.Close()
     } catch {
       throw "Could not send the backup passphrase to Node.js: $($_.Exception.Message)"
     }
