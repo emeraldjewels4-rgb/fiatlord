@@ -384,14 +384,28 @@ jobs:
             }
 
             $backupFile = Join-Path $dataDir "backup.ps1"
+            Write-Host "Running backup.ps1 directly..."
             $backupRunOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $backupFile 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0) { throw "backup.ps1 failed (exit $LASTEXITCODE): $backupRunOut" }
+            Write-Host "backup.ps1 exit code: $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "backup.ps1 output:"
+              Write-Host $backupRunOut
+              $backupLog = Join-Path $dataDir "logs\backup.log"
+              if (Test-Path $backupLog) { Write-Host "backup.log tail:"; Get-Content $backupLog -Tail 20 }
+              throw "backup.ps1 failed (exit $LASTEXITCODE)"
+            }
             $latestBackup = Get-ChildItem -Path $backupDir -Filter "nightowl-*.bak" -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
             $backupLog = Join-Path $dataDir "logs\backup.log"
-            if (-not $latestBackup) { throw "backup.ps1 did not write a backup file." }
+            if (-not $latestBackup) {
+              $backupLog = Join-Path $dataDir "logs\backup.log"
+              if (Test-Path $backupLog) { Write-Host "backup.log tail:"; Get-Content $backupLog -Tail 20 }
+              throw "backup.ps1 did not write a backup file."
+            }
             $backupLogText = Get-Content -Path $backupLog -Raw -Encoding UTF8
             $errLine = ($backupLogText -split "`r?`n" | Where-Object { $_ -match "ERROR" } | Select-Object -First 1)
             if ($backupLogText -notmatch "OK restore check: restore check passed:") {
+              Write-Host "backup.log tail:"
+              Get-Content $backupLog -Tail 20
               throw "Backup failed: $errLine"
             }
             if ($backupLogText -notmatch "OK backup written:") {
