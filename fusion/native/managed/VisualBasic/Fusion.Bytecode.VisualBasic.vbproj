@@ -3,8 +3,11 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <OptionStrict>On</OptionStrict>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Vm/Fusion.Bytecode.csproj" />
+    <Compile Include="Runner.vb" />
+    <Compile Include="Program.vb" />
   </ItemGroup>
 </Project>
