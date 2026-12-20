@@ -391,6 +391,7 @@ jobs:
             if (-not $latestBackup) { throw "The backup task did not write a backup file." }
             $backupLogText = Get-Content -Path $backupLog -Raw -Encoding UTF8
             if ($backupLogText -notmatch "OK restore check: restore check passed:") {
+              Write-Host "DEBUG backup log: $backupLogText"
               throw "The backup log has no restore check pass: $backupLogText"
             }
             if ($backupLogText -notmatch "OK backup written:") {
@@ -419,7 +420,12 @@ jobs:
             }
             $nodeBinary = "C:\Program Files\nodejs\node.exe"
             if (-not (Test-Path $nodeBinary)) { $nodeBinary = (Get-Command node.exe -ErrorAction Stop).Source }
-            $manualCheck = $passphrase | & $nodeBinary (Join-Path $installDir "chain\scripts\backup.mjs") check --in $latestBackup.FullName --source $dataDir --require miner.json --require data --match miner.json --match fee-wallets --passphrase-stdin 2>&1 | Out-String
+            try {
+              $manualCheck = $passphrase | & $nodeBinary (Join-Path $installDir "chain\scripts\backup.mjs") check --in $latestBackup.FullName --source $dataDir --require miner.json --require data --match miner.json --match fee-wallets --passphrase-stdin 2>&1 | Out-String
+            } catch {
+              $manualCheck = "THREW: $($_.Exception.Message)"
+            }
+            Write-Host "DEBUG manual check exit=$LASTEXITCODE output=$manualCheck"
             if ($LASTEXITCODE -ne 0) { throw "Manual restore check failed: $manualCheck" }
             if ($manualCheck -notmatch "restore check passed") { throw "Manual restore check did not report success: $manualCheck" }
 
