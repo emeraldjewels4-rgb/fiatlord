@@ -128,8 +128,7 @@ public static class Runner
 
         static bool IsInt(object value) => value is int;
         static bool IsString(object value) => value is string;
-        static bool IsList(object value) => value is List<object>;
-        static bool IsDict(object value) => value is List<KeyValuePair<string, object>>;
+
         static bool Truthy(object value)
         {
             if (value is int number) return number != 0;
@@ -151,7 +150,7 @@ public static class Runner
             if (value is List<KeyValuePair<string, object>> dict)
             {
                 var parts = new List<string>();
-                foreach (var kv in dict) parts.Add(kv.Key + ": " + Text(kv.Value));
+                foreach (var kv in dict) parts.Add("\"" + kv.Key + "\": " + Text(kv.Value));
                 return "{" + string.Join(", ", parts) + "}";
             }
             return value.ToString() ?? "";
@@ -550,14 +549,17 @@ public static class Runner
                 case 34: // NEW_OBJECT
                 {
                     int count = ReadU16();
-                    var pairs = new List<KeyValuePair<string, object>>(count);
+                    var tmp = new List<KeyValuePair<string, object>>(count);
                     for (int i = 0; i < count; i++)
                     {
                         object val = Pop();
                         object key = Pop();
                         if (!IsString(key)) Fail("object key must be a string");
-                        pairs.Insert(0, new KeyValuePair<string, object>((string)key, val));
+                        tmp.Add(new KeyValuePair<string, object>((string)key, val));
                     }
+                    tmp.Reverse();
+                    var pairs = new List<KeyValuePair<string, object>>(count);
+                    foreach (var kv in tmp) pairs.Add(kv);
                     Push(pairs);
                     break;
                 }
@@ -664,6 +666,21 @@ public static class Runner
                     if (slot > globalSlots.Count) Fail("global slots must be contiguous");
                     if (slot == globalSlots.Count) globalSlots.Add(value);
                     else globalSlots[slot] = value;
+                    break;
+                }
+                case 40: // INPUT
+                {
+                    string prompt = Text(Pop());
+                    if (!string.IsNullOrEmpty(prompt))
+                    {
+                        Console.Write(prompt);
+                        Console.Out.Flush();
+                    }
+                    string line;
+                    try { line = Console.In.ReadLine(); }
+                    catch { line = null; }
+                    if (line == null) line = "";
+                    Push(line);
                     break;
                 }
                 default:

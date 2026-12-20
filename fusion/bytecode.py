@@ -79,7 +79,8 @@ VERSION = 1
     LEN,
     LOAD_GLOBAL,
     STORE_GLOBAL,
-) = range(40)
+    INPUT,
+) = range(41)
 
 MNEMONICS = (
     "HALT", "PUSH_I32", "ADD", "SUB", "MUL", "PRINT", "LOAD_U16",
@@ -89,7 +90,7 @@ MNEMONICS = (
     "STR_LEN", "STR_AT", "STR_SLICE",
     "INT_TO_STR", "STR_TO_INT",
     "NEW_ARRAY", "NEW_OBJECT", "INDEX_GET", "INDEX_SET", "LEN",
-    "LOAD_GLOBAL", "STORE_GLOBAL",
+    "LOAD_GLOBAL", "STORE_GLOBAL", "INPUT",
 )
 
 BINARY_OPS = {
@@ -948,6 +949,13 @@ class _Compiler:
                 self.expression(node.args[0])
                 self._emit(STR_TO_INT)
                 return
+            if name == "input" and len(node.args) <= 1:
+                if len(node.args) == 1:
+                    self.expression(node.args[0])
+                else:
+                    self._emit_str("")
+                self._emit(INPUT)
+                return
             if name == "slice" and len(node.args) == 2:
                 self.expression(node.args[0])
                 self.expression(node.args[1])
@@ -1124,7 +1132,7 @@ def decode_instructions(data: bytes) -> Decoded:
                         STR_LEN, STR_AT, STR_SLICE,
                         INT_TO_STR, STR_TO_INT,
                         NEW_ARRAY, NEW_OBJECT, INDEX_GET, INDEX_SET, LEN,
-                        LOAD_GLOBAL, STORE_GLOBAL):
+                        LOAD_GLOBAL, STORE_GLOBAL, INPUT):
             pass
         else:
             raise FusionBytecodeError(f"unknown opcode {opcode} at code offset {offset}")

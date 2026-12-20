@@ -9,6 +9,7 @@ accepted so bytecode produced before the versioned format keeps running.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Callable, TextIO
@@ -28,6 +29,7 @@ from .bytecode import (
     I32_MIN,
     INDEX_GET,
     INDEX_SET,
+    INPUT,
     INT_TO_STR,
     JMP,
     JNZ,
@@ -95,7 +97,7 @@ def _text(value: Value) -> str:
     if type(value) is list:
         return "[" + ", ".join(_text(x) for x in value) + "]"
     if type(value) is dict:
-        return "{" + ", ".join(f"{k}: {_text(v)}" for k, v in value.items()) + "}"
+        return "{" + ", ".join(f"\"{k}\": {_text(v)}" for k, v in value.items()) + "}"
     return str(value)
 
 
@@ -229,6 +231,23 @@ def run_bytecode(
         elif opcode == PRINT:
             stream.write(_text(pop()) + "\n")
             stream.flush()
+        elif opcode == INPUT:
+            prompt = _text(pop())
+            if prompt:
+                stream.write(prompt)
+                stream.flush()
+            try:
+                line = sys.stdin.readline()
+            except (OSError, EOFError):
+                line = ""
+            if line == "":
+                push("")
+            else:
+                if line.endswith("\n"):
+                    line = line[:-1]
+                if line.endswith("\r"):
+                    line = line[:-1]
+                push(line)
         elif opcode == LOAD_U16:
             slot = read_u16()
             current = slots()
@@ -379,12 +398,16 @@ def run_bytecode(
             push(items)
         elif opcode == NEW_OBJECT:
             count = read_u16()
-            pairs = {}
+            pairs_list = []
             for _ in range(count):
                 val = pop()
                 key = pop()
                 if type(key) is not str:
                     fail("object key must be a string")
+                pairs_list.append((key, val))
+            pairs_list.reverse()
+            pairs = {}
+            for key, val in pairs_list:
                 pairs[key] = val
             push(pairs)
         elif opcode == INDEX_GET:

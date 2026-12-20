@@ -260,6 +260,80 @@ def rebuild_dirs_excluding_prefix(prefix) {
     return result
 }
 
+def save_state() {
+    print("SAVE:" + fs + "\u001e" + dirs + "\u001e" + cwd + "\u001e" + user + "\u001e" + hostname + "\u001e" + str(next_pid) + "\u001e" + procs + "\u001e" + env_os)
+}
+
+def replace_str(text, old, new) {
+    let result = ""
+    let i = 0
+    let n = len(text)
+    let ol = len(old)
+    while i < n {
+        if ol > 0 && i + ol <= n && slice(text, i, i + ol) == old {
+            result = result + new
+            i = i + ol
+        } else {
+            result = result + slice(text, i, i + 1)
+            i = i + 1
+        }
+    }
+    return result
+}
+
+def serialize_state() {
+    # Escape newlines and RS so the state fits on one line for save/load
+    let escaped_fs = replace_str(replace_str(fs, "\n", "\\n"), "\u001e", "\\u001e")
+    let escaped_dirs = replace_str(replace_str(dirs, "\n", "\\n"), "\u001e", "\\u001e")
+    let escaped_procs = replace_str(replace_str(procs, "\n", "\\n"), "\u001e", "\\u001e")
+    let escaped_env = replace_str(replace_str(env_os, "\n", "\\n"), "\u001e", "\\u001e")
+    return escaped_fs + "\u001e" + escaped_dirs + "\u001e" + cwd + "\u001e" + user + "\u001e" + hostname + "\u001e" + str(next_pid) + "\u001e" + escaped_procs + "\u001e" + escaped_env
+}
+
+def load_state(data) {
+    # Parse state from RS-separated string
+    let i = 0
+    let n = len(data)
+    # Extract fs
+    let j = find_char_from(data, "\u001e", 0)
+    if j < 0 { j = n }
+    fs = replace_str(replace_str(slice(data, 0, j), "\\u001e", "\u001e"), "\\n", "\n")
+    i = j + 1
+    # Extract dirs
+    j = find_char_from(data, "\u001e", i)
+    if j < 0 { j = n }
+    dirs = replace_str(replace_str(slice(data, i, j), "\\u001e", "\u001e"), "\\n", "\n")
+    i = j + 1
+    # Extract cwd
+    j = find_char_from(data, "\u001e", i)
+    if j < 0 { j = n }
+    cwd = slice(data, i, j)
+    i = j + 1
+    # Extract user
+    j = find_char_from(data, "\u001e", i)
+    if j < 0 { j = n }
+    user = slice(data, i, j)
+    i = j + 1
+    # Extract hostname
+    j = find_char_from(data, "\u001e", i)
+    if j < 0 { j = n }
+    hostname = slice(data, i, j)
+    i = j + 1
+    # Extract next_pid
+    j = find_char_from(data, "\u001e", i)
+    if j < 0 { j = n }
+    let pid_str = slice(data, i, j)
+    next_pid = int(pid_str)
+    i = j + 1
+    # Extract procs
+    j = find_char_from(data, "\u001e", i)
+    if j < 0 { j = n }
+    procs = replace_str(replace_str(slice(data, i, j), "\\u001e", "\u001e"), "\\n", "\n")
+    i = j + 1
+    # Extract env_os (rest)
+    env_os = replace_str(replace_str(slice(data, i, n), "\\u001e", "\u001e"), "\\n", "\n")
+}
+
 def remove_path(path) {
     let p = norm(path)
     if p == "/" {
@@ -419,6 +493,8 @@ def cmd_help() {
     print("  env                        show environment")
     print("  date                       show date")
     print("  ver | version              OS version")
+    print("  save                       serialize state to a string")
+    print("  load <state>               restore state from a string")
     print("  exit                       leave the shell")
 }
 
@@ -566,6 +642,23 @@ def run_command(line) {
         print("ByteOS 1.0.0 (bytecode edition)")
         return
     }
+    if cmd == "save" {
+        print("SAVE:" + serialize_state())
+        return
+    }
+    if cmd == "load" {
+        if args == "" {
+            print("load: usage: load <state-string>")
+            return
+        }
+        let state = args
+        if starts_with(state, "SAVE:") {
+            state = slice(state, 5, len(state))
+        }
+        load_state(state)
+        print("State restored.")
+        return
+    }
     if cmd == "exit" || cmd == "quit" || cmd == "logout" {
         print("logout")
         return
@@ -597,30 +690,62 @@ def boot() {
     print("")
 }
 
-boot()
+# ---------------- boot or restore from stdin ----------------
 
-# ---------------- demo session ----------------
+let first_line = input("")
+if first_line != "" && contains_char(first_line, "\u001e") {
+    # stdin contains saved state - restore it and skip default boot
+    let state_to_load = first_line
+    if starts_with(state_to_load, "SAVE:") {
+        state_to_load = slice(state_to_load, 5, len(state_to_load))
+    }
+    load_state(state_to_load)
+    print("Restored state from stdin.")
+    print("")
+} else {
+    boot()
+    print("--- demo: Linux-style commands ---")
+    run_command("pwd")
+    run_command("ls")
+    run_command("cat readme.txt")
+    run_command("echo creating a file")
+    run_command("touch demo.txt")
+    run_command("echo bytecode > demo.txt")
+    run_command("cat demo.txt")
+    run_command("mkdir projects")
+    run_command("ls")
+    run_command("uname -a")
+    run_command("ps")
+    print("")
+    print("--- demo: Windows-style commands ---")
+    run_command("dir")
+    run_command("type readme.txt")
+    run_command("md winfolder")
+    run_command("copy readme.txt winfolder/readme.txt")
+    run_command("dir winfolder")
+    run_command("cls")
+    run_command("ver")
+    print("")
+    print("Demo complete.")
+    print("")
+    if first_line != "" {
+        run_command(first_line)
+    }
+}
 
-print("--- demo: Linux-style commands ---")
-run_command("pwd")
-run_command("ls")
-run_command("cat readme.txt")
-run_command("echo creating a file")
-run_command("touch demo.txt")
-run_command("echo bytecode > demo.txt")
-run_command("cat demo.txt")
-run_command("mkdir projects")
-run_command("ls")
-run_command("uname -a")
-run_command("ps")
-print("")
-print("--- demo: Windows-style commands ---")
-run_command("dir")
-run_command("type readme.txt")
-run_command("md winfolder")
-run_command("copy readme.txt winfolder/readme.txt")
-run_command("dir winfolder")
-run_command("cls")
-run_command("ver")
-print("")
-print("Demo complete.")
+# ---------------- interactive shell ----------------
+
+let running = 1
+while running {
+    let line = input("byteos> ")
+    if line == "" {
+        running = 0
+    } else {
+        if line == "exit" || line == "quit" || line == "logout" {
+            print("logout")
+            running = 0
+        } else {
+            run_command(line)
+        }
+    }
+}

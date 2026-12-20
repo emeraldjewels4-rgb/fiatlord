@@ -4,7 +4,6 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
-#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -48,6 +47,7 @@ enum Opcode : unsigned char {
     new_array = 33, new_object = 34, index_get = 35,
     index_set = 36, len_op = 37,
     load_global = 38, store_global = 39,
+    input_op = 40,
 };
 
 constexpr std::size_t max_stack = 4096;
@@ -201,7 +201,7 @@ std::string text(const Value& value) {
         for (const auto& [k, v] : m) {
             if (!first) result += ", ";
             first = false;
-            result += k + ": " + text(v);
+            result += std::string(1, char(34)) + k + std::string(1, char(34)) + ": " + text(v);
         }
         result += "}";
         return result;
@@ -623,11 +623,16 @@ void run(const std::vector<unsigned char>& data) {
         case new_object: {
             const auto count = read_u16(code, position);
             auto pairs = std::make_shared<std::vector<std::pair<std::string, Value>>>();
+            std::vector<std::pair<std::string, Value>> tmp;
             for (std::uint16_t i = 0; i < count; ++i) {
                 Value val = pop();
                 Value key = pop();
                 if (!is_string(key)) fail("object key must be a string");
-                pairs->push_back({as_string(key), std::move(val)});
+                tmp.push_back({as_string(key), std::move(val)});
+            }
+            std::reverse(tmp.begin(), tmp.end());
+            for (auto& p : tmp) {
+                pairs->push_back(std::move(p));
             }
 
             push(DictValue(pairs));
@@ -725,6 +730,22 @@ void run(const std::vector<unsigned char>& data) {
             } else {
                 global_slots[slot] = std::move(value);
             }
+            break;
+        }
+        case input_op: {
+            std::string prompt = text(pop());
+            if (!prompt.empty()) {
+                std::cout << prompt;
+                std::cout.flush();
+            }
+            std::string line;
+            if (!std::getline(std::cin, line)) {
+                line = "";
+            }
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            push(Value(line));
             break;
         }
         default:

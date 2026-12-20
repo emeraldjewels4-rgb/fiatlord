@@ -128,7 +128,7 @@ def format_value(value: Any, nested: bool = False) -> str:
         return "[" + ", ".join(format_value(item, True) for item in value) + "]"
     if isinstance(value, dict):
         pieces = [
-            f"{json.dumps(str(key), ensure_ascii=False)}: {format_value(item, True)}"
+            f'"{key}": {format_value(item, True)}'
             for key, item in value.items()
         ]
         return "{" + ", ".join(pieces) + "}"

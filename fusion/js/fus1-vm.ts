@@ -40,7 +40,7 @@ const text = (value: Value): string => {
     return (
       "{" +
       Object.entries(value)
-        .map(([k, v]) => `${k}: ${text(v)}`)
+        .map(([k, v]) => `"${k}": ${text(v)}`)
         .join(", ") +
       "}"
     );
@@ -406,11 +406,16 @@ export function runBytecode(bytes: Uint8Array): void {
       }
       case 34: { // NEW_OBJECT
         const count = readU16();
-        const pairs: { [key: string]: Value } = {};
+        const pairsList: [string, Value][] = [];
         for (let i = 0; i < count; i++) {
           const val = pop();
           const key = pop();
           if (!isString(key)) failHere("object key must be a string");
+          pairsList.push([key, val]);
+        }
+        pairsList.reverse();
+        const pairs: { [key: string]: Value } = {};
+        for (const [key, val] of pairsList) {
           pairs[key] = val;
         }
         push(pairs);
@@ -475,6 +480,27 @@ export function runBytecode(bytes: Uint8Array): void {
         if (slot > globalFrame.length) failHere("global slots must be contiguous");
         if (slot === globalFrame.length) globalFrame.push(value);
         else globalFrame[slot] = value;
+        break;
+      }
+      case 40: { // INPUT
+        const prompt = String(text(pop()));
+        if (prompt !== "") process.stdout.write(prompt);
+        // synchronous readline from stdin
+        const readline = require("readline");
+        // fallback: read from fd 0
+        const fs = require("fs");
+        let data = "";
+        const buf = Buffer.alloc(1);
+        // read byte by byte until newline
+        while (true) {
+          const r = fs.readSync(0, buf, 0, 1, null);
+          if (r === 0) break;
+          const ch = buf.toString("utf8", 0, 1);
+          if (ch === "\n") break;
+          data += ch;
+        }
+        if (data.endsWith("\r")) data = data.slice(0, -1);
+        push(data);
         break;
       }
       default:

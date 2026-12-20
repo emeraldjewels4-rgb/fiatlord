@@ -21,6 +21,8 @@ from fusion.vm import FusionVMError, run_bytecode
 
 ROOT = Path(__file__).resolve().parents[2]
 
+DOTNET_ROOT = Path.home() / ".local" / "share" / "dotnet"
+
 
 def raw_fus2(code: bytes, lines: list[tuple[int, int]] | None = None) -> bytes:
     entries = lines or []
@@ -82,6 +84,42 @@ CASES = {
 
         print(pick(0))
         print(pick(1))
+    """,
+    "arrays": """\
+        let nums = [10, 20, 30]
+        print(nums)
+        print(len(nums))
+        nums[1] = 99
+        print(nums)
+        let empty = []
+        print(empty)
+        print(len(empty))
+        let nested = [[1, 2], [3, 4]]
+        print(nested)
+        print(nested[0])
+        print(nested[1][1])
+    """,
+    "objects": """\
+        let obj = {z: 1, a: 2, m: 3}
+        print(obj)
+        print(len(obj))
+        print(obj.z)
+        print(obj.a)
+        print(obj.m)
+        obj.a = 20
+        print(obj)
+        let nested = {inner: {x: 5, y: 6}}
+        print(nested.inner)
+        print(nested.inner.x)
+        print(nested.inner.y)
+    """,
+    "dict-insertion-order": """\
+        let d = {third: 3, first: 1, second: 2}
+        print(d)
+        d["fourth"] = 4
+        print(d)
+        let d2 = {b: 10, a: 20}
+        print(d2)
     """,
 }
 
@@ -180,8 +218,11 @@ class RoundTripTest(unittest.TestCase):
                 with self.subTest(case=name):
                     path = Path(directory) / f"{name}.fbc"
                     path.write_bytes(compile_source(source))
+                    env = dict(os.environ)
+                    env["DOTNET_ROOT"] = str(DOTNET_ROOT)
+                    env["PATH"] = str(DOTNET_ROOT) + ":" + env.get("PATH", "")
                     completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False
+                        [str(runner), str(path)], capture_output=True, text=True, check=False, env=env
                     )
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     self.assertEqual(completed.stdout, self.reference(source))
@@ -195,8 +236,11 @@ class RoundTripTest(unittest.TestCase):
                 with self.subTest(case=name):
                     path = Path(directory) / f"{name}.fbc"
                     path.write_bytes(compile_source(source))
+                    env = dict(os.environ)
+                    env["DOTNET_ROOT"] = str(DOTNET_ROOT)
+                    env["PATH"] = str(DOTNET_ROOT) + ":" + env.get("PATH", "")
                     completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False
+                        [str(runner), str(path)], capture_output=True, text=True, check=False, env=env
                     )
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     self.assertEqual(completed.stdout, self.reference(source))
