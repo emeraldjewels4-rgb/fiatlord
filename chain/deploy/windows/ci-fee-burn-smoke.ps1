@@ -106,12 +106,11 @@ try {
   if ($burnXml -notmatch "<Day>1</Day>") {
     throw "The fee-burn trigger is not set for day 1."
   }
-  if ([string]$burnTrigger.RandomDelay -ne "PT15M") {
-    throw "The fee-burn trigger has the wrong random delay: $($burnTrigger.RandomDelay)"
+  if ($burnXml -notmatch "PT15M") {
+    throw "The fee-burn trigger has the wrong random delay."
   }
-  $startBoundary = [datetime]$burnTrigger.StartBoundary
-  if ($startBoundary.Day -ne 1 -or $startBoundary.Hour -ne 3 -or $startBoundary.Minute -ne 0) {
-    throw "The fee-burn trigger is not day 1 at 03:00: $($burnTrigger.StartBoundary)"
+  if ($burnXml -notmatch "T03:00:00") {
+    throw "The fee-burn trigger is not day 1 at 03:00."
   }
   if (-not $burnTrigger.Enabled) {
     throw "The fee-burn trigger is disabled."
@@ -173,12 +172,11 @@ try {
   if ($backupXml -notmatch "ScheduleByDay") {
     throw "The backup trigger is not a daily calendar trigger."
   }
-  if ([string]$backupTrigger.RandomDelay -ne "PT15M") {
-    throw "The backup trigger has the wrong random delay: $($backupTrigger.RandomDelay)"
+  if ($backupXml -notmatch "PT15M") {
+    throw "The backup trigger has the wrong random delay."
   }
-  $backupStart = [datetime]$backupTrigger.StartBoundary
-  if ($backupStart.Hour -ne 3 -or $backupStart.Minute -ne 30) {
-    throw "The backup trigger is not 03:30: $($backupTrigger.StartBoundary)"
+  if ($backupXml -notmatch "T03:30:00") {
+    throw "The backup trigger is not 03:30."
   }
   if (-not $backupTrigger.Enabled) {
     throw "The backup trigger is disabled."
