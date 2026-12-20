@@ -80,6 +80,10 @@
       #chains th:nth-child(3) { width: 25%; }
       #chains th:nth-child(4) { width: 31%; }
       #chains th:nth-child(5) { width: 9%; }
+      #nightowl th:nth-child(1) { width: 20%; }
+      #nightowl th:nth-child(2) { width: 32%; }
+      #nightowl th:nth-child(3) { width: 48%; }
+      #nightowl th, #nightowl td { overflow-wrap: anywhere; }
       td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
       .yes { color: var(--good); }
       .no { color: var(--bad); }
@@ -175,6 +179,29 @@
         <div class="card"><div class="k">Monero (XMR)</div><div class="v" id="xmr-price">—</div></div>
         <div class="card"><div class="k">Coins in MySQL</div><div class="v" id="coins-count">—</div></div>
       </section>
+
+      <h2>
+        Loveriver Entangle · NIGHTOWL
+        <span class="note" id="nightowl-status" style="text-transform:none; letter-spacing:0">reading…</span>
+      </h2>
+      <div class="scroll">
+        <table id="nightowl">
+          <thead>
+            <tr>
+              <th>Reading</th>
+              <th>Value</th>
+              <th>What it means</th>
+            </tr>
+          </thead>
+          <tbody><tr><td colspan="3" class="note">reading…</td></tr></tbody>
+        </table>
+      </div>
+      <p class="note" style="margin:10px 0 0">
+        Read by this host from the Loveriver Entangle node's public
+        <span class="mono">/api/status</span> through <span class="mono">/nightowl.php</span>.
+        NIGHTOWL is the native coin of that chain. This section does not use
+        <span class="mono">/api/web9999/</span>.
+      </p>
 
       <h2>Wallet</h2>
       <div class="wallet">
@@ -519,6 +546,80 @@
           applyMarketCount(await readJson(answer, '/api/markets'));
         } catch {
           $('markets').textContent = 'unavailable';
+        }
+      }
+
+      /* ---------------------------------------------------- Loveriver Entangle */
+
+      const NIGHTOWL_DECIMALS = 8;
+
+      /** Format a base-unit integer string as NIGHTOWL without floating point. */
+      function formatNightowl(baseUnits) {
+        const text = String(baseUnits ?? '').trim();
+        if (!/^\d+$/.test(text)) return null;
+        const padded = text.padStart(NIGHTOWL_DECIMALS + 1, '0');
+        const whole = padded.slice(0, -NIGHTOWL_DECIMALS).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        const fraction = padded.slice(-NIGHTOWL_DECIMALS).replace(/0+$/, '');
+        return fraction ? `${whole}.${fraction}` : whole;
+      }
+
+      function nightowlRow(label, value, meaning, mono) {
+        const tr = document.createElement('tr');
+        const head = document.createElement('td');
+        head.textContent = label;
+        const cell = document.createElement('td');
+        if (mono) cell.className = 'mono';
+        cell.textContent = value;
+        const note = document.createElement('td');
+        note.className = 'note';
+        note.textContent = meaning;
+        tr.append(head, cell, note);
+        return tr;
+      }
+
+      function renderNightowlError(error) {
+        const body = $('nightowl').querySelector('tbody');
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 3;
+        td.className = 'no';
+        td.textContent = `the chain relay did not answer: ${error?.message ?? error}`;
+        tr.appendChild(td);
+        body.replaceChildren(tr);
+        $('nightowl-status').textContent = 'unavailable';
+      }
+
+      function applyNightowl(payload) {
+        if (!payload || payload.ok !== true || !payload.chain || !payload.coin) {
+          throw new Error(payload?.error || 'the relay did not answer');
+        }
+        const supply = formatNightowl(payload.coin.supply);
+        const reward = formatNightowl(payload.coin.blockReward);
+        const readAt = Number(payload.readAt);
+        const when = Number.isFinite(readAt) && readAt > 0 ? new Date(readAt * 1000).toLocaleString() : '—';
+        const chainName = typeof payload.chain.name === 'string' ? payload.chain.name : 'Loveriver Entangle';
+        const chainId = typeof payload.chain.id === 'string' ? payload.chain.id : '—';
+        const head = Number.isInteger(payload.chain.head) ? num(payload.chain.head) : '—';
+        const accounts = Number.isInteger(payload.coin.accounts) ? num(payload.coin.accounts) : '—';
+        const rows = [
+          nightowlRow('Chain', `${chainName} · ${chainId}`, 'The network this node follows.', false),
+          nightowlRow('Head', head ?? '—', 'Latest block height the node reports.', false),
+          nightowlRow('NIGHTOWL supply', supply ?? '—', 'Native coin supply, 8 decimals.', false),
+          nightowlRow('Block reward', reward ? `${reward} NIGHTOWL` : '—', 'New NIGHTOWL paid for each mined block.', false),
+          nightowlRow('Funded accounts', accounts ?? '—', 'Accounts in the genesis allocation.', false),
+          nightowlRow('Genesis hash', payload.chain.genesisHash || '—', 'Fixed hash that identifies the chain.', true),
+          nightowlRow('Last read', when, 'Time the host relay read the node.', false),
+        ];
+        $('nightowl').querySelector('tbody').replaceChildren(...rows);
+        $('nightowl-status').textContent = `read ${when}`;
+      }
+
+      async function loadNightowl() {
+        try {
+          const response = await fetch('/nightowl.php', { headers: { Accept: 'application/json' } });
+          applyNightowl(await readJson(response, '/nightowl.php'));
+        } catch (error) {
+          renderNightowlError(error);
         }
       }
 
@@ -1668,6 +1769,7 @@
       });
 
       loadStatus();
+      loadNightowl();
       loadChains();
       loadMonero();
       loadCoinsDb();
