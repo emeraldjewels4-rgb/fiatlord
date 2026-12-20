@@ -490,6 +490,8 @@ jobs:
             throw "-Check did not report the config SHA-256 problem: $badOutput"
           }
           Write-Host "Preflight -Check passed for the installed config, the branch config, and rejected a wrong config."
+          # The bad-config -Check above is expected to fail; clear its exit code.
+          $LASTEXITCODE = 0
 
   install:
     name: Install on Windows Server
