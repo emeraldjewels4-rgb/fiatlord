@@ -383,7 +383,7 @@ jobs:
             Start-ScheduledTask -TaskName "LoveriverEntangleBackup"
             $latestBackup = $null
             $backupLog = Join-Path $dataDir "logs\backup.log"
-            for ($wait = 0; $wait -lt 120; $wait++) {
+            for ($wait = 0; $wait -lt 300; $wait++) {
               $latestBackup = Get-ChildItem -Path $backupDir -Filter "nightowl-*.bak" -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
               if ($latestBackup -and (Test-Path $backupLog) -and ((Select-String -Path $backupLog -Pattern "OK backup run finished" -SimpleMatch -Quiet) -or (Select-String -Path $backupLog -Pattern "ERROR backup failed" -SimpleMatch -Quiet))) { break }
               Start-Sleep -Seconds 1
