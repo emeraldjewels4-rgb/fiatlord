@@ -101,7 +101,9 @@ function Read-BackupPassphraseFromStdin {
   }
   $line = [Console]::In.ReadLine()
   if ($null -eq $line) { return "" }
-  return $line
+  # [Console]::In.ReadLine() may retain a trailing carriage return when stdin
+  # is redirected through a pipe on Windows PowerShell 5.1.
+  return $line.TrimEnd([char[]]@("`r"))
 }
 
 function Read-BackupPassphraseInteractive {
