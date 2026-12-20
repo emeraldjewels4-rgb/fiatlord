@@ -211,7 +211,9 @@ jobs:
             $proc.StandardInput.Close()
             $proc.WaitForExit()
             if ($proc.ExitCode -ne 0) {
-              throw "Installer failed with exit code $($proc.ExitCode): $($installErr.Result) $($installOut.Result)"
+              $installOut.Result | Set-Content -Path "C:\nightowl-ci\install-out.txt" -ErrorAction SilentlyContinue
+              $installErr.Result | Set-Content -Path "C:\nightowl-ci\install-err.txt" -ErrorAction SilentlyContinue
+              throw "Installer failed with exit code $($proc.ExitCode)"
             }
             # Write-Host $installOut.Result
 
@@ -482,6 +484,25 @@ jobs:
             throw "-Check did not report the config SHA-256 problem: $badOutput"
           }
           Write-Host "Preflight -Check passed for the installed config, the branch config, and rejected a wrong config."
+
+      - name: Show failure details
+        if: failure()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          foreach ($file in @("C:\nightowl-ci\install-out.txt","C:\nightowl-ci\install-err.txt")) {
+            if (Test-Path $file) {
+              Write-Host "===== $file (tail) ====="
+              Get-Content $file -Tail 40
+            }
+          }
+          $log = "C:\nightowl-ci\data\logs\backup.log"
+          if (Test-Path $log) {
+            Write-Host "===== backup.log (tail) ====="
+            Get-Content $log -Tail 40
+          } else {
+            Write-Host "no backup.log"
+          }
 
   install:
     name: Install on Windows Server
