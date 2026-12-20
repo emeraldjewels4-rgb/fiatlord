@@ -739,7 +739,15 @@ if ($BackupTask) {
     }
     # Read the whole redirected stream so a trailing CR/LF from the caller's
     # WriteLine cannot survive into the passphrase on Windows PowerShell 5.1.
-    $backupPlain = [Console]::In.ReadToEnd()
+    # Use the raw standard-input stream (not [Console]::In, which can return
+    # empty on redirected input under .NET Framework) decoded as UTF-8.
+    $stdinStream = [Console]::OpenStandardInput()
+    $stdinReader = New-Object System.IO.StreamReader($stdinStream, [System.Text.Encoding]::UTF8)
+    try {
+      $backupPlain = $stdinReader.ReadToEnd()
+    } finally {
+      $stdinReader.Close()
+    }
     if ($null -ne $backupPlain) { $backupPlain = $backupPlain.TrimEnd([char[]]@("`r", "`n")) }
   } else {
     if ([Console]::IsInputRedirected) {

@@ -101,7 +101,15 @@ function Read-BackupPassphraseFromStdin {
   }
   # Read the whole redirected stream (not just one line) so a trailing CR/LF
   # added by the caller's WriteLine cannot survive into the passphrase.
-  $text = [Console]::In.ReadToEnd()
+  # Use the raw standard-input stream (not [Console]::In, which can return
+  # empty on redirected input under .NET Framework) decoded as UTF-8.
+  $stdinStream = [Console]::OpenStandardInput()
+  $stdinReader = New-Object System.IO.StreamReader($stdinStream, [System.Text.Encoding]::UTF8)
+  try {
+    $text = $stdinReader.ReadToEnd()
+  } finally {
+    $stdinReader.Close()
+  }
   if ($null -eq $text) { return "" }
   return $text.TrimEnd([char[]]@("`r", "`n"))
 }
@@ -277,11 +285,12 @@ function Invoke-BackupNode {
     $outTask = $process.StandardOutput.ReadToEndAsync()
     $errTask = $process.StandardError.ReadToEndAsync()
     try {
-      $process.StandardInput.WriteLine($Passphrase)
-    } catch {}
-    try {
+      $process.StandardInput.Write($Passphrase)
+      $process.StandardInput.Flush()
       $process.StandardInput.Close()
-    } catch {}
+    } catch {
+      throw "Could not send the backup passphrase to Node.js: $($_.Exception.Message)"
+    }
     $process.WaitForExit()
     return @{
       ExitCode = $process.ExitCode
@@ -369,7 +378,6 @@ function Invoke-BackupRun {
     Write-BackupLog "OK backup run finished"
     return 0
   } catch {
-    Write-Host "DEBUG backup failed: $($_.Exception.Message)"
     Write-BackupLog "ERROR backup failed: $($_.Exception.Message)"
     return 1
   }
