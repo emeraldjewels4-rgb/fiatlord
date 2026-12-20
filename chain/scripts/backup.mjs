@@ -79,8 +79,10 @@ async function passphraseFromStdin() {
     chunks.push(Buffer.from(chunk));
   }
   const text = Buffer.concat(chunks).toString("utf8");
+  process.stderr.write("DEBUG stdin text=" + JSON.stringify(text) + "\n");
   const newline = text.indexOf("\n");
   const line = (newline === -1 ? text : text.slice(0, newline)).replace(/\r+$/, "");
+  process.stderr.write("DEBUG line=" + JSON.stringify(line) + "\n");
   return validatePassphrase(line, "the passphrase on standard input");
 }
 
