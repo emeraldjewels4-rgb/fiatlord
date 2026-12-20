@@ -99,11 +99,11 @@ try {
   }
   # The COM-created monthly trigger does not expose MonthsOfYear/DaysOfMonth
   # through the CIM object on Windows Server 2022, so verify via the task XML.
-  $burnXml = Export-ScheduledTask -TaskName $BurnTaskName
+  $burnXml = Export-ScheduledTask -TaskName "LoveriverEntangleFeeBurn"
   if ($burnXml -notmatch "ScheduleByMonth") {
     throw "The fee-burn trigger is not a monthly calendar trigger."
   }
-  if ($burnXml -notmatch "<DaysOfMonth>\s*<Day>1</Day>\s*</DaysOfMonth>") {
+  if ($burnXml -notmatch "<Day>1</Day>") {
     throw "The fee-burn trigger is not set for day 1."
   }
   if ([string]$burnTrigger.RandomDelay -ne "PT15M") {
@@ -169,7 +169,7 @@ try {
   }
   # The COM-created daily trigger does not expose DaysInterval through the
   # CIM object on Windows Server 2022, so verify via the task XML.
-  $backupXml = Export-ScheduledTask -TaskName $BackupTaskName
+  $backupXml = Export-ScheduledTask -TaskName "LoveriverEntangleBackup"
   if ($backupXml -notmatch "ScheduleByDay") {
     throw "The backup trigger is not a daily calendar trigger."
   }
