@@ -212,7 +212,7 @@ jobs:
             if ($proc.ExitCode -ne 0) {
               throw "Installer failed with exit code $($proc.ExitCode): $($installErr.Result) $($installOut.Result)"
             }
-            Write-Host $installOut.Result
+            # Write-Host $installOut.Result
 
             $expectedConfigSha256 = "dacbb2520ac3eadd86ac3f14e0ec1a61ed82dc25aabad68f2d0c48052ae3f31e"
             $expectedGenesisHash = "000002b0839f34a9bdbb522378d25bf7f257fd2b4d22a09d99e3f903880e4942"
