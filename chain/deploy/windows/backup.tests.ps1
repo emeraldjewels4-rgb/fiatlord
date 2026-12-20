@@ -164,7 +164,11 @@ Invoke-Test "a scheduled run creates an encrypted backup and passes the restore 
   Assert-Equal 0 $LASTEXITCODE "the backup opens with the stdin passphrase and matches the key files"
   Assert-Contains $verifyOut "restore check passed:" "the independent check reports success"
   Assert-NotContains $verifyOut "correct horse battery staple" "the independent check prints no passphrase"
-  $wrongOut = "wrong environment passphrase" | & $nodeExe $backupScript check --in $backupFile --passphrase-stdin 2>&1 | Out-String
+  try {
+    $wrongOut = "wrong environment passphrase" | & $nodeExe $backupScript check --in $backupFile --passphrase-stdin 2>&1 | Out-String
+  } catch {
+    $wrongOut = "THREW: $($_.Exception.Message)"
+  }
   Assert-True ($LASTEXITCODE -ne 0) "the decoy environment passphrase does not open the backup"
   Assert-NotContains $wrongOut "correct horse battery staple" "the failed check prints no passphrase"
 }
