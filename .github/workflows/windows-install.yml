@@ -390,11 +390,10 @@ jobs:
             }
             if (-not $latestBackup) { throw "The backup task did not write a backup file." }
             $backupLogText = Get-Content -Path $backupLog -Raw -Encoding UTF8
+            $errLine = ($backupLogText -split "`r?`n" | Where-Object { $_ -match "ERROR" } | Select-Object -First 1)
             if ($backupLogText -notmatch "OK restore check: restore check passed:") {
-              $tail = $backupLogText
-              if ($tail.Length -gt 800) { $tail = $tail.Substring($tail.Length - 800) }
-              Write-Host "DEBUG backup log tail: $tail"
-              throw "The backup log has no restore check pass (tail): $tail"
+              Write-Host "DEBUG backup log error line: $errLine"
+              throw "Backup failed: $errLine"
             }
             if ($backupLogText -notmatch "OK backup written:") {
               throw "The backup log has no written backup line: $backupLogText"
