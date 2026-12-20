@@ -277,7 +277,6 @@ function Invoke-BackupNode {
   $info.RedirectStandardInput = $true
   $info.RedirectStandardOutput = $true
   $info.RedirectStandardError = $true
-  $info.StandardInputEncoding = New-Object System.Text.UTF8Encoding($false)
   $process = New-Object System.Diagnostics.Process
   $process.StartInfo = $info
   if (-not $process.Start()) {
