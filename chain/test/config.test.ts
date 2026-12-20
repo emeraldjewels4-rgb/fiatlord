@@ -219,6 +219,55 @@ test("rejects an EVM fee address with a bad checksum", async () => {
     () => loadConfig(path, {}),
     /fees\.wallets\.usdc must be a valid EVM address/,
   );
+test("blank burn addresses load as unset and valid ones are trimmed", async () => {
+  const wallet = generateKeyPair().address;
+  const burn = generateKeyPair().address;
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: {
+      enabled: true,
+      wallets: { nightowl: wallet },
+      burnAddresses: { nightowl: "", usdc: "   " },
+    },
+  });
+
+  const config = loadConfig(path, {});
+  assert.deepEqual(config.fees.burnAddresses, {});
+
+  const fromEnv = loadConfig(path, {
+    CHAIN_FEES_BURN_ADDRESSES: JSON.stringify({ nightowl: "", usdc: "  " }),
+  });
+  assert.deepEqual(fromEnv.fees.burnAddresses, {});
+
+  for (const blank of ["", "   "]) {
+    assert.deepEqual(loadConfig(path, { CHAIN_FEES_BURN_ADDRESSES: blank }).fees.burnAddresses, {});
+  }
+
+  const configured = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: {
+      enabled: true,
+      wallets: { nightowl: wallet },
+      burnAddresses: { nightowl: burn },
+    },
+  });
+  assert.deepEqual(loadConfig(configured, { CHAIN_FEES_BURN_ADDRESSES: "" }).fees.burnAddresses, {});
+
+  const spaced = loadConfig(
+    await writeConfig({
+      chainId: "loveriver-entangle-test-1",
+      fees: {
+        enabled: true,
+        wallets: { nightowl: wallet },
+        burnAddresses: { nightowl: `  ${burn}  `, NIGHTOWL: `  ${burn}  ` },
+      },
+    }),
+    {},
+  );
+  assert.equal(spaced.fees.burnAddresses.nightowl, burn);
+  assert.equal(spaced.fees.burnAddresses.NIGHTOWL, burn);
+});
+
 });
 
 test("rejects mixed-case fee asset keys", async () => {

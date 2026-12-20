@@ -20,7 +20,9 @@ TimeoutStartSec=30min
 
 # The burn reads the fee-wallet keys and deletes each key after a confirmed
 # burn, so the fee-wallet directory must be writable. The default bootstrap
-# places it under /var/lib/loveriver-entangle.
+# places it under /var/lib/loveriver-entangle. Before block 172800 a NIGHTOWL
+# burn lowers supply; from block 172800 the 0.66 fee splits 20/80 and the split
+# block credits the burn address, so the burn moves coins instead.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

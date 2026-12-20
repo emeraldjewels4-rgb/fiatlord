@@ -239,6 +239,32 @@ test("the chain's fee policy is the surcharge before the fork and the split afte
   }
 });
 
+test("the chain fee policy reads uppercase and padded wallet and burn keys", async () => {
+  const burn = generateKeyPair().address;
+  const config = await testConfig({
+    fees: {
+      enabled: true,
+      activationHeight: 0,
+      wallets: { NIGHTOWL: treasury.address },
+      burnAddresses: { NIGHTOWL: `  ${burn}  ` },
+      dir: "./fee-wallets",
+    },
+  });
+  const chain = await openChain(config);
+  try {
+    const before = chain.feePolicyAt(NIGHTOWL_FORK_HEIGHT - 1);
+    assert.equal(before?.mode ?? "legacy", "legacy");
+    assert.equal(before?.mode === "split" ? null : before?.wallet, treasury.address);
+    assert.equal(before?.mode === "split" ? null : before?.burnAddress, burn);
+
+    const at = chain.feePolicyAt(NIGHTOWL_FORK_HEIGHT);
+    assert.equal(at?.mode, "split");
+    assert.equal(at?.mode === "split" ? at.treasury : null, treasury.address);
+  } finally {
+    await chain.close();
+  }
+});
+
 /**
  * A block at `height` carrying `transactions`, mined and ready to validate.
  * `stateRoot` is supplied by the caller because it is the state after the block.

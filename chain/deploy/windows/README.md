@@ -203,7 +203,9 @@ powershell -ExecutionPolicy Bypass -File $script -FeeBurnTask -FeeWalletKey C:\p
 
 The task `LoveriverEntangleFeeBurn` runs as `SYSTEM` on day 1 at 03:00 server local time. It catches up after downtime, waits up to 30 minutes, and adds a random delay of up to 15 minutes, like the Linux timer.
 
-The burn sends the whole fee-wallet balance to the configured burn address. **After the transfer confirms, it deletes the fee-wallet key file.** Back up the key before the first run. If there is no burn address, the run skips that asset and keeps the key.
+The burn sends the whole fee-wallet balance to the configured burn address. **After the transfer confirms, it deletes the fee-wallet key file.** Back up the key before the first run. If there is no burn address, or the configured value is blank or whitespace, the run skips that asset and keeps the key.
+
+NIGHTOWL fee switch before block 172,800: keep `fees.wallets.nightowl` set (`flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`) - the fork refuses blocks without it (`missing_fee_treasury`). `fees.burnAddresses.nightowl` is not set in the shipped config; set it, with approval and updated pins, if the monthly burn must reduce supply. Before the fork a NIGHTOWL burn lowers supply because the burn address is not credited. From block 172,800 the 0.66 NIGHTOWL fee splits 20% miner / 80% fee wallet and every transfer, including the burn address, is credited: the monthly burn pays the fee, moves the rest to the burn address, keeps working and deletes the key, but total supply then changes only by block rewards. Upgrade every node to a fork-capable release before block 172,800. Rehearse from `C:\loveriver-entangle\chain` (or the repo `chain` folder) with `node scripts\rehearse-fee-switch.ts`; it uses temporary test chains and does not change `chain.config.json`.
 
 The task writes to `C:\ProgramData\loveriver-entangle\logs\fee-burn.log`.
 

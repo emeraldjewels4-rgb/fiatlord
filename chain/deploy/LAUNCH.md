@@ -10,7 +10,7 @@
 - Max supply: unlimited, no cap
 - Starting supply: 99,989,999,900,010 NIGHTOWL: 9,999 wallets hold 9,999,999,990 NIGHTOWL each
 - Fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
-- Protocol fee: none before block 172,800; 0.66 NIGHTOWL from block 172,800
+- Protocol fee: 0.66 NIGHTOWL surcharge before block 172,800 when enabled; from block 172,800, at least 0.66 NIGHTOWL split 20% miner / 80% fee wallet
 - Genesis time: 2026-12-12 12:00:00 UTC
 
 ## Starting balances
@@ -65,13 +65,26 @@ The seed peer is live only when this check passes from another host. If it times
 
 ## Fee wallet
 
-The fee wallet address is set in `chain.config.json`, but the protocol fee is off until block 172,800. Before that height a transfer pays only the network fee, 0.001 NIGHTOWL by default.
+The fee wallet address is set in `chain.config.json`. Before block 172,800, a transfer pays the network fee plus a 0.66 NIGHTOWL surcharge when `fees.enabled` is on.
 
-From block 172,800 the fee is 0.66 NIGHTOWL. It splits 20% to the miner and 80% to this wallet. The address must stay set, because the fork needs it.
+From block 172,800 the fee is at least 0.66 NIGHTOWL. It splits 20% to the miner and 80% to this wallet. The address must stay set, because the fork needs it.
 
 The private key is at `chain/fee-wallets/nightowl.json` on the deploy machine. A copy is outside the repo at `~/nightowl-backups/2026-12-12/nightowl-fee-wallet.json`. Copy it to the server if the monthly burn should run.
 
 On Windows, pass `-FeeBurnTask` to add the monthly task. The burn deletes the fee key after a confirmed transfer.
+
+## Before block 172,800
+
+The fee fork is compiled into the node. Check these items before block 172,800. Only the burn address would change `chain/chain.config.json`, and only with approval.
+
+- `fees.wallets.nightowl` is already set to `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`. Keep it set: from block 172,800 the chain refuses blocks without it (`missing_fee_treasury`), even when `fees.enabled` is false. Every node must agree on this address because version-2 headers commit to it.
+- `fees.burnAddresses.nightowl` is not set in the shipped config (`"burnAddresses": {}`). Set it to a valid NIGHTOWL address before the fork if the monthly burn must reduce total supply. That change needs approval, an updated config SHA-256 in the installer, watchdog, CI and docs, and the same file on every node. A blank or whitespace value counts as unset: `fee-wallet burn-all` skips NIGHTOWL and keeps the key, while `fee-wallet burn --asset NIGHTOWL` fails with `missing_burn_address`. A blank `--burn-address=` falls back to config; an invalid NIGHTOWL address fails before any RPC call and keeps the key.
+- Put the NIGHTOWL fee key in `fees.dir` (`CHAIN_FEES_DIR/nightowl.json`, default `/var/lib/loveriver-entangle/fee-wallets/nightowl.json`) where the monthly burn runs, and keep the backup. A confirmed burn deletes the key.
+- Enable the monthly burn: the Linux bootstrap installs `loveriver-entangle-fee-burn.timer`; on Windows pass `-FeeBurnTask`. `CHAIN_FEE_BURN_EVM_RPC` is needed only when EVM fee wallets exist.
+- Upgrade every node to a release with the compiled fork before block 172,800. An old release rejects version-2 blocks from the fork.
+- Rehearse on throwaway test chains: from `chain/`, run `node scripts/rehearse-fee-switch.ts`. It checks the pre-fork surcharge and burn, the 20/80 split at the fork, the missing-treasury refusal and the post-fork burn. It does not change `chain/chain.config.json`.
+
+Before block 172,800 a NIGHTOWL burn lowers supply because the burn address is not credited. From block 172,800 a split block credits every transfer, including the burn address: the monthly burn pays the 0.66 NIGHTOWL minimum fee (20% miner, 80% treasury), moves the rest to the burn address instead of destroying it, and still deletes the fee key after confirmation. Total supply then changes only by block rewards. If supply must keep falling after the fork, that needs a consensus change before the fork, not a config edit.
 
 ## Install on Windows
 

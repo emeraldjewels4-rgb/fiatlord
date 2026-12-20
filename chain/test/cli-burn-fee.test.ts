@@ -11,6 +11,7 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { access } from "node:fs/promises";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,6 +120,116 @@ test("a below-minimum burn fee names the value to pass and is not broadcast", as
       },
     );
     assert.deepEqual(broadcast, [], "a refused fee must not reach the node");
+  } finally {
+    await node.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a blank --burn-address falls back to fees.burnAddresses", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-burn-"));
+  const broadcast: Broadcast[] = [];
+  const node = await stubNode(10, broadcast);
+  try {
+    const { env } = await feeWalletDir(directory);
+    const burnAddress = generateKeyPair().address;
+    const configPath = join(directory, "chain.config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        chainId: "loveriver-entangle-1",
+        fees: { burnAddresses: { nightowl: burnAddress } },
+      }),
+    );
+
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "fee-wallet",
+        "burn-all",
+        "--config",
+        configPath,
+        "--burn-address=",
+        "--rpc",
+        node.base,
+        "--evm-rpc=",
+        "--wait",
+        "5000",
+        "--poll",
+        "10",
+        "--keep-key",
+      ],
+      { cwd: CHAIN_DIR, env },
+    );
+
+    const rows = JSON.parse(stdout) as Array<{
+      asset: string;
+      ok: boolean;
+      skipped?: boolean;
+      result?: { burnAddress?: string; amount?: string; keyDeleted?: boolean };
+    }>;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.asset, "nightowl");
+    assert.equal(rows[0]!.ok, true);
+    assert.equal(rows[0]!.skipped, undefined);
+    assert.equal(rows[0]!.result?.burnAddress, burnAddress);
+    assert.equal(rows[0]!.result?.amount, "999900000");
+    assert.equal(rows[0]!.result?.keyDeleted, false);
+    assert.equal(broadcast.length, 1);
+    assert.equal(broadcast[0]!.to, burnAddress);
+    assert.equal(broadcast[0]!.fee, LEGACY_FEE);
+  } finally {
+    await node.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("burn-all skips NIGHTOWL with a blank config burn address, exits zero and keeps the key", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-burn-"));
+  const broadcast: Broadcast[] = [];
+  const node = await stubNode(10, broadcast);
+  try {
+    const { env } = await feeWalletDir(directory);
+    const configPath = join(directory, "chain.config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        chainId: "loveriver-entangle-1",
+        fees: { burnAddresses: { nightowl: "   " } },
+      }),
+    );
+
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "fee-wallet",
+        "burn-all",
+        "--config",
+        configPath,
+        "--rpc",
+        node.base,
+        "--evm-rpc=",
+        "--wait",
+        "5000",
+        "--poll",
+        "10",
+      ],
+      { cwd: CHAIN_DIR, env },
+    );
+
+    const rows = JSON.parse(stdout) as Array<{
+      asset: string;
+      ok: boolean;
+      skipped?: boolean;
+      reason?: string;
+    }>;
+    assert.deepEqual(rows, [
+      { asset: "nightowl", ok: true, skipped: true, reason: "no burn address configured" },
+    ]);
+    assert.deepEqual(broadcast, [], "a skipped burn must not reach the node");
+    await assert.doesNotReject(() => access(join(directory, "fee-wallets", "nightowl.json")));
   } finally {
     await node.close();
     await rm(directory, { recursive: true, force: true });

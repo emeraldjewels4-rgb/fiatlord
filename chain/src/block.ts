@@ -13,6 +13,7 @@ import { EMPTY_MERKLE_ROOT, isValidAddress, merkleRoot, sha256Hex, ZERO_HASH } f
 import { canonicalJson, isJsonObject } from "./encoding.ts";
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import { configuredFeeWalletFor } from "./fees.ts";
 import {
   blockVersionAt,
   NIGHTOWL_BLOCK_VERSION,
@@ -304,7 +305,7 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
     header.version === NIGHTOWL_BLOCK_VERSION ||
     header.version === NIGHTOWL_EVM_BLOCK_VERSION
   ) {
-    const treasury = config.fees.wallets.nightowl;
+    const treasury = configuredFeeWalletFor(config.fees, "nightowl");
     if (!treasury) {
       throw new ChainError(
         "the NIGHTOWL fee treasury is not configured",

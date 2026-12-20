@@ -953,12 +953,12 @@ and `fees.evm` are rejected in the config file, and
 `CHAIN_FEES_EVM_DEFAULT_BPS` and `CHAIN_FEES_EVM_ASSET_BPS` are rejected in the
 environment. Changing a rate requires a reviewed code change and a release.
 
-When `fees.enabled` is true and a block reaches the compiled activation height,
-the NIGHTOWL state transition deducts `0.66` NIGHTOWL from the sender **on top of the
-transaction's own network fee** and credits it to `fees.wallets.nightowl`. The miner
-still receives the transaction fee and block reward; only the surcharge goes to
-the fee wallet. This changes the state root, so every node on the chain must run
-the same compiled fee policy.
+Before the NIGHTOWL fee fork (block `172_800`), when `fees.enabled` is true and a
+block reaches the compiled activation height, the NIGHTOWL state transition deducts
+`0.66` NIGHTOWL from the sender **on top of the transaction's own network fee**
+and credits it to `fees.wallets.nightowl`. The miner still receives the transaction
+fee and block reward; only the surcharge goes to the fee wallet. This changes the
+state root, so every node on the chain must run the same compiled fee policy.
 
 ### The NIGHTOWL fee fork
 
@@ -996,10 +996,53 @@ The fork is inert on every chain this repository builds in a test -- reaching it
 would take a month of mining -- so `test/nightowl-fork.test.ts` builds the boundary by
 hand: version-1 history up to one block before the fork, then the fork block and
 the block before it, each checked for the right version, the right policy hash,
-and rejection of the other version.
+and rejection of the other version. `scripts/rehearse-fee-switch.ts` lowers only
+`NIGHTOWL_FORK_HEIGHT` through `setNightowlForkHeightForTests` to rehearse the
+whole switch in seconds.
 
 For EVM quotes and swaps, the quote carries a `serviceFee` object (`asset`,
 integer `amount`, `wallet`, and the `bps` rate) when that asset has a configured
+#### Before block 172,800
+
+Check these items before the chain reaches the fork. Only the burn address below
+would change `chain/chain.config.json`, and only with approval.
+
+- **Treasury wallet (already set).** `fees.wallets.nightowl` is
+  `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo` in the shipped config. It must stay set:
+  the fork refuses blocks without it (`missing_fee_treasury`) even when
+  `fees.enabled` is false, and every version-2 header commits to its address.
+- **Burn address (not set).** The shipped config has `fees.burnAddresses: {}`.
+  Set `fees.burnAddresses.nightowl` to a valid NIGHTOWL address before the fork
+  if the monthly burn must reduce total supply; this needs approval, an updated
+  config SHA-256 in the installer, watchdog, CI and docs, and the same file on
+  every node. A blank or whitespace value counts as unset: `burn-all` skips
+  NIGHTOWL and keeps its key, and a direct `burn` fails with
+  `missing_burn_address`. A blank `--burn-address=` falls back to config; an
+  invalid NIGHTOWL address fails before any RPC call and keeps the key.
+- **Fee key and timer.** The NIGHTOWL key must exist in `fees.dir`
+  (`CHAIN_FEES_DIR/nightowl.json` on Linux,
+  `C:\\ProgramData\\loveriver-entangle\\fee-wallets\\nightowl.json` on Windows)
+  where the monthly burn runs, with a backup. On Linux the bootstrap installs
+  `loveriver-entangle-fee-burn.timer`; on Windows pass `-FeeBurnTask` to the
+  installer. `CHAIN_FEE_BURN_EVM_RPC` is needed only when EVM fee wallets exist.
+- **Release and config agreement.** Upgrade every node to a release with the
+  compiled fork before block 172,800. Nodes on an old release reject version-2
+  blocks from the fork, and nodes with a different config or treasury disagree
+  on the policy hash.
+- **Rehearse.** From `chain/`: `node scripts/rehearse-fee-switch.ts` runs the
+  real node and CLI on throwaway test chains with temporary directories. It
+  checks the pre-fork surcharge and burn, the 20/80 split at the fork, the
+  below-minimum refusal, the missing-treasury refusal and the post-fork burn,
+  and it does not change `chain/chain.config.json`.
+
+Before block 172,800 a NIGHTOWL burn reduces total supply because the burn
+address is not credited. From block 172,800 a split block credits every
+transfer, including the burn address: the monthly burn pays the `0.66` NIGHTOWL
+minimum fee (20% miner, 80% treasury), moves the rest to the burn address rather
+than destroying it, and still deletes the fee key after confirmation. Total
+supply then changes only by block rewards. If supply must keep falling after the
+fork, that needs a consensus change before the fork, not a config edit.
+
 wallet. The amount is `floor(fromAmount * bps / 10000)` in the source asset's
 smallest unit; a zero result means no fee rather than a rounded-up fee. The fee
 is requested from the route provider as an atomic distribution from the source
@@ -1029,11 +1072,12 @@ For an EVM wallet, `--token` records the ERC-20 contract in the key file;
 `fee-wallet burn` and `fee-wallet burn-all` then use that contract without a
 second flag. Omit it for a native EVM asset. Add the resulting addresses to
 `fees.wallets` (lowercase asset keys) and to
-the deployed node's config. For NIGHTOWL, set `fees.burnAddresses.nightowl` to the same
+the deployed node's config. Before block 172,800, set `fees.burnAddresses.nightowl` to the same
 address you burn to: the state transition leaves that address uncredited, so
-the burn actually removes the coins from total supply. Transfers to any other
-address are credited normally. To burn a wallet's whole balance and delete its
-key:
+the burn removes the coins from total supply. From block 172,800 a split block
+credits every transfer, including the burn address, so the burn moves coins
+there instead (see **Before block 172,800** above). A blank or whitespace burn
+address counts as unset. To burn a wallet's whole balance and delete its key:
 
 ```bash
 node src/cli.ts fee-wallet burn --asset NIGHTOWL --rpc http://127.0.0.1:8545
@@ -1077,8 +1121,9 @@ wallets exist; NIGHTOWL-only installs can leave it blank.
 NIGHTOWL and EVM wallets can be created and burned by this project. BTC and AUD
 cannot: there is no Bitcoin transaction signer and no fiat custody here. Their
 fee addresses can still be configured for disclosure, but burning them needs
-the operator's own wallet. A missing burn address fails that asset's burn and
-leaves its key in place.
+the operator's own wallet. In `burn-all`, a missing or blank NIGHTOWL burn
+address skips that asset, keeps its key and still exits zero; a direct `burn`
+fails with `missing_burn_address` and keeps the key.
 
 ### Provider support contract
 

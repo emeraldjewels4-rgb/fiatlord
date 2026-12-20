@@ -8,6 +8,7 @@ import { defaultConfig } from "../src/config.ts";
 import { generateKeyPair } from "../src/crypto.ts";
 import {
   burnAllFeeWallets,
+  burnFeeWallet,
   createFeeWallet,
   feeWalletPath,
   listFeeWallets,
@@ -21,6 +22,7 @@ import type { FeePolicy } from "../src/state.ts";
 import { createTransaction } from "../src/tx.ts";
 import type { Block } from "../src/types.ts";
 import { testConfig, tempDir } from "./helpers.ts";
+import { stubNode, type Broadcast } from "./stub-node.ts";
 
 const ZERO = "0".repeat(64);
 
@@ -276,6 +278,80 @@ test("burn-all skips an asset with no burn address", async () => {
       reason: "no burn address configured",
     },
   ]);
+  assert.equal((await listFeeWallets(config)).length, 1, "the key is not deleted");
+});
+
+test("burn-all treats a blank burn-address override as unset and uses the config", async () => {
+  const config = await testConfig();
+  config.fees.dir = join(await tempDir(), "fee-wallets");
+  const burn = generateKeyPair().address;
+  config.fees.burnAddresses = { NIGHTOWL: burn };
+  await createFeeWallet(config, "nightowl");
+
+  const broadcast: Broadcast[] = [];
+  const node = await stubNode(10, broadcast);
+  try {
+    for (const override of ["", "   "]) {
+      const results = await burnAllFeeWallets(config, {
+        rpcUrl: node.base,
+        burnAddress: override,
+        waitTimeoutMs: 1_000,
+        pollIntervalMs: 10,
+        deleteKey: false,
+      });
+      assert.equal(results.length, 1);
+      assert.equal(results[0]!.ok, true);
+      assert.equal(results[0]!.skipped, undefined);
+      assert.equal(results[0]!.result?.burnAddress, burn);
+      assert.equal(results[0]!.result?.amount, "999900000");
+    }
+    assert.equal(broadcast.length, 2);
+    assert.ok(broadcast.every((entry) => entry.to === burn));
+  } finally {
+    await node.close();
+  }
+});
+
+test("a blank burn address never sends or deletes a fee wallet key", async () => {
+  const config = await testConfig();
+  config.fees.dir = join(await tempDir(), "fee-wallets");
+  config.fees.burnAddresses = { nightowl: "   " };
+  await createFeeWallet(config, "nightowl");
+
+  const results = await burnAllFeeWallets(config, {
+    rpcUrl: "http://127.0.0.1:1",
+    burnAddress: "",
+    deleteKey: false,
+  });
+  assert.deepEqual(results, [
+    {
+      asset: "nightowl",
+      ok: true,
+      skipped: true,
+      reason: "no burn address configured",
+    },
+  ]);
+  await assert.rejects(
+    () => burnFeeWallet(config, "nightowl", { rpcUrl: "http://127.0.0.1:1" }),
+    /no burn address for nightowl/,
+  );
+  assert.equal((await listFeeWallets(config)).length, 1, "the key is not deleted");
+});
+
+test("an invalid burn-address override fails the burn and keeps the key", async () => {
+  const config = await testConfig();
+  config.fees.dir = join(await tempDir(), "fee-wallets");
+  config.fees.burnAddresses = { nightowl: generateKeyPair().address };
+  await createFeeWallet(config, "nightowl");
+
+  // An unreachable RPC proves the address check happens before any network call.
+  const results = await burnAllFeeWallets(config, {
+    rpcUrl: "http://127.0.0.1:1",
+    burnAddress: "not-an-address",
+  });
+  assert.equal(results.length, 1);
+  assert.equal(results[0]!.ok, false);
+  assert.match(results[0]!.error ?? "", /not a valid NIGHTOWL address/);
   assert.equal((await listFeeWallets(config)).length, 1, "the key is not deleted");
 });
 

@@ -57,7 +57,12 @@ import {
   readFeeWallet,
   setFeeWalletToken,
 } from "./fee-wallet.ts";
-import { feeUnits, feeWalletFor, NIGHTOWL_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
+import {
+  configuredFeeWalletFor,
+  feeUnits,
+  feeWalletFor,
+  NIGHTOWL_FEE_ACTIVATION_HEIGHT,
+} from "./fees.ts";
 import {
   NIGHTOWL_MINIMUM_FEE,
   nightowlFeeSplit,
@@ -639,7 +644,7 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
     lines.push(
       `miner fee    ${formatAmount(split.miner)} NIGHTOWL`,
       `treasury fee ${formatAmount(split.treasury)} NIGHTOWL`,
-      `treasury     ${config.fees.wallets.nightowl}`,
+      `treasury     ${configuredFeeWalletFor(config.fees, "nightowl")}`,
     );
   } else if (surcharge > 0n && surchargeWallet) {
     lines.push(

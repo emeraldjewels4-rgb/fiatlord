@@ -344,6 +344,7 @@ export function loadConfig(
   if (hasUnlimitedSupply(raw)) delete merged.genesis.maxSupply;
   normalizeGenesisTimestamp(merged);
   applyEnvOverrides(merged, env);
+  normalizeBurnAddresses(merged);
   // Validate the user's list before filling the legacy fallback so an explicit
   // venue list does not have to carry the old, now-unused URL fields. The
   // fallback is built from the same fields validation just checked.
@@ -469,14 +470,17 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
     (config.fees as { wallets?: unknown }).wallets = parsed;
   }
   if (env.CHAIN_FEES_BURN_ADDRESSES !== undefined) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(env.CHAIN_FEES_BURN_ADDRESSES);
-    } catch (error) {
-      throw new ChainError(
-        `CHAIN_FEES_BURN_ADDRESSES is not valid JSON: ${(error as Error).message}`,
-        "config_invalid",
-      );
+    // A blank environment value means no burn destinations, not invalid JSON.
+    let parsed: unknown = {};
+    if (env.CHAIN_FEES_BURN_ADDRESSES.trim() !== "") {
+      try {
+        parsed = JSON.parse(env.CHAIN_FEES_BURN_ADDRESSES);
+      } catch (error) {
+        throw new ChainError(
+          `CHAIN_FEES_BURN_ADDRESSES is not valid JSON: ${(error as Error).message}`,
+          "config_invalid",
+        );
+      }
     }
     (config.fees as { burnAddresses?: unknown }).burnAddresses = parsed;
   }
@@ -595,6 +599,24 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
       );
     }
     (config.fiat as { venues?: unknown }).venues = parsed;
+  }
+}
+
+/**
+ * Blank burn addresses mean "no burn destination". Drop them before validation
+ * so an empty config or environment entry cannot stop the node from starting,
+ * and trim surrounding whitespace from the rest.
+ */
+function normalizeBurnAddresses(config: ChainConfig): void {
+  if (!isPlainObject(config.fees) || !isPlainObject(config.fees.burnAddresses)) return;
+  for (const [asset, address] of Object.entries(config.fees.burnAddresses)) {
+    if (typeof address !== "string") continue;
+    const trimmed = address.trim();
+    if (trimmed.length === 0) {
+      delete config.fees.burnAddresses[asset];
+    } else {
+      config.fees.burnAddresses[asset] = trimmed;
+    }
   }
 }
 

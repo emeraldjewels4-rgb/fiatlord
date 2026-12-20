@@ -30,7 +30,7 @@ import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { State } from "./state.ts";
 import type { FeePolicy } from "./state.ts";
-import { feeUnits } from "./fees.ts";
+import { burnAddressFor, configuredFeeWalletFor, feeUnits } from "./fees.ts";
 import { nightowlFeePolicy, nightowlForkHeight } from "./nightowl-fork.ts";
 import { DECIMALS } from "./units.ts";
 import { BlockStore } from "./store.ts";
@@ -245,7 +245,7 @@ export class Chain {
   feePolicyAt(height: number): FeePolicy | null {
     const fees = this.config.fees;
     if (height >= nightowlForkHeight()) {
-      const treasury = fees.wallets.nightowl;
+      const treasury = configuredFeeWalletFor(fees, "nightowl");
       if (!treasury) {
         throw new ChainError(
           `block ${height} is at or after the NIGHTOWL fork, but fees.wallets.nightowl is not configured`,
@@ -255,13 +255,13 @@ export class Chain {
       return nightowlFeePolicy(treasury);
     }
     if (!fees.enabled || height < fees.activationHeight) return null;
-    const wallet = fees.wallets.nightowl;
+    const wallet = configuredFeeWalletFor(fees, "nightowl");
     if (!wallet) return null;
     return {
       wallet,
       surcharge: feeUnits(DECIMALS),
       activationHeight: fees.activationHeight,
-      burnAddress: fees.burnAddresses.nightowl,
+      burnAddress: burnAddressFor(fees, "nightowl") ?? undefined,
     };
   }
 

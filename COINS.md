@@ -64,18 +64,38 @@ route stays quote-only.
 
 ## Fee wallets
 
-Fees are charged in the **asset's own unit**, not converted to NIGHTOWL or AUD. The
-default `0.66` means 0.66 NIGHTOWL on an NIGHTOWL transfer, 0.66 USDC on a USDC swap, and
-0.66 BTC on a BTC trade. Each asset has its own fee wallet, and the monthly
-burn destroys each asset in place.
+Fees are charged in the **asset's own unit**, not converted to NIGHTOWL or AUD.
 
-NIGHTOWL is the only asset whose fee is enforced by this chain's state transition:
-when `fees.enabled` is on, the surcharge is deducted on top of the normal
-network fee and credited to `fees.wallets.nightowl`. Transfers to the configured
-`fees.burnAddresses.nightowl` are not credited, so the monthly NIGHTOWL burn reduces
-total supply. EVM quotes and swaps carry a separate fee transfer in the source
-asset. BTC and AUD have no signer or custody here, so their fee addresses can
-be configured for disclosure but cannot be burned by this repository.
+NIGHTOWL is the only asset whose fee is enforced by this chain's state transition.
+Before block 172,800, when `fees.enabled` is on, a 0.66 NIGHTOWL surcharge is
+deducted on top of the normal network fee and credited to `fees.wallets.nightowl`.
+From block 172,800 (the compiled NIGHTOWL fee fork), every transfer pays a fee
+of at least 0.66 NIGHTOWL inside the amount, split 20% to the miner and 80% to
+`fees.wallets.nightowl`; the old surcharge is not added. `fees.wallets.nightowl`
+must be set before the fork: without it, a block at or after 172,800 is refused
+with `missing_fee_treasury`, even when `fees.enabled` is false. The shipped
+config already sets it. Fork height, minimum fee and split are compiled and are
+rejected as config fields.
+
+Before the fork, transfers to `fees.burnAddresses.nightowl` are not credited, so
+a monthly NIGHTOWL burn destroys the coins and lowers total supply. The shipped
+config has no NIGHTOWL burn address; set `fees.burnAddresses.nightowl` to a valid
+NIGHTOWL address before the fork if the burn must reduce supply. A blank or
+whitespace burn address counts as unset: `burn-all` skips NIGHTOWL and keeps its
+key instead of failing, and a blank `--burn-address=` falls back to config.
+Changing `chain.config.json` needs approval, updated SHA-256 pins and the same
+file on every node.
+
+From block 172,800 a split block credits every transfer, including the burn
+address. A monthly NIGHTOWL burn then pays the 0.66 NIGHTOWL minimum fee (20%
+miner, 80% treasury), moves the rest to the burn address instead of destroying
+it, and still deletes the fee key after confirmation. Total supply then changes
+only by block rewards. Decide and record this before the fork; changing the
+post-fork rule needs a consensus change, not a config edit.
+
+EVM quotes and swaps carry a separate fee transfer in the source asset. BTC and
+AUD have no signer or custody here, so their fee addresses can be configured
+for disclosure but cannot be burned by this repository.
 
 ## Short version
 
