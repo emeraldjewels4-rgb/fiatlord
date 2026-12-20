@@ -92,8 +92,10 @@ try {
     throw "The fee-burn task must have exactly one trigger, found $($burnTriggers.Count)."
   }
   $burnTrigger = $burnTriggers[0]
-  if ($burnTrigger.CimClass.CimClassName -ne "MSFT_TaskMonthlyTrigger") {
-    throw "The fee-burn trigger is not monthly: $($burnTrigger.CimClass.CimClassName)"
+  # The COM-based monthly trigger reports its CIM class as MSFT_TaskTrigger on
+  # Windows Server 2022, so verify "monthly" through its properties instead.
+  if ($burnTrigger.CimClass.CimClassName -notin @("MSFT_TaskMonthlyTrigger","MSFT_TaskTrigger")) {
+    throw "The fee-burn trigger has an unexpected class: $($burnTrigger.CimClass.CimClassName)"
   }
   if ([int]$burnTrigger.MonthsOfYear -ne 0x0FFF) {
     throw "The fee-burn trigger does not cover all 12 months: $($burnTrigger.MonthsOfYear)"
@@ -157,8 +159,10 @@ try {
     throw "The backup task must have exactly one trigger, found $($backupTriggers.Count)."
   }
   $backupTrigger = $backupTriggers[0]
-  if ($backupTrigger.CimClass.CimClassName -ne "MSFT_TaskDailyTrigger") {
-    throw "The backup trigger is not daily: $($backupTrigger.CimClass.CimClassName)"
+  # The COM-based daily trigger reports its CIM class as MSFT_TaskTrigger on
+  # Windows Server 2022, so verify "daily" through its properties instead.
+  if ($backupTrigger.CimClass.CimClassName -notin @("MSFT_TaskDailyTrigger","MSFT_TaskTrigger")) {
+    throw "The backup trigger has an unexpected class: $($backupTrigger.CimClass.CimClassName)"
   }
   if ([int]$backupTrigger.DaysInterval -ne 1) {
     throw "The backup trigger is not every day: $($backupTrigger.DaysInterval)"
