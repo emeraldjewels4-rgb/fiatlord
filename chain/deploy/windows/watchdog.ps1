@@ -45,6 +45,7 @@ $log = Join-Path $logDir "watchdog.log"
 $nodeLog = Join-Path $logDir "node.log"
 $feeBurnLog = Join-Path $logDir "fee-burn.log"
 $statePath = Join-Path $DataDir "watchdog-state.json"
+$utcTimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffffff'Z'"
 
 function Get-WatchdogNow {
   return (Get-Date).ToUniversalTime()
@@ -73,7 +74,7 @@ function Write-WatchLog([string]$Text) {
     if (-not (Test-Path -LiteralPath $script:logDir)) {
       New-Item -ItemType Directory -Path $script:logDir -Force | Out-Null
     }
-    $line = "{0} {1}" -f (Get-WatchdogNow).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffff'Z'"), $Text
+    $line = "{0} {1}" -f (Get-WatchdogNow).ToUniversalTime().ToString($utcTimestampFormat), $Text
     Add-Content -LiteralPath $script:log -Value $line -Encoding UTF8
   } catch {}
 }
@@ -154,12 +155,12 @@ function Save-WatchdogState($State) {
       New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
     }
     $sinceText = $null
-    if ($null -ne $State.since) { $sinceText = ([datetime]$State.since).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffff'Z'") }
+    if ($null -ne $State.since) { $sinceText = ([datetime]$State.since).ToUniversalTime().ToString($utcTimestampFormat) }
     $nextText = $null
-    if ($null -ne $State.nextRestartAt) { $nextText = ([datetime]$State.nextRestartAt).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffff'Z'") }
+    if ($null -ne $State.nextRestartAt) { $nextText = ([datetime]$State.nextRestartAt).ToUniversalTime().ToString($utcTimestampFormat) }
     $restartText = @()
     foreach ($when in @($State.restarts)) {
-      if ($null -ne $when) { $restartText += ([datetime]$when).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffff'Z'") }
+      if ($null -ne $when) { $restartText += ([datetime]$when).ToUniversalTime().ToString($utcTimestampFormat) }
     }
     $out = [ordered]@{
       height = $State.height
@@ -395,7 +396,7 @@ function Invoke-WatchdogRestart {
     if ($Now -lt $nextAt) {
       $waitMinutes = [math]::Ceiling(($nextAt - $Now).TotalMinutes)
       if ($waitMinutes -lt 1) { $waitMinutes = 1 }
-      Write-WatchLog "ALERT $Reason; restart delayed by backoff for $waitMinutes more min (next try after $($nextAt.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffffff'Z')))"
+      Write-WatchLog "ALERT $Reason; restart delayed by backoff for $waitMinutes more min (next try after $($nextAt.ToUniversalTime().ToString($utcTimestampFormat)))"
       return 0
     }
   }
@@ -468,7 +469,7 @@ function Send-WatchdogMonitoring($Events) {
     Send-WatchdogMonitoringRequest $alert 'alert' @{
       node = [Environment]::MachineName
       chainId = $script:ExpectedChainId
-      timestamp = (Get-WatchdogNow).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffff'Z'")
+      timestamp = (Get-WatchdogNow).ToUniversalTime().ToString($utcTimestampFormat)
       events = $Events.ToArray()
     }
   }
