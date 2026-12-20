@@ -64,26 +64,33 @@ def _find_cpp() -> Path | None:
     return None
 
 
-def _find_csharp() -> Path | None:
+def _find_dotnet_runner(folder: str, name: str, env_name: str) -> Path | None:
     root = Path(__file__).resolve().parents[1]
-    explicit = os.environ.get("FUSION_CSHARP_RUNNER")
+    explicit = os.environ.get(env_name)
     if explicit and Path(explicit).is_file():
         return Path(explicit)
     for configuration in ("Release", "Debug"):
-        candidate = (
+        directory = (
             root
             / "fusion"
             / "native"
             / "managed"
-            / "CSharp"
+            / folder
             / "bin"
             / configuration
             / "net8.0"
-            / "Fusion.Bytecode.CSharp.exe"
         )
-        if candidate.is_file():
-            return candidate
+        # Windows builds a .exe, while Linux and macOS build the bare name.
+        for filename in (f"{name}.exe", name):
+            candidate = directory / filename
+            if candidate.is_file():
+                return candidate
     return None
+
+
+def _find_csharp() -> Path | None:
+    return _find_dotnet_runner("CSharp", "Fusion.Bytecode.CSharp", "FUSION_CSHARP_RUNNER")
+
 
 
 def _time_interpreter() -> float:
@@ -167,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
                 rows.append(("c#", None, str(exc)))
         else:
             rows.append(("c#", None, "runner not built"))
+
 
     print(f"{'runner':<12}{'ms':>10}  status")
     for name, elapsed, status in rows:

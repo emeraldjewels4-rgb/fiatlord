@@ -268,9 +268,6 @@ jobs:
           dotnet build fusion/native/managed/Vm/Fusion.Bytecode.csproj
           dotnet build fusion/native/managed/CSharp/Fusion.Bytecode.CSharp.csproj
 
-      - name: Build VisualBasic runner
-        run: dotnet build fusion/native/managed/VisualBasic/Fusion.Bytecode.VisualBasic.vbproj
-
       - name: Build C++ bytecode tool
         run: |
           cmake -S fusion/native/cpp -B fusion/native/cpp/build

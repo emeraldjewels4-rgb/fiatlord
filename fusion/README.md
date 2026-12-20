@@ -109,8 +109,8 @@ install or invoke a toolchain for each language.
 The small native runners live in `fusion/native/`:
 
 - `fusion/native/cpp/` — standalone C++17 runner, CMake project
-- `fusion/native/managed/` — shared C# bytecode VM plus C# and Visual Basic
-  entry points targeting .NET 8
+- `fusion/native/managed/` — shared C# bytecode VM plus the C# entry point,
+  targeting .NET 8
 
 The native runners and the Bun runner implement the same FUS2 contract,
 including the instruction limit, and print `42` for `build/polyglot/program.fbc`
@@ -122,9 +122,6 @@ build/fusion-bytecode-cpp.exe build/polyglot/program.fbc
 
 dotnet build fusion/native/managed/CSharp/Fusion.Bytecode.CSharp.csproj -c Release
 dotnet fusion/native/managed/CSharp/bin/Release/net8.0/Fusion.Bytecode.CSharp.dll build/polyglot/program.fbc
-
-dotnet build fusion/native/managed/VisualBasic/Fusion.Bytecode.VisualBasic.vbproj -c Release
-dotnet fusion/native/managed/VisualBasic/bin/Release/net8.0/Fusion.Bytecode.VisualBasic.dll build/polyglot/program.fbc
 
 bun fusion/js/fus1-vm.ts build/polyglot/program.fbc
 ```
@@ -153,7 +150,7 @@ message, verifies it, and prints only the public key. It never writes a key.
 The polyglot emitters write source for C++, C#, Visual Basic, Rust,
 Node/JavaScript, TypeScript, Python, Swift, Kotlin, Java, Ruby, and Go. Bun is
 available here. GCC and the .NET 8
-SDK were installed temporarily to verify the C++, C#, and Visual Basic runners,
+SDK were installed temporarily to verify the C++ and C# runners,
 then removed. The Rust, Java, Ruby, and Go files are generated source, not
 tested builds.
 

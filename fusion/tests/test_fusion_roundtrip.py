@@ -21,6 +21,78 @@ from fusion.vm import FusionVMError, run_bytecode
 
 ROOT = Path(__file__).resolve().parents[2]
 
+
+def _random_expression(rng: random.Random, variables: list[str], depth: int = 2) -> str:
+    if depth == 0 or rng.random() < 0.4:
+        choices = list(variables) + [str(rng.randint(0, 7))]
+        return rng.choice(choices)
+    operator = rng.choice(["+", "-", "*"])
+    return (
+        "("
+        + _random_expression(rng, variables, depth - 1)
+        + f" {operator} "
+        + _random_expression(rng, variables, depth - 1)
+        + ")"
+    )
+
+
+def _random_string_expression(rng: random.Random, depth: int = 2) -> str:
+    if depth == 0 or rng.random() < 0.5:
+        return rng.choice(['""', '"a"', '"b"', '"x"'])
+    return (
+        _random_string_expression(rng, depth - 1)
+        + " + "
+        + _random_string_expression(rng, depth - 1)
+    )
+
+
+def random_program_sources() -> list[tuple[str, str]]:
+    """Deterministic set of small programs used to compare every runner."""
+    sources: list[tuple[str, str]] = []
+    rng = random.Random(20261208)
+    for _ in range(10):
+        expression = _random_expression(rng, ["a", "b"])
+        sources.append(
+            (
+                "arithmetic",
+                f"let a = {rng.randint(0, 5)}\n"
+                f"let b = {rng.randint(1, 5)}\n"
+                f"print({expression})\n",
+            )
+        )
+    rng = random.Random(20261209)
+    for _ in range(10):
+        expression = _random_expression(rng, ["x"])
+        argument = rng.randint(0, 5)
+        sources.append(
+            (
+                "function",
+                f"def f(x) {{\n"
+                f"  return {expression}\n"
+                f"}}\n"
+                f"print(f({argument}))\n",
+            )
+        )
+    rng = random.Random(20261210)
+    for _ in range(10):
+        expression = _random_string_expression(rng)
+        sources.append(("string", f"print({expression})\n"))
+    rng = random.Random(20261211)
+    for _ in range(10):
+        limit = rng.randint(0, 8)
+        threshold = rng.randint(0, limit)
+        sources.append(
+            (
+                "loop",
+                f"let total = 0\n"
+                f"for i in range({limit}) {{\n"
+                f"  if i < {threshold} {{ total += i }} else {{ total += 1 }}\n"
+                f"}}\n"
+                f"print(total)\n",
+            )
+        )
+    return sources
+
 DOTNET_ROOT = Path.home() / ".local" / "share" / "dotnet"
 
 
@@ -129,46 +201,46 @@ def find_cpp_runner() -> Path | None:
     candidates = [Path(explicit)] if explicit else []
     candidates += [
         ROOT / "build" / "fusion-bytecode-cpp.exe",
+        ROOT / "build" / "fusion-bytecode-cpp",
         ROOT / "build" / "native" / "fusion-bytecode-cpp.exe",
+        ROOT / "build" / "native" / "fusion-bytecode-cpp",
         ROOT / "fusion" / "native" / "cpp" / "build" / "fusion-bytecode-cpp.exe",
+        ROOT / "fusion" / "native" / "cpp" / "build" / "fusion-bytecode-cpp",
     ]
     return next((path for path in candidates if path.is_file()), None)
 
 
+def find_dotnet_runner(folder: str, name: str, env_name: str) -> Path | None:
+    explicit = os.environ.get(env_name)
+    candidates = [Path(explicit)] if explicit else []
+    for configuration in ("Debug", "Release"):
+        directory = (
+            ROOT
+            / "fusion"
+            / "native"
+            / "managed"
+            / folder
+            / "bin"
+            / configuration
+            / "net8.0"
+        )
+        # Windows builds a .exe, while Linux and macOS build the bare name.
+        for filename in (f"{name}.exe", name):
+            candidates.append(directory / filename)
+    return next((path for path in candidates if path.is_file()), None)
+
+
 def find_csharp_runner() -> Path | None:
-    explicit = os.environ.get("FUSION_CSHARP_RUNNER")
-    candidates = [Path(explicit)] if explicit else []
-    for configuration in ("Debug", "Release"):
-        candidates.append(
-            ROOT
-            / "fusion"
-            / "native"
-            / "managed"
-            / "CSharp"
-            / "bin"
-            / configuration
-            / "net8.0"
-            / "Fusion.Bytecode.CSharp.exe"
-        )
-    return next((path for path in candidates if path.is_file()), None)
+    return find_dotnet_runner("CSharp", "Fusion.Bytecode.CSharp", "FUSION_CSHARP_RUNNER")
 
 
-def find_visualbasic_runner() -> Path | None:
-    explicit = os.environ.get("FUSION_VISUALBASIC_RUNNER")
-    candidates = [Path(explicit)] if explicit else []
-    for configuration in ("Debug", "Release"):
-        candidates.append(
-            ROOT
-            / "fusion"
-            / "native"
-            / "managed"
-            / "VisualBasic"
-            / "bin"
-            / configuration
-            / "net8.0"
-            / "Fusion.Bytecode.VisualBasic.exe"
-        )
-    return next((path for path in candidates if path.is_file()), None)
+
+def runner_env() -> dict[str, str]:
+    env = dict(os.environ)
+    if DOTNET_ROOT.is_dir():
+        env["DOTNET_ROOT"] = str(DOTNET_ROOT)
+        env["PATH"] = str(DOTNET_ROOT) + ":" + env.get("PATH", "")
+    return env
 
 
 def bun() -> str | None:
@@ -218,11 +290,8 @@ class RoundTripTest(unittest.TestCase):
                 with self.subTest(case=name):
                     path = Path(directory) / f"{name}.fbc"
                     path.write_bytes(compile_source(source))
-                    env = dict(os.environ)
-                    env["DOTNET_ROOT"] = str(DOTNET_ROOT)
-                    env["PATH"] = str(DOTNET_ROOT) + ":" + env.get("PATH", "")
                     completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False, env=env
+                        [str(runner), str(path)], capture_output=True, text=True, check=False, env=runner_env()
                     )
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     self.assertEqual(completed.stdout, self.reference(source))
@@ -236,26 +305,59 @@ class RoundTripTest(unittest.TestCase):
                 with self.subTest(case=name):
                     path = Path(directory) / f"{name}.fbc"
                     path.write_bytes(compile_source(source))
-                    env = dict(os.environ)
-                    env["DOTNET_ROOT"] = str(DOTNET_ROOT)
-                    env["PATH"] = str(DOTNET_ROOT) + ":" + env.get("PATH", "")
                     completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False, env=env
+                        [str(runner), str(path)], capture_output=True, text=True, check=False, env=runner_env()
                     )
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     self.assertEqual(completed.stdout, self.reference(source))
 
-    def test_visualbasic_runner_matches_the_python_vm(self) -> None:
-        runner = find_visualbasic_runner()
+    def test_random_programs_through_bun_runner(self) -> None:
+        runner = bun()
         if runner is None:
-            self.skipTest("the Visual Basic runner is not built")
+            self.skipTest("bun is not available")
+        sources = random_program_sources()
         with TemporaryDirectory() as directory:
-            for name, source in CASES.items():
-                with self.subTest(case=name):
-                    path = Path(directory) / f"{name}.fbc"
+            for label, source in sources:
+                with self.subTest(label=label, source=source):
+                    path = Path(directory) / f"{label}.fbc"
                     path.write_bytes(compile_source(source))
                     completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False
+                        [runner, str(ROOT / "fusion" / "js" / "fus1-vm.ts"), str(path)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertEqual(completed.stdout, self.reference(source))
+
+    def test_random_programs_through_cpp_runner(self) -> None:
+        runner = find_cpp_runner()
+        if runner is None:
+            self.skipTest("the C++ runner is not built")
+        sources = random_program_sources()
+        with TemporaryDirectory() as directory:
+            for label, source in sources:
+                with self.subTest(label=label, source=source):
+                    path = Path(directory) / f"{label}.fbc"
+                    path.write_bytes(compile_source(source))
+                    completed = subprocess.run(
+                        [str(runner), str(path)], capture_output=True, text=True, check=False, env=runner_env()
+                    )
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertEqual(completed.stdout, self.reference(source))
+
+    def test_random_programs_through_csharp_runner(self) -> None:
+        runner = find_csharp_runner()
+        if runner is None:
+            self.skipTest("the C# runner is not built")
+        sources = random_program_sources()
+        with TemporaryDirectory() as directory:
+            for label, source in sources:
+                with self.subTest(label=label, source=source):
+                    path = Path(directory) / f"{label}.fbc"
+                    path.write_bytes(compile_source(source))
+                    completed = subprocess.run(
+                        [str(runner), str(path)], capture_output=True, text=True, check=False, env=runner_env()
                     )
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     self.assertEqual(completed.stdout, self.reference(source))

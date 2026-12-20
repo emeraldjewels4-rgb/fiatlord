@@ -32,3 +32,24 @@ jobs:
         run: cd tatum && bun test server/reconcile.test.mjs --timeout 30000
       - name: Run chain tests
         run: cd chain && node --test --test-concurrency=1 test/*.test.ts
+
+  fusion-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Build C++ runner
+        run: |
+          mkdir -p build
+          g++ -std=c++17 -O2 -static -o build/fusion-bytecode-cpp.exe fusion/native/cpp/main.cpp
+      - name: Build C# runner
+        run: |
+          dotnet build fusion/native/managed/Vm/Fusion.Bytecode.csproj
+          dotnet build fusion/native/managed/CSharp/Fusion.Bytecode.CSharp.csproj
+      - name: Run Fusion tests
+        run: python3 -m unittest discover -s fusion/tests -v
