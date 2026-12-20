@@ -139,7 +139,6 @@ Invoke-Test "a scheduled run creates an encrypted backup and passes the restore 
     }
   }
   Assert-Equal 0 $code "the backup run exits 0"
-  if ($code -ne 0) { Write-Host ("DEBUG backup.log: " + (Get-BackupLog)) }
   $backupFile = Join-Path $testBackups "nightowl-20261220-090000.bak"
   Assert-True (Test-Path -LiteralPath $backupFile) "the timestamped backup file exists"
   $bytes = [IO.File]::ReadAllBytes($backupFile)
@@ -181,7 +180,6 @@ Invoke-Test "old backups are pruned and the newest backups are kept" {
   $script:backupKeep = 2
   $code = Invoke-BackupRun
   Assert-Equal 0 $code "the backup run exits 0"
-  if ($code -ne 0) { Write-Host ("DEBUG backup.log: " + (Get-BackupLog)) }
   $remaining = @(Get-ChildItem -LiteralPath $testBackups -Filter "nightowl-*.bak" -File | Sort-Object Name | ForEach-Object { $_.Name })
   Assert-Equal 2 $remaining.Count "only the keep limit of backups remains"
   Assert-Equal "nightowl-20261219-033000.bak" $remaining[0] "the newest old backup is kept"

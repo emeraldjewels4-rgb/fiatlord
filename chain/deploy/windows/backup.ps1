@@ -369,6 +369,7 @@ function Invoke-BackupRun {
     Write-BackupLog "OK backup run finished"
     return 0
   } catch {
+    Write-Host "DEBUG backup failed: $($_.Exception.Message)"
     Write-BackupLog "ERROR backup failed: $($_.Exception.Message)"
     return 1
   }
