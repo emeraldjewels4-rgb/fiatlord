@@ -141,6 +141,7 @@
 !/contracts/Solidarity.sol
 !/contracts/Solidarity.build.json
 !/contracts/build.cjs
+!/contracts/build-record.cjs
 !/contracts/build-solidarity.cjs
 !/contracts/deploy-metakakoon.cjs
 !/contracts/metakakoon-constructor-values.json
