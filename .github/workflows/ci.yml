@@ -53,3 +53,111 @@ jobs:
         env:
           FUSION_REQUIRE_RUNNERS: "1"
         run: python3 -m unittest discover -s fusion/tests -v
+
+  byteos-windows:
+    name: ByteOS Windows installers
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Parse os/install.ps1 with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($PSVersionTable.PSVersion.Major -ne 5) {
+            throw "Expected Windows PowerShell 5.1, got $($PSVersionTable.PSVersion)"
+          }
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path ".\os\install.ps1").Path,
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object {
+              Write-Host ("{0}:{1} {2}" -f $_.Extent.StartLineNumber, $_.Extent.StartColumnNumber, $_.Message)
+            }
+            throw "$($errors.Count) parse error(s) in os/install.ps1"
+          }
+          Write-Host "Windows PowerShell $($PSVersionTable.PSVersion) parsed os/install.ps1"
+
+      - name: Install ByteOS into a temporary directory
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = Join-Path $env:RUNNER_TEMP "byteos-ci"
+          $bin = Join-Path $root "bin"
+          Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Path
+          & ".\os\install.ps1" -Prefix $root -BinDir $bin -NoPathUpdate -Python $python
+          if ($LASTEXITCODE -ne 0) {
+            throw "os/install.ps1 exited with $LASTEXITCODE"
+          }
+          $installed = @(
+            (Join-Path $root "byteos.fusion"),
+            (Join-Path $root "byteos.fbc"),
+            (Join-Path $root "fusion\cli.py"),
+            (Join-Path $bin "byteos"),
+            (Join-Path $bin "byteos.ps1"),
+            (Join-Path $bin "byteos.cmd")
+          )
+          foreach ($path in $installed) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing installed file: $path"
+            }
+          }
+          Write-Host "Installed ByteOS into $root"
+
+      - name: Run installed byteos.cmd and byteos.ps1 launchers
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = Join-Path $env:RUNNER_TEMP "byteos-ci"
+          $bin = Join-Path $root "bin"
+          $session = @(
+            "echo ci-launcher-check > /tmp/ci-check.txt",
+            "cat /tmp/ci-check.txt",
+            "ver",
+            "exit"
+          )
+
+          function Invoke-ByteOSLauncher {
+            param(
+              [string]$Label,
+              [string]$Executable,
+              [string[]]$Arguments,
+              [string[]]$InputLines
+            )
+            $output = $InputLines | & $Executable @Arguments | Out-String
+            if ($LASTEXITCODE -ne 0) {
+              throw "$Label exited with $LASTEXITCODE"
+            }
+            if ($output -notmatch "Demo complete\.") {
+              throw "$Label did not boot ByteOS"
+            }
+            if ($output -notmatch "ci-launcher-check") {
+              throw "$Label did not run the short script"
+            }
+            if ($output -notmatch "ByteOS 1\.1\.0 \(bytecode edition\)") {
+              throw "$Label did not run the ver command"
+            }
+            Write-Host "$Label ran ByteOS and the short script."
+          }
+
+          Invoke-ByteOSLauncher `
+            -Label "byteos.cmd" `
+            -Executable (Join-Path $bin "byteos.cmd") `
+            -Arguments @() `
+            -InputLines $session
+
+          Invoke-ByteOSLauncher `
+            -Label "byteos.ps1" `
+            -Executable "powershell.exe" `
+            -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $bin "byteos.ps1")) `
+            -InputLines $session

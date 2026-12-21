@@ -104,6 +104,14 @@
 /fusion/native/managed/*/bin/
 /fusion/native/managed/*/obj/
 
+# ByteOS: one Fusion source image, its docs and installers for POSIX shells,
+# PowerShell and Windows. Installed copies and compiled .fbc files stay out.
+!/os/
+!/os/**
+/os/__pycache__/
+/os/byteos.fusion
+/os/byteos.fbc
+
 # The chain: a self-contained Node project with its own lockfile, tests and
 # deploy files. It has no runtime dependencies, but node_modules, chain data,
 # wallets and logs still stay out of the repo even though the directory is in.

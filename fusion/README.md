@@ -132,6 +132,11 @@ run on quantum hardware. `fusion/examples/green_dragon.fusion` is a
 deterministic Green Dragon text-adventure demo that exercises functions,
 objects, loops and string building without input or randomness.
 
+`fusion/examples/byteos.fusion` is ByteOS, a small Windows-and-Linux-style
+operating system image that compiles to FUS2 bytecode and runs on the Fusion VM.
+Install it as a `byteos` command on Linux, macOS, PowerShell or Windows with
+`os/install.sh`, `os/install.ps1` or `os/install.cmd`; see `os/README.md`.
+
 ## Bun, elliptic and optional GPT drafting
 
 The Bun entry points do not touch the chain, wallets or any database:
