@@ -75,6 +75,37 @@ jobs:
       - name: Run ByteOS installer tests (spaces, reruns, missing Python)
         run: python -m unittest fusion.tests.test_fusion_byteos.ByteOSInstallTest -v
 
+  byteos-wheel:
+    name: ByteOS pip wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the fusion-lang wheel
+        run: python -m pip wheel --no-deps -w dist .
+
+      - name: Install the wheel in a fresh virtual environment and test byteos --state
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/byteos-venv"
+          venv="$RUNNER_TEMP/byteos-venv"
+          "$venv/bin/python" -m pip install --no-index --no-deps dist/*.whl
+          "$venv/bin/byteos" --version | grep -q '^ByteOS 1.1.0$'
+          cd "$RUNNER_TEMP"
+          unset PYTHONPATH
+          printf 'echo wheel-data > /tmp/wheel-state.txt\nexit\n' | "$venv/bin/byteos" --state "$RUNNER_TEMP/state file.txt" > first.log
+          grep -q 'Demo complete\.' first.log
+          printf 'cat /tmp/wheel-state.txt\nexit\n' | "$venv/bin/byteos" --state "$RUNNER_TEMP/state file.txt" > second.log
+          grep -q 'wheel-data' second.log
+          ! grep -q 'Demo complete\.' second.log
+          test -s "$RUNNER_TEMP/state file.txt"
+          grep -q '^SAVE:' "$RUNNER_TEMP/state file.txt"
+
   byteos-windows:
     name: ByteOS Windows installers
     runs-on: windows-2022

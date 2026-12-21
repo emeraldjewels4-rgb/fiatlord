@@ -16,6 +16,8 @@ import sys
 import threading
 from pathlib import Path
 
+# ByteOS OS version, matching VERSION in fusion/examples/byteos.fusion.
+# The fusion-lang package version is separate and comes from fusion.__version__.
 VERSION = "1.1.0"
 AUTOSAVE_LINE = "\x1dBYTEOS_AUTOSAVE\x1d"
 STATE_MARKER = b"\x1dBYTEOS_STATE\x1d"

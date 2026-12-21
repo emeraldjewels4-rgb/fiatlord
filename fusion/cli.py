@@ -16,13 +16,12 @@ from .bytecode import (
     disassemble,
     verify_bytecode,
 )
+from . import __version__
 from .errors import FusionRuntimeError, FusionSyntaxError
 from .interpreter import Interpreter, run_program
 from .modules import ModuleError, parse_file, parse_source
 from .polyglot import PolyglotError, write_all
 from .vm import FusionVMError, run_bytecode, run_file
-
-VERSION = "0.2.0"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -86,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         "--repl", action="store_true",
         help="start an interactive read-eval-print loop",
     )
-    parser.add_argument("--version", action="version", version=f"Fusion {VERSION}")
+    parser.add_argument("--version", action="version", version=f"Fusion {__version__}")
     args = parser.parse_args(arguments)
 
     alone = [
@@ -258,7 +257,7 @@ def repl() -> int:
     interpreter = Interpreter()
     interactive = sys.stdin.isatty()
     if interactive:
-        print(f"Fusion {VERSION} REPL. Type 'exit' or Ctrl-D to leave.")
+        print(f"Fusion {__version__} REPL. Type 'exit' or Ctrl-D to leave.")
     buffer: list[str] = []
     depth = 0
     while True:
@@ -330,7 +329,7 @@ def _command_pack(arguments: list[str]) -> int:
     files = sorted(path for path in root.rglob("*") if path.is_file())
     manifest = {
         "format": "fusp1",
-        "created_by": f"Fusion {VERSION}",
+        "created_by": f"Fusion {__version__}",
         "files": [str(path.relative_to(root)).replace("\\", "/") for path in files],
     }
     try:
