@@ -20,6 +20,27 @@ The first rewrites `Solidarity.sol`. The second rewrites
 or the recorded hashes do not match the data file, and the Fusion test suite
 fails while `Solidarity.sol` differs from the generated text.
 
+## Deploy MetaKakoon on Arbitrum One
+
+`deploy-metakakoon.cjs` compiles the contract, compares its source and bytecode
+hashes with `MetaKakoon.build.json`, and checks the constructor values. Dry-run
+is the default and never connects to a network or reads a key:
+
+```bash
+METAKAKOON_NAME=MetaKakoon METAKAKOON_SYMBOL=MKK \
+METAKAKOON_FEE_WALLET=0x... METAKAKOON_TREASURY=0x... \
+METAKAKOON_LIQUIDITY=0x... METAKAKOON_ADMINS=0x...,... \
+METAKAKOON_EPOCH=2026-01-01 \
+ARBITRUM_ONE_RPC_URL=https://... \
+node deploy-metakakoon.cjs --dry-run
+```
+
+Every value also has a flag: `--name`, `--symbol`, `--fee-wallet`,
+`--treasury`, `--liquidity`, `--admins`, `--epoch`, `--rpc-url`. To send the
+deployment, add `--broadcast --record <new-path>`. `DEPLOYER_PRIVATE_KEY` is
+read from the environment only. `TATUM_API_KEY` is sent as `x-api-key` when set.
+The record never holds a key or an RPC URL.
+
 ## Tests
 
 Run `npm ci` once, then `npm test`. It runs the MetaKakoon cycle tests and the
