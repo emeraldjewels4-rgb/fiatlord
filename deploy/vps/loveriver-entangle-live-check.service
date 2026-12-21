@@ -1,0 +1,36 @@
+[Unit]
+Description=Loveriver Entangle live check (does the host still run main?)
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
+After=network-online.target
+Wants=network-online.target
+
+# Started by loveriver-entangle-live-check.timer. GitHub's own schedule fires only a
+# small fraction of its ticks, so this is what asks the host on a fixed cadence. A
+# host that fails the check is recorded with report-failure.sh, the same marker a
+# failed deploy leaves. A checkout or dispatch problem exits 2 and goes to
+# live-check.log and LIVE-CHECK-PROBLEM instead, so FAILED never claims the host
+# broke when only the token or the network did. A check failure also posts to the
+# Slack webhook in LIVE_CHECK_SLACK_WEBHOOK (one message when it starts, one when
+# it clears), so the failure is seen away from this box. A host that stays behind
+# main for LIVE_CHECK_BEHIND_HOURS (3 by default) also alerts, because a deploy that
+# never ran is not a warning you can leave in the journal. When
+# LIVE_CHECK_HEARTBEAT_URL is set, every finished check also reports to an outside
+# service, which alerts when those reports stop - the only way a dead timer or a
+# stopped box is noticed.
+[Service]
+Type=oneshot
+# A run takes about five seconds, and the timer starts the next one only after this
+# exits. A hung network, a wedged git or a stuck disk read must therefore cost one
+# run, not all of them: systemd kills the run after this, the unit shows as failed
+# in `systemctl --failed`, and the timer moves on. The script bounds its own git
+# calls and the dispatch as well; this is the last line of defence.
+TimeoutStartSec=15min
+EnvironmentFile=-/etc/loveriver-entangle.env
+ExecStart=/opt/loveriver-entangle/live-check.sh
+
+# Runs as root so it can write the data directory and the checkout beside the
+# releases. It needs git, timeout, python3, node and curl; it writes nothing
+# outside the checkout and the data directory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full

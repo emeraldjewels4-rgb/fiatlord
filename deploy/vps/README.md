@@ -271,6 +271,17 @@ database yet. Two switches inside the same second get `-1`, `-2` and so on
 after the timestamp, because `VACUUM INTO` will not write over a file that is
 already there.
 
+The file is written to `<name>.db.part` and renamed into place when it is whole.
+`VACUUM INTO` of a large database runs for seconds, and the live check restores the
+newest backup, so a reader can never see half a file under the backup name. A
+failed backup removes its `.part` file and stops the install before `current`
+moves.
+
+Before the rename, `install.sh` proves the file: it runs `PRAGMA quick_check` on
+the `.part` file and reads the price row back. If either fails, it prints why,
+deletes the `.part` file, and stops before `current` moves - a backup that is
+complete but unreadable never takes the backup name.
+
 The host needs `sqlite3` on `PATH` whenever `prices.sqlite` exists. If it is
 missing while there is data, `install.sh` exits non-zero before it switches
 `current`, so the release that is already live keeps running and is not
@@ -301,6 +312,12 @@ When the directory is missing or the copy fails, `install.sh` exits non-zero
 before it switches `current`, so the live release keeps serving and the next
 run still tries to copy. Clear the key, or unmount, only when you accept
 local-only backups again.
+
+Every live check reads the newest file in that mirror too: its age, that it
+restores, and the age of the prices inside it. A share that stopped taking copies
+is then a failure, not a healthy silence; a mirror that is not mounted is a failure
+of its own. The check takes the directory from `BACKUP_COPY_DIR`, so nothing else
+has to be set.
 
 The mirror is not pruned: `install.sh` deletes old backups in
 `/opt/loveriver-entangle/backups` only. Remove old files on the mirror with your own
@@ -368,6 +385,20 @@ unit runs `/opt/loveriver-entangle/report-failure.sh`, which writes:
 check fails, for an upgrade and for a rollback. A successful install or
 rollback removes `FAILED` and appends a recovery line to `failures.log`, so the
 marker only names a failure that is still current.
+
+The recorder also leaves the box. When `LIVE_CHECK_SLACK_WEBHOOK` is set in
+`/etc/loveriver-entangle.env`, it posts one Slack message with the same reason, so a
+deploy that breaks production reaches you without logging in. The alert unit reads
+that file itself; `install.sh` passes the value from the same file. A message Slack
+refuses is printed to the journal and never changes the exit status, and the file
+trace is always written first. A live-check failure is the one reason the recorder
+does not post: `live-check.sh` alerts on its own, once per spell, so the two do not
+double up.
+
+One failed restart is reported twice - once by the alert unit that `OnFailure=`
+starts, once by `install.sh` - so the recorder sends one message for the pair: a
+second restart report within `LIVE_CHECK_ALERT_DEDUPE_SECONDS` (120) is written to
+`failures.log` and not posted. `test_report_failure_once.py` covers it.
 
 The alert unit runs even when `/opt/loveriver-entangle/current` is broken, because the
 recorder lives beside the releases instead of inside one.

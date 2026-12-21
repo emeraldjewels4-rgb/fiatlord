@@ -205,6 +205,17 @@ if report.total > 20 && report.values.length == 3 {
 - objects: `{ name: "Ada", scores: [7, 8] }`
 - functions: declarations and anonymous `fn(x) { ... }` expressions
 
+Number literals accept ASCII digits `0-9`, Unicode superscripts
+`⁰¹²³⁴⁵⁶⁷⁸⁹` and Unicode subscripts `₀₁₂₃₄₅₆₇₈₉`. Other Unicode decimal
+digits, such as `١` or `१`, are rejected. One shared normalisation function
+maps the accepted glyphs to ASCII for number literals, the hex prefix `0x` or
+`0X` (so `⁰x²` and `₀x²` are hex), and the `int()` and `float()` builtins on
+strings (so `int("⁰₀¹")` is `1` and `float("2.⁵")` is `2.5`). Names may
+include these glyphs after the first character, as in `x²`. FUS2 bytecode still
+supports only signed 32-bit integers, so decimal literals stay in the
+interpreter. The glossary `DECIMALS` section is text data, not a bytecode number
+type.
+
 Arrays and objects are mutable. Strings are immutable. Negative indexes read
 from the end, Python-style. Arrays and strings expose `.length`; object members
 are read and written with dots (`user.name`) or brackets (`user["name"]`).
@@ -271,6 +282,19 @@ The first rewrites the generated Solidity and Fusion files. The second records
 the new creation and runtime hashes in `contracts/Solidarity.build.json`. The
 test suite fails while the generated files or the recorded hashes do not match
 the data file.
+
+The glossary exports `VERSION`, `NUMBERS`, `SHAPES`, `DECIMALS` and `LEXICON`.
+`NUMBERS` joins the explicit `symbol` and `value` pairs in `data.numbers`, such
+as `⁰ = 0` and `¹ = 000000`. `DECIMALS` maps names such as `two point five` to
+`2.5`.
+
+The contract also has structured getters that do not need ` = ` splitting:
+`numberEntries()`, `decimalEntries()`, `unitEntries()`, `shapeEntries()` and
+`lexiconGroups()` return the same entries in the same order.
+
+The generator rejects unknown or duplicate number symbols, number values
+that are not digit strings, decimal values that are not finite decimal strings,
+and names that are empty, padded, multi-line or contain ` = `.
 
 ## Limits
 

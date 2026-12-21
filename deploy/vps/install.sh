@@ -184,7 +184,7 @@ restart_service() {
 backup_database() {
   # Take a timestamped VACUUM INTO backup of the live SQLite database
   # before the current symlink is switched. Keep the last 5 backups.
-  local data_dir db_path backup_dir backup_path
+  local data_dir db_path backup_dir backup_path partial_path verified price_rows unproven
   if [ -n "$ROOT" ]; then
     # On a prefixed (test) install the env file still holds the real host path,
     # but the seeded database lives under ROOT, so use the install's data dir.
@@ -218,8 +218,46 @@ backup_database() {
     backup_path="$backup_dir/loveriver-entangle-$(date +%Y%m%dT%H%M%S)-$n.db"
     n=$((n + 1))
   done
-  if ! sqlite3 "$db_path" "VACUUM INTO '$backup_path'"; then
+  # Write to a temporary name and rename when the file is whole. VACUUM INTO on a
+  # large database runs for seconds, and the live check reads the newest backup;
+  # a rename is one step on one filesystem, so the name the check looks for only
+  # appears once the file is complete. The `.part` suffix keeps it out of that
+  # check's `loveriver-entangle-*.db` glob and out of the pruning below.
+  partial_path="$backup_path.part"
+  rm -f "$partial_path"
+  if ! sqlite3 "$db_path" "VACUUM INTO '$partial_path'"; then
     echo "install.sh: VACUUM INTO backup of $db_path failed." >&2
+    rm -f "$partial_path"
+    return 1
+  fi
+
+  # Prove the file before it takes the backup name and `current` moves. A backup
+  # that is complete but unreadable is not a backup: quick_check walks the whole
+  # file, and the price row proves the data is in it rather than only the schema.
+  # Neither check writes to the file. The first failure stops the install, so the
+  # reason is kept in `unproven` and printed once.
+  unproven=""
+  if ! verified=$(sqlite3 "$partial_path" 'PRAGMA quick_check;' 2>&1); then
+    unproven="sqlite3 cannot read it: $verified"
+  elif [ "$verified" != ok ]; then
+    unproven="PRAGMA quick_check said: $verified"
+  elif ! price_rows=$(sqlite3 "$partial_path" \
+      'select count(*) from price_snapshot where id = 1 and length(prices) > 0;' 2>&1); then
+    unproven="cannot read the price row: $price_rows"
+  elif [ "$price_rows" != 1 ]; then
+    unproven="$price_rows price row(s) with prices, not 1"
+  fi
+  if [ -n "$unproven" ]; then
+    echo "install.sh: $partial_path is not a backup to switch on: $unproven" >&2
+    echo "install.sh: the backup is not proven, so current was not switched." >&2
+    rm -f "$partial_path"
+    return 1
+  fi
+  echo "checked the backup: quick_check ok, the price row is there"
+
+  if ! mv -f "$partial_path" "$backup_path"; then
+    echo "install.sh: could not rename $partial_path to $backup_path." >&2
+    rm -f "$partial_path"
     return 1
   fi
 
@@ -267,8 +305,12 @@ backup_database() {
 
 record_failure() {
   # Leave the same trace loveriver-entangle-alert.service writes, so a failed restart or
-  # health check is visible on the host without reading the journal.
-  if ! LOVERIVER_ENTANGLE_DATA_DIR="$data_dir" "$opt_dir/report-failure.sh" "$1"; then
+  # health check is visible on the host without reading the journal. The Slack
+  # webhook is read from the shared env file, the same value the live check uses,
+  # so a failed deploy or rollback also leaves the box.
+  if ! LOVERIVER_ENTANGLE_DATA_DIR="$data_dir" \
+       LIVE_CHECK_SLACK_WEBHOOK="$(env_file_value LIVE_CHECK_SLACK_WEBHOOK '')" \
+       "$opt_dir/report-failure.sh" "$1"; then
     echo "install.sh: could not record the failure in $data_dir/failures.log" >&2
   fi
 }
@@ -453,6 +495,10 @@ chmod 0750 "$data_dir"
 # must be able to run it when `current` is the thing that is broken.
 install -m 0755 "${code_owner[@]}" "$here/report-failure.sh" "$opt_dir/report-failure.sh"
 
+# The live check sits beside it for the same reason: the timer must be able to run
+# it whatever `current` points at, and it must survive a rollback.
+install -m 0755 "${code_owner[@]}" "$here/live-check.sh" "$opt_dir/live-check.sh"
+
 # Build id for this release: worker stamp plus asset id, so two different
 # bundles never share a release directory.
 build_stamp_id=$("$node_bin" -e '
@@ -531,11 +577,21 @@ fi
 # edit; OnFailure= pulls in the alert unit that records a failed start.
 install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle.service" "$systemd_dir/loveriver-entangle.service"
 install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-alert.service" "$systemd_dir/loveriver-entangle-alert.service"
+# The live check runs on its own timer, not on a push: GitHub's schedule fires only
+# a small fraction of its ticks.
+install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-live-check.service" "$systemd_dir/loveriver-entangle-live-check.service"
+install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-live-check.timer" "$systemd_dir/loveriver-entangle-live-check.timer"
 
 # A prefixed test install must never touch the host's systemd.
 if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
   systemctl enable loveriver-entangle >/dev/null
+  # A timer that will not start is not a reason to fail a deploy that answered its
+  # health check, so say so and carry on.
+  if ! systemctl enable --now loveriver-entangle-live-check.timer >/dev/null 2>&1; then
+    echo "warning: could not enable loveriver-entangle-live-check.timer; run it by hand:" >&2
+    echo "  sudo systemctl enable --now loveriver-entangle-live-check.timer" >&2
+  fi
   if ! systemctl restart loveriver-entangle; then
     record_failure "loveriver-entangle did not restart after switching to $release_dir"
     revert_failed_install "the service did not restart after the switch" || true
@@ -584,6 +640,8 @@ if [ -n "$ROOT" ]; then
 fi
 echo "next (real install):"
 echo "  systemctl status loveriver-entangle --no-pager"
+echo "  systemctl list-timers loveriver-entangle-live-check.timer --no-pager"
+echo "  sudo $opt_dir/live-check.sh   (run the live check now)"
 echo "  journalctl -u loveriver-entangle -n 50 --no-pager"
 echo "  nginx: copy nginx.conf, set server_name, enable the site, run certbot"
 echo "rollback:"

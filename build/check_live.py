@@ -36,29 +36,67 @@ deployed, and exits 3 so the workflow can turn it into a warning. A worker id
 that is not in this history at all stays a failure - that is a deployment from
 something other than this checkout, not a commit waiting to be shipped.
 
+The documented exception has its own exit code, 4, so a caller never has to read
+the output to tell the two warnings apart.
+
 The one exception is the documented 30 November 2026 production hub build,
 whose source is not in this history. That exact worker and asset pair is a known
 production exception: the build-identity assertion is reported as a warning and
-the check exits 3 only after the database binding, prices and cold read have
+the check exits 4 only after the database binding, prices and cold read have
 still been checked. Its worker id alone is not enough - a different page served
 under that worker is not the documented build and stays a failure.
 
+Over HTTP a host cannot show how much room it has left, and a full disk is how a
+working host stops working: SQLite cannot write the snapshot, so the prices stop
+moving while every route still answers 200. With `--data-dir` the check runs on the
+host itself and also asserts:
+
+4. the filesystem under the data directory has at least `--min-free-mb` free;
+5. `prices.sqlite` plus its write-ahead log stay under `--max-db-mb`, so a growing
+   WAL - checkpoints that stopped completing - is caught before writes fail;
+6. the newest `loveriver-entangle-*.db` in `--backup-dir` is at most
+   `--max-backup-hours` old, so backups that quietly stopped being taken surface;
+7. the newest backup restores: it is opened read only, in place, and the price row
+   must read back with prices inside it. An age proves a file exists; only a restore
+   proves the file is worth having. The prices must also be recent - fetched_at
+   inside `--max-backup-hours` - because a fresh file can carry stale prices. No settling rule is needed: `install.sh` writes
+   each backup to a temporary `.part` name and renames it into place, so a name this
+   check looks for only appears once the file is whole.
+
+The restore reads the backup where it lies, on purpose. A copy would cost seconds
+and, worse, as much free space as the backup needs - on a nearly full disk that is
+the failure the check is watching for. A read-only open touches a handful of pages:
+0.6-1.0 ms for backups of 99 MB, 500 MB and 1.5 GB on this machine, against 0.05 s,
+0.15 s and 1.7 s just to copy the same three files. `--restore-timeout` (20 s) still
+bounds the run, so a pathologically slow backup is reported instead of held.
+
+Those are the timer's job, not CI's: CI has no data directory, passes no
+`--data-dir`, and skips them with a line saying so. A missing backup file or an
+empty data directory is a skip, not a failure - a fresh install has neither yet.
+
+This file is one of the two push paths in .github/workflows/live-check.yaml, so an edit here starts a run.
+
     python build/check_live.py                      # the production host
     python build/check_live.py --url http://127.0.0.1:8787
+    sudo python3 build/check_live.py --data-dir /var/lib/loveriver-entangle \
+        --backup-dir /opt/loveriver-entangle/backups   # on the host, adds the disk checks
 
 Exit codes: 0 every check answered as expected, 1 a check failed, 2 usage,
-            3 the host is healthy but does not run this checkout's build: an
-            older commit, or the documented production exception after its
-            storage, prices and cold-read checks pass.
+            3 the host is healthy and runs an older commit of this checkout,
+            4 the host runs the documented production exception, after its
+            binding, prices and cold-read checks passed.
 """
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -214,12 +252,269 @@ def local_worker_id() -> str:
     return value
 
 
+MB = 1024 * 1024
+PRICE_ROW = "select fetched_at, prices from price_snapshot where id = 1"
+
+
+def price_age_hours(fetched_at) -> float | None:
+    """How long ago the prices were fetched, or None when the value is not a time.
+
+    The store writes `fetched_at` as epoch milliseconds, and older backups carry an
+    ISO string, so both are read here. A value in the future is a clock that moved,
+    not old prices, and comes back as a negative age.
+    """
+    seconds = None
+    if isinstance(fetched_at, (int, float)):
+        seconds = float(fetched_at)
+    else:
+        text = str(fetched_at or "").strip()
+        if re.fullmatch(r"-?\d+(\.\d+)?", text):
+            seconds = float(text)
+        else:
+            try:
+                stamp = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=datetime.timezone.utc)
+            seconds = stamp.timestamp()
+    if seconds is None:
+        return None
+    # Milliseconds are a common way to store an epoch, and are 1000x too large.
+    if abs(seconds) > 1e11:
+        seconds = seconds / 1000.0
+    return (time.time() - seconds) / 3600.0
+
+
+def restore_price_row(database: pathlib.Path, timeout: float = 20.0) -> tuple[bool, str, float, object]:
+    """Read the stored price row out of the backup, the way the host would on a restore.
+
+    The file is opened read only and in place: no copy, so a restore check costs no
+    disk and only the pages the row lives on. The work runs on a thread with a
+    deadline, so even a pathological file cannot hold a 30-minute timer run open.
+    The fetched_at value comes back too, so the caller can say how old the prices are
+    rather than only that a row is there.
+    """
+    outcome: list[tuple[bool, str, object]] = []
+    started = time.monotonic()
+
+    worker = threading.Thread(target=lambda: outcome.append(read_price_row(database)),
+                              daemon=True)
+    worker.start()
+    worker.join(timeout)
+    elapsed = time.monotonic() - started
+    if worker.is_alive():
+        return False, "did not answer within %g s" % timeout, elapsed, None
+    if not outcome:
+        return False, "no answer", elapsed, None
+    ok, detail, fetched_at = outcome[0]
+    return ok, detail, elapsed, fetched_at
+
+
+def read_price_row(database: pathlib.Path) -> tuple[bool, str, object]:
+    """One read-only look at price_snapshot, by module or by the sqlite3 binary."""
+    row = None
+    try:
+        import sqlite3
+    except ImportError:
+        sqlite3 = None
+    if sqlite3 is not None:
+        try:
+            connection = sqlite3.connect("file:%s?mode=ro" % database, uri=True)
+        except sqlite3.Error as error:
+            return False, "cannot open the copy: %s" % error, None
+        try:
+            row = connection.execute(PRICE_ROW).fetchone()
+        except sqlite3.Error as error:
+            return False, "cannot read price_snapshot: %s" % error, None
+        finally:
+            connection.close()
+    else:
+        try:
+            done = subprocess.run(["sqlite3", "-readonly", str(database), PRICE_ROW],
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, "cannot run sqlite3: %s" % error, None
+        if done.returncode != 0:
+            return False, "sqlite3 failed: " + (done.stderr.strip() or "no output"), None
+        fetched, _, prices = done.stdout.strip().partition("|")
+        row = (fetched, prices)
+
+    if not row:
+        return False, "no row with id = 1", None
+    fetched_at, prices = row
+    try:
+        carried = json.loads(prices)
+    except (TypeError, ValueError):
+        return False, "prices is not JSON: %r" % (str(prices)[:80]), fetched_at
+    if not isinstance(carried, dict) or not carried:
+        return False, "prices carries no quote: %r" % (str(prices)[:80]), fetched_at
+    return True, "%d quote(s) at %s" % (len(carried), fetched_at), fetched_at
+
+
+def timer_state(unit: str) -> tuple[bool, str]:
+    """Is the timer that starts this check enabled and waiting?
+
+    A disabled, masked or removed timer starts nothing, so a run that would report
+    it never starts. This run can: it happened while the schedule was off, and a
+    green pass would say the box is watched when it is not. One query asks for both
+    facts, so a missing unit and a stopped one are read the same way.
+    """
+    try:
+        done = subprocess.run(
+            ["systemctl", "show", "-p", "UnitFileState", "-p", "ActiveState", unit],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, "cannot ask systemctl about %s (%s)" % (unit, error)
+    fields = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+    state = (fields.get("UnitFileState") or "").strip() or "no unit file"
+    active = (fields.get("ActiveState") or "").strip() or "unknown"
+    return (state == "enabled" and active == "active",
+            "%s is %s and %s" % (unit, state, active))
+
+
+def check_backup_set(directory: pathlib.Path, subject: str, restore_subject: str,
+                     that: str, label: str, args) -> None:
+    """Age, restore and price age for the newest file in one backup directory.
+
+    The local backups and the off-box copy get the same three checks, because a copy
+    that stopped updating is exactly as useless as a local backup that did: both are
+    whole files that say nothing about the last hour. `label` starts the printed
+    line; the other three phrases name the checks and what they are about.
+    """
+    files = sorted(directory.glob("loveriver-entangle-*.db")) if directory.is_dir() else []
+    if not files:
+        print("skip   no database backup in %s yet" % directory)
+        return
+    newest = max(files, key=lambda path: path.stat().st_mtime)
+    age_hours = (time.time() - newest.stat().st_mtime) / 3600
+    print("%s %s, %.1f h old" % (label, newest.name, age_hours))
+    check("%s is at most %d h old" % (subject, args.max_backup_hours),
+          age_hours <= args.max_backup_hours,
+          "%.1f h old, above %d h" % (age_hours, args.max_backup_hours))
+
+    # Restore it, because an age only says a file is there. It is read where it lies,
+    # so a nearly full disk is not asked for room it does not have. install.sh renames
+    # a finished backup into this name, so the file is whole when it is opened.
+    restored_ok, detail, elapsed, fetched_at = restore_price_row(newest, args.restore_timeout)
+    print("restore %s (%.1f MB) -> %s, %.0f ms" % (
+        newest.name, newest.stat().st_size / MB,
+        detail if restored_ok else "failed", elapsed * 1000))
+    check("%s restores and its price row reads back" % restore_subject, restored_ok, detail)
+    if not restored_ok:
+        return
+
+    # A row is not enough: the prices inside it must be recent. A backup that is a
+    # day old but carries week-old prices would otherwise pass, and that is the
+    # shape of a host whose price writes stopped while its files kept changing.
+    price_age = price_age_hours(fetched_at)
+    if price_age is None:
+        check("the prices in %s are at most %d h old" % (that, args.max_backup_hours),
+              False, "fetched_at is %r, which is not a time" % (str(fetched_at)[:40],))
+        return
+    print("prices %.1f h old (fetched_at %s)" % (price_age, fetched_at))
+    check("the prices in %s are at most %d h old" % (that, args.max_backup_hours),
+          price_age <= args.max_backup_hours,
+          "the prices are %.1f h old, above %d h" % (price_age, args.max_backup_hours))
+
+
+def check_local(args) -> None:
+    """The facts only the host can answer: the timer, room, database size, backups.
+
+    Skipped by CI, which passes no --data-dir. Each number is printed even when it
+    passes, so the journal of a scheduled run says how close the host is to the
+    edge instead of only saying that today it was fine.
+    """
+    data = pathlib.Path(args.data_dir)
+    print()
+    print("local  " + str(data))
+
+    # The timer first: it is what makes every other number below repeat, and a
+    # schedule that was switched off is the one fact a single run can still see.
+    if args.timer_unit:
+        timer_ok, timer_detail = timer_state(args.timer_unit)
+        print("timer  " + timer_detail)
+        check("the timer that starts this check is enabled and waiting",
+              timer_ok, timer_detail)
+    else:
+        print("skip   no --timer-unit, so the timer was not checked")
+
+    probe = data
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        stats = os.statvfs(str(probe))
+    except OSError as error:
+        check("the data filesystem can be measured", False, str(error))
+    else:
+        free_mb = stats.f_bavail * stats.f_frsize / MB
+        total_mb = stats.f_blocks * stats.f_frsize / MB
+        print("disk   %.0f MB free of %.0f MB (%s)" % (free_mb, total_mb, probe))
+        check("the data filesystem has at least %d MB free" % args.min_free_mb,
+              free_mb >= args.min_free_mb,
+              "%.0f MB free, below %d MB" % (free_mb, args.min_free_mb))
+
+    database = data / "prices.sqlite"
+    if not database.is_file():
+        print("skip   no prices.sqlite in %s yet" % data)
+    else:
+        wal = data / "prices.sqlite-wal"
+        db_mb = database.stat().st_size / MB
+        wal_mb = wal.stat().st_size / MB if wal.is_file() else 0.0
+        print("db     prices.sqlite %.1f MB, wal %.1f MB" % (db_mb, wal_mb))
+        check("prices.sqlite and its WAL are at most %d MB" % args.max_db_mb,
+              db_mb + wal_mb <= args.max_db_mb,
+              "%.1f MB, above %d MB" % (db_mb + wal_mb, args.max_db_mb))
+
+    if args.backup_dir:
+        check_backup_set(pathlib.Path(args.backup_dir),
+                         "the newest database backup", "the newest backup",
+                         "that backup", "backup", args)
+    else:
+        print("skip   no --backup-dir, so the backup age was not checked")
+
+    # The off-box copy, when one is configured. install.sh refuses to switch while
+    # the directory is missing, so a run that finds it gone is looking at a share that
+    # was unmounted after the last install: a failure, not a skip.
+    if not args.mirror_dir:
+        print("skip   no --mirror-dir, so the off-box copy was not checked")
+        return
+    mirror = pathlib.Path(args.mirror_dir)
+    if not mirror.is_dir():
+        check("the off-box copy directory is there", False,
+              "BACKUP_COPY_DIR names %s, but that is not a directory" % mirror)
+        return
+    check_backup_set(mirror, "the newest file in the mirror",
+                     "the newest file in the mirror", "that mirror file", "mirror", args)
+
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description="Check the deployed dashboard against this checkout.",
     )
     parser.add_argument("--url", default=DEFAULT_URL,
                         help="host to check (default: the production site)")
+    parser.add_argument("--data-dir", default=None,
+                        help="the host's data directory; passing it also checks free "
+                             "disk, database size and backup age (default: skip those)")
+    parser.add_argument("--backup-dir", default=None,
+                        help="where install.sh keeps the database backups")
+    parser.add_argument("--min-free-mb", type=int, default=512,
+                        help="free space the data filesystem must have (default 512)")
+    parser.add_argument("--max-db-mb", type=int, default=2048,
+                        help="largest allowed prices.sqlite plus its WAL (default 2048)")
+    parser.add_argument("--max-backup-hours", type=int, default=48,
+                        help="oldest allowed backup age in hours (default 48)")
+    parser.add_argument("--restore-timeout", type=float, default=20.0,
+                        help="seconds the backup restore may take before it is "
+                             "reported as a failure (default 20)")
+    parser.add_argument("--mirror-dir", default=None,
+                        help="BACKUP_COPY_DIR, the off-box copy; its newest file is "
+                             "checked for age, restore and price age (default: not checked)")
+    parser.add_argument("--timer-unit", default=None,
+                        help="systemd timer that starts this check; it must be "
+                             "enabled and active (default: not checked)")
     args = parser.parse_args(argv)
     base = args.url.rstrip("/")
 
@@ -353,6 +648,10 @@ def main(argv: list[str]) -> int:
     check("cold read found a row", (cold.get("stored") or {}).get("present") is True,
           repr(cold.get("stored")))
 
+    # 4. The host's own disk, only when this runs on the host that holds it.
+    if args.data_dir:
+        check_local(args)
+
     print()
     if failures:
         print("%d check(s) failed" % len(failures))
@@ -361,7 +660,7 @@ def main(argv: list[str]) -> int:
         return 1
     if known_exception:
         print("all applicable live checks passed; the host runs a known production exception")
-        return 3
+        return 4
     print("all live checks passed")
     return 0
 

@@ -178,7 +178,7 @@ test('the coins SSE snapshot updates hashrate and freshness on the mining page',
   await openMining(page, { live: snapshot(updated) });
 
   // The page prints the network hashrate with two digits at most.
-  await expect(page.locator('#xmr-hashrate')).toHaveText('2.5 TH/s');
+  await expect(page.locator('#xmr-hashrate')).toHaveText('2.50 TH/s');
   await expect(page.locator('#feed')).toHaveText('current');
   await expect(page.locator('#status')).toContainText('3 networks from /api/web9999/coins');
 });

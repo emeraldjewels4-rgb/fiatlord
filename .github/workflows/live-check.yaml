@@ -19,17 +19,21 @@ name: live-check
 #     any other branch);
 #   - by hand: Actions -> live-check -> "Run workflow" (workflow_dispatch), or
 #     `gh workflow run live-check.yaml`;
-#   - on any push that touches this file or the check itself, so a change to
-#     the check is exercised at once instead of at the next tick.
+#   - on any push that touches this file, the check, or anything production
+#     runs: the worker and its bundle, the deploy manifest, the schema, the
+#     live-host file, the worker-id script, or the page under build/web. A
+#     change to the check is exercised at once instead of at the next tick, and
+#     a worker or page change is checked against the host as soon as it lands.
 #
-# The file is .yaml, not .yml, because it was renamed once on the theory that a
-# fresh path (and so a fresh workflow id) would make the cron register. That did
-# not fix it, and nothing about this file can: a throwaway probe workflow with a
-# */5 cron registered as its own workflow id, went active, and then produced no
-# schedule run at all across the 14:50Z-15:10Z ticks. No scheduled workflow in
-# this repository has ever fired, so the missing cron is repository-wide. Do not
-# rename this file, edit it, or re-add scheduled probes on the theory that
-# registration is the problem; get runs by dispatch or push instead, and see the
+# The schedule is best-effort and cannot be made reliable from this file. The
+# workflow is active, the repository is public and not archived, the default
+# branch is main, and the cron is ordinary syntax - yet GitHub delivered 37
+# schedule runs in the first 16 days of a 30-minute cron, about 5% of the ticks,
+# at random times (two of them 17 hours apart). Renaming the file to .yaml on the
+# theory that a fresh workflow id would make the cron register did not change
+# that, and neither will editing it. Do not re-add scheduled probes on the theory
+# that registration is the problem. For a run on a fixed cadence, use the timer on
+# the host (deploy/vps/loveriver-entangle-live-check.timer) or dispatch, and see the
 # scheduled-live-check section of RUNBOOK.md for the evidence.
 
 on:
@@ -39,8 +43,19 @@ on:
   push:
     branches: [main]
     paths:
+      # The check and the file it reads.
       - .github/workflows/live-check.yaml
       - build/check_live.py
+      - build/live-host.json
+      # What production runs. A change here is what a stale deploy looks like,
+      # so these are the pushes worth checking against the host.
+      - build/site-loveriver-entangle.worker.js
+      - build/site-loveriver-entangle.worker.bundle.js
+      - build/site-loveriver-entangle.deploy.json
+      - build/site-loveriver-entangle.schema.sql
+      - build/worker-id.mjs
+      # The page, and the files it serves.
+      - build/web/**
 
 permissions:
   contents: read
@@ -87,7 +102,9 @@ jobs:
           python build/check_live.py 2>&1 | tee live-check.log
           rc=${PIPESTATUS[0]}
           set -e
-          if [ "$rc" -eq 3 ]; then
+          # 3 is a host behind this checkout, 4 is the documented exception: two
+          # different warnings with two codes, so this step needs no log parsing.
+          if [ "$rc" -eq 3 ] || [ "$rc" -eq 4 ]; then
             reason=$(grep -m1 '^warning  ' live-check.log | sed 's/^warning  //' || true)
             if [ -z "$reason" ]; then
               reason="The host is healthy but does not run this checkout's build."
@@ -99,7 +116,7 @@ jobs:
           exit "$rc"
 
       # Always runs, so a red run still shows which checks failed without
-      # opening the raw log. The job stays failed unless the check exited 3,
+      # opening the raw log. The job stays failed unless the check exited 3 or 4,
       # which the step above turns into a warning on a green run.
       - name: Summary
         if: always()

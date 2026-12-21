@@ -55,6 +55,12 @@ jobs:
       - name: Checked-out files are still the published bytes
         run: python .github/check_shell_bytes.py
 
+      # A patch to build/web/assets changes the bundle's name, and six files
+      # state that name or its bytes. This fails while any of them still holds
+      # the old one, so a restage that ran and a pin that did not cannot pass.
+      - name: Bundle name, pins and runbook agree
+        run: python build/patch_shell.py --check
+
       # A checkout that rewrote endings would leave the staged tree clean (it is
       # build output and stays ignored), so show what the runner actually got.
       - name: Line endings in the working tree

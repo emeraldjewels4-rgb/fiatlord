@@ -5,6 +5,7 @@ import unittest
 
 from fusion import run_source
 from fusion.errors import FusionRuntimeError, FusionSyntaxError
+from fusion.lexer import normalize_digits
 
 
 class FusionTest(unittest.TestCase):
@@ -25,6 +26,47 @@ class FusionTest(unittest.TestCase):
         self.assertEqual(
             self.run_code(source), "5\n9 true true\n"
         )
+
+    def test_unicode_superscript_and_subscript_digits(self) -> None:
+        self.assertEqual(self.run_code("print(⁰, ₀, ⁰₀¹, ² + ₃)\n"), "0 0 1 5\n")
+        self.assertEqual(self.run_code("print(2.⁵, 1e⁵ == 100000.0, 0x²)\n"), "2.5 true 2\n")
+
+    def test_unicode_digits_in_hex_prefix_and_conversions(self) -> None:
+        source = (
+            'print(⁰x¹, ₀x², 0X⁵, int("⁰₀¹"), float("2.⁵"), float("1e⁵"))\n'
+        )
+        self.assertEqual(self.run_code(source), "1 2 5 1 2.5 100000.0\n")
+
+    def test_one_normalisation_accepts_only_the_documented_glyphs(self) -> None:
+        self.assertEqual(normalize_digits("⁰₀¹2³.⁵"), "00123.5")
+        for digit in ("١", "१", "１"):
+            with self.subTest(digit=digit), self.assertRaises(ValueError):
+                normalize_digits(digit)
+
+    def test_other_unicode_decimal_digits_are_rejected(self) -> None:
+        for source in (
+            "print(١)\n",
+            "print(१)\n",
+            "print(１)\n",
+        ):
+            with self.subTest(source=source), self.assertRaises(FusionSyntaxError):
+                run_source(source)
+        for source in ('print(int("١"))\n', 'print(float("٢.٥"))\n'):
+            with self.subTest(source=source):
+                with self.assertRaises(FusionRuntimeError):
+                    run_source(source)
+
+    def test_incomplete_glyph_hex_prefix_is_a_syntax_error(self) -> None:
+        with self.assertRaises(FusionSyntaxError) as context:
+            run_source("print(⁰x)\n")
+        self.assertIn("hexadecimal", str(context.exception))
+
+    def test_names_may_contain_unicode_digits_after_the_first_character(self) -> None:
+        self.assertEqual(self.run_code("let x² = ⁵\nprint(x²)\n"), "5\n")
+
+    def test_name_cannot_start_with_unicode_digit(self) -> None:
+        with self.assertRaises(FusionSyntaxError):
+            run_source("let ²x = 1\n")
 
     def test_if_elif_else(self) -> None:
         source = """

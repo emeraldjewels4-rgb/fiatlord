@@ -894,7 +894,7 @@ The warning above has two outcomes, and they are not interchangeable:
 
 | Destination | Source | `/api/version` | Shell | `/api/networks` | `check_live.py` |
 | --- | --- | --- | --- | --- | --- |
-| Restore the 30 November hub | production deployment history | worker `19ca0fd6378c`, assets `42bd57698900`, `db: "bound"` | 20,756 bytes | 400 JSON | exit 3 (known exception) |
+| Restore the 30 November hub | production deployment history | worker `19ca0fd6378c`, assets `42bd57698900`, `db: "bound"` | 20,756 bytes | 400 JSON | exit 4 (known exception) |
 | Deliberately roll back to `main` | this checkout at `main` | worker from `node build/worker-id.mjs`, assets `3cf4bdcd06c0`, `db: "bound"` | 3,372 bytes | 400 JSON | exit 0 |
 
 The hub's worker source is not in this repository, so nothing here can rebuild
@@ -967,7 +967,7 @@ compare an old build; it is not the way back to the live dashboard.
    current saved deployment, not the 30 November one.
 4. Run the preflight block again after the rollout settles. Expect worker
    `19ca0fd6378c`, assets `42bd57698900`, the 20,756-byte shell, the 400
-   `/api/networks` answer, and `check_live.py` exit 3.
+   `/api/networks` answer, and `check_live.py` exit 4.
 
 If the history exposes the receipt but no rollback or redeploy action, stop.
 There is no command in this repository that can reconstruct that worker, and
@@ -1032,6 +1032,13 @@ whether it does. `build/check_live.py` asks, and the `live-check` workflow runs
 it every 30 minutes, so a stale deploy or a broken carry is noticed instead of
 discovered by hand during an outage.
 
+A push to `main` also runs it when it touches the check (`.github/workflows/live-check.yaml`,
+`build/check_live.py`, `build/live-host.json`) or anything production runs
+(`build/site-loveriver-entangle.worker.js`, its `.worker.bundle.js`, the deploy
+manifest, the schema, `build/worker-id.mjs`) or the page under `build/web`. Those
+are the pushes that can leave the host behind, so they are the ones that start a
+check without anyone asking.
+
 Trigger it by hand with `gh workflow run live-check.yaml`, or from
 Actions -> live-check -> "Run workflow". The API equivalent names the same file:
 
@@ -1040,9 +1047,349 @@ POST /repos/emeraldjewels4-rgb/fiatlord/actions/workflows/live-check.yaml/dispat
 {"ref": "main"}
 ```
 
+##### Run it without a push: the timer on the host
+
+GitHub's schedule is best-effort and delivers only a small fraction of its ticks,
+so the host asks itself. `deploy/vps/loveriver-entangle-live-check.timer` runs
+`/opt/loveriver-entangle/live-check.sh` every 30 minutes, and 5 minutes after boot.
+
+Every call that touches the network has a deadline: `git fetch` and `git clone`
+get `LIVE_CHECK_GIT_TIMEOUT` (120 s), the dispatch gets 30 s, and the unit carries
+`TimeoutStartSec=15min`. The timer starts the next run only after this one exits,
+so without those limits one call that hangs on a broken network would hold every
+later run and the box would go quiet. A git call that hits its limit exits 2 with
+`did not answer within 120 s` in the reason; any other git failure keeps its own
+status, as in `cannot clone <url> (git exited 128)`, because a DNS or key problem is
+not a slow network. Both show in `live-check.log` as a problem, not as a host
+failure.
+
+Disabling or removing the timer stops every run, so only the outside heartbeat
+notices. A run that does happen - by hand, or after the schedule is put back -
+reads the unit's own state and fails when it is not `enabled` and `active`, the
+same way it fails on a backup that is too old. `LIVE_CHECK_TIMER_UNIT` names
+another unit; an empty value skips that check.
+
+That script:
+
+1. keeps a shallow checkout of `main` in `/opt/loveriver-entangle/check-src`
+   (`git fetch` then `reset --hard`, or a clone on the first run);
+2. runs `build/check_live.py` from that checkout, so the answer compares the host
+   with the repository and not with itself; exit 3 (behind) and exit 4 (the
+   documented exception) are warnings. It passes `--data-dir` and `--backup-dir`, so the run
+   also asserts that the timer that started it is enabled and waiting, free space
+   on the data filesystem, the size of `prices.sqlite` plus its WAL, the age of the
+   newest backup, and that the newest backup restores;
+3. when the host fails the check, records it with `report-failure.sh` - the same
+   `/var/lib/loveriver-entangle/FAILED` marker a failed deploy leaves - and clears
+   that marker on the next pass;
+4. when `LIVE_CHECK_DISPATCH_TOKEN` is set in `/etc/loveriver-entangle.env`, asks
+   GitHub to run the workflow too, so Actions records the run and its summary;
+5. when the check could not run (no git, timeout, python3, node or curl; a checkout that
+   will not fetch; a clone that fails) or GitHub will not take the dispatch (a
+   missing or refused token, a network error, an unexpected HTTP code), writes
+   `/var/lib/loveriver-entangle/live-check.log` and
+   `/var/lib/loveriver-entangle/LIVE-CHECK-PROBLEM` and exits 2. It does not touch
+   `FAILED`: a bad token is not a broken host. The log keeps the history; the
+   problem marker goes away on the next clean run;
+6. when `LIVE_CHECK_SLACK_WEBHOOK` is set, posts one Slack message with the reason
+   as soon as the failure starts, and one more saying the check passes again when
+   it clears. A failure that is still current sends nothing, so a broken host does
+   not repeat itself every 30 minutes. Without that variable the failure stays on
+   the box and nobody hears about it;
+7. when `LIVE_CHECK_HEARTBEAT_URL` is set, reports every finished check to an
+   outside service: a passing check to that URL, a new failure to `<url>/fail`.
+   The service alerts when those reports stop, which is the only way a dead timer
+   or a stopped box is noticed. Without it, silence looks like a healthy host;
+8. when the host stays behind main for `LIVE_CHECK_BEHIND_HOURS` (3 by default),
+   sends the same Slack alert, so a deploy that never ran does not stay a line in
+   the journal. One message per spell, and one when the host catches up.
+
+##### Make the failure reach you: the Slack webhook
+
+`FAILED` is only on the host, so a failure there is invisible until someone logs
+in. The timer posts to Slack instead:
+
+1. In Slack, make an incoming webhook for the channel that should hear about a
+   broken host, and copy its URL (it starts `https://hooks.slack.com/services/`);
+2. add it to `/etc/loveriver-entangle.env` as
+   `LIVE_CHECK_SLACK_WEBHOOK=https://hooks.slack.com/services/...`, then keep that
+   file at `0640 root:loveriver-entangle`;
+3. check it works. A passing run sends nothing, so make a failing one without
+touching the host: a `python3` that exits 1 stands in for a failed check.
+
+   ```
+   mkdir -p /tmp/fakepy
+   printf '#!/bin/sh\nexit 1\n' > /tmp/fakepy/python3 && chmod +x /tmp/fakepy/python3
+   sudo env PATH=/tmp/fakepy:$PATH LOVERIVER_ENTANGLE_DATA_DIR=/tmp/lc \
+     LIVE_CHECK_SRC=/opt/loveriver-entangle/check-src \
+     /opt/loveriver-entangle/live-check.sh
+   ```
+
+   The channel gets one message, and `/tmp/lc/FAILED` stands in for the real
+   marker. Run the same command again: no second message, because that failure is
+   still current. Delete `/tmp/lc` when you are done. This test writes under
+   `/tmp/lc`, so the real `/var/lib/loveriver-entangle/FAILED` is not touched.
+
+The unit reads the env file at each start, so a new webhook needs no restart. A
+message that Slack does not accept (HTTP not 2xx) is printed to the journal and
+never changes the result of the check.
+
+The same URL covers a failed deploy or rollback. `report-failure.sh` writes `FAILED`
+first, then posts one message with the same reason, so a release that will not come
+up or does not answer its health check reaches you away from the box. Both its
+callers pass the value through: `loveriver-entangle-alert.service` reads
+`/etc/loveriver-entangle.env` itself, and `install.sh` reads that key from the same
+file with `env_file_value`. One message per recorded failure; nothing is sent when
+the install or the rollback succeeds, and a message Slack refuses is printed to the
+journal and never changes the exit status. A live-check failure is the one reason
+the recorder does not post: the timer posts that itself, once per spell and once
+when it clears, and posting here as well would repeat it every 30 minutes.
+
+A failed restart is the one failure two callers report at once: systemd starts the
+alert unit through `OnFailure=`, and `install.sh` calls the recorder itself for the
+same restart, about a second later. Both lines stay in `failures.log`, and only the
+first message goes out: a restart report inside `LIVE_CHECK_ALERT_DEDUPE_SECONDS`
+(120) of the previous restart report is a log line only. The window covers restart
+reasons alone, so two unrelated failures seconds apart still each alert.
+`test_report_failure_once.py` proves both halves against a local endpoint.
+
+##### Make silence visible: the heartbeat
+
+Nothing on the box can say that the box died, that the timer stopped, or that
+someone revoked the webhook. Slack goes quiet, and quiet looks the same as healthy.
+The answer is a watcher that lives somewhere else.
+
+`LIVE_CHECK_HEARTBEAT_URL` is a ping URL from an outside service that expects one
+report per run - for example Healthchecks.io. Each finished check calls it:
+
+- a passing check (exit 0, or a warning exit 3 or 4) calls the URL itself;
+- a new failure calls it with `/fail` on the end, so the service alerts through its
+  own email or chat even when the Slack webhook on the box is dead;
+- a failure that is still current sends nothing, the same rule as Slack;
+- a check that could not run (exit 2) sends nothing. A broken checkout or a missing
+  tool is silence, and silence is the truth there: nobody is checking.
+
+To set it up:
+
+1. make a check at the service. Name it `loveriver-entangle live check`, use the
+   simple schedule, set Period `30 minutes` and Grace Time `1 hour`, and add the
+   email address and the Slack channel that should hear about a silent box.
+   Healthchecks.io is the service `env.example` names; any service with one ping
+   URL and a `/fail` suffix works the same way. Copy the check's ping URL. It looks
+   like `https://hc-ping.com/9c4a1e9f-...`, one code for that check. Paste only the
+   base URL: the script adds `/fail` itself;
+2. add `LIVE_CHECK_HEARTBEAT_URL=<ping url>` to `/etc/loveriver-entangle.env`, and
+   keep that file at `0640 root:loveriver-entangle`. The unit reads the file at each
+   start, so a new URL needs no restart;
+3. test it. `live-check.sh` reads its settings from the environment only, so a run
+   by hand has to load the file first. Otherwise it says
+   `LIVE_CHECK_HEARTBEAT_URL is not set`:
+
+   ```
+   sudo sh -c 'set -a; . /etc/loveriver-entangle.env; set +a;
+     /opt/loveriver-entangle/live-check.sh --ping'
+   ```
+
+   It prints `live-check: heartbeat sent (pass)`, and the check shows Up with one
+   event. Then send the signal a failure sends, and watch the alert arrive:
+
+   ```
+   sudo sh -c 'set -a; . /etc/loveriver-entangle.env; set +a;
+     curl -fsS -m 10 "$LIVE_CHECK_HEARTBEAT_URL/fail"'
+   ```
+
+   The check shows Down and the service alerts. `--ping` again puts it back Up, and
+   the service sends its recovery message. A full
+   `sudo /opt/loveriver-entangle/live-check.sh` sends the same report after a real
+   check;
+4. test the silence: `sudo systemctl stop loveriver-entangle-live-check.timer`,
+   wait one period plus the grace (90 minutes), and confirm the service sends its
+   alert. Then run `sudo systemctl start loveriver-entangle-live-check.timer`
+   again. No run happens while the timer is stopped, so this is the only test of
+   the thing the heartbeat exists for.
+
+The heartbeat goes out as soon as the check finishes, before the GitHub dispatch,
+so a refused dispatch token does not make a healthy host look silent.
+
+Silence is the alarm. Nothing on this box watches the box: the outside service is
+the only thing that notices a dead timer, a stopped VPS, a `live-check.sh` that
+someone broke, or a webhook that can no longer be reached. A check that cannot run
+at all - a missing tool, a checkout that will not fetch - sends no report on
+purpose, because nobody is checking and that is the truth. Keep the grace at about
+the length of one sleep or one maintenance window: too short and a reboot pages
+you, too long and a dead host stays unnoticed.
+
+A Slack message the webhook refuses is not dropped for good. The next failed run
+tries it again while that failure is still current, and stops trying once Slack
+accepts it.
+
+##### A deploy that never ran: the behind alert
+
+Exit 3 means the host is healthy but older than the checkout. That is a warning in
+the journal, and nobody reads the journal. `LIVE_CHECK_BEHIND_HOURS` (3 by default)
+says how long the host may stay behind before the Slack webhook above gets one
+message:
+
+- one message for each spell of being behind, not one every 30 minutes;
+- one message when the host runs main again;
+- nothing for the documented production exception, which is deliberate;
+- `/var/lib/loveriver-entangle/LIVE-CHECK-BEHIND` holds the first time the host was
+  seen behind, and `LIVE-CHECK-BEHIND-ALERTED` records that the message went out.
+  Both go away on a passing run, or when the host is the exception.
+
+With no webhook set the timer keeps the state and the journal line, and sends
+nothing. To test it without waiting three hours, set
+`LIVE_CHECK_BEHIND_HOURS=0`:
+
+```
+mkdir -p /tmp/stub3
+printf '#!/bin/sh\necho "warning  the host is not broken, it is behind: it runs the worker from"\necho "warning    worker abc123"\nexit 3\n' > /tmp/stub3/python3
+chmod +x /tmp/stub3/python3
+sudo env PATH=/tmp/stub3:$PATH LOVERIVER_ENTANGLE_DATA_DIR=/tmp/lc \
+  LIVE_CHECK_SRC=/opt/loveriver-entangle/check-src LIVE_CHECK_BEHIND_HOURS=0 \
+  /opt/loveriver-entangle/live-check.sh
+```
+
+That one sends the message and writes the markers under `/tmp/lc`, so the real
+`/var/lib/loveriver-entangle` is left alone. Run it once more and it sends nothing,
+because that spell of being behind was already reported.
+
+The last three are what a full disk announces first. SQLite cannot write the
+snapshot once the filesystem is full, so the prices stop moving while every route
+still answers 200 and the HTTP checks would pass. The timer therefore calls the
+check with `--data-dir $DATA_DIR`, `--backup-dir` (default the `backups`
+directory beside `live-check.sh`) and `--mirror-dir $BACKUP_COPY_DIR` when that key
+is set, and the limits come from
+`LIVE_CHECK_MIN_FREE_MB` (512), `LIVE_CHECK_MAX_DB_MB` (2048) and
+`LIVE_CHECK_MAX_BACKUP_HOURS` (48) in the env file. Each run prints the measured
+numbers, so the journal shows how close the box is to the limit and not only that
+today it was fine. A missing backup or a data directory with nothing in it yet is a
+`skip` line, not a failure: a fresh install has neither. CI passes no `--data-dir`,
+so it reports the same rows as skipped.
+
+The last one is the restore. An age only says a backup file is there; the timer
+opens the newest backup read only, in place, and reads `select fetched_at, prices
+from price_snapshot where id = 1`. The run passes only when that row comes back with
+at least one quote inside it, so a truncated, empty or unreadable backup is a failure
+and not a false comfort.
+
+The prices inside must also be recent: `fetched_at` must be inside
+`LIVE_CHECK_MAX_BACKUP_HOURS` (48 by default). A fresh file with week-old prices is
+what a host whose price writes stopped looks like, and the file age alone cannot see
+it. `fetched_at` is read as an epoch number in seconds or milliseconds, or as an ISO
+string, so either store format works. A value that is not a time fails the run, and
+one in the future counts as fresh because it is a clock that moved, not old prices.
+
+There is no settling rule, and none is needed. `install.sh` writes each backup with
+`VACUUM INTO` to `<name>.db.part` and renames it to `<name>.db` when the file is
+whole. A rename on one filesystem is one step, so the name this check looks for only
+appears complete, and the `.part` file matches neither the check's glob nor the
+pruning. A run can land in the middle of a backup and still read a finished file:
+
+Before the rename, `install.sh` proves the file: `PRAGMA quick_check` on the
+`.part` file must say `ok`, and `select count(*) from price_snapshot where id = 1
+and length(prices) > 0` must return 1. If either fails, it prints the reason,
+deletes the `.part` file, and stops with `the backup is not proven, so current was
+not switched`. So a release never lands on a backup that is complete but empty or
+unreadable. A good run says `checked the backup: quick_check ok, the price row is
+there`.
+
+```
+backup loveriver-entangle-20261212T060000.db, 1.0 h old
+restore loveriver-entangle-20261212T060000.db (2.1 MB) -> 5 quote(s) at 2026-12-12T06:14:00Z, 1 ms
+prices 1.0 h old (fetched_at 2026-12-12T06:14:00Z)
+ok   the prices in that backup are at most 48 h old
+```
+
+A week-old row fails with `the prices are 168.0 h old, above 48 h` and the run exits
+1, even when the file was taken an hour ago.
+
+It reads in place rather than copying, for two reasons. A copy costs seconds - 1.7 s
+for 1.5 GB on this machine - and it needs that much free space, which on a nearly
+full disk is the failure the check exists to find. A read-only open touches a few
+pages: measured at 0.2-0.5 ms for a 1.5 GB backup, and 0.6-1.0 ms for 99 MB and
+500 MB, so the step adds milliseconds to a run whose HTTP checks take about five
+seconds. `LIVE_CHECK_RESTORE_TIMEOUT` (20 s) still bounds it, and a file that does
+not answer inside that is reported as a failure with `did not answer within <n> s`.
+Nothing is written, so a run leaves no file behind. The journal line is
+`restore loveriver-entangle-YYYYMMDDTHHMMSS.db (1501.0 MB) -> 5 quote(s) at <time>, 2 ms`;
+a broken one says `restore <name> (…) -> failed, 1 ms` and names the reason.
+
+Look at it, or run it now:
+
+```
+systemctl list-timers loveriver-entangle-live-check.timer --no-pager
+journalctl -u loveriver-entangle-live-check -n 50 --no-pager
+sudo /opt/loveriver-entangle/live-check.sh
+```
+
+The token is a fine-grained token with `Actions: write` on this repository only.
+Without it the timer still checks the host; it just does not create a GitHub run.
+The unit reads the env file at each start, so a new token needs no restart.
+
+##### Prove the restore on the box
+
+An age proves a file is there; the restore is the part that says the file is worth
+having. After the bundle is installed, run the check against the real data:
+
+```
+sudo /opt/loveriver-entangle/live-check.sh
+```
+
+Expect these lines, and no message in Slack:
+
+```
+backup loveriver-entangle-20261212T061500.db, 1.4 h old
+ok   the newest database backup is at most 48 h old
+restore loveriver-entangle-20261212T061500.db (2.1 MB) -> 5 quote(s) at 2026-12-12T06:14:00Z, 1 ms
+ok   the newest backup restores and its price row reads back
+```
+
+The `restore` line names the backup it used, how many quotes its price row carries,
+and when that row was fetched. To read one file by hand, without the checker:
+
+```
+sudo sqlite3 -readonly /opt/loveriver-entangle/backups/<name>.db \
+  "select fetched_at, length(prices) from price_snapshot where id = 1"
+```
+
+A row with a non-zero length is a backup that reads. A passing run sends nothing to
+Slack; only a failure does.
+
+If the restore fails, the run exits 1, writes `FAILED`, and posts
+`loveriver-entangle live check failed on <host>: build/check_live.py exited 1 …`,
+so it does not pass quietly. The `FAIL` line names the reason:
+
+- `file is not a database` - the file is truncated or not SQLite. Check `df -h` on
+the backups directory and `ls -l` the file, and keep the file: it is the evidence.
+- `no row with id = 1` - the backup was taken before the first price write. The next
+backup fixes it; do not delete the old ones on that ground.
+- `no database backup in <dir> yet` - `LIVE_CHECK_BACKUP_DIR` names a different
+directory from the one `install.sh` writes, which is `/opt/loveriver-entangle/backups`
+unless you moved it.
+
+A new backup is written before `current` moves, so it comes with an upgrade or a
+rollback, not from re-running the bundle that is already current (that run prints
+`already installed` and copies nothing). Do one of those, then run the check again.
+The next passing run clears `FAILED` and posts
+`loveriver-entangle live check passes again on <host>`.
+
+##### Why the cron cannot be fixed from the workflow file
+
 The workflow file is `.yaml` rather than `.yml` because it was renamed once to
 test whether a fresh path - and therefore a fresh workflow id - would make the
 cron register. At the time it did not.
+
+> **Status update (2026-12-12):** the schedule does fire, but only a small
+> fraction of its ticks. The workflow is `active`, the repository is public and
+> not archived, the default branch is `main`, and the cron is ordinary syntax.
+> The `live-check` workflow has 37 `schedule` runs from 2026-11-25 to
+> 2026-12-11, about 2.3 per day against the 48 per day the cron asks for, at
+> random times: the last two were `2026-12-11T04:12:58Z` and
+> `2026-12-11T21:15:16Z`, 17 hours apart. So the earlier note that no scheduled
+> workflow had ever fired is wrong, and so is the idea that registration is the
+> problem. Nothing in the repository raises that rate. Use the timer above, or a
+> dispatch, when the check has to run on a fixed cadence.
 
 > **Status update (2026-12-03):** GitHub schedule events are firing now. The
 > `live-check` workflow has 18 `schedule` runs from 2026-11-25 through
@@ -1211,12 +1558,13 @@ python build/check_live.py --url http://127.0.0.1:8787
   before the row does.
 
 `python build/check_live.py` exits 0 when the host matches, 1 when a check
-fails, and 3 when the host is healthy but does not run this checkout's build -
-either an older commit of this checkout or the documented 30 November hub
-build. The workflow turns 3 into a warning annotation and a green run.
-Production currently takes the documented-exception path: `19ca0fd6378c` is not
-in this repository's history, so expect exit 3, not 1, while the binding, prices
-and cold read pass. The exception is exact: the worker and assets must both
+fails, 3 when the host is healthy and runs an older commit of this checkout, and
+4 when it runs the documented 30 November hub build with every other check
+passing. The workflow turns 3 and 4 into a warning annotation and a green run,
+and the exit code alone says which one happened, so no caller has to read the
+output. Production currently takes the documented-exception path:
+`19ca0fd6378c` is not in this repository's history, so expect exit 4, not 1,
+while the binding, prices and cold read pass. The exception is exact: the worker and assets must both
 match, and it skips only the build-identity assertion. A missing binding, a
 failed prices answer or a failed cold read still makes the run exit 1.
 
@@ -1237,7 +1585,7 @@ and a host that never settles fails as `matched only on the last try after
 There are three outcomes for a worker id that does not match, and they are no
 longer the same colour. The documented 30 November worker and asset pair is the
 known production exception: the check reports it as a warning and still runs the
-binding, prices and cold-read checks before exiting 3. If the id is the stamp of
+binding, prices and cold-read checks before exiting 4. If the id is the stamp of
 an ancestor commit, the host is healthy and simply runs an older build: the
 check names that commit, lists the worker commits after it that are not
 deployed, and exits 3, which the workflow turns into a `::warning::` annotation
@@ -1317,6 +1665,21 @@ both checks.
 | --- | --- | --- |
 | `assets/index-b77a18eb5fa9.js` | 978,620 | `b77a18eb5fa9a681367ff29b0205314153306856a3651f7427a10236a29b3557` |
 | `assets/index-6o21nwvo.css` | 77,158 | `7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0` |
+
+Do not do those edits by hand. `build/patch_shell.py` applies the patch, renames
+the file to its new hash, updates `build/web/index.html`, `.gitignore`,
+`.github/check_shell_bytes.py`, `build/check_site_worker.mjs` and this file,
+restages `build/site-loveriver-entangle` and rebuilds the VPS bundle:
+
+```bash
+python3.12 build/patch_shell.py --replace 'old text=new text' [--replace ...]
+python3.12 build/patch_shell.py --check
+```
+
+It writes nothing when the tree already drifts, and `--check` writes nothing at
+all: it fails while the page, a pin, the whitelist, the worker check, this file,
+the staged tree or the VPS bundle names or holds anything but the one bundle on
+disk. A half-done patch therefore cannot pass as a finished one.
 
 The CSS name is the one the shell asked for; the JS name is not. Treat both as
 a pinned snapshot: they are not rebuilt from `build/web/*.php`, so a PHP change

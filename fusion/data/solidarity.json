@@ -3,15 +3,50 @@
   "version": 1,
   "note": "Single source for the lovewebconnection glossary. It is data only. contracts/Solidarity.sol and fusion/examples/solidarity.fusion are generated from this file; run python fusion/tools/generate_solidarity.py after a change.",
   "numbers": [
-    "000000",
-    "0000000",
-    "00000000",
-    "000000000",
-    "0000000000",
-    "00000000000",
-    "000000000000",
-    "000000000000",
-    "0000000000000"
+    {
+      "symbol": "⁰",
+      "value": "0"
+    },
+    {
+      "symbol": "₀",
+      "value": "0"
+    },
+    {
+      "symbol": "¹",
+      "value": "000000"
+    },
+    {
+      "symbol": "²",
+      "value": "0000000"
+    },
+    {
+      "symbol": "³",
+      "value": "00000000"
+    },
+    {
+      "symbol": "⁴",
+      "value": "000000000"
+    },
+    {
+      "symbol": "⁵",
+      "value": "0000000000"
+    },
+    {
+      "symbol": "⁶",
+      "value": "00000000000"
+    },
+    {
+      "symbol": "⁷",
+      "value": "000000000000"
+    },
+    {
+      "symbol": "⁸",
+      "value": "000000000000"
+    },
+    {
+      "symbol": "⁹",
+      "value": "0000000000000"
+    }
   ],
   "units": [
     {
@@ -25,6 +60,28 @@
     {
       "name": "bytsical",
       "value": "1"
+    }
+  ],
+  "decimals": [
+    {
+      "name": "two point five",
+      "value": "2.5"
+    },
+    {
+      "name": "pi",
+      "value": "3.141592653589793"
+    },
+    {
+      "name": "ten point five",
+      "value": "10.5"
+    },
+    {
+      "name": "one hundred point five percent",
+      "value": "1.005"
+    },
+    {
+      "name": "three point three five",
+      "value": "3.35"
     }
   ],
   "shapes": [
