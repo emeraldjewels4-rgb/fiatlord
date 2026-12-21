@@ -51,6 +51,97 @@ public static class Runner
         }
     }
 
+    private static void ValidateCode(byte[] data, int codeStart, int codeLength)
+    {
+        int position = 0;
+        void Require(int count)
+        {
+            if (position + count > codeLength)
+                throw new InvalidDataException("truncated bytecode");
+        }
+        while (position < codeLength)
+        {
+            int start = position;
+            int opcode = data[codeStart + position++];
+            switch (opcode)
+            {
+                case 1: // PUSH_I32
+                case 8: // JMP
+                case 9: // JZ
+                case 10: // JNZ
+                    Require(4);
+                    position += 4;
+                    break;
+                case 20: // CALL
+                    Require(5);
+                    position += 5;
+                    break;
+                case 22: // CALL_INDIRECT
+                    Require(1);
+                    position += 1;
+                    break;
+                case 6: // LOAD_U16
+                case 7: // STORE_U16
+                case 33: // NEW_ARRAY
+                case 34: // NEW_OBJECT
+                case 38: // LOAD_GLOBAL
+                case 39: // STORE_GLOBAL
+                    Require(2);
+                    position += 2;
+                    break;
+                case 23: // PUSH_STR
+                {
+                    Require(2);
+                    int length = data[codeStart + position] | (data[codeStart + position + 1] << 8);
+                    position += 2;
+                    if (position + length > codeLength)
+                        throw new InvalidDataException("truncated string literal");
+                    try
+                    {
+                        new UTF8Encoding(false, true).GetString(data, codeStart + position, length);
+                    }
+                    catch (DecoderFallbackException)
+                    {
+                        throw new InvalidDataException("string literal is not valid UTF-8");
+                    }
+                    position += length;
+                    break;
+                }
+                case 0: // HALT
+                case 2: // ADD
+                case 3: // SUB
+                case 4: // MUL
+                case 5: // PRINT
+                case 11: // EQ
+                case 12: // NE
+                case 13: // LT
+                case 14: // LE
+                case 15: // GT
+                case 16: // GE
+                case 17: // NOT
+                case 18: // DUP
+                case 19: // POP
+                case 21: // RET
+                case 24: // CONCAT
+                case 25: // ABS
+                case 26: // MIN
+                case 27: // MAX
+                case 28: // STR_LEN
+                case 29: // STR_AT
+                case 30: // STR_SLICE
+                case 31: // INT_TO_STR
+                case 32: // STR_TO_INT
+                case 35: // INDEX_GET
+                case 36: // INDEX_SET
+                case 37: // LEN
+                case 40: // INPUT
+                    break;
+                default:
+                    throw new InvalidDataException($"unknown opcode {opcode} at code offset {start}");
+            }
+        }
+    }
+
     private static void Run(byte[] data)
     {
         if (data.Length < 4)
@@ -86,6 +177,7 @@ public static class Runner
         }
 
         int codeLength = data.Length - codeStart;
+        ValidateCode(data, codeStart, codeLength);
         int position = 0;
         int current = 0;
         int steps = 0;

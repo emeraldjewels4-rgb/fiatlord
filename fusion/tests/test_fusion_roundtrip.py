@@ -10,12 +10,19 @@ import struct
 import shutil
 import subprocess
 import unittest
+from unittest import mock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from fusion.bytecode import compile_source
 from fusion.interpreter import run_source
-from fusion.runner_utils import find_cpp_runner, find_csharp_runner, runner_env
+from fusion.runner_utils import (
+    find_cpp_runner,
+    find_csharp_runner,
+    require_runner,
+    runner_env,
+    runners_required,
+)
 from fusion.vm import FusionVMError, run_bytecode
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -213,6 +220,18 @@ def available_runners() -> list[tuple[str, list[str]]]:
     return runners
 
 
+def required_runners() -> list[tuple[str, list[str]]]:
+    """Return available runners; skip locally, fail in CI when one is missing."""
+    runners = available_runners()
+    names = {name for name, _ in runners}
+    require_runner(bool(names), "no external runner is available")
+    if runners_required():
+        missing = [name for name in ("bun", "c++", "c#") if name not in names]
+        if missing:
+            raise AssertionError(f"required runners are missing: {', '.join(missing)}")
+    return runners
+
+
 class RoundTripTest(unittest.TestCase):
     def run_python(self, data: bytes) -> str:
         output = io.StringIO()
@@ -242,8 +261,7 @@ class RoundTripTest(unittest.TestCase):
         return results
 
     def test_cases_match_every_runner(self) -> None:
-        if not available_runners():
-            self.skipTest("no external runner is available")
+        required_runners()
         with TemporaryDirectory() as directory:
             for name, source in CASES.items():
                 with self.subTest(case=name):
@@ -256,8 +274,7 @@ class RoundTripTest(unittest.TestCase):
                             self.assertEqual(completed.stdout, reference)
 
     def test_random_programs_match_every_runner(self) -> None:
-        if not available_runners():
-            self.skipTest("no external runner is available")
+        required_runners()
         with TemporaryDirectory() as directory:
             for label, source in random_program_sources():
                 with self.subTest(label=label, source=source):
@@ -388,7 +405,7 @@ def strip_line_prefix(message: str) -> str:
 
 
 def fuzz_inputs() -> list[tuple[str, bytes]]:
-    """Malformed bytecode inputs: random noise, truncations, bad headers."""
+    """Malformed bytecode inputs: random noise, truncations, bad headers, mutated code."""
     rng = random.Random(7)
     inputs: list[tuple[str, bytes]] = []
     for index in range(100):
@@ -405,6 +422,17 @@ def fuzz_inputs() -> list[tuple[str, bytes]]:
             mutated = bytearray(data)
             mutated[position] = value
             inputs.append((f"header-{position}-{value}", bytes(mutated)))
+    # Flip one random bit in the code section of each valid program. The header
+    # and line table stay intact, so the decoder and runtime are exercised.
+    for name, source in CASES.items():
+        data = compile_source(source)
+        line_count = struct.unpack_from("<I", data, 5)[0]
+        code_start = 9 + 8 * line_count
+        for index in range(25):
+            position = rng.randrange(code_start, len(data))
+            mutated = bytearray(data)
+            mutated[position] ^= 1 << rng.randrange(8)
+            inputs.append((f"mutated-{name}-{index}", bytes(mutated)))
     return inputs
 
 
@@ -483,20 +511,23 @@ class FuzzTest(unittest.TestCase):
 
     def _python_vm_ok(self, data: bytes) -> bool:
         try:
-            run_bytecode(data, output=io.StringIO(), max_steps=100_000)
+            with mock.patch("sys.stdin", io.StringIO("")):
+                run_bytecode(data, output=io.StringIO(), max_steps=100_000)
             return True
         except FusionVMError:
             return False
 
-    def assert_runner_fuzz_matches_python_vm(self, runner: Path) -> None:
+    def assert_runner_fuzz_matches_python_vm(self, command: list[str]) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "input.fbc"
             for label, data in fuzz_inputs():
                 python_ok = self._python_vm_ok(data)
                 path.write_bytes(data)
                 completed = subprocess.run(
-                    [str(runner), str(path)],
-                    capture_output=True,
+                    [*command, str(path)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                     text=True,
                     check=False,
                     env=runner_env(),
@@ -516,17 +547,10 @@ class FuzzTest(unittest.TestCase):
                             f"runner crashed (exit {completed.returncode})",
                         )
 
-    def test_cpp_runner_fuzz_matches_python_vm(self) -> None:
-        runner = find_cpp_runner()
-        if runner is None:
-            self.skipTest("the C++ runner is not built")
-        self.assert_runner_fuzz_matches_python_vm(runner)
-
-    def test_csharp_runner_fuzz_matches_python_vm(self) -> None:
-        runner = find_csharp_runner()
-        if runner is None:
-            self.skipTest("the C# runner is not built")
-        self.assert_runner_fuzz_matches_python_vm(runner)
+    def test_runners_fuzz_matches_python_vm(self) -> None:
+        for name, command in required_runners():
+            with self.subTest(runner=name):
+                self.assert_runner_fuzz_matches_python_vm(command)
 
 
 if __name__ == "__main__":

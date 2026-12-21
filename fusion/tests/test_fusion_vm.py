@@ -15,6 +15,7 @@ from fusion.bytecode import (
     compile_source,
 )
 from fusion.cli import main
+from fusion.runner_utils import require_runner
 from fusion.vm import FusionVMError, run_bytecode, run_file
 
 
@@ -80,8 +81,7 @@ class FusionVMTest(unittest.TestCase):
 
     def test_fixtures_match_across_python_and_bun(self) -> None:
         bun = shutil.which("bun")
-        if bun is None:
-            self.skipTest("bun is not available")
+        require_runner(bun is not None, "bun is not available")
         fixtures = {
             "control_flow.fbc": "5\n7\n1\n1\n1\n",
             "functions.fbc": "55\n45\nfusion-vm\n19\n5\n1\n",

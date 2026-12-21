@@ -48,8 +48,8 @@ jobs:
           mkdir -p build
           g++ -std=c++17 -O2 -static -o build/fusion-bytecode-cpp.exe fusion/native/cpp/main.cpp
       - name: Build C# runner
-        run: |
-          dotnet build fusion/native/managed/Vm/Fusion.Bytecode.csproj
-          dotnet build fusion/native/managed/CSharp/Fusion.Bytecode.CSharp.csproj
+        run: dotnet build fusion/native/managed/CSharp/Fusion.Bytecode.CSharp.csproj -c Release
       - name: Run Fusion tests
+        env:
+          FUSION_REQUIRE_RUNNERS: "1"
         run: python3 -m unittest discover -s fusion/tests -v

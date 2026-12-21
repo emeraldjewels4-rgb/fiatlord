@@ -64,6 +64,25 @@ def find_csharp_runner() -> Path | None:
     )
 
 
+def require_runner(available: bool, message: str) -> None:
+    """Skip when a runner is optional, or fail when it is required.
+
+    CI sets ``FUSION_REQUIRE_RUNNERS=1`` so a missing runner fails the test
+    instead of passing as a skip.
+    """
+    if available:
+        return
+    if runners_required():
+        raise AssertionError(message)
+    import unittest
+
+    raise unittest.SkipTest(message)
+
+
+def runners_required() -> bool:
+    return os.environ.get("FUSION_REQUIRE_RUNNERS") == "1"
+
+
 def runner_env() -> dict[str, str]:
     """Environment for runner subprocesses.
 

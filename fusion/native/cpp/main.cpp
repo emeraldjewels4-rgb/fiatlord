@@ -249,6 +249,96 @@ bool deep_equal(const Value& a, const Value& b) {
     return false;
 }
 
+std::size_t instruction_size(const std::vector<unsigned char>& code, std::size_t position) {
+    const std::size_t start = position;
+    const unsigned char opcode = code[position++];
+    const auto require = [&](std::size_t count) {
+        if (position + count > code.size()) {
+            throw std::runtime_error("truncated bytecode");
+        }
+    };
+    switch (opcode) {
+    case push_i32:
+    case jmp:
+    case jz:
+    case jnz:
+        require(4);
+        position += 4;
+        break;
+    case call_op:
+        require(5);
+        position += 5;
+        break;
+    case call_indirect:
+        require(1);
+        position += 1;
+        break;
+    case load_u16:
+    case store_u16:
+    case new_array:
+    case new_object:
+    case load_global:
+    case store_global:
+        require(2);
+        position += 2;
+        break;
+    case push_str: {
+        require(2);
+        const std::size_t length = static_cast<std::size_t>(code[position]) |
+                                   (static_cast<std::size_t>(code[position + 1]) << 8);
+        position += 2;
+        if (position + length > code.size()) {
+            throw std::runtime_error("truncated string literal");
+        }
+        if (!valid_utf8(code.data() + position, length)) {
+            throw std::runtime_error("string literal is not valid UTF-8");
+        }
+        position += length;
+        break;
+    }
+    case halt:
+    case add:
+    case sub:
+    case mul:
+    case print:
+    case eq:
+    case ne:
+    case lt:
+    case le:
+    case gt:
+    case ge:
+    case op_not:
+    case dup:
+    case pop_op:
+    case ret:
+    case concat:
+    case abs_op:
+    case min_op:
+    case max_op:
+    case str_len:
+    case str_at:
+    case str_slice:
+    case int_to_str:
+    case str_to_int:
+    case index_get:
+    case index_set:
+    case len_op:
+    case input_op:
+        break;
+    default:
+        throw std::runtime_error("unknown opcode " + std::to_string(static_cast<int>(opcode)) +
+                                 " at code offset " + std::to_string(start));
+    }
+    return position;
+}
+
+void validate_code(const std::vector<unsigned char>& code) {
+    std::size_t position = 0;
+    while (position < code.size()) {
+        position = instruction_size(code, position);
+    }
+}
+
 std::vector<unsigned char> read_file(const char* path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -296,6 +386,7 @@ void run(const std::vector<unsigned char>& data) {
 
     const std::vector<unsigned char> code(data.begin() + static_cast<std::ptrdiff_t>(code_start),
                                           data.end());
+    validate_code(code);
     std::size_t position = 0;
     std::size_t current = 0;
     std::size_t steps = 0;

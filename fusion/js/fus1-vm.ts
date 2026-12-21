@@ -72,6 +72,89 @@ function deepEqual(a: Value, b: Value): boolean {
   return false;
 }
 
+function validateCode(code: Uint8Array): void {
+  let position = 0;
+  const require = (count: number): void => {
+    if (position + count > code.length) fail("truncated bytecode");
+  };
+  while (position < code.length) {
+    const start = position;
+    const opcode = code[position++];
+    switch (opcode) {
+      case 1: // PUSH_I32
+      case 8: // JMP
+      case 9: // JZ
+      case 10: // JNZ
+        require(4);
+        position += 4;
+        break;
+      case 20: // CALL
+        require(5);
+        position += 5;
+        break;
+      case 22: // CALL_INDIRECT
+        require(1);
+        position += 1;
+        break;
+      case 6: // LOAD_U16
+      case 7: // STORE_U16
+      case 33: // NEW_ARRAY
+      case 34: // NEW_OBJECT
+      case 38: // LOAD_GLOBAL
+      case 39: // STORE_GLOBAL
+        require(2);
+        position += 2;
+        break;
+      case 23: { // PUSH_STR
+        require(2);
+        const length = code[position] | (code[position + 1] << 8);
+        position += 2;
+        if (position + length > code.length) fail("truncated string literal");
+        try {
+          new TextDecoder("utf-8", { fatal: true }).decode(
+            code.subarray(position, position + length),
+          );
+        } catch {
+          fail("string literal is not valid UTF-8");
+        }
+        position += length;
+        break;
+      }
+      case 0: // HALT
+      case 2: // ADD
+      case 3: // SUB
+      case 4: // MUL
+      case 5: // PRINT
+      case 11: // EQ
+      case 12: // NE
+      case 13: // LT
+      case 14: // LE
+      case 15: // GT
+      case 16: // GE
+      case 17: // NOT
+      case 18: // DUP
+      case 19: // POP
+      case 21: // RET
+      case 24: // CONCAT
+      case 25: // ABS
+      case 26: // MIN
+      case 27: // MAX
+      case 28: // STR_LEN
+      case 29: // STR_AT
+      case 30: // STR_SLICE
+      case 31: // INT_TO_STR
+      case 32: // STR_TO_INT
+      case 35: // INDEX_GET
+      case 36: // INDEX_SET
+      case 37: // LEN
+      case 40: // INPUT
+        break;
+      default:
+        fail(`unknown opcode ${opcode} at code offset ${start}`);
+    }
+  }
+}
+
 export function runBytecode(bytes: Uint8Array): void {
   const input = Buffer.from(bytes);
 
@@ -104,6 +187,7 @@ export function runBytecode(bytes: Uint8Array): void {
   }
 
   const code = input.subarray(codeStart);
+  validateCode(code);
   let position = 0;
   let steps = 0;
   const stack: Value[] = [];
