@@ -139,6 +139,156 @@ Get-Content C:\ProgramData\loveriver-entangle\logs\node.log -Tail 50
 The API is on loopback only. To read it from another machine, use an SSH tunnel
 or a firewall rule for `127.0.0.1`. Do not expose port `8545` to the internet.
 
+## Publish the explorer, wallet RPC and hub over HTTPS
+
+The installer keeps the chain API on `127.0.0.1:8545`. It does not start the
+hub server and does not turn on the wallet (EVM) JSON-RPC. Do not expose ports
+`8545`, `8546` or `8700` to the internet. Publish each service through one TLS
+reverse proxy on port `443`.
+
+You need:
+
+- One DNS name for each public service, for example `explorer.example.com`,
+  `rpc.example.com` and `hub.example.com`. Each A record must point at the
+  server's public IP address.
+- TCP `80` and `443` open in Windows Firewall and in the VPS provider
+  firewall. The proxy uses port `80` to get and renew TLS certificates.
+
+### Start the hub server
+
+The hub server is a read-only HTTP service. It serves the unified data hub
+snapshot. It does not need the chain node, and it cannot sign, send or change
+anything. Create `C:\loveriver-entangle\chain\start-hub.cmd`:
+
+```bat
+@echo off
+cd /d "C:\loveriver-entangle\chain"
+"C:\Program Files\nodejs\node.exe" src\cli.ts hub-server --host 127.0.0.1 --port 8700 >> "C:\ProgramData\loveriver-entangle\logs\hub.log" 2>&1
+```
+
+Register it as an at-startup task under `SYSTEM`, in an elevated PowerShell:
+
+```powershell
+$action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"C:\loveriver-entangle\chain\start-hub.cmd`""
+$trigger = New-ScheduledTaskTrigger -AtStartup
+$principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0)
+Register-ScheduledTask -TaskName LoveriverEntangleHub -Action $action -Trigger $trigger -Principal $principal -Settings $settings
+Start-ScheduledTask -TaskName LoveriverEntangleHub
+Invoke-RestMethod http://127.0.0.1:8700/api/hub/health
+```
+
+The hub routes are:
+
+- `GET /api/hub`: the full snapshot.
+- `GET /api/hub/health`: health and latency per source, without source data.
+- `GET /api/hub/markets`: Bisq markets from the cached snapshot.
+- `GET /api/hub/health/:source` and `GET /api/hub/sources/:source`: one source.
+  Add `?fresh=1` to capture that source live.
+
+Set `HUB_API_URL` to the public origin, for example `https://hub.example.com`,
+with no path. Set it in `wrangler.jsonc` or in the site Variables. The
+dashboard reads `${HUB_API_URL}/api/hub` from that origin.
+
+### Turn on the wallet (EVM) JSON-RPC
+
+The wallet JSON-RPC endpoint is off in `chain.config.json` (`evm.enabled` is
+false), and the installer does not add it to `start-node.cmd`. Edit
+`C:\loveriver-entangle\chain\start-node.cmd` and add these lines before the
+`node.exe` line:
+
+```bat
+set "CHAIN_EVM_RPC_ENABLED=1"
+set "CHAIN_EVM_RPC_HOST=127.0.0.1"
+set "CHAIN_EVM_RPC_PORT=8546"
+```
+
+Leave `CHAIN_RPC_HOST` at `127.0.0.1` and `CHAIN_RPC_MINE` at `0`. The chain ID
+is `7712` (`evm.chainId` in `chain.config.json`). Set `CHAIN_EVM_CHAIN_ID`
+only before you publish the endpoint. Do not change the ID after wallets have
+added the network. Then restart the node task:
+
+```powershell
+Stop-ScheduledTask -TaskName LoveriverEntangle
+Start-ScheduledTask -TaskName LoveriverEntangle
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8546 -ContentType application/json -Body '{"jsonrpc":"2.0","method":"eth_chainId","params":[],"id":1}'
+```
+
+The last command must print `result: 0x1e20` (7712). The endpoint reads
+balances, nonces, blocks, transactions and receipts at any time. It accepts a
+plain NIGHTOWL transfer from the version-3 height (`345,600`).
+
+An update with `-Force` rewrites `start-node.cmd`. Add the three `CHAIN_EVM_*`
+lines again after an update.
+
+### Put the TLS reverse proxy in front
+
+The steps below use Caddy. IIS with Application Request Routing works too.
+Download the Windows amd64 build from <https://caddyserver.com/download> and
+put `caddy.exe` at `C:\caddy\caddy.exe`.
+
+Create `C:\caddy\Caddyfile` with one site per service:
+
+```text
+explorer.example.com {
+	reverse_proxy 127.0.0.1:8545
+}
+
+rpc.example.com {
+	reverse_proxy 127.0.0.1:8546
+}
+
+hub.example.com {
+	reverse_proxy 127.0.0.1:8700
+}
+```
+
+Replace the example host names with your DNS names. Open the proxy ports in
+Windows Firewall, check the file, and register the proxy as a task:
+
+```powershell
+New-NetFirewallRule -DisplayName "HTTPS 443" -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow
+New-NetFirewallRule -DisplayName "HTTP 80" -Direction Inbound -Protocol TCP -LocalPort 80 -Action Allow
+C:\caddy\caddy.exe validate --config C:\caddy\Caddyfile --adapter caddyfile
+$action = New-ScheduledTaskAction -Execute "C:\caddy\caddy.exe" -Argument "run --config C:\caddy\Caddyfile --adapter caddyfile" -WorkingDirectory "C:\caddy"
+$trigger = New-ScheduledTaskTrigger -AtStartup
+$principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0)
+Register-ScheduledTask -TaskName LoveriverEntangleProxy -Action $action -Trigger $trigger -Principal $principal -Settings $settings
+Start-ScheduledTask -TaskName LoveriverEntangleProxy
+```
+
+Caddy gets and renews the TLS certificates by itself. It needs the DNS records
+and port `80` and `443` open before the first run.
+
+### Check the public endpoints
+
+```powershell
+Invoke-RestMethod https://explorer.example.com/api/status
+Invoke-RestMethod https://hub.example.com/api/hub/health
+Invoke-RestMethod -Method Post -Uri https://rpc.example.com -ContentType application/json -Body '{"jsonrpc":"2.0","method":"eth_chainId","params":[],"id":1}'
+```
+
+The explorer must show the chain id `loveriver-entangle-1`. The hub health
+must answer with `asOf` and one entry per source. The RPC must print
+`result: 0x1e20`.
+
+The API, the wallet JSON-RPC and the hub are unauthenticated. Put
+authentication, an IP allowlist or rate limiting at the proxy for any route
+that should not be open to everyone. Do not add inbound firewall rules for
+ports `8545`, `8546` or `8700`.
+
+### Add the network to a wallet
+
+| Wallet field | Value |
+| --- | --- |
+| Network name | Lover River Entangle |
+| RPC URL | `https://rpc.example.com` |
+| Chain ID | `7712` (`evm.chainId`; change it only before you publish) |
+| Symbol | NIGHTOWL |
+| Decimals | 18 (wallet display; the chain stores 8) |
+| Explorer | `https://explorer.example.com/` |
+
 ## Watchdog and always-on settings
 
 The installer turns off sleep and hibernate on AC power and registers the task
@@ -431,7 +581,13 @@ Unregister-ScheduledTask -TaskName LoveriverEntangleWatchdog -Confirm:$false -Er
 Unregister-ScheduledTask -TaskName LoveriverEntangleFeeBurn -Confirm:$false -ErrorAction SilentlyContinue
 Stop-ScheduledTask -TaskName LoveriverEntangleBackup -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName LoveriverEntangleBackup -Confirm:$false -ErrorAction SilentlyContinue
+Stop-ScheduledTask -TaskName LoveriverEntangleHub -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName LoveriverEntangleHub -Confirm:$false -ErrorAction SilentlyContinue
+Stop-ScheduledTask -TaskName LoveriverEntangleProxy -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName LoveriverEntangleProxy -Confirm:$false -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "NIGHTOWL peer 20100"
+Remove-NetFirewallRule -DisplayName "HTTPS 443" -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName "HTTP 80" -ErrorAction SilentlyContinue
 Remove-Item -Path HKLM:\SOFTWARE\LoveriverEntangle -Recurse -Force -ErrorAction SilentlyContinue
 ```
 
@@ -459,3 +615,7 @@ after you back up the keys.
 | `ALERT isolated` | No peers and mining is off; check `-Peers` and `-NoMine` |
 | Logs grow | `watchdog.log` and `fee-burn.log` rotate on a watchdog run; `node.log` rotates on the next restart cleanup |
 | Old data after a genesis change | Stop the task and move `C:\ProgramData\loveriver-entangle\data` aside |
+| Hub does not answer | `logs\hub.log`; check port `8700` is free and `Get-ScheduledTaskInfo -TaskName LoveriverEntangleHub` |
+| Wallet cannot connect | The `CHAIN_EVM_*` lines are in `start-node.cmd`; the node is restarted; the proxy points at `127.0.0.1:8546`; `eth_chainId` answers `0x1e20` |
+| TLS certificate fails | Each DNS A record points at this server; TCP `80` and `443` are open at Windows and the VPS provider; check the Caddy log |
+| `-Force` update lost wallet RPC | The installer rewrote `start-node.cmd`; add the `CHAIN_EVM_*` lines again and restart the node |

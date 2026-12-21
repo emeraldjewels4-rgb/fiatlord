@@ -34,6 +34,8 @@ export interface NodeOptions {
   quoteService?: QuoteService;
   /** share quote counters with an injected service or an external collector */
   metrics?: QuoteMetrics;
+  /** public trade-liquidity wallet list; default reads keys/generated/drughub-9999/liquidity-wallets.json */
+  liquidityWalletsPath?: string;
 }
 
 export interface RunningNode {
@@ -86,6 +88,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     version: options.version,
     quoteService: options.quoteService,
     metrics: options.metrics,
+    liquidityWalletsPath: options.liquidityWalletsPath,
     onTransaction: (tx) => p2p.broadcastTransaction(tx),
     mineOnce: async () => {
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");
