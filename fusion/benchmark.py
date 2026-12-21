@@ -11,10 +11,8 @@ Run it with ``python -m fusion bench``.
 from __future__ import annotations
 
 import io
-import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -47,7 +45,6 @@ def _reference() -> str:
     return output.getvalue()
 
 
-
 def _time_interpreter() -> float:
     output = io.StringIO()
     start = time.perf_counter()
@@ -75,6 +72,7 @@ def _time_command(command: list[str], bytecode_path: str) -> float:
         capture_output=True,
         text=True,
         check=False,
+        env=runner_env(),
     )
     elapsed = time.perf_counter() - start
     if completed.returncode != 0:
