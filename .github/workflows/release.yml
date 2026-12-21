@@ -19,6 +19,30 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Check the release tag matches the package version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import tomllib
+          import fusion
+
+          tag = os.environ["RELEASE_TAG"].strip()
+          version = tag[1:] if tag.startswith("v") else tag
+          with open("pyproject.toml", "rb") as handle:
+              pyproject_version = tomllib.load(handle)["project"]["version"]
+          package_version = fusion.__version__
+          if version != pyproject_version or version != package_version:
+              raise SystemExit(
+                  f"Release tag {tag!r} does not match pyproject.toml "
+                  f"version {pyproject_version!r} and fusion.__version__ "
+                  f"{package_version!r}."
+              )
+          print(f"Release tag {tag!r} matches version {version!r}.")
+          PY
+
       - name: Build wheel and source archive
         run: |
           set -euo pipefail
