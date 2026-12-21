@@ -44,9 +44,32 @@ node deploy-metakakoon.cjs --dry-run
 
 Every value also has a flag: `--name`, `--symbol`, `--fee-wallet`,
 `--treasury`, `--liquidity`, `--admins`, `--epoch`, `--rpc-url`. To send the
-deployment, add `--broadcast --record <new-path>`. `DEPLOYER_PRIVATE_KEY` is
-read from the environment only. `TATUM_API_KEY` is sent as `x-api-key` when set.
-The record never holds a key or an RPC URL.
+deployment, add `--broadcast --record <new-path>` and set `CONFIRM_MAINNET=1`.
+`DEPLOYER_PRIVATE_KEY` is read from the environment only. `TATUM_API_KEY` is sent
+as `x-api-key` when set. The record never holds a key or an RPC URL.
+
+## Mainnet preflight
+
+`preflight-mainnet.cjs` is the gate that runs before a mainnet deploy sends a
+transaction. It checks, in order:
+
+1. `CONFIRM_MAINNET=1` is set. Without it, nothing else runs and no RPC is called.
+2. `DEPLOYER_PRIVATE_KEY` is a valid key.
+3. The RPC chain id matches the expected chain id.
+4. Gas can be estimated, from `--data` or a positive `--gas-units` value.
+5. The deployer balance covers the gas estimate.
+
+```bash
+CONFIRM_MAINNET=1 DEPLOYER_PRIVATE_KEY=0x... \
+ARBITRUM_ONE_RPC_URL=https://... \
+node preflight-mainnet.cjs --chain-id 42161 --gas-units 2000000
+```
+
+A failed check stops the run with a clear message. Errors never print the key
+or the RPC URL. Both `deploy-metakakoon.cjs --broadcast` and
+`deploy-mainnet-asset-tokens.cjs --broadcast` call the same checks before any
+transaction, so a direct call cannot skip the gate. Dry-run never needs the
+flag or a key.
 
 ## Tests
 

@@ -143,12 +143,15 @@
 !/contracts/build.cjs
 !/contracts/build-solidarity.cjs
 !/contracts/deploy-metakakoon.cjs
+!/contracts/metakakoon-constructor-values.json
+!/contracts/preflight-mainnet.cjs
 !/contracts/package.json
 !/contracts/package-lock.json
 !/contracts/test/
 !/contracts/test/cycle.test.cjs
 !/contracts/test/solidarity.test.cjs
 !/contracts/test/deploy-metakakoon.test.cjs
+!/contracts/test/preflight-mainnet.test.cjs
 #!/contracts/cycle.test.cjs
 !/contracts/immut2.js
 !/contracts/immut5.js

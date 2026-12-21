@@ -17,16 +17,19 @@
 //   --epoch <unix|YYYY-MM-DD> METAKAKOON_EPOCH (1 January 00:00 UTC, not future)
 //   --rpc-url <url>          ARBITRUM_ONE_RPC_URL, or MAINNET_RPC_URLS key "42161"
 //
-// --broadcast also needs the project secret DEPLOYER_PRIVATE_KEY and a new
-// --record path. TATUM_API_KEY is sent as the x-api-key header when set and no
-// RPC URL is given, using the Tatum Arbitrum One gateway. No key is ever read
-// from or written to a file by this script, and the record never contains a
-// key or an RPC URL.
+// --broadcast also needs the project secret DEPLOYER_PRIVATE_KEY, a new
+// --record path and CONFIRM_MAINNET=1. Before any transaction, the broadcast
+// path runs preflight-mainnet.cjs: it checks CONFIRM_MAINNET, the RPC chain id,
+// the deployer balance and the gas estimate. TATUM_API_KEY is sent as the
+// x-api-key header when set and no RPC URL is given, using the Tatum Arbitrum
+// One gateway. No key is ever read from or written to a file by this script,
+// and the record never contains a key or an RPC URL.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const solc = require('solc');
+const { requireConfirmMainnet, runPreflight } = require("./preflight-mainnet.cjs");
 const {
   Contract,
   ContractFactory,
@@ -71,8 +74,12 @@ Options:
   --help                      Show this text
 
 Required project secrets for --broadcast:
+  CONFIRM_MAINNET=1           Confirms this is a real mainnet deployment.
   DEPLOYER_PRIVATE_KEY        Funded deployer key. Never pass it on the command line.
   TATUM_API_KEY               Optional; used as x-api-key with the Tatum gateway.
+
+Before any transaction, --broadcast checks CONFIRM_MAINNET, the RPC chain id,
+the deployer balance and the gas estimate. A failed check stops the deploy.
 `;
 
 const CONSTRUCTOR_FLAGS = Object.freeze([
@@ -539,6 +546,16 @@ async function deploy({ config, env = process.env, build, manifest, provider, wa
     }
   }
 
+  // Mainnet gate: CONFIRM_MAINNET, chain id, gas estimate and balance must
+  // all pass before the create transaction is sent.
+  await runPreflight({
+    chainId: CHAIN.chainId,
+    provider,
+    deployer: wallet.address,
+    gasUnits: gas,
+    env,
+  });
+
   log(`deploying MetaKakoon on ${CHAIN.name} (${CHAIN.chainId}) from ${wallet.address}`);
   const contract = await factory.deploy(...args);
   const tx = contract.deploymentTransaction();
@@ -645,6 +662,7 @@ async function main(argv = process.argv.slice(2), env = process.env, runtime = {
   if (fs.existsSync(config.recordPath)) {
     throw new Error(`record path already exists: ${config.recordPath}`);
   }
+  requireConfirmMainnet(env);
   const deployer = readDeployer(env);
   if (!deployer.wallet) {
     throw new Error(`cannot broadcast: ${deployer.blocker ?? 'DEPLOYER_PRIVATE_KEY is not valid'}`);
