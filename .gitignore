@@ -23,6 +23,8 @@
 # Fee-consolidation source only; wallet records, keys and generated plans stay ignored.
 !/.scripts/
 !/.scripts/apply-receiving-representations.cjs
+!/.scripts/check-deploy-secrets.cjs
+!/.scripts/check-deploy-secrets.test.cjs
 !/.scripts/readiness.test.cjs
 
 # CI.
