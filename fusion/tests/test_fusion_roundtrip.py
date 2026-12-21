@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 
 from fusion.bytecode import compile_source
 from fusion.interpreter import run_source
+from fusion.runner_utils import find_cpp_runner, find_csharp_runner, runner_env
 from fusion.vm import FusionVMError, run_bytecode
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -93,7 +94,6 @@ def random_program_sources() -> list[tuple[str, str]]:
         )
     return sources
 
-DOTNET_ROOT = Path.home() / ".local" / "share" / "dotnet"
 
 
 def raw_fus2(code: bytes, lines: list[tuple[int, int]] | None = None) -> bytes:
@@ -196,53 +196,6 @@ CASES = {
 }
 
 
-def find_cpp_runner() -> Path | None:
-    explicit = os.environ.get("FUSION_CPP_RUNNER")
-    candidates = [Path(explicit)] if explicit else []
-    candidates += [
-        ROOT / "build" / "fusion-bytecode-cpp.exe",
-        ROOT / "build" / "fusion-bytecode-cpp",
-        ROOT / "build" / "native" / "fusion-bytecode-cpp.exe",
-        ROOT / "build" / "native" / "fusion-bytecode-cpp",
-        ROOT / "fusion" / "native" / "cpp" / "build" / "fusion-bytecode-cpp.exe",
-        ROOT / "fusion" / "native" / "cpp" / "build" / "fusion-bytecode-cpp",
-    ]
-    return next((path for path in candidates if path.is_file()), None)
-
-
-def find_dotnet_runner(folder: str, name: str, env_name: str) -> Path | None:
-    explicit = os.environ.get(env_name)
-    candidates = [Path(explicit)] if explicit else []
-    for configuration in ("Debug", "Release"):
-        directory = (
-            ROOT
-            / "fusion"
-            / "native"
-            / "managed"
-            / folder
-            / "bin"
-            / configuration
-            / "net8.0"
-        )
-        # Windows builds a .exe, while Linux and macOS build the bare name.
-        for filename in (f"{name}.exe", name):
-            candidates.append(directory / filename)
-    return next((path for path in candidates if path.is_file()), None)
-
-
-def find_csharp_runner() -> Path | None:
-    return find_dotnet_runner("CSharp", "Fusion.Bytecode.CSharp", "FUSION_CSHARP_RUNNER")
-
-
-
-def runner_env() -> dict[str, str]:
-    env = dict(os.environ)
-    if DOTNET_ROOT.is_dir():
-        env["DOTNET_ROOT"] = str(DOTNET_ROOT)
-        env["PATH"] = str(DOTNET_ROOT) + ":" + env.get("PATH", "")
-    return env
-
-
 def bun() -> str | None:
     return shutil.which("bun")
 
@@ -321,14 +274,50 @@ class RoundTripTest(unittest.TestCase):
                 with self.subTest(label=label, source=source):
                     path = Path(directory) / f"{label}.fbc"
                     path.write_bytes(compile_source(source))
+                    # Run the bun runner and capture exit code and stdout
                     completed = subprocess.run(
                         [runner, str(ROOT / "fusion" / "js" / "fus1-vm.ts"), str(path)],
                         capture_output=True,
                         text=True,
                         check=False,
                     )
-                    self.assertEqual(completed.returncode, 0, completed.stderr)
-                    self.assertEqual(completed.stdout, self.reference(source))
+                    bun_rc = completed.returncode
+                    bun_stdout = completed.stdout
+                    # Compare exit code with the other runners (cpp, csharp) if they are available
+                    cpp_runner = find_cpp_runner()
+                    csharp_runner = find_csharp_runner()
+                    cpp_rc: int | None = None
+                    csharp_rc: int | None = None
+                    if cpp_runner is not None:
+                        completed_cpp = subprocess.run(
+                            [str(cpp_runner), str(path)],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            env=runner_env(),
+                        )
+                        cpp_rc = completed_cpp.returncode
+                    if csharp_runner is not None:
+                        completed_csharp = subprocess.run(
+                            [str(csharp_runner), str(path)],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            env=runner_env(),
+                        )
+                        csharp_rc = completed_csharp.returncode
+                    # All runners that executed must have the same exit code
+                    runner_rcs = [rc for rc in (bun_rc, cpp_rc, csharp_rc) if rc is not None]
+                    if runner_rcs:
+                        self.assertTrue(
+                            len(set(runner_rcs)) == 1,
+                            f"mismatched exit codes across runners for {label}: {runner_rcs}",
+                        )
+                    # Verify the bun runner exits successfully
+                    self.assertEqual(bun_rc, 0, f"bun runner failed for {label}: {completed.stderr}")
+                    # Compare output to the Python VM reference
+                    ref = self.reference(source)
+                    self.assertEqual(bun_stdout, ref, f"bun stdout mismatch for {label}")
 
     def test_random_programs_through_cpp_runner(self) -> None:
         runner = find_cpp_runner()
@@ -340,11 +329,46 @@ class RoundTripTest(unittest.TestCase):
                 with self.subTest(label=label, source=source):
                     path = Path(directory) / f"{label}.fbc"
                     path.write_bytes(compile_source(source))
+                    # Run the C++ runner and capture exit code and stdout
                     completed = subprocess.run(
                         [str(runner), str(path)], capture_output=True, text=True, check=False, env=runner_env()
                     )
-                    self.assertEqual(completed.returncode, 0, completed.stderr)
-                    self.assertEqual(completed.stdout, self.reference(source))
+                    cpp_rc = completed.returncode
+                    cpp_stdout = completed.stdout
+                    # Compare exit code with the other runners (bun, csharp) if they are available
+                    bun_runner = bun()
+                    csharp_runner = find_csharp_runner()
+                    bun_rc: int | None = None
+                    csharp_rc: int | None = None
+                    if bun_runner is not None:
+                        completed_bun = subprocess.run(
+                            [bun_runner, str(ROOT / "fusion" / "js" / "fus1-vm.ts"), str(path)],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        bun_rc = completed_bun.returncode
+                    if csharp_runner is not None:
+                        completed_csharp = subprocess.run(
+                            [str(csharp_runner), str(path)],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            env=runner_env(),
+                        )
+                        csharp_rc = completed_csharp.returncode
+                    # All runners that executed must have the same exit code
+                    runner_rcs = [rc for rc in (cpp_rc, bun_rc, csharp_rc) if rc is not None]
+                    if runner_rcs:
+                        self.assertTrue(
+                            len(set(runner_rcs)) == 1,
+                            f"mismatched exit codes across runners for {label}: {runner_rcs}",
+                        )
+                    # Verify the C++ runner exits successfully
+                    self.assertEqual(cpp_rc, 0, f"C++ runner failed for {label}: {completed.stderr}")
+                    # Compare output to the Python VM reference
+                    ref = self.reference(source)
+                    self.assertEqual(cpp_stdout, ref, f"C++ stdout mismatch for {label}")
 
     def test_random_programs_through_csharp_runner(self) -> None:
         runner = find_csharp_runner()
@@ -356,11 +380,46 @@ class RoundTripTest(unittest.TestCase):
                 with self.subTest(label=label, source=source):
                     path = Path(directory) / f"{label}.fbc"
                     path.write_bytes(compile_source(source))
+                    # Run the C# runner and capture exit code and stdout
                     completed = subprocess.run(
                         [str(runner), str(path)], capture_output=True, text=True, check=False, env=runner_env()
                     )
-                    self.assertEqual(completed.returncode, 0, completed.stderr)
-                    self.assertEqual(completed.stdout, self.reference(source))
+                    csharp_rc = completed.returncode
+                    csharp_stdout = completed.stdout
+                    # Compare exit code with the other runners (bun, cpp) if they are available
+                    bun_runner = bun()
+                    cpp_runner = find_cpp_runner()
+                    bun_rc: int | None = None
+                    cpp_rc: int | None = None
+                    if bun_runner is not None:
+                        completed_bun = subprocess.run(
+                            [bun_runner, str(ROOT / "fusion" / "js" / "fus1-vm.ts"), str(path)],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        bun_rc = completed_bun.returncode
+                    if cpp_runner is not None:
+                        completed_cpp = subprocess.run(
+                            [str(cpp_runner), str(path)],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            env=runner_env(),
+                        )
+                        cpp_rc = completed_cpp.returncode
+                    # All runners that executed must have the same exit code
+                    runner_rcs = [rc for rc in (csharp_rc, bun_rc, cpp_rc) if rc is not None]
+                    if runner_rcs:
+                        self.assertTrue(
+                            len(set(runner_rcs)) == 1,
+                            f"mismatched exit codes across runners for {label}: {runner_rcs}",
+                        )
+                    # Verify the C# runner exits successfully
+                    self.assertEqual(csharp_rc, 0, f"C# runner failed for {label}: {completed.stderr}")
+                    # Compare output to the Python VM reference
+                    ref = self.reference(source)
+                    self.assertEqual(csharp_stdout, ref, f"C# stdout mismatch for {label}")
 
 
 class PropertyTest(unittest.TestCase):
@@ -569,6 +628,120 @@ class FuzzTest(unittest.TestCase):
                         run_bytecode(data, output=io.StringIO())
                     except FusionVMError as raised:
                         self.assert_known_vm_message(str(raised))
+
+
+    def _run_native_runner_on_bytes(self, runner, data: bytes) -> tuple[int, str, str]:
+        import tempfile
+        with tempfile.NamedTemporaryFile(delete=False) as f:
+            f.write(data)
+            path = f.name
+        try:
+            completed = subprocess.run(
+                [str(runner), path],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=runner_env(),
+            )
+            return completed.returncode, completed.stdout, completed.stderr
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def _python_vm_ok(self, data: bytes) -> bool:
+        try:
+            run_bytecode(data, output=io.StringIO(), max_steps=100_000)
+            return True
+        except FusionVMError:
+            return False
+
+    def test_cpp_runner_fuzz_matches_python_vm(self) -> None:
+        runner = find_cpp_runner()
+        if runner is None:
+            self.skipTest("the C++ runner is not built")
+        # random bytes
+        rng = random.Random(7)
+        for _ in range(100):
+            length = rng.randint(0, 24)
+            data = bytes(rng.randrange(256) for _ in range(length))
+            python_ok = self._python_vm_ok(data)
+            rc, out, err = self._run_native_runner_on_bytes(runner, data)
+            if python_ok:
+                self.assertEqual(rc, 0, f"C++ runner failed on input Python accepted: {err}")
+            else:
+                self.assertNotEqual(rc, 0, "C++ runner accepted input Python rejected")
+                self.assertLess(rc, 128, f"C++ runner crashed (exit {rc})")
+        # truncated programs
+        data = compile_source(CASES["functions"])
+        for length in range(len(data)):
+            prefix = data[:length]
+            python_ok = self._python_vm_ok(prefix)
+            rc, out, err = self._run_native_runner_on_bytes(runner, prefix)
+            if python_ok:
+                self.assertEqual(rc, 0, f"C++ runner failed on truncated prefix Python accepted: {err}")
+            else:
+                self.assertNotEqual(rc, 0, "C++ runner accepted truncated prefix Python rejected")
+                self.assertLess(rc, 128, f"C++ runner crashed (exit {rc})")
+        # corrupted magic and version
+        data = bytearray(compile_source(CASES["control-flow"]))
+        for position in range(0, 5):
+            for value in (0, 1, 255):
+                mutated = bytearray(data)
+                mutated[position] = value
+                if (position < 4 and value == ord("FUS2"[position])) or (position == 4 and value == 1):
+                    continue
+                python_ok = self._python_vm_ok(bytes(mutated))
+                rc, out, err = self._run_native_runner_on_bytes(runner, bytes(mutated))
+                if python_ok:
+                    self.assertEqual(rc, 0, f"C++ runner failed on corrupted header Python accepted: {err}")
+                else:
+                    self.assertNotEqual(rc, 0, "C++ runner accepted corrupted header Python rejected")
+                    self.assertLess(rc, 128, f"C++ runner crashed (exit {rc})")
+
+    def test_csharp_runner_fuzz_matches_python_vm(self) -> None:
+        runner = find_csharp_runner()
+        if runner is None:
+            self.skipTest("the C# runner is not built")
+        # random bytes
+        rng = random.Random(7)
+        for _ in range(100):
+            length = rng.randint(0, 24)
+            data = bytes(rng.randrange(256) for _ in range(length))
+            python_ok = self._python_vm_ok(data)
+            rc, out, err = self._run_native_runner_on_bytes(runner, data)
+            if python_ok:
+                self.assertEqual(rc, 0, f"C# runner failed on input Python accepted: {err}")
+            else:
+                self.assertNotEqual(rc, 0, "C# runner accepted input Python rejected")
+                self.assertLess(rc, 128, f"C# runner crashed (exit {rc})")
+        # truncated programs
+        data = compile_source(CASES["functions"])
+        for length in range(len(data)):
+            prefix = data[:length]
+            python_ok = self._python_vm_ok(prefix)
+            rc, out, err = self._run_native_runner_on_bytes(runner, prefix)
+            if python_ok:
+                self.assertEqual(rc, 0, f"C# runner failed on truncated prefix Python accepted: {err}")
+            else:
+                self.assertNotEqual(rc, 0, "C# runner accepted truncated prefix Python rejected")
+                self.assertLess(rc, 128, f"C# runner crashed (exit {rc})")
+        # corrupted magic and version
+        data = bytearray(compile_source(CASES["control-flow"]))
+        for position in range(0, 5):
+            for value in (0, 1, 255):
+                mutated = bytearray(data)
+                mutated[position] = value
+                if (position < 4 and value == ord("FUS2"[position])) or (position == 4 and value == 1):
+                    continue
+                python_ok = self._python_vm_ok(bytes(mutated))
+                rc, out, err = self._run_native_runner_on_bytes(runner, bytes(mutated))
+                if python_ok:
+                    self.assertEqual(rc, 0, f"C# runner failed on corrupted header Python accepted: {err}")
+                else:
+                    self.assertNotEqual(rc, 0, "C# runner accepted corrupted header Python rejected")
+                    self.assertLess(rc, 128, f"C# runner crashed (exit {rc})")
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from .bytecode import compile_source
 from .interpreter import run_source
+from .runner_utils import find_cpp_runner, find_csharp_runner, runner_env
 from .vm import run_bytecode
 
 WORKLOAD = """
@@ -44,52 +45,6 @@ def _reference() -> str:
     output = io.StringIO()
     run_bytecode(compile_source(WORKLOAD), output=output)
     return output.getvalue()
-
-
-def _find_cpp() -> Path | None:
-    root = Path(__file__).resolve().parents[1]
-    candidates = [
-        Path(item)
-        for item in (os.environ.get("FUSION_CPP_RUNNER", ""),)
-        if item
-    ]
-    candidates += [
-        root / "build" / "fusion-bytecode-cpp.exe",
-        root / "build" / "native" / "fusion-bytecode-cpp.exe",
-        root / "fusion" / "native" / "cpp" / "build" / "fusion-bytecode-cpp.exe",
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return None
-
-
-def _find_dotnet_runner(folder: str, name: str, env_name: str) -> Path | None:
-    root = Path(__file__).resolve().parents[1]
-    explicit = os.environ.get(env_name)
-    if explicit and Path(explicit).is_file():
-        return Path(explicit)
-    for configuration in ("Release", "Debug"):
-        directory = (
-            root
-            / "fusion"
-            / "native"
-            / "managed"
-            / folder
-            / "bin"
-            / configuration
-            / "net8.0"
-        )
-        # Windows builds a .exe, while Linux and macOS build the bare name.
-        for filename in (f"{name}.exe", name):
-            candidate = directory / filename
-            if candidate.is_file():
-                return candidate
-    return None
-
-
-def _find_csharp() -> Path | None:
-    return _find_dotnet_runner("CSharp", "Fusion.Bytecode.CSharp", "FUSION_CSHARP_RUNNER")
 
 
 
@@ -157,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             rows.append(("bun", None, "not installed"))
 
-        cpp = _find_cpp()
+        cpp = find_cpp_runner()
         if cpp:
             try:
                 rows.append(("c++", _time_command([str(cpp)], str(path)), "ok"))
@@ -166,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             rows.append(("c++", None, "runner not built"))
 
-        csharp = _find_csharp()
+        csharp = find_csharp_runner()
         if csharp:
             try:
                 rows.append(("c#", _time_command([str(csharp)], str(path)), "ok"))
