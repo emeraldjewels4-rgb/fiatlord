@@ -578,7 +578,7 @@ class Interpreter:
                     f"{name} expects {expected} argument(s), got {len(args)}"
                 )
 
-        def do_input(args: list[Any]) -> str:
+        def do_input(args: list[Any]) -> str | None:
             need("input", args, 0, 1)
             prompt = "" if len(args) == 0 else str(args[0])
             if prompt:
@@ -587,9 +587,9 @@ class Interpreter:
             try:
                 line = sys.stdin.readline()
             except (OSError, EOFError):
-                line = ""
+                return None
             if line == "":
-                return ""
+                return None
             # Drop a single trailing newline, keep other whitespace.
             if line.endswith("\n"):
                 line = line[:-1]

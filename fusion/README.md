@@ -33,6 +33,14 @@ python -m pip install -e .
 fusion fusion/examples/hello.fusion
 ```
 
+The same package installs the `byteos` console command and includes the ByteOS
+image as package data:
+
+```bash
+byteos
+byteos --state ~/.byteos.state
+```
+
 ## One source, several targets
 
 The interpreter stays dependency-free. A bytecode subset can be compiled to
@@ -135,7 +143,8 @@ objects, loops and string building without input or randomness.
 `fusion/examples/byteos.fusion` is ByteOS, a small Windows-and-Linux-style
 operating system image that compiles to FUS2 bytecode and runs on the Fusion VM.
 Install it as a `byteos` command on Linux, macOS, PowerShell or Windows with
-`os/install.sh`, `os/install.ps1` or `os/install.cmd`; see `os/README.md`.
+`os/install.sh`, `os/install.ps1` or `os/install.cmd`. Use `byteos --state FILE`
+to keep its virtual filesystem between sessions; see `os/README.md`.
 
 ## Bun, elliptic and optional GPT drafting
 
@@ -268,7 +277,7 @@ defined.
 | `upper`, `lower`, `trim` | string helpers |
 | `abs`, `min`, `max`, `sum`, `sqrt`, `floor`, `ceil` | numeric helpers |
 | `slice(value, start[, end])` | substring or sub-list |
-| `input([prompt])` | read a line of text from standard input |
+| `input([prompt])` | read a line of text from standard input; returns `null` at end of input and `""` for an empty line |
 
 ## Solidarity glossary
 
@@ -309,9 +318,9 @@ This is an interpreter for experiments, not a production language:
 - no garbage-collection concerns beyond Python's own
 - interpreter runtime errors carry no line numbers; bytecode errors do
 - recursion depth and `range()` size are bounded only by Python
-- bytecode supports only i32 values, UTF-8 strings, `abs`/`min`/`max`, and
-  `for ... in range(...)`; arrays, objects, closures and float math stay in
-  the interpreter
+- bytecode supports i32 values, UTF-8 strings, arrays, objects, `null`,
+  `abs`/`min`/`max`, and `for ... in range(...)`; booleans, closures and float
+  math stay in the interpreter
 - there is no WebAssembly target and no self-hosting milestone yet
 - the language server publishes syntax diagnostics only; completion, hover and
   go-to-definition are not implemented

@@ -53,6 +53,7 @@ from .bytecode import (
     POP,
     PRINT,
     PUSH_I32,
+    PUSH_NULL,
     PUSH_STR,
     RET,
     STORE_GLOBAL,
@@ -69,7 +70,7 @@ from .bytecode import (
 )
 from .errors import FusionRuntimeError
 
-Value = int | str
+Value = int | str | list["Value"] | dict[str, "Value"] | None
 
 HEADER = b"FUS2"
 LEGACY_HEADER = b"FUS1"
@@ -80,16 +81,32 @@ class FusionVMError(FusionRuntimeError):
 
 
 def _type_name(value: Value) -> str:
-    return "int" if type(value) is int else "string"
+    if value is None:
+        return "null"
+    if type(value) is int:
+        return "int"
+    if type(value) is str:
+        return "string"
+    if type(value) is list:
+        return "array"
+    if type(value) is dict:
+        return "object"
+    return type(value).__name__
 
 
 def _truthy(value: Value) -> bool:
+    if value is None:
+        return False
     if type(value) is int:
         return value != 0
-    return len(value) > 0
+    if type(value) in (str, list, dict):
+        return len(value) > 0
+    return False
 
 
 def _text(value: Value) -> str:
+    if value is None:
+        return "null"
     if type(value) is int:
         return str(value)
     if type(value) is str:
@@ -207,6 +224,8 @@ def run_bytecode(
             return
         if opcode == PUSH_I32:
             push(read_i32())
+        elif opcode == PUSH_NULL:
+            push(None)
         elif opcode == ADD:
             right = pop()
             left = pop()
@@ -240,8 +259,8 @@ def run_bytecode(
                 line = sys.stdin.readline()
             except (OSError, EOFError):
                 line = ""
-            if line == "":
-                push("")
+            if line == "" or line is None:
+                push(None)
             else:
                 if line.endswith("\n"):
                     line = line[:-1]
@@ -293,7 +312,7 @@ def run_bytecode(
             elif opcode == NE:
                 result = left != right
             else:
-                if type(left) is not type(right):
+                if type(left) is not type(right) or type(left) not in (int, str):
                     fail(f"cannot compare {_type_name(left)} and {_type_name(right)}")
                 if opcode == LT:
                     result = left < right

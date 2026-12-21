@@ -135,6 +135,7 @@ public static class Runner
                 case 36: // INDEX_SET
                 case 37: // LEN
                 case 40: // INPUT
+                case 41: // PUSH_NULL
                     break;
                 default:
                     throw new InvalidDataException($"unknown opcode {opcode} at code offset {start}");
@@ -231,6 +232,7 @@ public static class Runner
         }
         static string Text(object value)
         {
+            if (value is null) return "null";
             if (value is int number) return number.ToString(CultureInfo.InvariantCulture);
             if (value is string text) return text;
             if (value is List<object> list)
@@ -249,6 +251,7 @@ public static class Runner
         }
         static string TypeName(object value)
         {
+            if (value is null) return "null";
             if (value is int) return "int";
             if (value is string) return "string";
             if (value is List<object>) return "array";
@@ -257,6 +260,7 @@ public static class Runner
         }
         static bool DeepEqual(object a, object b)
         {
+            if (a is null && b is null) return true;
             if (a is int ai && b is int bi) return ai == bi;
             if (a is string as_ && b is string bs) return as_ == bs;
             if (a is List<object> la && b is List<object> lb)
@@ -357,6 +361,9 @@ public static class Runner
                 case 1: // PUSH_I32
                     Push(ReadI32());
                     break;
+                case 41: // PUSH_NULL
+                    Push(null);
+                    break;
                 case 2: // ADD
                 {
                     object right = Pop();
@@ -447,34 +454,31 @@ public static class Runner
                         result = DeepEqual(left, right);
                     else if (opcode == 12)
                         result = !DeepEqual(left, right);
+                    else if (IsInt(left) && IsInt(right))
+                    {
+                        int a = (int)left;
+                        int b = (int)right;
+                        result = opcode switch
+                        {
+                            13 => a < b,
+                            14 => a <= b,
+                            15 => a > b,
+                            _ => a >= b,
+                        };
+                    }
+                    else if (left is string a && right is string b)
+                    {
+                        result = opcode switch
+                        {
+                            13 => string.CompareOrdinal(a, b) < 0,
+                            14 => string.CompareOrdinal(a, b) <= 0,
+                            15 => string.CompareOrdinal(a, b) > 0,
+                            _ => string.CompareOrdinal(a, b) >= 0,
+                        };
+                    }
                     else
                     {
-                        if (IsInt(left) != IsInt(right))
-                            Fail($"cannot compare {TypeName(left)} and {TypeName(right)}");
-                        if (IsInt(left))
-                        {
-                            int a = (int)left;
-                            int b = (int)right;
-                            result = opcode switch
-                            {
-                                13 => a < b,
-                                14 => a <= b,
-                                15 => a > b,
-                                _ => a >= b,
-                            };
-                        }
-                        else
-                        {
-                            string a = (string)left;
-                            string b = (string)right;
-                            result = opcode switch
-                            {
-                                13 => string.CompareOrdinal(a, b) < 0,
-                                14 => string.CompareOrdinal(a, b) <= 0,
-                                15 => string.CompareOrdinal(a, b) > 0,
-                                _ => string.CompareOrdinal(a, b) >= 0,
-                            };
-                        }
+                        Fail($"cannot compare {TypeName(left)} and {TypeName(right)}");
                     }
                     Push(result ? 1 : 0);
                     break;
@@ -771,7 +775,6 @@ public static class Runner
                     string line;
                     try { line = Console.In.ReadLine(); }
                     catch { line = null; }
-                    if (line == null) line = "";
                     Push(line);
                     break;
                 }

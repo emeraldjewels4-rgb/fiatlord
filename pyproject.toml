@@ -16,9 +16,14 @@ classifiers = [
 
 [project.scripts]
 fusion = "fusion.cli:main"
+byteos = "fusion.byteos:main"
 
 [tool.setuptools]
 packages = ["fusion"]
 
 [tool.setuptools.package-data]
-fusion = ["README.md", "examples/*.fusion"]
+fusion = [
+    "README.md",
+    "examples/*.fusion",
+    "examples/byteos.fusion",
+]

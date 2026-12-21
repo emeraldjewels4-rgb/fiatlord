@@ -10,10 +10,27 @@ The earlier duplicate at `os/byteos.fusion` was merged into it and removed.
 
 ## Install
 
-ByteOS needs Python 3.10 or newer. The installer copies the dependency-free
-Fusion package and the ByteOS image, compiles `byteos.fbc` and writes three
-launchers: `byteos` for POSIX shells, `byteos.ps1` for PowerShell and
-`byteos.cmd` for Windows Command Prompt.
+ByteOS needs Python 3.10 or newer. The repository installers copy the
+dependency-free Fusion package, the ByteOS image and its host runner, compile
+`byteos.fbc` and write three launchers: `byteos` for POSIX shells, `byteos.ps1`
+for PowerShell and `byteos.cmd` for Windows Command Prompt.
+
+### pip and pipx
+
+The Python package defines a `byteos` console command and includes the ByteOS
+image (`fusion/examples/byteos.fusion`) as package data. Install a wheel,
+source archive, or the published package with pip or pipx; no repository
+checkout is needed:
+
+```sh
+python -m pip install /path/to/fusion_lang-*.whl
+# or in an isolated environment:
+pipx install /path/to/fusion_lang-*.whl
+byteos
+```
+
+If the package is available from an index, install it by name instead:
+`python -m pip install fusion-lang` or `pipx install fusion-lang`.
 
 ### Linux and macOS
 
@@ -73,12 +90,46 @@ This is useful when editing the image.
 ```sh
 python3 -m fusion fusion/examples/byteos.fusion
 sh os/run.sh
+python3 os/byteos.py
 
 # Compile once, then run the bytecode on any Fusion VM runner:
 python3 -m fusion fusion/examples/byteos.fusion --emit-bytecode build/byteos.fbc
 python3 -m fusion --verify build/byteos.fbc
 python3 -m fusion --run-bytecode build/byteos.fbc
 ```
+
+Use `sh os/run.sh` or `python3 os/byteos.py` for `--state FILE` and
+`--version`.  The plain `python3 -m fusion` commands run the image without the
+host runner.
+
+## Persist state in a file
+
+Pass `--state FILE` to keep the virtual filesystem between sessions:
+
+```sh
+byteos --state ~/.byteos.state
+sh os/run.sh --state state.txt
+```
+
+On Windows, pass the same option to either launcher:
+
+```bat
+byteos.cmd --state state.txt
+```
+
+```powershell
+byteos.ps1 --state state.txt
+```
+
+The host runner loads `FILE` when it exists and saves the state when ByteOS
+exits.  The state is saved on normal exit: `exit`/`quit`/`logout` or end of
+input (Ctrl-D).  The restored session skips the boot demo.  The file holds one
+`SAVE:` line and is replaced atomically.  If `FILE` is missing, ByteOS starts
+fresh.  If `FILE` is invalid, ByteOS prints an error and leaves `FILE`
+unchanged.  Ctrl-C does not save state.
+
+`save` and `load <state>` still work inside the shell.  With `--state`, you do
+not need to copy the `SAVE:` line.
 
 ## Shell
 
@@ -104,12 +155,13 @@ before later commands run:
 printf 'SAVE:...\ncat note.txt\nexit\n' | byteos
 ```
 
-`input()` cannot tell an empty line from end of file, so an empty line exits the
-shell.
+An empty line keeps the shell running. End of input (Ctrl-D) exits the shell.
 
 ## Files
 
 - `fusion/examples/byteos.fusion` — the single ByteOS source image.
+- `fusion/byteos.py` — host runner and `byteos` console entry point.
+- `os/byteos.py` — repository wrapper for `fusion/byteos.py`.
 - `os/install.py` — cross-platform installer, shared by all three wrappers.
 - `os/install.sh` — installer for Linux, macOS and Git Bash.
 - `os/install.ps1` — installer for Windows PowerShell 5.1 and PowerShell 7.
@@ -120,7 +172,8 @@ shell.
 ## Limits
 
 - ByteOS is a simulation. Its filesystem, processes and clock live in memory;
-  only `save` and `load` persist state.
-- ByteOS does not access the host filesystem, network or real processes.
+  only `save`, `load` and `--state FILE` persist state.
+- ByteOS does not access the host filesystem, network or real processes.  The
+  host runner owns the `--state FILE` file.
 - Paths use one virtual root. There are no drive letters or user accounts.
 - Directories are removed recursively by `rm`; `mv`/`move` works on files only.

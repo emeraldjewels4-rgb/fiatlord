@@ -7,7 +7,7 @@ const MAX_FRAMES = 256;
 const MAX_SLOTS = 65536;
 const MAX_STEPS = 16_000_000;
 
-type Value = bigint | string | Value[] | { [key: string]: Value };
+type Value = bigint | string | Value[] | { [key: string]: Value } | null;
 
 interface Frame {
   pc: number;
@@ -18,6 +18,7 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
+const isNull = (value: Value): value is null => value === null;
 const isInt = (value: Value): value is bigint => typeof value === "bigint";
 const isString = (value: Value): value is string => typeof value === "string";
 const isArray = (value: Value): value is Value[] => Array.isArray(value);
@@ -25,6 +26,7 @@ const isObject = (value: Value): value is { [key: string]: Value } =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const truthy = (value: Value): boolean => {
+  if (isNull(value)) return false;
   if (isInt(value)) return value !== 0n;
   if (isString(value)) return value.length > 0;
   if (isArray(value)) return value.length > 0;
@@ -33,6 +35,7 @@ const truthy = (value: Value): boolean => {
 };
 
 const text = (value: Value): string => {
+  if (isNull(value)) return "null";
   if (isInt(value)) return value.toString();
   if (isString(value)) return value;
   if (isArray(value)) return "[" + value.map(text).join(", ") + "]";
@@ -49,6 +52,7 @@ const text = (value: Value): string => {
 };
 
 const typeName = (value: Value): string => {
+  if (isNull(value)) return "null";
   if (isInt(value)) return "int";
   if (isString(value)) return "string";
   if (isArray(value)) return "array";
@@ -57,6 +61,7 @@ const typeName = (value: Value): string => {
 };
 
 function deepEqual(a: Value, b: Value): boolean {
+  if (isNull(a) && isNull(b)) return true;
   if (isInt(a) && isInt(b)) return a === b;
   if (isString(a) && isString(b)) return a === b;
   if (isArray(a) && isArray(b)) {
@@ -148,6 +153,7 @@ function validateCode(code: Uint8Array): void {
       case 36: // INDEX_SET
       case 37: // LEN
       case 40: // INPUT
+      case 41: // PUSH_NULL
         break;
       default:
         fail(`unknown opcode ${opcode} at code offset ${start}`);
@@ -280,6 +286,9 @@ export function runBytecode(bytes: Uint8Array): void {
         return;
       case 1: // PUSH_I32
         push(readI32());
+        break;
+      case 41: // PUSH_NULL
+        push(null);
         break;
       case 2: { // ADD
         const right = pop();
@@ -570,19 +579,24 @@ export function runBytecode(bytes: Uint8Array): void {
         const prompt = String(text(pop()));
         if (prompt !== "") process.stdout.write(prompt);
         // synchronous readline from stdin
-        const readline = require("readline");
-        // fallback: read from fd 0
         const fs = require("fs");
-        let data = "";
         const buf = Buffer.alloc(1);
-        // read byte by byte until newline
+        const chunks: Buffer[] = [];
+        let eof = false;
         while (true) {
           const r = fs.readSync(0, buf, 0, 1, null);
-          if (r === 0) break;
-          const ch = buf.toString("utf8", 0, 1);
-          if (ch === "\n") break;
-          data += ch;
+          if (r === 0) {
+            eof = true;
+            break;
+          }
+          if (buf[0] === 0x0a) break;
+          chunks.push(Buffer.from(buf.subarray(0, r)));
         }
+        if (eof && chunks.length === 0) {
+          push(null);
+          break;
+        }
+        let data = Buffer.concat(chunks).toString("utf8");
         if (data.endsWith("\r")) data = data.slice(0, -1);
         push(data);
         break;

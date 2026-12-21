@@ -23,15 +23,17 @@ using IntValue = std::int32_t;
 using StrValue = std::string;
 using ListValue = std::shared_ptr<std::vector<Value>>;
 using DictValue = std::shared_ptr<std::vector<std::pair<std::string, Value>>>;
+using NullValue = std::monostate;
 
 struct Value {
-    std::variant<IntValue, StrValue, ListValue, DictValue> data;
+    std::variant<IntValue, StrValue, ListValue, DictValue, NullValue> data;
     Value() : data(IntValue(0)) {}
     Value(std::int32_t v) : data(v) {}
     Value(const std::string& v) : data(v) {}
     Value(std::string&& v) : data(std::move(v)) {}
     Value(ListValue v) : data(std::move(v)) {}
     Value(DictValue v) : data(std::move(v)) {}
+    Value(NullValue v) : data(v) {}
 };
 
 enum Opcode : unsigned char {
@@ -47,7 +49,7 @@ enum Opcode : unsigned char {
     new_array = 33, new_object = 34, index_get = 35,
     index_set = 36, len_op = 37,
     load_global = 38, store_global = 39,
-    input_op = 40,
+    input_op = 40, push_null = 41,
 };
 
 constexpr std::size_t max_stack = 4096;
@@ -157,6 +159,10 @@ bool is_dict(const Value& value) {
     return std::holds_alternative<DictValue>(value.data);
 }
 
+bool is_null(const Value& value) {
+    return std::holds_alternative<NullValue>(value.data);
+}
+
 std::int32_t as_int(const Value& value) {
     return std::get<IntValue>(value.data);
 }
@@ -174,6 +180,7 @@ DictValue as_dict(const Value& value) {
 }
 
 bool truthy(const Value& value) {
+    if (is_null(value)) return false;
     if (is_int(value)) return as_int(value) != 0;
     if (is_string(value)) return !as_string(value).empty();
     if (is_list(value)) return !as_list(value)->empty();
@@ -182,6 +189,7 @@ bool truthy(const Value& value) {
 }
 
 std::string text(const Value& value) {
+    if (is_null(value)) return "null";
     if (is_int(value)) return std::to_string(as_int(value));
     if (is_string(value)) return as_string(value);
     if (is_list(value)) {
@@ -210,6 +218,7 @@ std::string text(const Value& value) {
 }
 
 const char* type_name(const Value& value) {
+    if (is_null(value)) return "null";
     if (is_int(value)) return "int";
     if (is_string(value)) return "string";
     if (is_list(value)) return "array";
@@ -218,6 +227,7 @@ const char* type_name(const Value& value) {
 }
 
 bool deep_equal(const Value& a, const Value& b) {
+    if (is_null(a) && is_null(b)) return true;
     if (is_int(a) && is_int(b)) return as_int(a) == as_int(b);
     if (is_string(a) && is_string(b)) return as_string(a) == as_string(b);
     if (is_list(a) && is_list(b)) {
@@ -324,6 +334,7 @@ std::size_t instruction_size(const std::vector<unsigned char>& code, std::size_t
     case index_set:
     case len_op:
     case input_op:
+    case push_null:
         break;
     default:
         throw std::runtime_error("unknown opcode " + std::to_string(static_cast<int>(opcode)) +
@@ -479,6 +490,9 @@ void run(const std::vector<unsigned char>& data) {
             return;
         case push_i32:
             push(read_i32(code, position));
+            break;
+        case push_null:
+            push(Value(NullValue{}));
             break;
         case add: {
             const Value right = pop();
@@ -831,7 +845,8 @@ void run(const std::vector<unsigned char>& data) {
             }
             std::string line;
             if (!std::getline(std::cin, line)) {
-                line = "";
+                push(Value(NullValue{}));
+                break;
             }
             if (!line.empty() && line.back() == '\r') {
                 line.pop_back();

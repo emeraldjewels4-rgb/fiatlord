@@ -2,7 +2,11 @@
 # Install ByteOS for the current user on Linux, macOS or Git Bash.
 set -eu
 
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "$0" in
+    */*) script_dir=${0%/*} ;;
+    *) script_dir=. ;;
+esac
+here=$(CDPATH= cd -- "$script_dir" && pwd)
 
 if command -v python3 >/dev/null 2>&1; then
     python=python3

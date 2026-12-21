@@ -198,6 +198,16 @@ CASES = {
         let d2 = {b: 10, a: 20}
         print(d2)
     """,
+    "nulls": """\
+        let x = null
+        let y = nil
+        if x == y { print("same") } else { print("different") }
+        if x == 0 { print("zero") } else { print("not-zero") }
+        if x == "" { print("empty") } else { print("not-empty") }
+        if !x { print("falsy") }
+        if x { print("truthy") } else { print("not-truthy") }
+        print(x)
+    """,
 }
 
 
@@ -272,6 +282,43 @@ class RoundTripTest(unittest.TestCase):
                         with self.subTest(case=name, runner=runner_name):
                             self.assertEqual(completed.returncode, 0, completed.stderr)
                             self.assertEqual(completed.stdout, reference)
+
+    def test_input_eof_and_empty_line_match_every_runner(self) -> None:
+        required_runners()
+        source = """\
+        def classify(value) {
+          if value == null { return "eof" }
+          if value == "" { return "empty" }
+          return value
+        }
+        print(classify(input()))
+        print(classify(input()))
+        print(classify(input()))
+        """
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.fbc"
+            path.write_bytes(compile_source(source))
+            with mock.patch("sys.stdin", io.StringIO("\nhello\n")):
+                reference_output = io.StringIO()
+                run_source(source, output=reference_output)
+            reference = reference_output.getvalue()
+            self.assertEqual(reference, "empty\nhello\neof\n")
+            with mock.patch("sys.stdin", io.StringIO("\nhello\n")):
+                vm_output = io.StringIO()
+                run_bytecode(compile_source(source), output=vm_output)
+            self.assertEqual(vm_output.getvalue(), reference)
+            for runner_name, command in available_runners():
+                completed = subprocess.run(
+                    [*command, str(path)],
+                    input="\nhello\n",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=runner_env(),
+                )
+                with self.subTest(runner=runner_name):
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertEqual(completed.stdout, reference)
 
     def test_random_programs_match_every_runner(self) -> None:
         required_runners()

@@ -20,6 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 SOURCE = ROOT / "fusion" / "examples" / "byteos.fusion"
+HOST = HERE / "byteos.py"
 README = HERE / "README.md"
 
 
@@ -85,10 +86,7 @@ else
     PYTHONPATH="$BYTEOS_HOME:$PYTHONPATH"
 fi
 export PYTHONPATH
-if [ "${{BYTEOS_SOURCE:-0}}" = "1" ]; then
-    exec "$PYTHON" -m fusion "$BYTEOS_HOME/byteos.fusion"
-fi
-exec "$PYTHON" -m fusion --run-bytecode "$BYTEOS_HOME/byteos.fbc"
+exec "$PYTHON" "$BYTEOS_HOME/byteos_host.py" "$@"
 """
     path.write_text(content, encoding="utf-8", newline="\n")
     path.chmod(0o755)
@@ -105,11 +103,7 @@ if ([string]::IsNullOrEmpty($env:PYTHONPATH)) {{
 }} else {{
     $env:PYTHONPATH = $ByteOSHome + [IO.Path]::PathSeparator + $env:PYTHONPATH
 }}
-if ($env:BYTEOS_SOURCE -eq '1') {{
-    & $Python -m fusion (Join-Path $ByteOSHome 'byteos.fusion')
-}} else {{
-    & $Python -m fusion --run-bytecode (Join-Path $ByteOSHome 'byteos.fbc')
-}}
+& $Python (Join-Path $ByteOSHome 'byteos_host.py') @args
 exit $LASTEXITCODE
 """
     path.write_text(content, encoding="utf-8", newline="\n")
@@ -122,21 +116,16 @@ def write_cmd_launcher(path: Path, prefix: Path, python: str) -> None:
 setlocal
 set "BYTEOS_HOME={home}"
 set "PYTHON={py}"
-if /i "%BYTEOS_SOURCE%"=="1" goto source
 if defined PYTHONPATH (set "PYTHONPATH=%BYTEOS_HOME%;%PYTHONPATH%") else (set "PYTHONPATH=%BYTEOS_HOME%")
-"%PYTHON%" -m fusion --run-bytecode "%BYTEOS_HOME%\\byteos.fbc"
-exit /b %ERRORLEVEL%
-:source
-if defined PYTHONPATH (set "PYTHONPATH=%BYTEOS_HOME%;%PYTHONPATH%") else (set "PYTHONPATH=%BYTEOS_HOME%")
-"%PYTHON%" -m fusion "%BYTEOS_HOME%\\byteos.fusion"
+"%PYTHON%" "%BYTEOS_HOME%\\byteos_host.py" %*
 exit /b %ERRORLEVEL%
 """
     path.write_text(content, encoding="utf-8", newline="\r\n")
 
 
 def install(prefix: Path, bin_dir: Path, python: str, update_path: bool) -> int:
-    if not SOURCE.is_file():
-        print(f"ByteOS install failed: missing source {SOURCE}", file=sys.stderr)
+    if not SOURCE.is_file() or not HOST.is_file():
+        print("ByteOS install failed: missing ByteOS source files", file=sys.stderr)
         return 1
 
     repo = ROOT.resolve()
@@ -159,6 +148,7 @@ def install(prefix: Path, bin_dir: Path, python: str, update_path: bool) -> int:
 
     image = prefix / "byteos.fusion"
     shutil.copy2(SOURCE, image)
+    shutil.copy2(HOST, prefix / "byteos_host.py")
     if README.is_file():
         shutil.copy2(README, prefix / "README.md")
 

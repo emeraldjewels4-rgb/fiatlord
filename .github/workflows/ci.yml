@@ -54,6 +54,27 @@ jobs:
           FUSION_REQUIRE_RUNNERS: "1"
         run: python3 -m unittest discover -s fusion/tests -v
 
+  byteos-installers:
+    name: ByteOS installers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run ByteOS installer tests (spaces, reruns, missing Python)
+        run: python -m unittest fusion.tests.test_fusion_byteos.ByteOSInstallTest -v
+
   byteos-windows:
     name: ByteOS Windows installers
     runs-on: windows-2022
@@ -91,17 +112,22 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          $root = Join-Path $env:RUNNER_TEMP "byteos-ci"
+          $root = Join-Path $env:RUNNER_TEMP "byte os ci"
           $bin = Join-Path $root "bin"
           Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
           $python = (Get-Command python -CommandType Application | Select-Object -First 1).Path
           & ".\os\install.ps1" -Prefix $root -BinDir $bin -NoPathUpdate -Python $python
           if ($LASTEXITCODE -ne 0) {
-            throw "os/install.ps1 exited with $LASTEXITCODE"
+            throw "os/install.ps1 first run exited with $LASTEXITCODE"
+          }
+          & ".\os\install.ps1" -Prefix $root -BinDir $bin -NoPathUpdate -Python $python
+          if ($LASTEXITCODE -ne 0) {
+            throw "os/install.ps1 rerun exited with $LASTEXITCODE"
           }
           $installed = @(
             (Join-Path $root "byteos.fusion"),
             (Join-Path $root "byteos.fbc"),
+            (Join-Path $root "byteos_host.py"),
             (Join-Path $root "fusion\cli.py"),
             (Join-Path $bin "byteos"),
             (Join-Path $bin "byteos.ps1"),
@@ -118,7 +144,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          $root = Join-Path $env:RUNNER_TEMP "byteos-ci"
+          $root = Join-Path $env:RUNNER_TEMP "byte os ci"
           $bin = Join-Path $root "bin"
           $session = @(
             "echo ci-launcher-check > /tmp/ci-check.txt",
@@ -150,6 +176,49 @@ jobs:
             Write-Host "$Label ran ByteOS and the short script."
           }
 
+          function Invoke-ByteOSStateCheck {
+            param(
+              [string]$Label,
+              [string]$Executable,
+              [string[]]$Arguments
+            )
+            $state = Join-Path $root ("state-" + ($Label -replace "[^A-Za-z0-9]", "-") + ".txt")
+            Remove-Item $state -Force -ErrorAction SilentlyContinue
+            $full = @($Arguments) + @("--state", $state)
+
+            $first = @("echo ci-state > /tmp/ci-state.txt", "cd /tmp", "exit")
+            $output = $first | & $Executable @full | Out-String
+            if ($LASTEXITCODE -ne 0) {
+              throw "$Label --state exited with $LASTEXITCODE"
+            }
+            if (-not (Test-Path -LiteralPath $state -PathType Leaf)) {
+              throw "$Label did not write a state file"
+            }
+            $saved = Get-Content -LiteralPath $state -Raw
+            if (-not $saved.StartsWith("SAVE:")) {
+              throw "$Label state file does not start with SAVE:"
+            }
+            if ($saved.IndexOf([char]0x1d) -ge 0) {
+              throw "$Label state file contains a control separator"
+            }
+
+            $second = @("pwd", "cat /tmp/ci-state.txt", "exit")
+            $output = $second | & $Executable @full | Out-String
+            if ($LASTEXITCODE -ne 0) {
+              throw "$Label --state restore exited with $LASTEXITCODE"
+            }
+            if ($output -notmatch "/tmp") {
+              throw "$Label did not restore the working directory"
+            }
+            if ($output -notmatch "ci-state") {
+              throw "$Label did not restore the file"
+            }
+            if ($output -match "Demo complete\.") {
+              throw "$Label ran the boot demo on a restored session"
+            }
+            Write-Host "$Label persisted state with --state."
+          }
+
           Invoke-ByteOSLauncher `
             -Label "byteos.cmd" `
             -Executable (Join-Path $bin "byteos.cmd") `
@@ -161,3 +230,13 @@ jobs:
             -Executable "powershell.exe" `
             -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $bin "byteos.ps1")) `
             -InputLines $session
+
+          Invoke-ByteOSStateCheck `
+            -Label "byteos.cmd" `
+            -Executable (Join-Path $bin "byteos.cmd") `
+            -Arguments @()
+
+          Invoke-ByteOSStateCheck `
+            -Label "byteos.ps1" `
+            -Executable "powershell.exe" `
+            -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $bin "byteos.ps1"))

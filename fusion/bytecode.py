@@ -80,7 +80,8 @@ VERSION = 1
     LOAD_GLOBAL,
     STORE_GLOBAL,
     INPUT,
-) = range(41)
+    PUSH_NULL,
+) = range(42)
 
 MNEMONICS = (
     "HALT", "PUSH_I32", "ADD", "SUB", "MUL", "PRINT", "LOAD_U16",
@@ -90,7 +91,7 @@ MNEMONICS = (
     "STR_LEN", "STR_AT", "STR_SLICE",
     "INT_TO_STR", "STR_TO_INT",
     "NEW_ARRAY", "NEW_OBJECT", "INDEX_GET", "INDEX_SET", "LEN",
-    "LOAD_GLOBAL", "STORE_GLOBAL", "INPUT",
+    "LOAD_GLOBAL", "STORE_GLOBAL", "INPUT", "PUSH_NULL",
 )
 
 BINARY_OPS = {
@@ -811,13 +812,18 @@ class _Compiler:
                 self._push_integer(constant)
                 return
         if isinstance(node, ast.Literal):
+            if node.value is None:
+                self._emit(PUSH_NULL)
+                return
             if type(node.value) is int:
                 self._push_integer(node.value)
                 return
             if isinstance(node.value, str):
                 self._emit_str(node.value)
                 return
-            raise FusionBytecodeError("only integer and string literals are supported")
+            raise FusionBytecodeError(
+                "only integer and string literals, plus null, are supported"
+            )
         if isinstance(node, ast.Identifier):
             slot = self.slots.get(node.name)
             if slot is not None:
@@ -1132,7 +1138,7 @@ def decode_instructions(data: bytes) -> Decoded:
                         STR_LEN, STR_AT, STR_SLICE,
                         INT_TO_STR, STR_TO_INT,
                         NEW_ARRAY, NEW_OBJECT, INDEX_GET, INDEX_SET, LEN,
-                        LOAD_GLOBAL, STORE_GLOBAL, INPUT):
+                        LOAD_GLOBAL, STORE_GLOBAL, INPUT, PUSH_NULL):
             pass
         else:
             raise FusionBytecodeError(f"unknown opcode {opcode} at code offset {offset}")

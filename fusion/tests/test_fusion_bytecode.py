@@ -97,6 +97,13 @@ class FusionBytecodeTest(unittest.TestCase):
         self.assertNotIn("ADD", listing)
         self.assertNotIn("MUL", listing)
 
+    def test_null_literal_compiles_to_push_null(self) -> None:
+        source = 'let x = null\nif x == nil { print("same") }'
+        data = compile_source(source)
+        self.assertEqual(verify_bytecode(data), [])
+        self.assertEqual(self.run_code(source), "same\n")
+        self.assertIn("PUSH_NULL", disassemble(data))
+
     def test_verifier_rejects_an_unknown_opcode(self) -> None:
         problems = verify_bytecode(raw_fus2(bytes([200, 0])))
         self.assertTrue(any("unknown opcode" in problem for problem in problems))

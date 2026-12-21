@@ -1093,10 +1093,13 @@ print("")
 
 # ---------------- interactive shell ----------------
 
+let autosave = 0
 let running = 1
 while running {
     let line = input(user + "@" + hostname + ":" + cwd + "$ ")
-    if line == "" {
+    if line == "\u001dBYTEOS_AUTOSAVE\u001d" {
+        autosave = 1
+    } elif line == null {
         running = 0
     } elif starts_with(line, "SAVE:") {
         # A saved state line piped on stdin restores the session.
@@ -1107,8 +1110,7 @@ while running {
         let trimmed = trim_spaces(line)
         let lowered = to_lower(trimmed)
         if trimmed == "" {
-            # Fusion input() cannot tell an empty line from EOF, so stop.
-            running = 0
+            # Ignore empty lines and keep the shell running.
         } elif lowered == "exit" || lowered == "quit" || lowered == "logout" {
             print("logout")
             running = 0
@@ -1118,4 +1120,8 @@ while running {
             run_command(trimmed)
         }
     }
+}
+
+if autosave {
+    print("\u001dBYTEOS_STATE\u001d" + serialize_state())
 }

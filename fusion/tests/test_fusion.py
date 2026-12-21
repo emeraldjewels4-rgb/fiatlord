@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import unittest
+from unittest import mock
 
 from fusion import run_source
 from fusion.errors import FusionRuntimeError, FusionSyntaxError
@@ -143,6 +144,23 @@ class FusionTest(unittest.TestCase):
         self.assertEqual(
             self.run_code(source),
             "512 2 3.5\nabcd [1, 2, 3]\ntrue true true true\n",
+        )
+
+    def test_input_returns_null_at_eof_and_empty_string_for_empty_line(self) -> None:
+        source = """
+        let empty = input()
+        let text = input()
+        let eof = input()
+        print(type(empty), empty == "")
+        print(type(text), text == "")
+        print(type(eof), eof == null, eof == "")
+        """
+        output = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO("\nhello\n")):
+            run_source(source, output=output)
+        self.assertEqual(
+            output.getvalue(),
+            "string true\nstring false\nnull true false\n",
         )
 
     def test_standard_library(self) -> None:
