@@ -475,7 +475,7 @@ function readLimit(raw: string | null, fallback: number): number {
 
 function errorStatus(error: unknown): number {
   const code = errorCode(error);
-  if (code === "not_found") return 404;
+  if (code === "not_found" || code === "liquidity_wallets_unavailable") return 404;
   if (code === "mining_disabled" || code === "no_miner") return 403;
   if (code === "rate_limited") return 429;
   if (code === "timeout") return 504;

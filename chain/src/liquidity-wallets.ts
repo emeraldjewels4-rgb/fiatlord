@@ -64,7 +64,9 @@ export async function loadLiquidityWallets(
     text = await readFile(path, "utf8");
   } catch (error) {
     throw new ChainError(
-      `liquidity wallet list is not available at ${path}: ${errorMessage(error)}`,
+      `liquidity wallet list is not available at ${path}: ${errorMessage(error)}. ` +
+        "Copy chain/config/liquidity-wallets.sample.json to that path and edit it, " +
+        "or set CHAIN_LIQUIDITY_WALLETS_PATH.",
       "liquidity_wallets_unavailable",
     );
   }

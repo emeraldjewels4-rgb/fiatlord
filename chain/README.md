@@ -166,11 +166,29 @@ when the operator allows it, one mining round.
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/mining` | Local miner state, chain head, mempool size and difficulty |
 | GET | `/api/peers` | Connected peers |
+| GET | `/api/liquidity/wallets` | Public trade-liquidity wallet list (no keys) |
 | POST | `/api/tx` | Submit a signed transaction |
 | POST | `/api/mine` | Mine one block (requires `rpc.mineEnabled`) |
 
 The list endpoints clamp nothing: `limit` accepts any positive integer and
 returns as many rows as exist.
+
+### Trade-liquidity wallet list
+
+`GET /api/liquidity/wallets` reads `keys/generated/drughub-9999/liquidity-wallets.json`
+by default. That path is ignored by git, so a fresh clone has no list. Make the
+file from the tracked sample:
+
+```bash
+mkdir -p keys/generated/drughub-9999
+cp config/liquidity-wallets.sample.json keys/generated/drughub-9999/liquidity-wallets.json
+```
+
+Edit the copy with your own public addresses. Keep `publicAddressesOnly` set to
+`true` and do not add private keys. To use another path, set
+`CHAIN_LIQUIDITY_WALLETS_PATH`. The loader copies only the public fields, so an
+extra field in the file is never returned. If the file is missing, the route
+answers HTTP 404 with code `liquidity_wallets_unavailable` and names the path.
 
 ### EVM JSON-RPC (wallets)
 

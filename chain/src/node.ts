@@ -88,7 +88,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     version: options.version,
     quoteService: options.quoteService,
     metrics: options.metrics,
-    liquidityWalletsPath: options.liquidityWalletsPath,
+    liquidityWalletsPath: options.liquidityWalletsPath ?? process.env.CHAIN_LIQUIDITY_WALLETS_PATH,
     onTransaction: (tx) => p2p.broadcastTransaction(tx),
     mineOnce: async () => {
       if (!miner) throw new ChainError("this node has no miner configured", "no_miner");
