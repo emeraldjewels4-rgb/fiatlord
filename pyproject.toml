@@ -19,11 +19,9 @@ fusion = "fusion.cli:main"
 byteos = "fusion.byteos:main"
 
 [tool.setuptools]
-packages = ["fusion"]
+packages = ["fusion", "fusion.examples"]
+include-package-data = false
 
 [tool.setuptools.package-data]
-fusion = [
-    "README.md",
-    "examples/*.fusion",
-    "examples/byteos.fusion",
-]
+fusion = ["README.md"]
+"fusion.examples" = ["*.fusion", "lib/*.fusion"]
