@@ -149,9 +149,15 @@
 !/contracts/metakakoon-constructor-values.json
 !/contracts/preflight-mainnet.cjs
 !/contracts/deploy-mainnet-asset-tokens.cjs
+!/contracts/AssetToken.sol
+!/contracts/AssetToken.build.json
+!/contracts/build-asset-token.cjs
+!/contracts/mainnet-asset-tokens.dry-run.json
 !/contracts/package.json
 !/contracts/package-lock.json
 !/contracts/test/
+!/contracts/checks/
+!/contracts/checks/asset-token-build.test.cjs
 !/contracts/test/cycle.test.cjs
 !/contracts/test/solidarity.test.cjs
 !/contracts/test/deploy-metakakoon.test.cjs
