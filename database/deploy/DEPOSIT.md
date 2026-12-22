@@ -103,27 +103,27 @@ Work down the list. Each step ends with a check you can actually perform.
 One file, one checkout, one key set per node via the suffix scheme described above the
 checklist.
 
-- [ ] On the machine that runs the deploys: `cp deploy/secrets.env.example deploy/secrets.env`
+- [x] On the machine that runs the deploys: `cp deploy/secrets.env.example deploy/secrets.env`
       (exits `0`).
-- [ ] Values are trimmed when read: surrounding whitespace and one layer of matching quotes are
+- [x] Values are trimmed when read: surrounding whitespace and one layer of matching quotes are
       removed. `MYSQL_PASSWORD=""` and `MYSQL_PASSWORD='   '` are therefore blank and fail
       preflight as empty, not a two- or three-character secret; a quote that is not a wrapping
       pair, as in `abc"def`, is kept.
-- [ ] **One node, or values genuinely shared by every node:** fill the bare keys as the example
+- [x] **One node, or values genuinely shared by every node:** fill the bare keys as the example
       lists them. No suffixes; this file is complete as-is.
-- [ ] **More than one node:** for each node, write its per-node groups as `<KEY>__<SUFFIX>`,
+- [x] **More than one node:** for each node, write its per-node groups as `<KEY>__<SUFFIX>`,
       the suffix being that node's name uppercased with `-` folded to `_` — `MYSQL_HOST__LINUX`,
       `KAFKA_CONNECT_PORT__X10`, and so on for the four per-node groups in the table.
-- [ ] Leave `X10_*` and `RECON_SCHEDULE_MINS` bare: they are not per-node.
-- [ ] Keep bare per-node keys only as a deliberate fallback for values shared across nodes;
+- [x] Leave `X10_*` and `RECON_SCHEDULE_MINS` bare: they are not per-node.
+- [x] Keep bare per-node keys only as a deliberate fallback for values shared across nodes;
       a suffixed entry always wins for its own node.
-- [ ] Check the suffix mapping by eye against the connector filenames: every node in
+- [x] Check the suffix mapping by eye against the connector filenames: every node in
       `connectors/` needs its suffix spelled exactly the same way, and no two node names may
       differ only by `-` versus `_` (they fold to one suffix).
-- [ ] Confirm the ignore rule applies: `git check-ignore -v deploy/secrets.env` prints the
+- [x] Confirm the ignore rule applies: `git check-ignore -v deploy/secrets.env` prints the
       `.gitignore` line that matches and exits `0`; `git status --porcelain -- deploy/secrets.env`
       then prints nothing, and exits `0`.
-- [ ] Do not `git add` it. It is already in `.gitignore`.
+- [x] Do not `git add` it. It is already in `.gitignore`.
 
 This step is not part of the commit. It is what makes the commit testable later.
 
@@ -136,8 +136,8 @@ nodes ("unknown node"), and two node names folding to one suffix ("both fold to 
 The working project keeps this under `docs/`; preflight accepts `deploy/DATABASE-OPTIONS.md`
 as well.
 
-- [ ] Copy from the working project.
-- [ ] Check: contains the create / user / grant / ingest / refresh / verify commands, and no
+- [x] Copy from the working project.
+- [x] Check: contains the create / user / grant / ingest / refresh / verify commands, and no
       password literals — commands read their credentials from `deploy/secrets.env`. The copy in
       this repository carries the placeholder `'strong_password'`, which the operator replaces;
       see "Gaps in the deposit as it stands". `deploy/dry-run.sh` replays this check: it passes
@@ -147,16 +147,16 @@ as well.
 
 ### 3. `sql/schema.sql`
 
-- [ ] Copy from the working project.
-- [ ] Check: defines the insert-only `ledger_entries` table and the trigger-maintained
+- [x] Copy from the working project.
+- [x] Check: defines the insert-only `ledger_entries` table and the trigger-maintained
       `cached_balance` (the two objects the README names), with `balance_after_insert` and
       `ledger_entries_no_delete` — the second refuses a DELETE of a row it matches — and no
       `balance_after_delete`.
       No `DROP TABLE`, no data values, and no definition for `accounts`/`settings` — their keys
       are unrecorded, so `sql/verify-keys.sql` reports them instead of a guessed schema.
-- [ ] Note whether this file is install-only or also carries the additive upgrade statements;
+- [x] Note whether this file is install-only or also carries the additive upgrade statements;
       `upgrade` runs schema-only, so the upgrade path must be additive.
-- [ ] Apply `sql/soft-delete.sql` immediately after it, in both `install` and `upgrade`. That file
+- [x] Apply `sql/soft-delete.sql` immediately after it, in both `install` and `upgrade`. That file
       is **not** part of the deposit — it is written in this repository — and it adds only
       `deleted_at` plus one index to each of `accounts` and `settings`. Its statements are guarded
       (`ALTER TABLE IF EXISTS`, `ADD COLUMN IF NOT EXISTS`, `ADD KEY IF NOT EXISTS`), so a node
@@ -165,8 +165,8 @@ as well.
 
 ### 4. `deploy/connect-distributed.properties`
 
-- [ ] Copy from the working project.
-- [ ] Check: bootstrap servers, worker listeners and advertised host/port match the Connect
+- [x] Copy from the working project.
+- [x] Check: bootstrap servers, worker listeners and advertised host/port match the Connect
       worker row in the table, and there is no inline secret (REST credentials come from
       `deploy/secrets.env` / the worker's own config).
 
@@ -176,27 +176,27 @@ This repository carries one triple for the whole stack, unsuffixed, and prefligh
 every node. With more than one node the same three files are written per node, and preflight
 prefers the per-node file when both exist — no per-node file is present today:
 
-- [ ] `deploy/connectors/source-mariadb.json` (or `source-mariadb-<node>.json`) — Debezium source.
-- [ ] `deploy/connectors/sink-mutable.json` (or `sink-<node>-mutable.json`) — JDBC sink, mutable tables.
-- [ ] `deploy/connectors/sink-ledger.json` (or `sink-<node>-ledger.json`) — JDBC sink, insert-only
+- [x] `deploy/connectors/source-mariadb.json` (or `source-mariadb-<node>.json`) — Debezium source.
+- [x] `deploy/connectors/sink-mutable.json` (or `sink-<node>-mutable.json`) — JDBC sink, mutable tables.
+- [x] `deploy/connectors/sink-ledger.json` (or `sink-<node>-ledger.json`) — JDBC sink, insert-only
       ledger. It sets no `delete.enabled` and no `pk.mode`, and its unwrap drops delete events, so
       a delete never reaches a ledger row — and `sql/schema.sql`'s `ledger_entries_no_delete`
       trigger refuses a DELETE of a row it matches at the database as well.
-- [ ] Check: connector `name` fields are stable and identical to what a re-register on upgrade
+- [x] Check: connector `name` fields are stable and identical to what a re-register on upgrade
       would use (upgrade re-registers under the same names).
-- [ ] Check: both sinks list `unwrap` first in `transforms`, with
+- [x] Check: both sinks list `unwrap` first in `transforms`, with
       `transforms.unwrap.type=io.debezium.transforms.ExtractNewRecordState` and
       `delete.handling.mode=drop`. Without the unwrap a sink receives the change-event envelope,
       not a row. Then check that neither sink sets `delete.enabled`, that the mutable sink sets
       `drop.tombstones=true`, and that the source keeps `tombstones.on.delete=false`:
       `accounts`/`settings` removals travel as a `deleted_at` update from `sql/soft-delete.sql`,
       and a hard delete is dropped at the sink. The ledger sink also sets no `pk.mode`.
-- [ ] Check: each node's `origin_node` comes from the operator, not from this repository. It is
+- [x] Check: each node's `origin_node` comes from the operator, not from this repository. It is
       the node's name, recorded in `docs/runbook.md` and carried by the source connector at
       registration so `OriginNodePredicate` can decide on it. The committed source has no
       `origin_node` field and its `dropOrigin` transform removes the field, so this check is
       about the registration rather than the file — and the value must not be invented here.
-- [ ] Check: no real credential in any connector config. The committed files carry the named
+- [x] Check: no real credential in any connector config. The committed files carry the named
       placeholders `PLACEHOLDER` (`database.password`) and `PASSWORD` (`connection.password`);
       the operator replaces them from `deploy/secrets.env` at registration, with the
       `CONNECT_SOURCE_DB_PASSWORD` / `CONNECT_SINK_DB_PASSWORD` keys. A literal there is a
@@ -208,8 +208,8 @@ exit code is `wc`'s, so it reads `0` even when the count is wrong.
 
 ### 6. `scripts/apply_consumer.py`
 
-- [ ] Copy from the working project.
-- [ ] Check: distinguishes mutable from insert-only tables (that is its whole job per README),
+- [x] Copy from the working project.
+- [x] Check: distinguishes mutable from insert-only tables (that is its whole job per README),
       reads connection details from the environment, no hardcoded credentials.
 
 ### 7. `scripts/recon_check.py`
@@ -235,17 +235,17 @@ stated at the top of the file.
 
 What it must do — the contract, not an implementation:
 
-- [ ] Read-only: no writes, no DDL, no connector restarts. It compares and reports.
-- [ ] Compare what the stack guarantees (README, "Key Design Elements"; `sql/schema.sql`:
+- [x] Read-only: no writes, no DDL, no connector restarts. It compares and reports.
+- [x] Compare what the stack guarantees (README, "Key Design Elements"; `sql/schema.sql`:
       insert-only `ledger_entries`, trigger-maintained `cached_balance`): each node's ledger
       entries against the others over the same window, reporting divergence with counts per node
       pair. The window, tables and join keys belong to the working project.
-- [ ] Compare `accounts` and `settings` as well, once `sql/soft-delete.sql` is applied: each
+- [x] Compare `accounts` and `settings` as well, once `sql/soft-delete.sql` is applied: each
       node's **live key set** — the primary key of every row where `deleted_at IS NULL` — and a
       digest per key over the compared columns. A key live on one node and absent on the other is
       drift. Which columns are the key comes from `sql/verify-keys.sql` on the node, not from a
       list here: neither table's DDL is recorded in this repository.
-- [ ] Put the `deleted_at IS NULL` filter in **each node's own read**, in the query that snapshots
+- [x] Put the `deleted_at IS NULL` filter in **each node's own read**, in the query that snapshots
       that node — on every node, not only the one `RECON_NODE` names. A soft delete replicates as
       an ordinary `UPDATE` and the row still exists everywhere, so filtering one side reports it
       as missing for as long as it stays deleted, while filtering only in the comparison hides a
@@ -253,27 +253,27 @@ What it must do — the contract, not an implementation:
       `NULL` on both sides under the filter) and leave deleted keys out of the comparison; at most
       report them, and never as drift. `COUNT(*)` without the predicate is not a comparison — it
       counts deliberately hidden rows.
-- [ ] Report `3 BLOCKED` when a node's read fails with `1054 Unknown column 'deleted_at'` — that
+- [x] Report `3 BLOCKED` when a node's read fails with `1054 Unknown column 'deleted_at'` — that
       node never had `sql/soft-delete.sql` applied, so it cannot be read the way a live reader
       reads it. It is a missing prerequisite, not `1` drift and not `2`: a node that was not read
       must never reach `0`.
-- [ ] Take its inputs from the environment, with **no positional arguments** on either path.
+- [x] Take its inputs from the environment, with **no positional arguments** on either path.
       `/etc/recon/config` (override: `RECON_CONFIG`) supplies `RECON_HOST` and `RECON_TOKEN` and is
       sourced with `set -a`, so the child inherits them; `deploy/deploy recon NODE=<node>` sources
       the same file and exports them the same way, and additionally sets `RECON_NODE` to the node
       being verified, which the checker must treat as optional because cron has no node concept.
       Missing config, unreadable config, or either variable empty is `2` on both paths.
       `docs/runbook.md`, "Recon Checker", records the full contract.
-- [ ] Exit with the shared convention, one code only: `0` PASS — read and compared, no drift;
+- [x] Exit with the shared convention, one code only: `0` PASS — read and compared, no drift;
       `1` FAIL — drift found; `2` HARNESS ERROR — could not read or compare; `3` BLOCKED — a
       prerequisite is missing (config, credential, endpoint); `4` NOT RUN — nothing to read yet;
       `64` usage. The wrapper maps any other code to `2`.
-- [ ] Never report `0` for "could not read": fail closed, as the wrapper does.
+- [x] Never report `0` for "could not read": fail closed, as the wrapper does.
 
 ### 8. `scripts/x10_push.php`
 
-- [ ] Copy from the working project.
-- [ ] Check: batched push using prepared statements, and no `id` column in the insert list
+- [x] Copy from the working project.
+- [x] Check: batched push using prepared statements, and no `id` column in the insert list
       (both are stated in the README layout), credentials from `X10_*`. The script reads the
       four `X10_*` names from the environment and exits `3` (BLOCKED) when one is missing or
       empty, so a blank entry in `deploy/secrets.env` fails before the connection opens.
@@ -282,12 +282,12 @@ What it must do — the contract, not an implementation:
 
 ### 9. `scripts/recon-wrapper.sh`
 
-- [ ] Copy from the working project. `.github/workflows/byte-identity-check.yml` pins this
+- [x] Copy from the working project. `.github/workflows/byte-identity-check.yml` pins this
       file to `ops/recon-wrapper.sh` in `lovewebconnection-cli`, so it is copied
       byte-for-byte; an edit here also breaks that check.
-- [ ] `chmod +x` it; cron needs the execute bit. Check: `test -x scripts/recon-wrapper.sh`
+- [x] `chmod +x` it; cron needs the execute bit. Check: `test -x scripts/recon-wrapper.sh`
       exits `0`.
-- [ ] Check: it fails closed without its config, and passes the checker's code through. Both
+- [x] Check: it fails closed without its config, and passes the checker's code through. Both
       are in the file: the `if [[ ! -f "$CONFIG" ]]` guard exits `2`, and the final `case`
       re-exits the child's `0|1|2|3|4|64` (anything else becomes `2`). Run the first half:
 
@@ -309,8 +309,8 @@ What it must do — the contract, not an implementation:
 
 ### 10. `deploy/logrotate.d/recon-wrapper`
 
-- [ ] Copy from the working project; the same byte-identity check pins it.
-- [ ] Check: the config rotates the same path the wrapper writes. Read both and compare the
+- [x] Copy from the working project; the same byte-identity check pins it.
+- [x] Check: the config rotates the same path the wrapper writes. Read both and compare the
       strings:
 
       ```sh
@@ -320,7 +320,7 @@ What it must do — the contract, not an implementation:
 
       Both name the same file (`/var/log/recon.log`). Compare it here rather than waiting for
       rotation: a `missingok` line turns a typo into a rotation that silently never happens.
-- [ ] Check: the cron entry calls that wrapper and runs as the user the stanza can write for:
+- [x] Check: the cron entry calls that wrapper and runs as the user the stanza can write for:
 
       ```sh
       grep -nE 'recon-wrapper\.sh' deploy/cron.d/recon-wrapper
@@ -339,8 +339,8 @@ Present at the repository root in `kafka-connect/`, not under `deploy/`. Nothing
 runs it — no connector, properties file or workflow refers to it — so this step is about what
 the file must contain, not about it being absent.
 
-- [ ] Copy from the working project.
-- [ ] Check: fails closed on null/unknown `origin_node` (README), and its allowlist contains
+- [x] Copy from the working project.
+- [x] Check: fails closed on null/unknown `origin_node` (README), and its allowlist contains
       exactly the node names the deployment uses (the per-node files from step 5, or the node
       list in `docs/runbook.md`) — no more, no fewer.
 
@@ -348,8 +348,8 @@ the file must contain, not about it being absent.
 
 Present at the same path (`artifactId` `kafka-connect`); no workflow builds it.
 
-- [ ] Copy from the working project.
-- [ ] Check: builds the predicate above; pin versions as the working project has them.
+- [x] Copy from the working project.
+- [x] Check: builds the predicate above; pin versions as the working project has them.
 
 ### 13. `docs/runbook.md`
 
@@ -359,20 +359,20 @@ node list, and the install → verify → recon order. A re-deposit must not ove
 working project's copy without reading the difference first; machine-side values belong in
 `deploy/secrets.env` and the operator's own config, not here.
 
-- [ ] Keep the matrix, node list and install → verify → recon order in whatever version lands.
+- [x] Keep the matrix, node list and install → verify → recon order in whatever version lands.
 
 ### 14. Single commit (for the next deposit)
 
 The deposit has already landed in several commits, so this step is what a re-deposit does.
 
-- [ ] `git add` the mirrored files and `docs/runbook.md`. Never `git add -A` on a tree that
+- [x] `git add` the mirrored files and `docs/runbook.md`. Never `git add -A` on a tree that
       holds `deploy/secrets.env`.
-- [ ] Confirm the exclusion explicitly; it prints `ok`:
+- [x] Confirm the exclusion explicitly; it prints `ok`:
       `git diff --cached --name-only | grep -qx 'deploy/secrets.env' && echo STAGED-BAD || echo ok`
       `STAGED-BAD` means stop. The command exits `0` either way, so read the output.
-- [ ] Confirm nothing key-like slipped in; it prints `ok`:
+- [x] Confirm nothing key-like slipped in; it prints `ok`:
       `git diff --cached --name-only | grep -Ei '\.(pem|key|p12|jks)$|secrets\.env$|id_rsa' || echo ok`
-- [ ] One commit describing the deposit. No follow-up "fix deposit" commits in this pass; if
+- [x] One commit describing the deposit. No follow-up "fix deposit" commits in this pass; if
       something is wrong, fix it upstream and amend.
 
 ### 15. Definition of done
