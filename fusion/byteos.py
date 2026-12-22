@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -22,7 +23,7 @@ VERSION = "1.1.0"
 AUTOSAVE_LINE = "\x1dBYTEOS_AUTOSAVE\x1d"
 STATE_MARKER = b"\x1dBYTEOS_STATE\x1d"
 DEFAULT_PROMPT = b"root@byteos:/home/root$ "
-RESTORED_LINE = b"State restored.\n"
+RESTORED_LINE = re.compile(rb"State restored\.\r?\n")
 
 
 def locate_paths() -> tuple[bool, Path, Path]:
@@ -135,12 +136,12 @@ class OutputFilter:
         data = self.pending + chunk
         self.pending = b""
         if self.skip_until is not None:
-            index = data.find(self.skip_until)
-            if index < 0:
-                keep = len(self.skip_until) - 1
+            match = self.skip_until.search(data)
+            if match is None:
+                keep = len(b"State restored.\r")
                 self.pending = data[-keep:] if len(data) > keep else data
                 return b""
-            data = data[index + len(self.skip_until):]
+            data = data[match.end():]
             self.skip_until = None
             self.restored_seen = True
         return self._process(data)

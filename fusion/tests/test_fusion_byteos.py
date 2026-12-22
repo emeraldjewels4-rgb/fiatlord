@@ -80,6 +80,18 @@ def state_from_output(output: str) -> str:
 
 
 class ByteOSTest(unittest.TestCase):
+    def test_restore_marker_across_pipe_reads(self) -> None:
+        from fusion.byteos import OutputFilter
+
+        for newline in (b"\n", b"\r\n"):
+            stream = b"startup\nState restored." + newline + b"ready"
+            for split in range(len(stream) + 1):
+                with self.subTest(newline=newline, split=split):
+                    output = OutputFilter(restoring=True)
+                    forwarded = output.feed(stream[:split]) + output.feed(stream[split:])
+                    self.assertEqual(forwarded + output.finish(), b"ready")
+                    self.assertTrue(output.restored_seen)
+
     def test_source_and_bytecode_match(self) -> None:
         stdin = "\necho bytecode > /tmp/check.txt\n\ncat /tmp/check.txt\nexit\n"
         source = run_fusion([str(BYTEOS)], stdin)
@@ -567,9 +579,8 @@ class ByteOSInstallTest(unittest.TestCase):
             )
             self.assertFalse(prefix.exists())
 
-            fake_bin = directory / "fake where"
+            fake_bin = directory / "empty path"
             fake_bin.mkdir()
-            (fake_bin / "where.cmd").write_text("@exit /b 1\n", encoding="ascii")
             cmd_env = clean_environment()
             cmd_env["PATH"] = str(fake_bin)
             comspec = os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")

@@ -2,19 +2,19 @@
 setlocal
 set "SCRIPT=%~dp0install.py"
 
-where py >nul 2>nul
+"%SystemRoot%\System32\where.exe" py >nul 2>nul
 if errorlevel 1 goto try_python
 py -3 "%SCRIPT%" %*
 exit /b %ERRORLEVEL%
 
 :try_python
-where python >nul 2>nul
+"%SystemRoot%\System32\where.exe" python >nul 2>nul
 if errorlevel 1 goto try_python3
 python "%SCRIPT%" %*
 exit /b %ERRORLEVEL%
 
 :try_python3
-where python3 >nul 2>nul
+"%SystemRoot%\System32\where.exe" python3 >nul 2>nul
 if errorlevel 1 goto missing
 python3 "%SCRIPT%" %*
 exit /b %ERRORLEVEL%
