@@ -33,7 +33,7 @@ public static class Runner
 
         try
         {
-            Run(File.ReadAllBytes(args[0]));
+            Run(File.ReadAllBytes(args[0]), Console.In, Console.Out);
             return 0;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or
@@ -143,7 +143,7 @@ public static class Runner
         }
     }
 
-    private static void Run(byte[] data)
+    public static void Run(byte[] data, TextReader input, TextWriter output)
     {
         if (data.Length < 4)
             throw new InvalidDataException("truncated bytecode");
@@ -395,7 +395,7 @@ public static class Runner
                     break;
                 }
                 case 5: // PRINT
-                    Console.WriteLine(Text(Pop()));
+                    output.WriteLine(Text(Pop()));
                     break;
                 case 6: // LOAD_U16
                 {
@@ -769,11 +769,11 @@ public static class Runner
                     string prompt = Text(Pop());
                     if (!string.IsNullOrEmpty(prompt))
                     {
-                        Console.Write(prompt);
-                        Console.Out.Flush();
+                        output.Write(prompt);
+                        output.Flush();
                     }
                     string line;
-                    try { line = Console.In.ReadLine(); }
+                    try { line = input.ReadLine(); }
                     catch { line = null; }
                     Push(line);
                     break;

@@ -134,6 +134,29 @@ dotnet fusion/native/managed/CSharp/bin/Release/net8.0/Fusion.Bytecode.CSharp.dl
 bun fusion/js/fus1-vm.ts build/polyglot/program.fbc
 ```
 
+
+### Desktop and phone runners
+
+The release workflow builds a portable Linux x64 archive and a Windows x64
+ZIP. Extract the archive into a new directory. Run
+`./fusion-runner hello.fbc` on Linux or `.\fusion-runner.exe hello.fbc`
+in PowerShell. Both should print `42`. Use `byteos.fbc` to boot ByteOS.
+
+To upgrade, extract the newer runner beside the old one, open an existing
+`.fbc` with it, and switch to the new executable after checking its output.
+The runner accepts legacy FUS1 and FUS2 version 1 files. A future format
+version requires a runner that implements it. To upgrade a program, compile
+its Fusion source with `fusion program.fusion --emit-bytecode program.fbc`
+and open that file with the runner.
+
+The Android and iOS projects in `fusion/native/mobile` use the shared .NET
+runner. Enter any program input, then tap **Open and run a bytecode file** and
+choose a local `.fbc`. Picking a newer file runs that version. The release
+workflow builds an Android ARM64 debug app and an iOS ARM64 simulator app.
+Public device builds require the publisher's registered application IDs,
+signing configuration and increasing build numbers. The debug ID is for local
+testing only.
+
 `fusion/examples/quantum.fusion` is a classical state-vector simulation of a
 Bell circuit. It uses only the normal Fusion interpreter and does not claim to
 run on quantum hardware. `fusion/examples/green_dragon.fusion` is a
