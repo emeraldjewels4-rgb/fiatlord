@@ -20,9 +20,17 @@ Two implementations, the same two checks in the same order: `deploy/deploy gate`
 
 1. **Selftests** — `python3 -m pytest scripts/test_coins_check.py -v`. The shell path skips this
    with `4` when `pytest` cannot be imported, and names the reason.
-2. **Coins** — `scripts/coins_check.py --coins-check --json`. The shell path treats
-   "unreadable-timestamp with no source" (no timestamp provider configured) as `4 NOT RUN` and
-   uses any other code as-is; `gate.py` passes the checker no data at all, so its coins step is `2`.
+2. **Coins** — both implementations fetch the live endpoint named by `COINS_URL` (default
+   `https://fiatgod.x10.mx/api/web9999/coins.php`) and hand its HTTP status and body to
+   `scripts/coins_check.py --coins-check` with `--http-status` and `--response-body`. They also
+   read the age from the body (`age_seconds`, or `read_at` against the body `ts`/Date header) and
+   pass `--server-age` when present. Timeout: `COINS_TIMEOUT`, default 10 s. An endpoint that
+   cannot be reached is `3 BLOCKED` in both. `COINS_HTTP_STATUS` and `COINS_RESPONSE_BODY` supply
+   the same input without a network request for the offline decision-table test.
+
+   The shell path still treats "unreadable-timestamp with no source" (no timestamp provider
+   configured) as `4 NOT RUN` and uses any other code as-is; `gate.py` keeps `2` for that reading
+   because its step ran but had no usable timestamp.
 
 A step whose script is absent is not skipped: both implementations test for the file first and
 report `2 HARNESS ERROR` naming the path, because `4` ranks below a failure and would let the
@@ -59,8 +67,9 @@ Two modes — signed attestation (preferred) and legacy numeric age:
   64 hex characters → `2`, shard not allowed → `3`.
 - **Legacy**: age from `--server-age`, else `--db-updated-at` against `--response-date`, else
   `COINS_LOCAL_AGE`.
-- The script never contacts a host. Status and body are handed to it (`--http-status`,
-  `--response-body`).
+- The script never contacts a host. The pre-deploy gate fetches the live endpoint and hands it
+  the HTTP status and body (`--http-status`, `--response-body`) plus the age it reads from the
+  body (`--server-age`).
 
 Exit codes:
 
@@ -78,8 +87,24 @@ and `0` is a valid age (fresh). JSON statuses emitted are exactly `fresh`, `stal
 with `refresh_configured: false`, never plain `stale`.
 
 ## Node Provisioning
+### Debian one-server path
+`deploy/install-debian-one-file.sh` installs MariaDB, Kafka (single-node KRaft), Kafka Connect,
+the Debezium and JDBC plugins, the schema, and the three `linux` connectors on one Debian server.
+Run `sudo bash deploy/install-debian-one-file.sh --check` first to check the prerequisites
+without changing the server, then run the same file without `--check`. If `MYSQL_USER`,
+`MYSQL_PASSWORD` and `SSH_HOSTING_LINK` are exported, the installer uses those values and skips
+the username, password and SSH link prompts. If `MYSQL_PASSWORD` is unset or empty, the
+installer asks for the database password without echo and asks for it a second time to confirm.
+
+Prerequisites: Debian 11 or later (64-bit), root login, running systemd, 2 CPU cores, 2 GB RAM
+minimum (4 GB recommended), 4 GB free disk under `/opt` and `/var/lib`, and free ports `3306`,
+`9072`, `9073` and `8083`. The installer stops before changing anything when a check fails.
+
 ### MariaDB per node
 Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTIONS.md`.
+`bootstrap-deploy.sh` creates the database and applies the required grants for `MYSQL_USER`
+before it applies the schema files, so install works on a fresh MariaDB server. The user
+account itself must already exist.
 
 - Apply `sql/soft-delete.sql` after `sql/schema.sql` on every node: it adds `deleted_at` and an
   index to `accounts` and `settings`, leaves their other columns and keys alone, and is guarded,
@@ -96,9 +121,11 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   comparison instead of comparing two empty strings.
 
 - Database `fiatgodx_scan`, user `'scan'@'%'`.
-- Grants: the documented pair is `SELECT, INSERT, UPDATE ON fiatgodx_scan.*` **and**
-  `REPLICATION SLAVE, REPLICATION CLIENT ON *.*`. The replication pair is what Debezium's binlog
-  reader needs; a host granted only the first line leaves the source connector unable to read.
+- Grants: the documented sets are `SELECT, INSERT, UPDATE, LOCK TABLES ON fiatgodx_scan.*`
+  **and** `RELOAD, REPLICATION SLAVE, REPLICATION CLIENT ON *.*`. The replication pair is what
+  Debezium's binlog reader needs; `LOCK TABLES` and `RELOAD` let the source take its snapshot
+  locks. A host granted only the first line leaves the source connector unable to read or
+  snapshot.
 - `ledger_entries` holds insert-only rows (the `ledger_entries_no_delete` trigger below
   enforces it): `BIGINT AUTO_INCREMENT` primary key,
   `origin_node ENUM('windows','linux','x10')`, indexes on origin and timestamp.
@@ -127,19 +154,21 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 ### Kafka Connect
 - `deploy/connect-distributed.properties` is a placeholder, not a 3-node worker config: a single
   `member.id=connect-1`, `bootstrap.servers=localhost:9072`, and keys no Connect worker reads
-  (`file.list.class`, `drop.origin.node.*`, `route.*`, `dlq.topic.name`). Nothing in this
-  repository has run it against a cluster.
-- Source `deploy/connectors/source-mariadb.json` applies `RemoveField$SPECIFIED` to
-  `origin_node` — it strips the field from every event; it does **not** drop another node's
-  events. Its `database.history.kafka.topic` is `"schema-changes fiatgodx"`, which contains a
-  space and is not a legal topic name.
-- Sinks: `sink-ledger.json` uses `insert.mode: insert` on `fiatgodx.ledger_entries`;
-  `sink-mutable.json` uses `insert.mode: upsert` on `fiatgodx.accounts`/`fiatgodx.settings` with
-  `pk.mode: record_key` and an empty `pk.fields` (every field of the record key), which `upsert`
-  requires. Both select their topics with `topics`: the JDBC sink has no `table.whitelist` (that
-  is a source-side property). Both run `ExtractNewRecordState` first — the JDBC sink has no
-  `before`/`after`/`op` columns, so the envelope has to come off — and then RegexRouter
-  transforms that strip a `fiatgodx.` prefix.
+  (`file.list.class`, `route.*`, `dlq.topic.name`). Nothing in this repository has run it
+  against a cluster.
+- The connector files are per node for `windows`, `linux` and `x10`:
+  `source-mariadb-<node>.json`, `sink-<node>-mutable.json`, `sink-<node>-ledger.json`.
+- Each source keeps `origin_node`, sets a unique `database.server.id` (`10006`, `10063`,
+  `10010`), uses its own `topic.prefix` (`fiatgodx.<node>`), and filters events with the `Filter`
+  SMT plus `OriginNodePredicate` configured with `origin.node=<node>`. The predicate fails closed
+  on null or unknown origins and reads the value from a Debezium `after`/`before` envelope or a
+  flat record.
+- Sinks: each `sink-<node>-ledger.json` uses `insert.mode: insert` on topics matching
+  `fiatgodx\..*\.ledger_entries`; `sink-<node>-mutable.json` uses `insert.mode: upsert` on
+  topics matching `fiatgodx\..*\.(accounts|settings)` with `pk.mode: record_key` and an empty
+  `pk.fields` (every field of the record key), which `upsert` requires. Both run
+  `ExtractNewRecordState` first — the JDBC sink has no `before`/`after`/`op` columns, so the
+  envelope has to come off — and then a RegexRouter that names the target table.
 - Tombstones are off at the source (`tombstones.on.delete: false`) and neither sink sets
   `delete.enabled`. Debezium still emits the delete event, and that event carries the deleted
   row's **before-image**; `transforms.unwrap.delete.handling.mode: drop` in both sinks discards
@@ -156,7 +185,7 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
     reconciliation sees as a row that should have gone.
   - A reader that does not filter `deleted_at IS NULL` sees the row. Every reader on every node
     needs that filter; filtering on one side only turns a soft delete into phantom drift.
-  - `sink-mutable.json` keeps `insert.mode: upsert` with `pk.mode: record_key` and an empty
+  - `sink-<node>-mutable.json` keeps `insert.mode: upsert` with `pk.mode: record_key` and an empty
     `pk.fields`, which `upsert` requires. Re-creating a soft-deleted row **revives** it rather than
     failing: the row still holds its unique key, so the upsert clears `deleted_at`.
   - `ledger_entries` gets no `deleted_at`, and a ledger row cannot be deleted:
@@ -164,7 +193,7 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
     with SQLSTATE 45000.
     A wrong entry is corrected by inserting a reversal row (`amount = -original_amount`), which
     `balance_after_insert` applies.
-  - `sink-ledger.json` stays insert-only on purpose (`insert.mode: insert`, neither
+  - `sink-<node>-ledger.json` stays insert-only on purpose (`insert.mode: insert`, neither
     `delete.enabled` nor `pk.mode`), so a re-delivered value record fails as a duplicate-key error
     that stops the task (loud, with no DLQ configured) instead of silently overwriting an audit row
     the way an `upsert` would.
@@ -208,12 +237,10 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `errors.tolerance` or `errors.deadletterqueue.topic.name` — so any record-level error still
   stops the task.
 - None of the connector section above has run against a Connect worker.
-- `kafka-connect/OriginNodePredicate.java` is source only, and not wired in: no connector or
-  properties file references it (the properties' `drop.origin.node.*` point at `RemoveField`),
-  it uses `Map`, `Configured` and `Config` that it never imports, and `pom.xml` names a main
-  class in a package the file does not declare and has no `src/main/java` tree, so Maven builds
-  nothing from it. Its logic does fail closed on a null/unknown origin and honours
-  `drop.origin.node` (default `none` = drop nothing).
+- `kafka-connect/OriginNodePredicate.java` implements the Kafka Connect `Predicate` interface
+  in package `org.fiatgodx.kafka.connect`; `pom.xml` supplies `connect-api` and
+  `connect-transforms` so Maven can compile it. It is wired into every per-node source connector.
+  The package has not been compiled in this workspace (no Java/Maven installed here).
 
 ### Scripts & Configs
 - `scripts/apply_consumer.py` — per-record apply: `INSERT IGNORE` for `ledger_entries`,
@@ -297,9 +324,10 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 ## Web9999
 - Nothing in this repository serves, models or tests web9999: there is no route, handler or
   fixture for `/api/web9999/coins`, so its behaviour cannot be checked from here.
-- What this repository does define is the consumer side: `scripts/coins_check.py` is handed an
-  HTTP status and body, and treats `503` whose body contains "refresh is not configured" as
-  `blocked`. Whatever serves that 503 is outside this repository.
+- What this repository does define is the consumer side: the pre-deploy gate fetches the live
+  `COINS_URL` endpoint and hands `scripts/coins_check.py` its HTTP status and body. The checker
+  treats `503` whose body contains "refresh is not configured" as `blocked`. Whatever serves
+  that endpoint is outside this repository.
 - Earlier revisions of this checklist recorded a live response (`stale: true`, age ~92157 s).
   That was one host's observation, not a property of the code, and cannot be reproduced from
   this repository.
@@ -313,10 +341,9 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - An explorer probe — out of scope for the gate, which runs selftests and coins only: this
   repository has no endpoint or payload contract to test against, and a stub that always passes
   would be a verdict nothing produced
-- Hand the coins check a live status/body — the gate supplies neither today
 - Cross-node `id` allocation — the schema has no offset or UUID strategy
-- Kafka Connect: a real 3-node worker config, DLQ/`errors.*` settings, origin filtering as
-  intended rather than `RemoveField`, and JDBC sink primary-key config
+- Kafka Connect: a real 3-node worker config, DLQ/`errors.*` settings, and JDBC sink
+  primary-key config
 - Make `scripts/apply_consumer.py` and `scripts/x10_push.php` runnable
 - Web9999 shard canvas
 - .env CRLF normalization
