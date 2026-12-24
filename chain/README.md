@@ -224,7 +224,10 @@ The endpoint is unauthenticated and has per-IP rate limits: reads default to
 to 20/minute (`CHAIN_EVM_RPC_SEND_RATE_LIMIT`). A limited call gets HTTP 429,
 `Retry-After` and JSON-RPC error `-32005`. Behind nginx the limiter keys on the
 last `X-Forwarded-For` entry, which nginx appends, so clients do not share one
-loopback bucket. Publish it through a reverse proxy such as nginx at
+loopback bucket. The proxy is trusted when it connects from loopback or from an
+address in `CHAIN_TRUSTED_PROXIES` (comma-separated; use the Docker bridge
+gateway such as `172.18.0.1` when nginx reaches a container through a published
+port). Publish it through a reverse proxy such as nginx at
 `/evm-rpc -> http://127.0.0.1:8546` (see [`deploy/MULTI-NODE.md`](deploy/MULTI-NODE.md)).
 
 ### Mining status
