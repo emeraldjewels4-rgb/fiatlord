@@ -67,6 +67,23 @@ sequence after import, and reconcile counts and balances before cutover.
 Cached balances are calculated on ledger insert. The startup script
 initializes a fresh ledger and does not import historical data.
 
+## Sync single-server files to the server
+
+`sync-single-server.sh` uploads only tracked files under this directory whose
+SHA-256 checksum differs on the server, then verifies every tracked file. It
+uses one shared SSH connection for all checks and uploads, so it does not open
+many SSH sessions at once.
+
+```sh
+./sync-single-server.sh
+```
+
+Defaults: host `administrator@93.127.143.110`, port 22, key
+`~/.ssh/loveriver_server`, remote directory
+`/home/administrator/fiatlord/database/deploy/single-server`. Override these
+with `SSH_HOST`, `SSH_PORT`, `SSH_KEY`, and `REMOTE_DIR`. The script does not
+touch `secrets.env`.
+
 ## Migrate the old MariaDB ledger
 
 `migrate_ledger.py` reads a MariaDB/phpMyAdmin SQL dump and loads
