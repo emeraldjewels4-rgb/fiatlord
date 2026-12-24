@@ -63,8 +63,8 @@ test("pays 1 NIGHTOWL far above the old cap when maxSupply is null", () => {
   assert.equal(blockRewardAt(config, 1_000_000, supply), 100_000_000n);
   assert.equal(
     blockRewardAt(defaultConfig(), 1_000_000, supply),
-    0n,
-    "the default cap still stops rewards, so the null is what changes this",
+    100_000_000n,
+    "the default config is uncapped too",
   );
 });
 

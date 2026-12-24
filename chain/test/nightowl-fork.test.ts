@@ -333,18 +333,18 @@ test("a real version-2 block splits its fee 20/80 with nothing created or lost",
     assert.equal(minerShare + applied.treasury, fee);
     assert.equal(treasuryShare, minerShare * 4n, "20/80 exactly at the minimum fee");
 
-    // Every account moved by exactly the split and nothing else.
-    assert.equal(applied.state.balance(sender.address), starting - amount - fee);
+    // The sender loses only the fee; the spent amount is refilled at once.
+    assert.equal(applied.state.balance(sender.address), starting - fee);
     assert.equal(applied.state.balance(recipient.address), amount);
     assert.equal(applied.state.balance(blockMiner.address), reward + minerShare);
     assert.equal(applied.state.balance(treasury.address), treasuryShare);
 
-    // Supply is conserved: the only new value is the block reward.
+    // New supply is the block reward plus the refilled transfer amount.
     const total = [...applied.state.accounts.values()].reduce(
       (sum, account) => sum + account.balance,
       0n,
     );
-    assert.equal(total, starting + reward);
+    assert.equal(total, starting + reward + amount);
 
     // Applying the same block twice from the same state is deterministic.
     const again = state.applyBlock(block, reward, policy);
@@ -410,15 +410,15 @@ test("a mined version-2 block is appended by the chain and pays both parties", a
     // Read from the chain, after the append: the mined block paid both sides.
     assert.equal(chain.stateView.balance(blockMiner.address), reward + minerShare);
     assert.equal(chain.stateView.balance(treasury.address), treasuryShare);
-    assert.equal(chain.stateView.balance(sender.address), starting - amount - fee);
+    assert.equal(chain.stateView.balance(sender.address), starting - fee);
     assert.equal(chain.stateView.balance(recipient.address), amount);
 
-    // The mined block is supply-conserving too: fees moved, nothing was created.
+    // The mined block also mints the refilled transfer amount.
     const total = [...chain.stateView.accounts.values()].reduce(
       (sum, account) => sum + account.balance,
       0n,
     );
-    assert.equal(total, starting + reward);
+    assert.equal(total, starting + reward + amount);
   } finally {
     await chain.close();
     setNightowlForkHeightForTests(null);

@@ -41,3 +41,37 @@ export function parseUnits(value: string): bigint {
   }
   return BigInt(value);
 }
+
+const FRACTION_DIGITS = 18;
+
+/** Parse a decimal text into base units of a coin with `decimals` places. */
+export function parseCoinAmount(text: string, decimals: number): bigint {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > FRACTION_DIGITS) {
+    throw new ChainError(`invalid decimals ${JSON.stringify(decimals)}`, "bad_amount");
+  }
+  const trimmed = text.trim();
+  const pattern = decimals === 0 ? /^(\d+)$/ : new RegExp(`^(\\d+)(?:\\.(\\d{0,${decimals}}))?$`);
+  const match = pattern.exec(trimmed);
+  if (!match) {
+    throw new ChainError(`invalid amount ${JSON.stringify(text)}`, "bad_amount");
+  }
+  const unit = 10n ** BigInt(decimals);
+  const whole = BigInt(match[1]!);
+  const fraction = (match[2] ?? "").padEnd(decimals, "0");
+  return whole * unit + BigInt(fraction || "0");
+}
+
+/** Format base units of a coin with `decimals` places. Trailing zeros are not printed. */
+export function formatCoinAmount(units: bigint, decimals: number): string {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > FRACTION_DIGITS) {
+    throw new ChainError(`invalid decimals ${JSON.stringify(decimals)}`, "bad_amount");
+  }
+  if (decimals === 0) return units.toString();
+  const negative = units < 0n;
+  const absolute = negative ? -units : units;
+  const unit = 10n ** BigInt(decimals);
+  const whole = absolute / unit;
+  const fraction = (absolute % unit).toString().padStart(decimals, "0").replace(/0+$/, "");
+  const body = fraction.length > 0 ? `${whole}.${fraction}` : `${whole}`;
+  return negative ? `-${body}` : body;
+}

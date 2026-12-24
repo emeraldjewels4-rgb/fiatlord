@@ -107,19 +107,16 @@ test("consecutive mined version-2 blocks keep paying the 20/80 split", async () 
     // Cumulative: two blocks, two rewards, two splits.
     assert.equal(minerAfterSecond, reward1 + reward2 + minerShare * 2n);
     assert.equal(treasuryAfterSecond, treasuryShare * 2n);
-    assert.equal(
-      chain.stateView.balance(sender.address),
-      starting - amount - fee - secondAmount - fee,
-    );
+    assert.equal(chain.stateView.balance(sender.address), starting - fee - fee);
     assert.equal(chain.stateView.balance(recipient.address), amount);
     assert.equal(chain.stateView.balance(secondRecipient.address), secondAmount);
 
-    // Both blocks together create only their two rewards.
+    // Both blocks together add their rewards plus the refilled transfer amounts.
     const total = [...chain.stateView.accounts.values()].reduce(
       (sum, account) => sum + account.balance,
       0n,
     );
-    assert.equal(total, starting + reward1 + reward2);
+    assert.equal(total, starting + reward1 + reward2 + amount + secondAmount);
   } finally {
     await chain.close();
     setNightowlForkHeightForTests(null);

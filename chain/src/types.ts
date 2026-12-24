@@ -1,23 +1,38 @@
 /** Wire and storage types. Everything here is JSON-safe so it can be hashed or sent over P2P. */
 
+/** The chain's native coin. Transactions without `coin` move NIGHTOWL. */
+export const NATIVE_SYMBOL = "NIGHTOWL";
+/** Coin symbols are upper-case letters and digits, 2 to 12 characters. */
+export const COIN_SYMBOL_PATTERN = /^[A-Z0-9]{2,12}$/;
+
 export interface Tx {
   version: number;
   from: string;
   to: string;
   /** integer units, decimal string */
   amount: string;
-  /** integer units, decimal string */
+  /** integer units, decimal string; always paid in NIGHTOWL */
   fee: string;
   nonce: number;
   /** ms since epoch */
   timestamp: number;
   memo?: string;
+  /** Genesis coin symbol, e.g. "ZPC". Absent means the native NIGHTOWL coin. */
+  coin?: string;
+  /**
+   * Signature scheme. Absent means ed25519 (unchanged from earlier versions).
+   * "secp256k1" lets an EVM-style owner sign with its 0x key (personal_sign).
+   */
+  scheme?: "secp256k1";
 }
 
 export interface SignedTx extends Tx {
-  /** raw ed25519 public key, hex; must hash to `from` */
+  /**
+   * Public key hex: 32-byte ed25519 key by default, or 64-byte uncompressed
+   * secp256k1 point (without the 0x04 prefix) when scheme is "secp256k1".
+   */
   publicKey: string;
-  /** ed25519 signature over the canonical unsigned transaction, hex */
+  /** Signature over the canonical unsigned transaction, hex. */
   signature: string;
 }
 

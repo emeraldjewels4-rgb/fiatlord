@@ -18,7 +18,16 @@ import {
 } from "./crypto.ts";
 import { canonicalJson, compactObject, isJsonObject } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import {
+  addressFromSecp256k1PublicKey,
+  SECP256K1_PUBLIC_KEY_PATTERN,
+  SECP256K1_SIGNATURE_PATTERN,
+  secp256k1PublicKeyFromPrivate,
+  signSecp256k1Message,
+  verifySecp256k1Message,
+} from "./secp256k1.ts";
 import type { State } from "./state.ts";
+import { COIN_SYMBOL_PATTERN, NATIVE_SYMBOL } from "./types.ts";
 import type { SignedTx, Tx } from "./types.ts";
 import { isUnitString, parseUnits } from "./units.ts";
 
@@ -38,6 +47,8 @@ export function unsignedTx(tx: Tx | SignedTx): Record<string, unknown> {
     nonce: tx.nonce,
     timestamp: tx.timestamp,
     ...(memo === undefined ? {} : { memo }),
+    ...(tx.coin === undefined ? {} : { coin: tx.coin }),
+    ...(tx.scheme === undefined ? {} : { scheme: tx.scheme }),
   };
 }
 
@@ -56,6 +67,8 @@ export interface TransferInput {
   nonce: number;
   timestamp?: number;
   memo?: string;
+  /** Genesis coin symbol to move; absent means NIGHTOWL. The fee is always NIGHTOWL. */
+  coin?: string;
 }
 
 /** Build and sign a transfer for the key's own address. */
@@ -66,6 +79,9 @@ export function createTransaction(input: TransferInput, privateKey: string): Sig
   if (!isValidAddress(input.to)) throw new ChainError(`invalid recipient ${input.to}`, "bad_address");
   if (input.amount <= 0n) throw new ChainError("amount must be positive", "bad_amount");
   if (input.fee < 0n) throw new ChainError("fee cannot be negative", "bad_amount");
+  if (input.coin !== undefined && (!COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === NATIVE_SYMBOL)) {
+    throw new ChainError(`invalid coin ${JSON.stringify(input.coin)}`, "bad_coin");
+  }
 
   const tx: Tx = {
     version: TX_VERSION,
@@ -77,11 +93,48 @@ export function createTransaction(input: TransferInput, privateKey: string): Sig
     timestamp: input.timestamp ?? Date.now(),
   };
   if (input.memo) tx.memo = input.memo;
+  if (input.coin !== undefined) tx.coin = input.coin;
 
   return signTransaction(tx, privateKey);
 }
 
+/**
+ * Build and sign a transfer with a secp256k1 (EVM-style) private key.
+ * The signer's fl… address is derived from the key's 0x address body, so an
+ * account imported from ZipChain stays under the owner's control.
+ */
+export function createSecp256k1Transaction(input: TransferInput, privateKeyHex: string): SignedTx {
+  const publicKey = secp256k1PublicKeyFromPrivate(privateKeyHex);
+  const from = addressFromSecp256k1PublicKey(publicKey);
+
+  if (!isValidAddress(input.to)) throw new ChainError(`invalid recipient ${input.to}`, "bad_address");
+  if (input.amount <= 0n) throw new ChainError("amount must be positive", "bad_amount");
+  if (input.fee < 0n) throw new ChainError("fee cannot be negative", "bad_amount");
+  if (input.coin !== undefined && (!COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === NATIVE_SYMBOL)) {
+    throw new ChainError(`invalid coin ${JSON.stringify(input.coin)}`, "bad_coin");
+  }
+
+  const tx: Tx = {
+    version: TX_VERSION,
+    from,
+    to: input.to,
+    amount: input.amount.toString(),
+    fee: input.fee.toString(),
+    nonce: input.nonce,
+    timestamp: input.timestamp ?? Date.now(),
+    scheme: "secp256k1",
+  };
+  if (input.memo) tx.memo = input.memo;
+  if (input.coin !== undefined) tx.coin = input.coin;
+
+  const signature = signSecp256k1Message(txSigningPayload(tx), privateKeyHex);
+  return { ...unsignedTx(tx), publicKey, signature } as SignedTx;
+}
+
 export function signTransaction(tx: Tx, privateKey: string): SignedTx {
+  if (tx.scheme !== undefined) {
+    throw new ChainError("ed25519 signing does not accept a transaction scheme", "bad_scheme");
+  }
   const publicKey = publicKeyFromPrivate(privateKey);
   const from = addressFromPublicKey(publicKey);
   if (tx.from !== from) {
@@ -95,6 +148,15 @@ export function signTransaction(tx: Tx, privateKey: string): SignedTx {
 }
 
 export function verifyTransaction(tx: SignedTx): boolean {
+  if (tx.scheme === "secp256k1") {
+    return verifySecp256k1Message(
+      tx.from,
+      tx.publicKey,
+      txSigningPayload(tx),
+      tx.signature,
+    );
+  }
+  if ((tx.scheme as string | undefined) !== undefined) return false;
   if (!PUBLIC_KEY_PATTERN.test(tx.publicKey)) return false;
   if (addressFromPublicKey(tx.publicKey) !== tx.from) return false;
   return verify(tx.publicKey, txSigningPayload(tx), tx.signature);
@@ -136,13 +198,44 @@ export function parseSignedTx(input: unknown): SignedTx {
     memo = input.memo;
   }
 
+  let coin: string | undefined;
+  if (input.coin !== undefined) {
+    if (typeof input.coin !== "string" || !COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === NATIVE_SYMBOL) {
+      throw new ChainError("transaction.coin is not a valid coin symbol", "bad_coin");
+    }
+    coin = input.coin;
+  }
+
+  let scheme: "secp256k1" | undefined;
+  if (input.scheme !== undefined) {
+    if (input.scheme !== "secp256k1") {
+      throw new ChainError(
+        `unsupported transaction scheme ${JSON.stringify(input.scheme)}`,
+        "bad_scheme",
+      );
+    }
+    scheme = "secp256k1";
+  }
+
   const publicKey = input.publicKey;
   const signature = input.signature;
-  if (typeof publicKey !== "string" || !PUBLIC_KEY_PATTERN.test(publicKey)) {
-    throw new ChainError("transaction.publicKey must be 32 bytes of hex", "bad_key");
-  }
-  if (typeof signature !== "string" || !/^[0-9a-f]{128}$/.test(signature)) {
-    throw new ChainError("transaction.signature must be 64 bytes of hex", "bad_signature");
+  if (scheme === "secp256k1") {
+    if (typeof publicKey !== "string" || !SECP256K1_PUBLIC_KEY_PATTERN.test(publicKey)) {
+      throw new ChainError(
+        "transaction.publicKey must be 64 bytes of uncompressed secp256k1 point hex",
+        "bad_key",
+      );
+    }
+    if (typeof signature !== "string" || !SECP256K1_SIGNATURE_PATTERN.test(signature)) {
+      throw new ChainError("transaction.signature must be 65 bytes of hex", "bad_signature");
+    }
+  } else {
+    if (typeof publicKey !== "string" || !PUBLIC_KEY_PATTERN.test(publicKey)) {
+      throw new ChainError("transaction.publicKey must be 32 bytes of hex", "bad_key");
+    }
+    if (typeof signature !== "string" || !/^[0-9a-f]{128}$/.test(signature)) {
+      throw new ChainError("transaction.signature must be 64 bytes of hex", "bad_signature");
+    }
   }
 
   const tx: SignedTx = {
@@ -157,6 +250,8 @@ export function parseSignedTx(input: unknown): SignedTx {
     signature,
   };
   if (memo !== undefined) tx.memo = memo;
+  if (coin !== undefined) tx.coin = coin;
+  if (scheme !== undefined) tx.scheme = scheme;
   return tx;
 }
 
@@ -188,6 +283,27 @@ export function validateTransaction(tx: SignedTx, state: State, options: TxValid
       `transaction nonce ${tx.nonce} does not match account nonce ${expectedNonce}`,
       "bad_nonce",
     );
+  }
+
+  if (tx.coin !== undefined) {
+    if (!state.hasCoin(tx.coin)) {
+      throw new ChainError(`unknown coin ${tx.coin}`, "unknown_coin");
+    }
+    const coinBalance = state.coinBalance(tx.coin, tx.from);
+    if (coinBalance < amount) {
+      throw new ChainError(
+        `insufficient ${tx.coin} funds: balance ${coinBalance} < ${amount}`,
+        "insufficient_funds",
+      );
+    }
+    const nativeBalance = state.balance(tx.from);
+    if (nativeBalance < fee) {
+      throw new ChainError(
+        `insufficient funds for the NIGHTOWL fee: balance ${nativeBalance} < ${fee}`,
+        "insufficient_funds",
+      );
+    }
+    return;
   }
 
   const balance = state.balance(tx.from);

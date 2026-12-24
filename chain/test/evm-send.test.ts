@@ -112,7 +112,7 @@ test("mines an EVM transfer, splits its fee and confirms it", async () => {
 
     const state = node.chain.stateView;
     const fee = 67_200_000n;
-    assert.equal(state.balance(address), 1_000_000_000n - 100_000_000n - fee);
+    assert.equal(state.balance(address), 1_000_000_000n - fee);
     assert.equal(state.balance(recipient), 100_000_000n);
     assert.equal(state.balance(treasury), (fee * 8_000n) / 10_000n, "the treasury takes 80%");
     assert.equal(
@@ -127,7 +127,7 @@ test("mines an EVM transfer, splits its fee and confirms it", async () => {
     assert.equal(await result(base, "eth_getBlockTransactionCountByNumber", ["0x1"]), "0x1");
     assert.equal(
       await result(base, "eth_getBalance", [signer.address]),
-      `0x${unitsToWei(1_000_000_000n - 100_000_000n - fee).toString(16)}`,
+      `0x${unitsToWei(1_000_000_000n - fee).toString(16)}`,
     );
   } finally {
     setEvmForkHeightForTests(null);

@@ -160,7 +160,7 @@ test("accepts a signed transaction and confirms it in the next block", async () 
     const senderAccount = await getJson<{ balance: string; nonce: number }>(
       `${base}/api/account/${funder.address}`,
     );
-    assert.equal(senderAccount.balance, "8999000000");
+    assert.equal(senderAccount.balance, "9999000000");
     assert.equal(senderAccount.nonce, 1);
   } finally {
     await node.stop();

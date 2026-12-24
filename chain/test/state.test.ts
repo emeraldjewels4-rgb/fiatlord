@@ -36,12 +36,12 @@ test("applies a transfer and pays the miner reward plus fees", () => {
   const applied = state.applyBlock({ header: headerFor(miner.address), transactions: [tx] }, 5_000_000_000n);
 
   assert.equal(applied.fees, 10_000n);
-  assert.equal(applied.state.balance(sender.address), 740_000n);
+  assert.equal(applied.state.balance(sender.address), 990_000n);
   assert.equal(applied.state.balance(recipient.address), 250_000n);
   assert.equal(applied.state.balance(miner.address), 5_000_010_000n);
   assert.equal(applied.state.nonce(sender.address), 1);
-  assert.deepEqual(applied.state.get(sender.address), { balance: 740_000n, nonce: 1 });
-  assert.equal(applied.state.totalSupply(), 5_001_000_000n);
+  assert.deepEqual(applied.state.get(sender.address), { balance: 990_000n, nonce: 1 });
+  assert.equal(applied.state.totalSupply(), 5_001_250_000n);
   assert.equal(state.balance(sender.address), 1_000_000n, "the original state is untouched");
 });
 

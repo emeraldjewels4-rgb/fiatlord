@@ -120,7 +120,7 @@ export class Chain {
   // bootstrapping
 
   private async bootstrapGenesis(): Promise<void> {
-    const state = State.fromAllocations(this.config.genesis.allocations);
+    const state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []);
     const genesis = createGenesisBlock(this.config, state);
 
     this.blocks = [genesis];
@@ -134,6 +134,7 @@ export class Chain {
       hash: this.genesisHashValue,
       difficulty: genesis.header.difficulty,
       allocations: this.config.genesis.allocations.length,
+      coins: (this.config.genesis.coins ?? []).map((coin) => coin.symbol),
     });
   }
 
@@ -149,7 +150,7 @@ export class Chain {
       );
     }
 
-    const expectedRoot = State.fromAllocations(this.config.genesis.allocations).root();
+    const expectedRoot = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []).root();
     const expectedHeader =
       genesis.header.timestamp === this.config.genesis.timestamp &&
       genesis.header.difficulty === this.config.genesis.difficulty &&
@@ -166,7 +167,7 @@ export class Chain {
       throw new ChainError("block store: genesis block fails its own proof of work", "corrupt_store");
     }
 
-    let state = State.fromAllocations(this.config.genesis.allocations);
+    let state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []);
     const history: Block[] = [];
     let work = 0n;
 
@@ -384,7 +385,7 @@ export class Chain {
     if (height < 0 || height > this.height) {
       throw new ChainError(`no state at height ${height}`, "bad_height");
     }
-    let state = State.fromAllocations(this.config.genesis.allocations);
+    let state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []);
     for (let index = 1; index <= height; index += 1) {
       const block = this.blocks[index]!;
       state = state.applyBlock(
@@ -410,6 +411,13 @@ export class Chain {
       timestamp: tip.header.timestamp,
       supply: this.state.totalSupply().toString(),
       accounts: this.state.entries().length,
+      coins: (this.config.genesis.coins ?? []).map((coin) => ({
+        symbol: coin.symbol,
+        name: coin.name,
+        decimals: coin.decimals,
+        supply: this.state.coinSupply(coin.symbol).toString(),
+        ...(coin.maxSupply == null ? {} : { maxSupply: coin.maxSupply }),
+      })),
       pendingReward: blockRewardAt(this.config, this.height + 1, this.state.totalSupply()).toString(),
     };
   }

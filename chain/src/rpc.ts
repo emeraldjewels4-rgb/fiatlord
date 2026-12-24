@@ -13,6 +13,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Chain, BlockSummary } from "./chain.ts";
 import type { ChainConfig } from "./config.ts";
 import { isValidAddress } from "./crypto.ts";
+import { chainAddressOfEthAddress, isEthAddress } from "./evm-address.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { renderExplorer } from "./explorer.ts";
 import { loggerFor } from "./log.ts";
@@ -26,7 +27,9 @@ import { createQuoteService } from "./quote-service.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
 import { parseSignedTx, txHash } from "./tx.ts";
+import { NATIVE_SYMBOL } from "./types.ts";
 import type { Block, SignedTx } from "./types.ts";
+import { DECIMALS } from "./units.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -203,9 +206,19 @@ export class RpcServer {
         this.sendJson(response, 200, this.miningStatus());
         return;
       }
+      if (method === "GET" && path === "/api/coins") {
+        this.sendJson(response, 200, this.coins());
+        return;
+      }
       if (method === "GET" && path === "/api/accounts") {
         const limit = readLimit(url.searchParams.get("limit"), 50);
-        this.sendJson(response, 200, { accounts: this.chain.stateView.topAccounts(limit) });
+        const coin = url.searchParams.get("coin");
+        this.sendJson(response, 200, {
+          accounts:
+            coin === null
+              ? this.chain.stateView.topAccounts(limit)
+              : this.chain.stateView.topCoinAccounts(coin, limit),
+        });
         return;
       }
       if (method === "GET" && path === "/api/peers") {
@@ -283,10 +296,17 @@ export class RpcServer {
 
       const accountMatch = /^\/api\/account\/([^/]+)$/.exec(path);
       if (method === "GET" && accountMatch) {
-        const address = decodeURIComponent(accountMatch[1]!);
+        const rawAddress = decodeURIComponent(accountMatch[1]!);
+        const address = isEthAddress(rawAddress) ? chainAddressOfEthAddress(rawAddress) : rawAddress;
         if (!isValidAddress(address)) throw new ChainError("invalid address", "bad_address");
+        const coins: Record<string, string> = {};
+        for (const [symbol, amount] of Object.entries(this.chain.stateView.coinsOf(address))) {
+          coins[symbol] = amount.toString();
+        }
         this.sendJson(response, 200, {
           ...this.chain.account(address),
+          address,
+          coins,
           chainId: this.config.chainId,
         });
         return;
@@ -338,6 +358,28 @@ export class RpcServer {
       rpcPort: this.listeningPort,
       version: this.version,
       uptimeSeconds: Math.floor((Date.now() - this.startedAt) / 1000),
+    };
+  }
+
+  private coins(): { coins: Record<string, unknown>[] } {
+    return {
+      coins: [
+        {
+          symbol: NATIVE_SYMBOL,
+          name: "NightOwl",
+          decimals: DECIMALS,
+          native: true,
+          supply: this.chain.stateView.totalSupply().toString(),
+        },
+        ...(this.config.genesis.coins ?? []).map((coin) => ({
+          symbol: coin.symbol,
+          name: coin.name,
+          decimals: coin.decimals,
+          native: false,
+          supply: this.chain.stateView.coinSupply(coin.symbol).toString(),
+          ...(coin.maxSupply == null ? {} : { maxSupply: coin.maxSupply }),
+        })),
+      ],
     };
   }
 

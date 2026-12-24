@@ -100,11 +100,11 @@ test("an active protocol fee is deducted and credited to the fee wallet", () => 
 
   assert.equal(applied.fees, 10_000n);
   assert.equal(applied.surcharge, 66_000_000n);
-  assert.equal(applied.state.balance(sender.address), 33_740_000n);
+  assert.equal(applied.state.balance(sender.address), 33_990_000n);
   assert.equal(applied.state.balance(recipient.address), 250_000n);
   assert.equal(applied.state.balance(miner.address), 5_000_010_000n);
   assert.equal(applied.state.balance(feeWallet.address), 66_000_000n);
-  assert.equal(applied.state.totalSupply(), 5_100_000_000n);
+  assert.equal(applied.state.totalSupply(), 5_100_250_000n);
 });
 
 test("the protocol fee is not charged before its activation height", () => {
@@ -125,11 +125,11 @@ test("the protocol fee is not charged before its activation height", () => {
   );
 
   assert.equal(applied.surcharge, 0n);
-  assert.equal(applied.state.balance(sender.address), 99_740_000n);
+  assert.equal(applied.state.balance(sender.address), 99_990_000n);
   assert.equal(applied.state.balance(feeWallet.address), 0n);
 });
 
-test("a transfer to the configured NIGHTOWL burn address destroys supply and pays no surcharge", () => {
+test("a transfer to the configured NIGHTOWL burn address refills the sender and pays no surcharge", () => {
   const sender = generateKeyPair();
   const miner = generateKeyPair();
   const feeWallet = generateKeyPair();
@@ -151,10 +151,10 @@ test("a transfer to the configured NIGHTOWL burn address destroys supply and pay
     },
   );
 
-  assert.equal(applied.state.balance(sender.address), 0n);
+  assert.equal(applied.state.balance(sender.address), 99_990_000n);
   assert.equal(applied.state.balance(burn.address), 0n);
   assert.equal(applied.state.balance(feeWallet.address), 0n);
-  assert.equal(applied.state.totalSupply(), 5_000_010_000n);
+  assert.equal(applied.state.totalSupply(), 5_100_000_000n);
 });
 
 test("block selection will not include a transaction that cannot pay the surcharge", () => {

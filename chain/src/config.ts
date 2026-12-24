@@ -14,11 +14,24 @@ import { isAddress } from "ethers";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
 import { NIGHTOWL_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
+import { COIN_SYMBOL_PATTERN, NATIVE_SYMBOL } from "./types.ts";
 import { isUnitString, parseUnits } from "./units.ts";
 
 export interface GenesisAllocation {
   address: string;
   amount: string;
+}
+
+/** A non-native coin created in the genesis state, with fixed supply. */
+export interface GenesisCoinConfig {
+  /** Upper-case symbol, for example "ZPC". */
+  symbol: string;
+  name: string;
+  /** Display decimals. Base units are whole integers on the wire. */
+  decimals: number;
+  /** Optional cap in base units; null means unlimited supply. */
+  maxSupply?: string | null;
+  allocations: GenesisAllocation[];
 }
 
 export interface GenesisConfig {
@@ -36,12 +49,13 @@ export interface GenesisConfig {
   /** blocks per reward halving; 0 means the reward never halves */
   halvingInterval: number;
   /**
-   * Total NIGHTOWL that can ever exist, in units. Block rewards stop at this cap.
-   * Defaults to 998,999,999,999,001 NIGHTOWL: 999 wallets at 999,999,999,999 each.
-   * Set it to null in chain.config.json for no cap.
+   * Optional NIGHTOWL cap in units. Block rewards stop at this cap when set.
+   * Omit it or set it to null for unlimited supply (the launch configuration).
    */
   maxSupply?: string;
   allocations: GenesisAllocation[];
+  /** Extra native coins issued at genesis, for example ZPC. */
+  coins?: GenesisCoinConfig[];
 }
 
 export interface P2PConfig {
@@ -230,7 +244,6 @@ export function defaultConfig(): ChainConfig {
       retargetInterval: 20,
       minDifficulty: 1000,
       halvingInterval: 0,
-      maxSupply: "99899999999900100000000",
       allocations: [],
     },
     p2p: { host: "0.0.0.0", port: 20100, peers: [], maxPeers: 32, deny: [] },
@@ -644,6 +657,57 @@ export function validateConfig(config: ChainConfig): void {
     if (maxSupply <= 0n) fail("genesis.maxSupply must be positive");
     const allocated = genesis.allocations.reduce((sum, allocation) => sum + parseUnits(allocation.amount), 0n);
     if (allocated > maxSupply) fail("genesis allocations exceed genesis.maxSupply");
+  }
+
+  if (genesis.coins !== undefined) {
+    if (!Array.isArray(genesis.coins)) fail("genesis.coins must be an array");
+    const symbols = new Set<string>();
+    for (const coin of genesis.coins) {
+      if (!isPlainObject(coin)) fail("genesis.coins entries must be objects");
+      if (
+        typeof coin.symbol !== "string" ||
+        !COIN_SYMBOL_PATTERN.test(coin.symbol) ||
+        coin.symbol === NATIVE_SYMBOL
+      ) {
+        fail(`genesis coin has an invalid symbol ${JSON.stringify(coin.symbol)}`);
+      }
+      if (symbols.has(coin.symbol)) fail(`duplicate genesis coin ${coin.symbol}`);
+      symbols.add(coin.symbol);
+      if (typeof coin.name !== "string" || coin.name.trim().length === 0) {
+        fail(`genesis coin ${coin.symbol} needs a name`);
+      }
+      if (!Number.isInteger(coin.decimals) || coin.decimals < 0 || coin.decimals > 18) {
+        fail(`genesis coin ${coin.symbol} decimals must be an integer in [0, 18]`);
+      }
+      if (!Array.isArray(coin.allocations)) {
+        fail(`genesis coin ${coin.symbol} allocations must be an array`);
+      }
+      const coinSeen = new Set<string>();
+      let allocated = 0n;
+      for (const allocation of coin.allocations) {
+        if (!isValidAddress(allocation?.address)) {
+          fail(`genesis coin ${coin.symbol} allocation has an invalid address ${JSON.stringify(allocation?.address)}`);
+        }
+        if (!isUnitString(allocation?.amount)) {
+          fail(`genesis coin ${coin.symbol} allocation amount must be an integer unit string`);
+        }
+        const amount = parseUnits(allocation.amount);
+        if (amount <= 0n) fail(`genesis coin ${coin.symbol} allocation amount must be positive`);
+        if (coinSeen.has(allocation.address)) {
+          fail(`duplicate genesis coin allocation for ${allocation.address}`);
+        }
+        coinSeen.add(allocation.address);
+        allocated += amount;
+      }
+      if (coin.maxSupply !== undefined && coin.maxSupply !== null) {
+        if (!isUnitString(coin.maxSupply)) {
+          fail(`genesis coin ${coin.symbol} maxSupply must be an integer unit string`);
+        }
+        const max = parseUnits(coin.maxSupply);
+        if (max <= 0n) fail(`genesis coin ${coin.symbol} maxSupply must be positive`);
+        if (allocated > max) fail(`genesis coin ${coin.symbol} allocations exceed its maxSupply`);
+      }
+    }
   }
 
   // Port 0 asks the OS for a free port; useful in tests and for sidecar nodes.
