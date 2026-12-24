@@ -33,6 +33,8 @@ export interface MinerOptions {
   onBlock?: (block: Block) => void;
   /** delay between attempts when the previous attempt was interrupted */
   idleMs?: number;
+  /** when true, skip mining empty blocks when the mempool is empty */
+  smart?: boolean;
 }
 
 export class Miner {
@@ -42,6 +44,7 @@ export class Miner {
   private readonly log: Logger;
   private readonly onBlock: ((block: Block) => void) | undefined;
   private readonly idleMs: number;
+  private readonly smart: boolean;
 
   private running = false;
   private stopped = false;
@@ -54,6 +57,7 @@ export class Miner {
     this.log = options.log ?? loggerFor("miner");
     this.onBlock = options.onBlock;
     this.idleMs = options.idleMs ?? 250;
+    this.smart = options.smart ?? false;
   }
 
   get mining(): boolean {
@@ -187,6 +191,10 @@ export class Miner {
 
     this.loopPromise = (async () => {
       while (!this.stopped) {
+        if (this.smart && this.mempool.size === 0) {
+          await sleep(this.idleMs);
+          continue;
+        }
         try {
           await this.mineOnce();
         } catch (error) {

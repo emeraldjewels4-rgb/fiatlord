@@ -65,6 +65,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
   const p2p = new P2P({ chain, mempool, config, nodeId, log: log.child("p2p") });
 
   const miningEnabled = options.mine ?? config.mining.enabled;
+  const smartMining = process.env.CHAIN_MINE_SMART === "1" || process.env.CHAIN_MINE_SMART === "true";
   let miner: Miner | null = null;
 
   // A key is enough to build a miner (so POST /api/mine works); `mining.enabled`
@@ -80,6 +81,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
     miner = new Miner(chain, mempool, identity.address, {
       log: log.child("miner"),
       onBlock: (block) => p2p.broadcastBlock(block),
+      smart: smartMining,
     });
   }
 

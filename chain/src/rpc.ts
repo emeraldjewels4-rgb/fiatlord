@@ -330,6 +330,28 @@ export class RpcServer {
         return;
       }
 
+      if (method === "POST" && path === "/api/assistant") {
+        const body = (await readJson(request)) as Record<string, unknown>;
+        const q = String(body?.question ?? body?.q ?? "").toLowerCase();
+        const height = this.chain.height;
+        const supply = this.chain.stateView.totalSupply();
+        const mempool = this.mempool.size;
+        let answer = "I can report chain status. Try asking about height, supply, mempool, or balance <address>.";
+        const m = q.match(/balance\s+(fl[1-9A-HJ-NP-Za-km-z]+)/);
+        if (m) {
+          try { answer = `Balance of ${m[1]}: ${this.chain.stateView.balance(m[1] as string)} base units.`; }
+          catch { answer = "Could not read that balance."; }
+        } else if (q.includes("height")) {
+          answer = `Current height: ${height}.`;
+        } else if (q.includes("supply")) {
+          answer = `Total supply: ${supply} base units.`;
+        } else if (q.includes("mempool")) {
+          answer = `Mempool size: ${mempool}.`;
+        }
+        this.sendJson(response, 200, { question: q, answer });
+        return;
+      }
+
       if (method === "POST" && path === "/api/faucet") {
         const body = (await readJson(request)) as Record<string, unknown>;
         const to = typeof body?.address === "string" ? body.address : typeof body?.to === "string" ? body.to : "";
