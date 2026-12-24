@@ -76,6 +76,8 @@ export interface RpcConfig {
   port: number;
   /** allow POST /api/mine; keep off on public nodes */
   mineEnabled: boolean;
+  /** private key (or wallet path) used by POST /api/faucet; unset disables it */
+  faucetPrivateKey: string | null;
 }
 
 /**
@@ -247,7 +249,7 @@ export function defaultConfig(): ChainConfig {
       allocations: [],
     },
     p2p: { host: "0.0.0.0", port: 20100, peers: [], maxPeers: 32, deny: [] },
-    rpc: { host: "0.0.0.0", port: 8545, mineEnabled: false },
+    rpc: { host: "0.0.0.0", port: 8545, mineEnabled: false, faucetPrivateKey: null },
     evm: {
       enabled: false,
       host: "127.0.0.1",
@@ -427,6 +429,7 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
 
   if (env.CHAIN_MINE !== undefined) config.mining.enabled = env.CHAIN_MINE === "1" || env.CHAIN_MINE === "true";
   if (env.CHAIN_MINER_KEY !== undefined && env.CHAIN_MINER_KEY !== "") config.mining.minerKey = env.CHAIN_MINER_KEY;
+  if (env.FAUCET_PRIVATE_KEY !== undefined && env.FAUCET_PRIVATE_KEY !== "") config.rpc.faucetPrivateKey = env.FAUCET_PRIVATE_KEY;
 
   const lockedFeeEnv = [
     "CHAIN_FEES_ACTIVATION_HEIGHT",
@@ -749,6 +752,7 @@ export function validateConfig(config: ChainConfig): void {
   if (!Number.isInteger(config.mempool.maxTransactions) || config.mempool.maxTransactions < 1) fail("mempool.maxTransactions must be at least 1");
   if (!Number.isInteger(config.mempool.maxBlockTransactions) || config.mempool.maxBlockTransactions < 1) fail("mempool.maxBlockTransactions must be at least 1");
   if (config.mining.minerKey !== null && typeof config.mining.minerKey !== "string") fail("mining.minerKey must be a string or null");
+  if (config.rpc.faucetPrivateKey !== null && typeof config.rpc.faucetPrivateKey !== "string") fail("rpc.faucetPrivateKey must be a string or null");
 
   if (!isPlainObject(config.fees)) fail("fees must be an object");
   if (typeof config.fees.enabled !== "boolean") fail("fees.enabled must be a boolean");

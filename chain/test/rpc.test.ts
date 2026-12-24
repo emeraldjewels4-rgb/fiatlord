@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { startNode } from "../src/node.ts";
 import { createTransaction } from "../src/tx.ts";
 import { newWallet, silentLogger, testConfig } from "./helpers.ts";
@@ -162,6 +165,149 @@ test("accepts a signed transaction and confirms it in the next block", async () 
     );
     assert.equal(senderAccount.balance, "8999000000");
     assert.equal(senderAccount.nonce, 1);
+  } finally {
+    await node.stop();
+  }
+});
+
+test("serves the liquidity wallet sample and returns 404 when the file is missing", async () => {
+  const samplePath = fileURLToPath(new URL("../config/liquidity-wallets.sample.json", import.meta.url));
+  const rawSample = JSON.parse(await readFile(samplePath, "utf8")) as {
+    count: number;
+    wallets: Record<string, unknown>[];
+  };
+  assert.equal(rawSample.count, rawSample.wallets.length, "sample count must equal the wallet list length");
+  assert.ok(rawSample.wallets.length > 0, "sample must include at least one wallet");
+  const fieldNames = new Set<string>();
+  for (const wallet of rawSample.wallets) {
+    for (const field of Object.keys(wallet)) fieldNames.add(field);
+  }
+  for (const field of fieldNames) {
+    assert.equal(
+      /private|secret|mnemonic|seed/i.test(field),
+      false,
+      `sample wallet must not have a key field: ${field}`,
+    );
+  }
+  const rawText = await readFile(samplePath, "utf8");
+  assert.equal(/privateKey|secretKey|mnemonic|seedPhrase/i.test(rawText), false, "sample must not mention a key field");
+
+  const sampleConfig = await testConfig();
+  const sampleNode = await startNode({
+    config: sampleConfig,
+    mine: false,
+    nodeId: "1111111111111111",
+    log: silentLogger,
+    liquidityWalletsPath: samplePath,
+  });
+  try {
+    const response = await fetch(`http://127.0.0.1:${sampleNode.ports.rpc}/api/liquidity/wallets`);
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      ok: boolean;
+      count: number;
+      publicAddressesOnly: boolean;
+      wallets: { label: string }[];
+    };
+    assert.equal(body.ok, true);
+    assert.equal(body.count, 2);
+    assert.equal(body.publicAddressesOnly, true);
+    assert.equal(body.wallets.length, 2);
+    assert.equal(body.count, body.wallets.length, "response count must equal the wallet list length");
+    assert.equal(body.wallets[0]!.label, "user-00001");
+  } finally {
+    await sampleNode.stop();
+  }
+
+  const missingConfig = await testConfig();
+  const missingPath = join(missingConfig.dataDir, "missing-liquidity-wallets.json");
+  const missingNode = await startNode({
+    config: missingConfig,
+    mine: false,
+    nodeId: "2222222222222222",
+    log: silentLogger,
+    liquidityWalletsPath: missingPath,
+  });
+  try {
+    const response = await fetch(`http://127.0.0.1:${missingNode.ports.rpc}/api/liquidity/wallets`);
+    assert.equal(response.status, 404);
+    const body = (await response.json()) as { code: string; error: string };
+    assert.equal(body.code, "liquidity_wallets_unavailable");
+    assert.match(body.error, /missing-liquidity-wallets\.json/);
+  } finally {
+    await missingNode.stop();
+  }
+});
+
+test("faucet refills via mining and dispenses funds", async () => {
+  const wallet = newWallet();
+  const config = await testConfig({ mining: { enabled: false, minerKey: wallet.privateKey } });
+  config.rpc.faucetPrivateKey = wallet.privateKey;
+  const node = await startNode({ config, mine: false, nodeId: "aaaaaaaaaaaaaaaa", log: silentLogger });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  const recipient = newWallet();
+  try {
+    const res = await postJson(`${base}/api/faucet`, { address: recipient.address });
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+    const body = res.body as { accepted: boolean; from: string };
+    assert.equal(body.accepted, true);
+    assert.equal(body.from, wallet.address);
+  } finally {
+    await node.stop();
+  }
+});
+
+test("faucet enforces per-recipient cooldown", async () => {
+  const wallet = newWallet();
+  const config = await testConfig({ mining: { enabled: false, minerKey: wallet.privateKey } });
+  config.rpc.faucetPrivateKey = wallet.privateKey;
+  config.genesis.allocations = [{ address: wallet.address, amount: "10000000000" }];
+  const node = await startNode({ config, mine: false, nodeId: "bbbbbbbbbbbbbbbb", log: silentLogger });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  const recipient = newWallet();
+  try {
+    const first = await postJson(`${base}/api/faucet`, { address: recipient.address });
+    assert.equal(first.status, 202, JSON.stringify(first.body));
+    const second = await postJson(`${base}/api/faucet`, { address: recipient.address });
+    assert.equal(second.status, 429, JSON.stringify(second.body));
+  } finally {
+    await node.stop();
+  }
+});
+
+test("assistant reports chain status", async () => {
+  const wallet = newWallet();
+  const config = await testConfig({ mining: { enabled: false, minerKey: wallet.privateKey } });
+  config.genesis.allocations = [{ address: wallet.address, amount: "10000000000" }];
+  const node = await startNode({ config, mine: false, nodeId: "cccccccccccccccc", log: silentLogger });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  try {
+    const height = await postJson(`${base}/api/assistant`, { question: "height" });
+    assert.equal(height.status, 200);
+    assert.match(String((height.body as { answer: string }).answer), /Current height/);
+    const supply = await postJson(`${base}/api/assistant`, { question: "supply" });
+    assert.equal(supply.status, 200);
+    assert.match(String((supply.body as { answer: string }).answer), /Total supply/);
+    const mempool = await postJson(`${base}/api/assistant`, { question: "mempool" });
+    assert.equal(mempool.status, 200);
+    assert.match(String((mempool.body as { answer: string }).answer), /Mempool size/);
+    const bal = await postJson(`${base}/api/assistant`, { question: `balance ${wallet.address}` });
+    assert.equal(bal.status, 200);
+    assert.match(String((bal.body as { answer: string }).answer), /Balance of/);
+  } finally {
+    await node.stop();
+  }
+});
+
+test("faucet disabled when no key configured", async () => {
+  const config = await testConfig();
+  const node = await startNode({ config, mine: false, nodeId: "dddddddddddddddd", log: silentLogger });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  const recipient = newWallet();
+  try {
+    const res = await postJson(`${base}/api/faucet`, { address: recipient.address });
+    assert.equal(res.status, 400);
+    assert.equal((res.body as { code: string }).code, "faucet_disabled");
   } finally {
     await node.stop();
   }
