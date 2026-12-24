@@ -48,14 +48,16 @@ test("the shipped genesis creates the documented ZPC supply without a cap", asyn
   assert.equal(zpc.maxSupply, null, "ZPC has no supply cap");
   assert.equal(zpc.decimals, 0);
 
-  assert.equal(zpc.allocations.length, 9999);
+  assert.equal(zpc.allocations.length, 10732);
   const expectedCoin = zpc.allocations.reduce((sum, allocation) => sum + BigInt(allocation.amount), 0n);
   const expectedNative = config.genesis.allocations.reduce(
     (sum, allocation) => sum + BigInt(allocation.amount),
     0n,
   );
-  assert.equal(expectedCoin, 9_999_000_000_000n);
-  assert.equal(zpc.allocations[0]!.amount, "1000000000");
+  assert.equal(expectedCoin, 9_999_705_005_658n);
+  // The 733 existing holders stay first; the 9999 new wallets follow them.
+  assert.equal(zpc.allocations[0]!.amount, "1");
+  assert.equal(zpc.allocations[733]!.amount, "1000000000");
 
   config.dataDir = await tempDir();
   config.p2p.port = 0;
