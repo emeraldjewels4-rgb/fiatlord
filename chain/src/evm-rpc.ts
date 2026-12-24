@@ -36,6 +36,10 @@ import { txHash } from "./tx.ts";
 import type { Block, SignedTx } from "./types.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
+const RATE_WINDOW_MS = 60_000;
+const DEFAULT_READ_RATE_LIMIT = 300;
+const DEFAULT_SEND_RATE_LIMIT = 20;
+const STALE_PRUNE_THRESHOLD = 512;
 const ZERO_HASH = `0x${"0".repeat(64)}`;
 const EMPTY_BLOOM = `0x${"0".repeat(512)}`;
 
@@ -85,6 +89,11 @@ export class EvmRpcServer {
 
   private server: Server | null = null;
   private listeningPort = 0;
+  // Per-IP sliding windows for rate limiting. Keys are socket remote addresses.
+  private readonly readWindows = new Map<string, number[]>();
+  private readonly sendWindows = new Map<string, number[]>();
+  private readonly readLimitPerMinute: number;
+  private readonly sendLimitPerMinute: number;
 
   constructor(chain: Chain, mempool: Mempool, config: ChainConfig, deps: EvmRpcDeps = {}) {
     this.chain = chain;
@@ -93,6 +102,14 @@ export class EvmRpcServer {
     this.deps = deps;
     this.log = deps.log ?? loggerFor("evm-rpc");
     this.version = deps.version ?? "0.1.0";
+    this.readLimitPerMinute = positiveIntFromEnv(
+      "CHAIN_EVM_RPC_RATE_LIMIT",
+      DEFAULT_READ_RATE_LIMIT,
+    );
+    this.sendLimitPerMinute = positiveIntFromEnv(
+      "CHAIN_EVM_RPC_SEND_RATE_LIMIT",
+      DEFAULT_SEND_RATE_LIMIT,
+    );
   }
 
   get port(): number {
@@ -181,6 +198,8 @@ export class EvmRpcServer {
       return;
     }
 
+    if (!this.admit(request, response, payload)) return;
+
     if (Array.isArray(payload)) {
       if (payload.length === 0) {
         this.sendJson(response, 200, {
@@ -208,6 +227,65 @@ export class EvmRpcServer {
       return;
     }
     this.sendJson(response, 200, answer);
+  }
+
+  /**
+   * Per-IP sliding-window rate limit. Reads are generous, raw transaction
+   * submissions are tight. A denied request gets HTTP 429 with Retry-After and
+   * a JSON-RPC error code -32005. Batch entries are counted one by one.
+   */
+  private admit(request: IncomingMessage, response: ServerResponse, payload: unknown): boolean {
+    const now = Date.now();
+    const entries: unknown[] = Array.isArray(payload) ? payload : [payload];
+    let sends = 0;
+    let reads = 0;
+    for (const entry of entries) {
+      const method =
+        typeof entry === "object" && entry !== null && !Array.isArray(entry)
+          ? (entry as Record<string, unknown>).method
+          : undefined;
+      if (method === "eth_sendRawTransaction") sends += 1;
+      else reads += 1;
+    }
+
+    const ip = clientIp(request);
+    const readCheck = checkWindow(
+      this.readWindows,
+      ip,
+      reads,
+      this.readLimitPerMinute,
+      now,
+    );
+    const sendCheck =
+      sends > 0
+        ? checkWindow(this.sendWindows, ip, sends, this.sendLimitPerMinute, now)
+        : { ok: true, retryAfter: 0 };
+
+    if (!readCheck.ok || !sendCheck.ok) {
+      const retryAfter = Math.max(
+        1,
+        readCheck.ok ? 0 : readCheck.retryAfter,
+        sendCheck.ok ? 0 : sendCheck.retryAfter,
+      );
+      const message = !sendCheck.ok
+        ? "rate limit exceeded: too many eth_sendRawTransaction requests from this IP; retry later"
+        : "rate limit exceeded: too many EVM RPC requests from this IP; retry later";
+      const body = Array.isArray(payload)
+        ? entries.map((entry) => rpcError(rpcId(entry), -32005, message))
+        : rpcError(rpcId(payload), -32005, message);
+      this.log.warn("EVM RPC rate limit exceeded", {
+        ip,
+        sends,
+        reads,
+        retryAfter,
+      });
+      this.sendJson(response, 429, body, { "retry-after": String(retryAfter) });
+      return false;
+    }
+
+    if (reads > 0) recordWindow(this.readWindows, ip, reads, now);
+    if (sends > 0) recordWindow(this.sendWindows, ip, sends, now);
+    return true;
   }
 
   private async respond(entry: unknown): Promise<Record<string, unknown> | null> {
@@ -705,7 +783,12 @@ export class EvmRpcServer {
   // -------------------------------------------------------------------------
   // responses
 
-  private sendJson(response: ServerResponse, status: number, payload: unknown): void {
+  private sendJson(
+    response: ServerResponse,
+    status: number,
+    payload: unknown,
+    extraHeaders: Record<string, string> = {},
+  ): void {
     const body = Buffer.from(`${JSON.stringify(payload)}\n`, "utf8");
     response.writeHead(status, {
       ...corsHeaders(),
@@ -713,6 +796,7 @@ export class EvmRpcServer {
       "content-length": String(body.length),
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
+      ...extraHeaders,
     });
     response.end(body);
   }
@@ -720,6 +804,78 @@ export class EvmRpcServer {
 
 // ---------------------------------------------------------------------------
 // helpers
+
+/**
+ * Client IP for rate limiting. When the request arrives from a local reverse
+ * proxy (nginx), use the last X-Forwarded-For entry: nginx appends the real
+ * client address there, so an attacker-supplied prefix cannot spoof a bucket.
+ */
+function clientIp(request: IncomingMessage): string {
+  const remote = request.socket.remoteAddress ?? "unknown";
+  const loopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+  if (loopback) {
+    const header = request.headers["x-forwarded-for"];
+    const raw = Array.isArray(header) ? header.join(",") : header;
+    if (raw) {
+      const parts = raw.split(",").map((part) => part.trim()).filter(Boolean);
+      const last = parts[parts.length - 1];
+      if (last) return last;
+    }
+  }
+  return remote;
+}
+
+function positiveIntFromEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+/** Drops empty windows and, occasionally, every stale entry so memory stays bounded. */
+function pruneWindow(map: Map<string, number[]>, now: number): void {
+  for (const [key, stamps] of map) {
+    const kept = stamps.filter((at) => now - at < RATE_WINDOW_MS);
+    if (kept.length === 0) map.delete(key);
+    else if (kept.length !== stamps.length) map.set(key, kept);
+  }
+}
+
+function checkWindow(
+  map: Map<string, number[]>,
+  ip: string,
+  count: number,
+  max: number,
+  now: number,
+): { ok: boolean; retryAfter: number } {
+  if (map.size > STALE_PRUNE_THRESHOLD) pruneWindow(map, now);
+  const kept = (map.get(ip) ?? []).filter((at) => now - at < RATE_WINDOW_MS);
+  if (kept.length === 0) map.delete(ip);
+  else map.set(ip, kept);
+
+  if (kept.length + count > max) {
+    const need = kept.length + count - max;
+    const pivot = kept[Math.min(need - 1, kept.length - 1)];
+    const retryAfter =
+      pivot === undefined
+        ? Math.ceil(RATE_WINDOW_MS / 1000)
+        : Math.max(1, Math.ceil((pivot + RATE_WINDOW_MS - now) / 1000));
+    return { ok: false, retryAfter };
+  }
+  return { ok: true, retryAfter: 0 };
+}
+
+function recordWindow(map: Map<string, number[]>, ip: string, count: number, now: number): void {
+  const stamps = map.get(ip) ?? [];
+  for (let i = 0; i < count; i += 1) stamps.push(now);
+  map.set(ip, stamps);
+}
+
+function rpcId(entry: unknown): string | number | null {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return null;
+  const id = (entry as Record<string, unknown>).id;
+  return typeof id === "string" || typeof id === "number" ? id : null;
+}
 
 function corsHeaders(): Record<string, string> {
   return {

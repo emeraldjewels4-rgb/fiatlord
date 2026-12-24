@@ -159,6 +159,8 @@ when the operator allows it, one mining round.
 | GET | `/api/block/:heightOrHash` | One block with its transactions |
 | GET | `/api/tx/:hash` | A confirmed or pending transaction |
 | GET | `/api/transactions?limit=20` | Latest transactions |
+| GET | `/api/search?q=...` | Find a height, block/tx hash or address (`fl…`/`0x…`) |
+| GET | `/api/address/:address/transactions?limit=20&before=<ms>` | Indexed transaction history for an address |
 | GET | `/api/account/:address` | Balance and nonce |
 | GET | `/api/accounts?limit=50` | Richest accounts |
 | GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`) |
@@ -188,7 +190,7 @@ CHAIN_EVM_RPC_ENABLED=1 CHAIN_EVM_RPC_PORT=8546 node src/cli.ts node
 | Wallet field | Value |
 | --- | --- |
 | Network name | Lover River Entangle |
-| RPC URL | `http://127.0.0.1:8546` |
+| RPC URL | `http://127.0.0.1:8546` (or `http://<host>/evm-rpc` behind the nginx proxy) |
 | Chain ID | `7712` (`evm.chainId`; pick an unused id before you publish it) |
 | Symbol | NIGHTOWL |
 | Decimals | 18 (wallet display; the chain stores 8) |
@@ -217,8 +219,13 @@ The numeric chain id is a wallet label and an EIP-155 value only. It never
 enters a block header, so `loveriver-entangle-1` and the genesis hash do not
 change. Do not change the numeric id after wallets have added the network.
 
-The endpoint is unauthenticated. Publish it only through a TLS reverse proxy
-that adds authentication or a rate limit.
+The endpoint is unauthenticated and has per-IP rate limits: reads default to
+300 requests/minute (`CHAIN_EVM_RPC_RATE_LIMIT`) and `eth_sendRawTransaction`
+to 20/minute (`CHAIN_EVM_RPC_SEND_RATE_LIMIT`). A limited call gets HTTP 429,
+`Retry-After` and JSON-RPC error `-32005`. Behind nginx the limiter keys on the
+last `X-Forwarded-For` entry, which nginx appends, so clients do not share one
+loopback bucket. Publish it through a reverse proxy such as nginx at
+`/evm-rpc -> http://127.0.0.1:8546` (see [`deploy/MULTI-NODE.md`](deploy/MULTI-NODE.md)).
 
 ### Mining status
 
@@ -1359,16 +1366,51 @@ FAUCET_PRIVATE_KEY=<faucet private key>
 Generate a key with `node --experimental-strip-types -e "import('./src/crypto.ts').then(m=>console.log(m.generateKeyPair().privateKey))"`.
 If `FAUCET_PRIVATE_KEY` is unset, `/api/faucet` returns `faucet_disabled`.
 
-The faucet now refills itself: when its balance is short it mines reward blocks
-(up to ten) before giving up, so a funded miner/faucet wallet effectively has
-unlimited refill. Abuse protection: 60 requests per minute per IP and a 60
-second cooldown per recipient address. Every dispense is appended to
-`<dataDir>/faucet-audit.log` as one JSON line.
+The faucet refills itself with at most ONE mined block per request. When its
+balance is short it mines one reward block, so a funded miner/faucet wallet can
+serve requests. Abuse protection:
+
+- 60 requests per minute per IP and a 60 second cooldown per recipient address.
+- Refill limits: 5 refills per hour per IP, 20 per hour globally, a 30 second
+  per-IP refill cooldown and a 10 second global refill cooldown.
+- Daily dispense limits: 3 per recipient address (`FAUCET_RECIPIENT_DAILY_MAX`)
+  and 5000 globally (`FAUCET_GLOBAL_DAILY_MAX`).
+- `POST /api/faucet` accepts `idempotencyKey` in the body or an
+  `Idempotency-Key` header. A retry with the same key and recipient/amount
+  returns the original hash and does not dispense again; a different payload
+  with the same key returns 409 `idempotency_conflict`.
+- Cooldowns, refill windows and idempotency records persist in
+  `<dataDir>/faucet-state.json`, so a restart does not reset them.
+- Every dispense is appended to `<dataDir>/faucet-audit.log` as one JSON line.
+
+Other faucet settings: `FAUCET_COOLDOWN_MS` and `FAUCET_IDEMPOTENCY_TTL_MS`.
+
+## Config hot-reload
+
+The node reloads local-only settings while running: `rpc.faucetPrivateKey`,
+`mining.enabled` and `mining.minerKey`. Consensus and network fields (chain id,
+genesis, ports, peers) are refused and logged as ignored; they still need a
+restart. Send `SIGHUP` to reload at once, for example
+`docker kill -s HUP loveriver-local-loveriver-1` or `systemctl reload` when
+running under systemd. The config file is also polled for changes.
 
 ## Monitoring and backup
 
-- Health check: `node chain/scripts/monitor.mjs` (exits 0 when healthy).
-- Encrypted backup: `node chain/scripts/backup.mjs create --source <dataDir> --out <file> --passphrase-stdin`.
+- Health check: `node chain/scripts/monitor.mjs` (exits 0 when healthy). It can
+  also check block age, peers, faucet balance, data-dir free space and EVM RPC,
+  and POST a JSON alert to `ALERT_WEBHOOK_URL` on failure. See
+  `chain/scripts/systemd/loveriver-monitor.timer`.
+- Chain snapshot: `node chain/scripts/snapshot.mjs create <dataDir> <outDir>`,
+  then `verify` or `restore <snapshotDir> <dataDir>`. Restore refuses non-empty
+  data unless `--force` is given.
+- Backup: `chain/scripts/backup.sh` archives a verified snapshot, the faucet
+  audit log and faucet state with a `.sha256` file, keeps the newest 7 by
+  default (`--keep N`), and is scheduled in `chain/scripts/crontab.example`.
+- Wallet recovery: `node chain/scripts/wallet-recovery.mjs --help`. Supports
+  BIP39 `new`/`import` and password-protected keystore `encrypt`/`decrypt`. A
+  mnemonic recovers only keys derived from that mnemonic, not arbitrary
+  existing keys.
+- Multi-node setup and the nginx `/evm-rpc` proxy: [`deploy/MULTI-NODE.md`](deploy/MULTI-NODE.md).
 - Daily distribution: `chain/scripts/distribute-daily.sh` (self-generates wallets).
 - Load test: `node chain/scripts/load-test.mjs --rpc <url> --count 100 --key <privateKey>`.
 
@@ -1376,5 +1418,5 @@ second cooldown per recipient address. Every dispense is appended to
 
 1. Generate a new faucet/miner key.
 2. Update `FAUCET_PRIVATE_KEY` and `CHAIN_MINER_KEY` in `secrets.env`.
-3. Restart the container; the old key stops dispensing.
+3. Reload the node (`SIGHUP`) or restart the container; the old key stops dispensing.
 4. Keep the old key until all in-flight transactions confirm.
