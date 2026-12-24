@@ -97,6 +97,11 @@ def _run(env: dict, heartbeat: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=120)
 
 
+def _run_env(env: dict) -> subprocess.CompletedProcess:
+    return subprocess.run(["sh", str(LIVE_CHECK)], env=dict(env),
+                          capture_output=True, text=True, timeout=120)
+
+
 def test_a_new_failure_reports_fail_once():
     """Two runs during one failure send one /fail, not one every 30 minutes."""
     server, hits = _serve()
@@ -173,9 +178,77 @@ def test_a_heartbeat_error_does_not_change_the_exit_code():
         server.shutdown()
 
 
+def test_an_empty_setting_fails_the_run():
+    """An empty value is a mistake, not an off switch for its check."""
+    for name, reason in (
+        ("LIVE_CHECK_HEARTBEAT_URL", "turn the heartbeat off"),
+        ("BACKUP_COPY_DIR", "keep backups local"),
+        ("LIVE_CHECK_TIMER_UNIT", "use the default timer"),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            data, env = _stage(tmp, check_exit=0)
+            env[name] = ""
+            done = _run_env(env)
+            out = done.stdout + done.stderr
+            assert done.returncode == 1, "%s empty: exit %d\n%s" % (name, done.returncode, out)
+            assert name in out and "is empty" in out, out
+            assert reason in out, out
+            assert "fake check" not in out, "the check ran despite the bad setting:\n" + out
+            assert (data / "FAILED").is_file(), out
+
+
+def test_a_misspelled_setting_name_fails_the_run():
+    """A near-miss key no code reads is named instead of silently ignored."""
+    for name, value in (("LIVE_CHECK_HEARTBEAT_URLL", "https://hc-ping.com/x"),
+                        ("BACKUP_COPY_DIRR", "/mnt/offbox/loveriver-entangle")):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, env = _stage(tmp, check_exit=0)
+            env[name] = value
+            done = _run_env(env)
+            out = done.stdout + done.stderr
+            assert done.returncode == 1, "%s: exit %d\n%s" % (name, done.returncode, out)
+            assert name in out, out
+            assert "not a setting this check reads" in out, out
+            assert "fake check" not in out, out
+
+
+def test_a_setting_with_the_wrong_shape_fails_the_run():
+    """A mistyped value is caught before it turns a check into a silent no."""
+    with tempfile.TemporaryDirectory() as tmp:
+        data, env = _stage(tmp, check_exit=0)
+        env["LIVE_CHECK_HEARTBEAT_URL"] = "htps://hc-ping.com/secret-token"
+        done = _run_env(env)
+        out = done.stdout + done.stderr
+        assert done.returncode == 1, out
+        assert "LIVE_CHECK_HEARTBEAT_URL is not an http(s) URL" in out, out
+        assert "secret-token" not in out, "the bad URL was printed:\n" + out
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data, env = _stage(tmp, check_exit=0)
+        env["BACKUP_COPY_DIR"] = "mnt/offbox/loveriver-entangle"
+        done = _run_env(env)
+        out = done.stdout + done.stderr
+        assert done.returncode == 1, out
+        assert "BACKUP_COPY_DIR is not an absolute path" in out, out
+
+
+def test_an_unset_heartbeat_is_named_as_a_skip():
+    """Absent is a real skip, and the run says so instead of staying quiet."""
+    with tempfile.TemporaryDirectory() as tmp:
+        _, env = _stage(tmp, check_exit=0)
+        done = _run_env(env)
+        out = done.stdout + done.stderr
+        assert done.returncode == 0, out
+        assert "LIVE_CHECK_HEARTBEAT_URL is not set, so no heartbeat is sent" in out, out
+
+
 if __name__ == "__main__":
     test_a_new_failure_reports_fail_once()
     test_a_check_that_could_not_run_reports_nothing()
     test_a_passing_run_reports_once()
     test_a_heartbeat_error_does_not_change_the_exit_code()
+    test_an_empty_setting_fails_the_run()
+    test_a_misspelled_setting_name_fails_the_run()
+    test_a_setting_with_the_wrong_shape_fails_the_run()
+    test_an_unset_heartbeat_is_named_as_a_skip()
     print("ok: the heartbeat reports once per run and /fail once per new failure")

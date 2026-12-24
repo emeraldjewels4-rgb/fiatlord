@@ -48,8 +48,10 @@
 #
 #     /opt/loveriver-entangle/live-check.sh --ping   # send one report, prove it works
 #
-# If Slack refuses the alert, the next failed run tries again instead of staying
-# quiet for the rest of that failure.
+# Settings that are present must be readable. An empty BACKUP_COPY_DIR,
+# LIVE_CHECK_HEARTBEAT_URL or LIVE_CHECK_TIMER_UNIT, or a misspelled setting name,
+# fails the run and names the key instead of quietly turning its check off. A
+# setting that is simply absent is skipped by name in the output.
 #
 # The checkout lives beside the releases, never inside one, so a deploy does not
 # touch it and a rollback does not remove it. It is shallow: the check walks the
@@ -243,6 +245,52 @@ clear_problem() {
   fi
 }
 
+# A setting this host is given must be read, not quietly ignored. An empty value
+# used to turn its check off, and a misspelled name was never read at all, while
+# the run still went green. Both stop the run here as a host failure, before the
+# check starts. A setting that is simply absent is not an error: its skip is named
+# (LIVE_CHECK_HEARTBEAT_URL below, BACKUP_COPY_DIR in check_live.py), and an
+# absent LIVE_CHECK_TIMER_UNIT uses the default timer unit.
+audit_settings() {
+  bad=
+  # Names in this run's environment, from systemd's env file or a sourced file.
+  # A name shaped like one of ours that no code reads is a misspelling.
+  while IFS='=' read -r name value; do
+    case $name in
+      LIVE_CHECK_DISPATCH_TOKEN|LIVE_CHECK_SLACK_WEBHOOK|LIVE_CHECK_ALERT_DEDUPE_SECONDS|\
+      LIVE_CHECK_BEHIND_HOURS|LIVE_CHECK_HEARTBEAT_URL|LIVE_CHECK_MIN_FREE_MB|\
+      LIVE_CHECK_MAX_DB_MB|LIVE_CHECK_MAX_BACKUP_HOURS|LIVE_CHECK_RESTORE_TIMEOUT|\
+      LIVE_CHECK_GIT_TIMEOUT|LIVE_CHECK_TIMER_UNIT|LIVE_CHECK_BACKUP_DIR|\
+      LIVE_CHECK_SRC|LIVE_CHECK_REPO|LIVE_CHECK_BRANCH|BACKUP_COPY_DIR) ;;
+      LIVE_CHECK*|BACKUP_*|*HEARTBEAT*|*TIMER_UNIT*)
+        bad="${bad}$name is not a setting this check reads (misspelled?); "
+        ;;
+    esac
+  done <<EOF
+$(env)
+EOF
+  if [ "${LIVE_CHECK_HEARTBEAT_URL+x}" = x ] && [ -z "$heartbeat" ]; then
+    bad="${bad}LIVE_CHECK_HEARTBEAT_URL is empty; remove the line to turn the heartbeat off; "
+  fi
+  if [ "${LIVE_CHECK_TIMER_UNIT+x}" = x ] && [ -z "$timer_unit" ]; then
+    bad="${bad}LIVE_CHECK_TIMER_UNIT is empty; remove the line to use the default timer; "
+  fi
+  if [ "${BACKUP_COPY_DIR+x}" = x ] && [ -z "${BACKUP_COPY_DIR:-}" ]; then
+    bad="${bad}BACKUP_COPY_DIR is empty; remove the line to keep backups local; "
+  fi
+  case $heartbeat in
+    ''|http://?*|https://?*) ;;
+    *) bad="${bad}LIVE_CHECK_HEARTBEAT_URL is not an http(s) URL; " ;;
+  esac
+  case "${BACKUP_COPY_DIR:-}" in
+    ''|/*) ;;
+    *) bad="${bad}BACKUP_COPY_DIR is not an absolute path; " ;;
+  esac
+  if [ -n "$bad" ]; then
+    fail "${bad%; }"
+  fi
+}
+
 # Prove the dead-man switch without waiting for a failure: send one report and say
 # what happened. This is also the way to see whether the timer's own env file holds
 # a usable URL.
@@ -267,6 +315,11 @@ case ${1:-} in
     exit 2
     ;;
 esac
+
+audit_settings
+if [ -z "$heartbeat" ]; then
+  printf 'live-check: LIVE_CHECK_HEARTBEAT_URL is not set, so no heartbeat is sent\n'
+fi
 
 for tool in git timeout "$python" node; do
   command -v "$tool" >/dev/null 2>&1 || problem "$tool is not installed, so the check did not run"

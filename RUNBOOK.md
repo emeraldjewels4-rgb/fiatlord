@@ -1067,7 +1067,8 @@ Disabling or removing the timer stops every run, so only the outside heartbeat
 notices. A run that does happen - by hand, or after the schedule is put back -
 reads the unit's own state and fails when it is not `enabled` and `active`, the
 same way it fails on a backup that is too old. `LIVE_CHECK_TIMER_UNIT` names
-another unit; an empty value skips that check.
+another unit. Leave it out to use the default; an empty value fails the run,
+because empty used to switch the timer check off without a word.
 
 That script:
 
@@ -1102,7 +1103,13 @@ That script:
    or a stopped box is noticed. Without it, silence looks like a healthy host;
 8. when the host stays behind main for `LIVE_CHECK_BEHIND_HOURS` (3 by default),
    sends the same Slack alert, so a deploy that never ran does not stay a line in
-   the journal. One message per spell, and one when the host catches up.
+   the journal. One message per spell, and one when the host catches up;
+9. before anything runs, audits its settings: an empty `BACKUP_COPY_DIR`,
+   `LIVE_CHECK_HEARTBEAT_URL` or `LIVE_CHECK_TIMER_UNIT`, a misspelled
+   `LIVE_CHECK_*`/`BACKUP_*` name, or a heartbeat URL that is not `http(s)://`
+   fails the run and names the key. A setting that is simply absent is not an
+   error: `LIVE_CHECK_HEARTBEAT_URL` prints a line saying no heartbeat is sent,
+   and `BACKUP_COPY_DIR` a `skip` line saying the off-box copy was not checked.
 
 ##### Make the failure reach you: the Slack webhook
 
@@ -1180,7 +1187,9 @@ To set it up:
    base URL: the script adds `/fail` itself;
 2. add `LIVE_CHECK_HEARTBEAT_URL=<ping url>` to `/etc/loveriver-entangle.env`, and
    keep that file at `0640 root:loveriver-entangle`. The unit reads the file at each
-   start, so a new URL needs no restart;
+   start, so a new URL needs no restart. Leave the line out to run without the
+   heartbeat (the check says so); an empty value or a misspelled name fails the
+   run. The value must start with `http://` or `https://`;
 3. test it. `live-check.sh` reads its settings from the environment only, so a run
    by hand has to load the file first. Otherwise it says
    `LIVE_CHECK_HEARTBEAT_URL is not set`:
@@ -1553,9 +1562,11 @@ python build/check_live.py --url http://127.0.0.1:8787
   feed the browser could not fetch itself (that host sends no CORS header).
 - An ordinary prices GET must answer quotes; that is what writes the row.
 - `GET /api/coinspot/prices?diag=cold` must then read the row back and carry it
-  inside the five-minute window. It is retried for a few seconds because the
-  write is scheduled after the prices answer, so the first probe can arrive
-  before the row does.
+  inside the five-minute window. Each quote's `carriedAt` must also be inside
+  that window: a dead upstream can be mirrored again with a fresh `fetched_at`
+  while the numbers stay frozen, so the row's age alone is not proof that the
+  quotes moved. It is retried for a few seconds because the write is scheduled
+  after the prices answer, so the first probe can arrive before the row does.
 
 `python build/check_live.py` exits 0 when the host matches, 1 when a check
 fails, 3 when the host is healthy and runs an older commit of this checkout, and

@@ -317,7 +317,9 @@ Every live check reads the newest file in that mirror too: its age, that it
 restores, and the age of the prices inside it. A share that stopped taking copies
 is then a failure, not a healthy silence; a mirror that is not mounted is a failure
 of its own. The check takes the directory from `BACKUP_COPY_DIR`, so nothing else
-has to be set.
+has to be set. Leave the line out to keep the backups local; the run then prints a
+`skip` line naming `BACKUP_COPY_DIR`. An empty value or a misspelled key fails the
+run instead, and the value must be an absolute path.
 
 The mirror is not pruned: `install.sh` deletes old backups in
 `/opt/loveriver-entangle/backups` only. Remove old files on the mirror with your own
