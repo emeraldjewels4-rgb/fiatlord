@@ -62,7 +62,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: dotnet workload install maui-${{ matrix.platform }}
-      - run: dotnet build fusion/native/mobile/FusionMobile.csproj -p:TargetFrameworks=net10.0-${{ matrix.platform }} -f net10.0-${{ matrix.platform }} -r ${{ matrix.runtime }} -c Debug
+      - run: dotnet build fusion/native/mobile/FusionMobile.csproj -p:FusionMobileTarget=net10.0-${{ matrix.platform }} -f net10.0-${{ matrix.platform }} -r ${{ matrix.runtime }} -c Debug
 
       - name: Archive iOS simulator app
         if: matrix.platform == 'ios'

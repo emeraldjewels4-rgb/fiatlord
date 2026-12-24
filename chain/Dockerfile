@@ -11,7 +11,8 @@ RUN groupadd --system loveriver-entangle \
  && useradd --system --gid loveriver-entangle --shell /usr/sbin/nologin loveriver-entangle
 
 WORKDIR /app
-COPY package.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 COPY chain.config.json ./
 COPY src ./src
 

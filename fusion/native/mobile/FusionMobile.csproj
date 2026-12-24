@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net10.0-android;net10.0-ios</TargetFrameworks>
+    <TargetFrameworks Condition="'$(FusionMobileTarget)' == ''">net10.0-android;net10.0-ios</TargetFrameworks>
+    <TargetFrameworks Condition="'$(FusionMobileTarget)' != ''">$(FusionMobileTarget)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <RootNamespace>Fusion.Mobile</RootNamespace>
     <UseMaui>true</UseMaui>
