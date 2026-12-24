@@ -40019,7 +40019,9 @@
   "rpc": {
     "host": "0.0.0.0",
     "port": 8545,
-    "mineEnabled": false
+    "mineEnabled": false,
+    "liquidityPlaceEnabled": false,
+    "advisorEnabled": false
   },
   "evm": {
     "enabled": false,
@@ -40037,15 +40039,19 @@
     "maxBlockTransactions": 500
   },
   "fees": {
-    "enabled": false,
+    "enabled": true,
     "dir": "./fee-wallets",
     "wallets": {
-      "nightowl": "flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo"
+      "nightowl": "flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo",
+      "eth": "0x6B71f37d5E3a0AC61Fbc438d62b4256486F0F7c7",
+      "usdc": "0xdD1a7E77fA7C9607258e6592e1ceC3B83390b2b8",
+      "usdt": "0x964218bfe9d67220385d7F38E4e516f8f9a79C01",
+      "avax": "0xe37E3F2810BE82F717a062692C4E566588D6F02a"
     },
     "burnAddresses": {}
   },
   "fiat": {
-    "enabled": false,
+    "enabled": true,
     "base": "AUD",
     "spreadBps": 50,
     "maxAgeMs": 120000,

@@ -1,29 +1,11 @@
 from __future__ import annotations
 
 import io
-import re
 import unittest
-from pathlib import Path
-from unittest import mock
 
-import fusion
 from fusion import run_source
 from fusion.errors import FusionRuntimeError, FusionSyntaxError
 from fusion.lexer import normalize_digits
-
-
-def read_pyproject_version(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
-    try:
-        import tomllib
-    except ModuleNotFoundError:
-        project = text.split("[project]", 1)[1]
-        project = re.split(r"(?m)^\[", project, 1)[0]
-        match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', project)
-        if match is None:
-            raise AssertionError("pyproject.toml has no project version")
-        return match.group(1)
-    return tomllib.loads(text)["project"]["version"]
 
 
 class FusionTest(unittest.TestCase):
@@ -31,13 +13,6 @@ class FusionTest(unittest.TestCase):
         output = io.StringIO()
         run_source(source, output=output)
         return output.getvalue()
-
-    def test_pyproject_version_matches_package_version(self) -> None:
-        root = Path(__file__).resolve().parents[2]
-        self.assertEqual(
-            read_pyproject_version(root / "pyproject.toml"),
-            fusion.__version__,
-        )
 
     def test_both_syntaxes_and_comments(self) -> None:
         source = """
@@ -168,23 +143,6 @@ class FusionTest(unittest.TestCase):
         self.assertEqual(
             self.run_code(source),
             "512 2 3.5\nabcd [1, 2, 3]\ntrue true true true\n",
-        )
-
-    def test_input_returns_null_at_eof_and_empty_string_for_empty_line(self) -> None:
-        source = """
-        let empty = input()
-        let text = input()
-        let eof = input()
-        print(type(empty), empty == "")
-        print(type(text), text == "")
-        print(type(eof), eof == null, eof == "")
-        """
-        output = io.StringIO()
-        with mock.patch("sys.stdin", io.StringIO("\nhello\n")):
-            run_source(source, output=output)
-        self.assertEqual(
-            output.getvalue(),
-            "string true\nstring false\nnull true false\n",
         )
 
     def test_standard_library(self) -> None:

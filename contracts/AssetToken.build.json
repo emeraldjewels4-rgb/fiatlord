@@ -1,0 +1,20 @@
+{
+  "contract": "AssetToken",
+  "source": "contracts/AssetToken.sol",
+  "sourceSha256": "0x37d599e09ea2db754cdb464bd1fd82a035aa89cd8169f131824664e557f66950",
+  "compiler": "0.8.24+commit.e11b9ed9.Emscripten.clang",
+  "settings": {
+    "optimizer": false,
+    "optimizerRuns": 200,
+    "evmVersion": "shanghai",
+    "viaIR": false,
+    "metadataBytecodeHash": "ipfs",
+    "remappings": []
+  },
+  "creationBytecodeKeccak256": "0xc4601ad3db65ab025b9391925aae9d965530d788cef54dfc9f014e9c9c281ae7",
+  "runtimeBytecodeKeccak256": "0x65ee2416594900aaf78b4fd8a7bd46fcb0b389770287fba3d829fa9d371711d4",
+  "creationBytes": 6394,
+  "runtimeBytes": 3326,
+  "warnings": 0,
+  "note": "Keccak-256 over the decoded creation and runtime bytecode, including the CBOR metadata trailer. Any change to source or settings moves both digests, so compare them before relying on a deployment."
+}

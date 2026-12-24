@@ -7,7 +7,6 @@ Four components share this repository:
 | `chain/` | Self-contained proof-of-work blockchain node: consensus, P2P, HTTP API, explorer, wallet CLI and VPS deploy files | [`chain/README.md`](chain/README.md) |
 | `database/` | Source-only MariaDB/Kafka sync and reconciliation scaffold across Windows, Linux and x10 nodes | [`database/README.md`](database/README.md) |
 | `fusion/` | Dependency-free experimental language mixing Python-like and JavaScript-like syntax, with a lexer, parser, interpreter, CLI and tests | [`fusion/README.md`](fusion/README.md) |
-| `os/` | ByteOS: a Windows and Linux style operating system written in Fusion, running on the Fusion VM (bytecode, no native binaries), with installers for POSIX shells, PowerShell and Windows | [`os/README.md`](os/README.md) |
 | `build/`, `x10_*.py`, `RUNBOOK.md` | Dashboard build and worker, maintenance pipeline, and the Polygon sweep runbook | [`RUNBOOK.md`](RUNBOOK.md) |
 
 The production-hub recovery evidence is kept in a separate, private archive;
