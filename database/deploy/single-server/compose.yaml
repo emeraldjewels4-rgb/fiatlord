@@ -16,6 +16,10 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8545:8545"
+    environment:
+      CHAIN_MINE: ${CHAIN_MINE:-0}
+      CHAIN_MINER_KEY: ${CHAIN_MINER_KEY:-}
+      FAUCET_PRIVATE_KEY: ${FAUCET_PRIVATE_KEY:-}
     volumes:
       - loveriver-data:/data
   importer:

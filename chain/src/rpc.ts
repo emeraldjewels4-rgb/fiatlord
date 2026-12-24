@@ -348,6 +348,8 @@ export class RpcServer {
         );
         const entry = this.mempool.add(tx, this.chain.stateView);
         this.deps.onTransaction?.(tx);
+        // Confirm immediately when a miner is available.
+        try { await this.deps.mineOnce?.(); } catch { /* no miner; tx stays in mempool */ }
         this.sendJson(response, 202, { accepted: true, hash: entry.hash, from: faucetAddress });
         return;
       }
