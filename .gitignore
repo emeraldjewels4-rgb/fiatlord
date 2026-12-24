@@ -63,6 +63,8 @@
 !/build/patch_shell.py
 !/build/check_live_host.py
 !/build/live-host.json
+!/build/make_fused_stack_bundle.py
+!/build/check_fused_stack.py
 !/build/site-loveriver-entangle.worker.bundle.js
 
 # ZipChain nodes: the Python node, the Worker, the PHP node, and the admin
