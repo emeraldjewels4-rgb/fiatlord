@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Loveriver node tip snapshot every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+Unit=loveriver-node-snapshot.service
+
+[Install]
+WantedBy=timers.target

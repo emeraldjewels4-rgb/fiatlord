@@ -1,0 +1,11 @@
+[Unit]
+Description=Save the current Bitcoin tip to PostgreSQL
+After=network.target docker.service
+
+[Service]
+Type=oneshot
+User=administrator
+Group=administrator
+WorkingDirectory=/home/administrator/fiatlord/database/deploy/single-server
+ExecStart=/home/administrator/fiatlord/database/deploy/single-server/run-snapshot.sh
+TimeoutStartSec=90
