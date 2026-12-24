@@ -424,7 +424,13 @@ export class RpcServer {
         const refillGlobalCooldownMs = 10_000;
         const now = Date.now();
         const hourMs = 3_600_000;
+        // Prune stale entries so the tracking maps cannot grow without bound.
         const ipEntries = (this.refillByIp.get(ip) ?? []).filter((t) => now - t < hourMs);
+        if (ipEntries.length === 0) {
+          this.refillByIp.delete(ip);
+        } else {
+          this.refillByIp.set(ip, ipEntries);
+        }
         if (ipEntries.length >= refillPerIpPerHour) {
           throw new ChainError("faucet refill limit exceeded for this IP", "rate_limited");
         }
