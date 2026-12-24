@@ -42,6 +42,7 @@ require_once $stateLib;
  * report and any future cap share one definition.
  */
 const ZIPCHAIN_MAX_SUPPLY = null;
+const ZIPCHAIN_INFLATION_ADDRESS = 'zpc-inflation';
 
 function allocate_usage(): string
 {
@@ -143,7 +144,6 @@ function allocate_total_supply(array $state): int
 {
     return (int) ($state['mined_supply'] ?? 0)
         + allocate_allocated_supply($state)
-        + (int) ($state['fee_supply'] ?? 0)
         + (int) ($state['refill_supply'] ?? 0);
 }
 
@@ -223,7 +223,13 @@ try {
     $refill = (int) ($state['refill_supply'] ?? 0);
     $burned = allocate_burned_supply($state);
     $total = allocate_total_supply($state);
-    $ledgerTotal = array_sum(array_map('intval', $state['ledger']));
+    $ledgerTotal = 0;
+    foreach ($state['ledger'] as $ledgerAddress => $ledgerBalance) {
+        if ((string) $ledgerAddress === ZIPCHAIN_INFLATION_ADDRESS) {
+            continue;
+        }
+        $ledgerTotal += (int) $ledgerBalance;
+    }
 
     $result = [
         'ok' => true,

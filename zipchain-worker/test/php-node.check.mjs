@@ -447,9 +447,9 @@ async function main() {
       const statePath = path.join(work, 'data', 'chain.json');
       writeFileSync(statePath, JSON.stringify({
         blocks: [{ index: 0, hash: 'genesis' }],
-        ledger: { [holder]: 7 },
+        ledger: { [holder]: 7, 'zpc-inflation': 7 },
         mined_supply: 0,
-        fee_supply: 0,
+        fee_supply: 7,
         refill_supply: 7,
         allocations: [],
         wallets: [],
@@ -504,6 +504,7 @@ async function main() {
       equal(audit.remaining_supply, null, 'audit remaining_supply');
       equal(audit.supply_over_cap, 0, 'audit supply_over_cap');
       equal(audit.refill_supply, 7, 'audit reports refill_supply');
+      equal(audit.fee_supply, 7, 'audit reports fee_supply');
       equal(audit.total_supply, 1_000_000_007, 'audit total includes refill_supply');
       equal(audit.circulating_supply, 1_000_000_007, 'audit circulating_supply');
       equal(audit.ledger_total, 1_000_000_007, 'audit ledger_total');

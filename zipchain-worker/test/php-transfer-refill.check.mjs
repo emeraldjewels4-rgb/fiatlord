@@ -50,7 +50,7 @@ function assert(condition, message) {
 function phpSource() {
   const candidates = [
     process.env.ZIPCHAIN_PHP_SOURCE,
-    resolve(ROOT, '..', '..', 'deploy', 'x10hosting', 'api', 'zipchain'),
+    resolve(ROOT, '..', 'deploy', 'x10hosting', 'api', 'zipchain'),
     '/var/www/loveriver-api/zipchain',
     resolve(HERE, '..', '..', '..', '..', '..', 'var', 'www', 'loveriver-api', 'zipchain'),
   ].filter(Boolean);
@@ -236,6 +236,51 @@ return false;
       const state = JSON.parse(await readFile(stateFile, 'utf8'));
       equal(state.refill_supply, 1, 'state file records the refill');
       equal(work.startsWith(tmpdir()), true, 'work directory is under the system temp directory');
+    });
+
+    await check('a seeded balance pays a nonzero fee and the sender loses only that fee', async () => {
+      // Seed a wallet with more than 100 ZPC so the 1% transfer fee is not
+      // rounded down to zero, then move 1000 and check the sender loses only
+      // the fee while the recipient gets the full amount.
+      const sender = deriveKeypair('42'.repeat(32));
+      const recipient = deriveKeypair('43'.repeat(32)).address;
+      const seedBalance = 10_000;
+      const state = JSON.parse(await readFile(stateFile, 'utf8'));
+      state.ledger = state.ledger && typeof state.ledger === 'object' ? state.ledger : {};
+      state.ledger[sender.address] = seedBalance;
+      await writeFile(stateFile, JSON.stringify(state), 'utf8');
+
+      const before = (await api('/info')).json;
+      const seeded = await api(`/balances?address=${sender.address}`);
+      equal(seeded.json.balance, seedBalance, 'seeded sender balance');
+
+      const amount = 1000;
+      const fee = Math.floor((amount * 100) / 10000);
+      assert(fee > 0, `fee for ${amount} was ${fee}`);
+      const nonce = 0;
+      const message = transferMessage(sender.address, recipient, amount, nonce);
+      const signature = signDigest(`0x${hexOf(personalDigest(message))}`, sender.private_key);
+      const sent = await api('/transfer', {
+        method: 'POST',
+        body: { from: sender.address, to: recipient, amount, nonce, signature },
+      });
+      equal(sent.status, 200, `transfer status (${sent.text.slice(0, 200)})`);
+      equal(sent.json.transferred, amount, 'transferred');
+      equal(sent.json.fee, fee, 'nonzero fee');
+      equal(sent.json.refilled, amount, 'refilled');
+      equal(sent.json.balance, seedBalance - fee, 'sender loses only the fee');
+      equal(sent.json.recipient_balance, amount, 'recipient balance');
+
+      const senderAfter = await api(`/balances?address=${sender.address}`);
+      equal(senderAfter.json.balance, seedBalance - fee, 'sender read back lost only the fee');
+      const recipientAfter = await api(`/balances?address=${recipient}`);
+      equal(recipientAfter.json.balance, amount, 'recipient read back');
+
+      const after = (await api('/info')).json;
+      equal(after.fee_supply, (before.fee_supply ?? 0) + fee, 'fee_supply grew by the fee');
+      const inflation = (await api('/balances?address=zpc-inflation')).json;
+      equal(inflation.balance, after.fee_supply, 'inflation wallet holds the fee supply');
+      console.log(`     amount ${amount}, fee ${fee}, sender kept ${seedBalance - fee} of ${seedBalance}`);
     });
   } finally {
     await stopServer(child);

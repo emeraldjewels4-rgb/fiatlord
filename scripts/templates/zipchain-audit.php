@@ -103,6 +103,11 @@ try {
     $negativeBalance = 0;
     $addresses = 0;
     foreach ($ledger as $address => $balance) {
+        // The inflation wallet holds fees; it is accounted for separately via
+        // fee_supply and is not part of the spendable ledger total.
+        if ((string) $address === ZIPCHAIN_INFLATION_ADDRESS) {
+            continue;
+        }
         $value = (int) $balance;
         $ledgerTotal += $value;
         $addresses++;
@@ -117,7 +122,7 @@ try {
     $allocated = audit_allocated_supply($state);
     $burned = audit_burned_supply($state);
     $capped = $mined + $allocated;
-    $total = $mined + $allocated + $fee + $refill;
+    $total = $mined + $allocated + $refill;
     $circulating = $total - $burned;
     $feeLedger = (int) ($ledger[ZIPCHAIN_INFLATION_ADDRESS] ?? 0);
     $remaining = audit_remaining_supply($state);
