@@ -164,10 +164,14 @@ if (!$rows) {
 }
 
 // --- push: one transaction, one prepared statement, commit or roll back ---
+$pgsql = getenv("X10_DRIVER") === "pgsql";
+$batchHash = hash("sha256", json_encode($rows, JSON_UNESCAPED_SLASHES));
 try {
     $pdo = new PDO(
         sprintf(
-            "mysql:host=%s;port=%s;dbname=fiatgodx_scan;charset=utf8mb4",
+            $pgsql
+                ? "pgsql:host=%s;port=%s;dbname=fiatgodx_scan"
+                : "mysql:host=%s;port=%s;dbname=fiatgodx_scan;charset=utf8mb4",
             getenv("X10_HOST"),
             getenv("X10_PORT")
         ),
@@ -177,12 +181,38 @@ try {
     );
 
     $pdo->beginTransaction();
+    if ($pgsql) {
+        // PostgreSQL: record each imported batch by a hash of its validated rows.
+        // A repeated batch is skipped in the same transaction, so retrying
+        // cannot add duplicate ledger entries or change cached balances.
+        $pdo->exec(
+            "CREATE TABLE IF NOT EXISTS x10_import_batches ("
+            . "batch_sha256 char(64) PRIMARY KEY, "
+            . "record_count integer NOT NULL, "
+            . "imported_at timestamptz NOT NULL DEFAULT now())"
+        );
+        $seen = $pdo->prepare(
+            "SELECT record_count FROM x10_import_batches WHERE batch_sha256 = ?"
+        );
+        $seen->execute([$batchHash]);
+        if ($seen->fetchColumn() !== false) {
+            $pdo->rollBack();
+            echo "Batch already imported; skipped " . count($rows) . " records\n";
+            exit(0);
+        }
+    }
     // Prepared statement: omit `id`, let auto-increment handle PK
     $stmt = $pdo->prepare(
         "INSERT INTO ledger_entries (origin_node, amount, timestamp) VALUES (?, ?, ?)"
     );
     foreach ($rows as $row) {
         $stmt->execute([$row["origin_node"], $row["amount"], $row["timestamp"]]);
+    }
+    if ($pgsql) {
+        $mark = $pdo->prepare(
+            "INSERT INTO x10_import_batches (batch_sha256, record_count) VALUES (?, ?)"
+        );
+        $mark->execute([$batchHash, count($rows)]);
     }
     $pdo->commit();
     echo "Successfully pushed " . count($rows) . " records to ledger_entries\n";
