@@ -16,7 +16,9 @@
 // leave a reward behind. That is the point of it, and it is why the address is
 // named in the output.
 
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,6 +36,7 @@ const hexOf = (bytes) => {
 };
 
 const BASE = (process.env.BASE || 'http://127.0.0.1:8899/api/zipchain').replace(/\/$/, '');
+const PHP_BIN = process.env.PHP_BIN || 'php';
 
 /** A node this process can reach on its own machine, and so may reset. */
 const isLocalNode = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/)/.test(BASE);
@@ -409,6 +412,105 @@ async function main() {
       assert(/zipchain_lock\(/.test(source), `${name} never takes the shared lock`);
       assert(!/ftruncate\(/.test(source), `${name} truncates the state in place`);
       assert(!/fopen\([^)]*chain\.json/.test(source), `${name} opens chain.json directly`);
+      assert(/ZIPCHAIN_MAX_SUPPLY\s*=\s*null/.test(source), `${name} does not treat ZPC supply as unlimited`);
+      assert(/refill_supply/.test(source), `${name} does not account for refill_supply`);
+    }
+  });
+
+  await check('the one-shot scripts allocate without a cap and audit refill_supply', async () => {
+    // Run the real PHP scripts against an isolated state file: one allocation
+    // larger than the retired 705,000,000 cap, with refill_supply already in
+    // the ledger. The allocation must pass, and the audit must reconcile the
+    // refill instead of reporting a gap.
+    const version = spawnSync(PHP_BIN, ['-v'], { encoding: 'utf8' });
+    if (version.error) {
+      console.log('     skipped: php CLI is not available');
+      return;
+    }
+    const sourceDir = [
+      process.env.ZIPCHAIN_PHP_SOURCE,
+      path.resolve(HERE, '..', '..', 'deploy', 'x10hosting', 'api', 'zipchain'),
+      '/var/www/loveriver-api/zipchain',
+      path.resolve(HERE, '..', '..', '..', '..', '..', 'var', 'www', 'loveriver-api', 'zipchain'),
+    ].filter(Boolean).find((dir) => existsSync(path.join(dir, 'lib', 'state.php')));
+    assert(sourceDir, 'PHP node lib/state.php not found for the admin script check');
+
+    const work = mkdtempSync(path.join(tmpdir(), 'zipchain-php-admin-'));
+    try {
+      mkdirSync(path.join(work, 'data'), { recursive: true, mode: 0o700 });
+      cpSync(path.join(sourceDir, 'lib'), path.join(work, 'lib'), { recursive: true });
+      for (const name of ['zipchain-allocate.php', 'zipchain-audit.php']) {
+        cpSync(path.join(TEMPLATES, name), path.join(work, name));
+      }
+      const holder = `0x${'aa'.repeat(20)}`;
+      const address = `0x${'bb'.repeat(20)}`;
+      const statePath = path.join(work, 'data', 'chain.json');
+      writeFileSync(statePath, JSON.stringify({
+        blocks: [{ index: 0, hash: 'genesis' }],
+        ledger: { [holder]: 7 },
+        mined_supply: 0,
+        fee_supply: 0,
+        refill_supply: 7,
+        allocations: [],
+        wallets: [],
+        nonces: {},
+        transfers: [],
+        redemptions: [],
+        bridge_wraps: [],
+        bridge_redeems: [],
+        bridge_btc: [],
+        bridge_remainder: [],
+        bridge_payout_nonce: 0,
+      }), 'utf8');
+
+      const runPhp = (name, args = []) => spawnSync(PHP_BIN, [path.join(work, name), ...args], {
+        cwd: work,
+        encoding: 'utf8',
+        env: { ...process.env, ZIPCHAIN_DB_DSN: '', ZIPCHAIN_DB_CONFIG: path.join(work, 'no-db.php') },
+      });
+
+      const amount = '1000000000';
+      const allocated = runPhp('zipchain-allocate.php', ['--address', address, '--amount', amount, '--reason', 'php node check']);
+      equal(allocated.status, 0, `allocate status (${allocated.stderr.trim()})`);
+      let report = null;
+      try {
+        report = JSON.parse(allocated.stdout);
+      } catch {
+        throw new Error(`allocate did not print JSON: ${allocated.stdout.slice(0, 200)}`);
+      }
+      equal(report.ok, true, 'allocate ok');
+      equal(report.allocated_supply, 1_000_000_000, 'allocated_supply');
+      equal(report.refill_supply, 7, 'allocate counts refill_supply');
+      equal(report.total_supply, 1_000_000_007, 'allocate total includes refill_supply');
+      equal(report.max_supply, null, 'allocate has no cap');
+      equal(report.remaining_supply, null, 'allocate remaining_supply');
+
+      const stateAfter = JSON.parse(readFileSync(statePath, 'utf8'));
+      equal(stateAfter.ledger[address], 1_000_000_000, 'ledger credit');
+      equal(stateAfter.ledger[holder], 7, 'existing ledger preserved');
+      equal(stateAfter.refill_supply, 7, 'refill_supply preserved');
+      assert(Array.isArray(stateAfter.allocations) && stateAfter.allocations.length === 1, 'allocation was not recorded');
+
+      const audited = runPhp('zipchain-audit.php');
+      equal(audited.status, 0, `audit status (${audited.stderr.trim()})`);
+      let audit = null;
+      try {
+        audit = JSON.parse(audited.stdout);
+      } catch {
+        throw new Error(`audit did not print JSON: ${audited.stdout.slice(0, 200)}`);
+      }
+      equal(audit.ok, true, 'audit ok');
+      equal(audit.max_supply, null, 'audit max_supply');
+      equal(audit.remaining_supply, null, 'audit remaining_supply');
+      equal(audit.supply_over_cap, 0, 'audit supply_over_cap');
+      equal(audit.refill_supply, 7, 'audit reports refill_supply');
+      equal(audit.total_supply, 1_000_000_007, 'audit total includes refill_supply');
+      equal(audit.circulating_supply, 1_000_000_007, 'audit circulating_supply');
+      equal(audit.ledger_total, 1_000_000_007, 'audit ledger_total');
+      assert(Array.isArray(audit.checks) && audit.checks.every((entry) => entry.ok), 'an audit check failed');
+      console.log(`     allocated ${amount} against an unlimited supply; refill ${audit.refill_supply} reconciled`);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
     }
   });
 

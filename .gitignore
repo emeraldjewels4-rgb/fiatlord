@@ -62,6 +62,16 @@
 !/build/live-host.json
 !/build/site-loveriver-entangle.worker.bundle.js
 
+# ZipChain server snapshot: the PHP node admin templates that php-node.check.mjs runs.
+!/build/server-zipchain-inspect/
+!/build/server-zipchain-inspect/home/
+!/build/server-zipchain-inspect/home/administrator/
+!/build/server-zipchain-inspect/home/administrator/fiatlord/
+!/build/server-zipchain-inspect/home/administrator/fiatlord/scripts/
+!/build/server-zipchain-inspect/home/administrator/fiatlord/scripts/templates/
+!/build/server-zipchain-inspect/home/administrator/fiatlord/scripts/templates/zipchain-allocate.php
+!/build/server-zipchain-inspect/home/administrator/fiatlord/scripts/templates/zipchain-audit.php
+
 # Staged site inputs (only what index.html references).
 !/build/web/ads.html
 !/build/web/ads.js
