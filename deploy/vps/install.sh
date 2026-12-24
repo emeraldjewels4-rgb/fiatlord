@@ -379,6 +379,10 @@ fi
 mkdir -p "$opt_dir" "$releases_dir" "$data_dir" "$etc_dir" "$systemd_dir"
 chmod 0755 "$opt_dir"
 chmod 0750 "$data_dir"
+# The service runs as loveriver-entangle, so the data directory must be owned by it.
+if [ -z "$ROOT" ]; then
+  chown loveriver-entangle:loveriver-entangle "$data_dir"
+fi
 
 # The failure recorder sits at a fixed path, outside any release: the alert unit
 # must be able to run it when `current` is the thing that is broken.
@@ -438,6 +442,13 @@ if ! cp -a "$here"/. "$release_dir"/; then
   exit 1
 fi
 chmod 0755 "$release_dir/install.sh"
+# cp -a preserves the ownership of the extracted bundle, which is not root on a
+# real install. Fix it so the service user can read the release tree.
+if [ -z "$ROOT" ]; then
+  chown -R root:root "$release_dir"
+  find "$release_dir/public" -type d -exec chmod 0755 {} +
+  find "$release_dir/public" -type f -exec chmod 0644 {} +
+fi
 
 # Remember the release we are replacing, so rollback and a failed upgrade can
 # return to it. The `previous` link is repointed only after the backup
