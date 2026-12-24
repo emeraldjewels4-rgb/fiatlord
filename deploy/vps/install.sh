@@ -563,6 +563,20 @@ else
 fi
 
 # Prune to the last two releases after a successful restart and health check.
+# Only releases that are current or previous are kept; everything else is
+# removed so the disk does not fill up with old bundles.
+#
+# Edge cases handled:
+#   - If there is no previous release (first install or after --reinstall),
+#     only current is kept and all others are removed.
+#   - The current and previous symlinks are resolved to absolute paths before
+#     comparison, so a symlink that points to a relative path still matches.
+#   - A directory that disappeared between the glob and the rm (concurrent
+#     cleanup) is skipped by the [ -d "$d" ] || continue guard.
+#   - This runs only after a successful restart and health check, so a failed
+#     deploy never prunes the release it just tried to install.
+#   - The --reinstall path cleans all releases before the install, so this
+#     prune only needs to handle the normal upgrade case.
 current_target=$(readlink -f "$current_link")
 previous_target=""
 if [ -L "$previous_link" ]; then
