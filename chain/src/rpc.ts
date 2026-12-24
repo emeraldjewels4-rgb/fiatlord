@@ -8,6 +8,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Chain, BlockSummary } from "./chain.ts";
@@ -67,6 +68,15 @@ export class RpcServer {
   private readonly quoteGuard: QuoteGuard;
   private readonly quoteMetrics: QuoteMetrics;
   private readonly liquidityWalletsPath: string | undefined;
+  // Faucet abuse protection state (in-memory, per node process).
+  private readonly faucetCooldowns = new Map<string, number>();
+  private readonly faucetRateLimits = new Map<string, number[]>();
+  private readonly writeRateLimits = new Map<string, number[]>();
+  // Refill tracking (per-IP and global).
+  private readonly refillByIp = new Map<string, number[]>();
+  private readonly refillGlobal: number[] = [];
+  private lastGlobalRefill = 0;
+  private readonly faucetAuditPath: string;
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
     this.chain = chain;
@@ -79,6 +89,7 @@ export class RpcServer {
     this.startedAt = deps.startedAt ?? Date.now();
     this.quoteMetrics = deps.metrics ?? new QuoteMetrics();
     this.liquidityWalletsPath = deps.liquidityWalletsPath;
+    this.faucetAuditPath = `${config.dataDir}/faucet-audit.log`;
     this.quoteService =
       deps.quoteService ??
       (config.fiat.enabled
@@ -322,6 +333,8 @@ export class RpcServer {
       }
 
       if (method === "POST" && path === "/api/tx") {
+        const ip = request.socket.remoteAddress ?? "unknown";
+        if (!this.checkWriteRateLimit(ip)) throw new ChainError("rate limit exceeded", "rate_limited");
         const body = await readJson(request);
         const tx = parseSignedTx(body);
         const entry = this.mempool.add(tx, this.chain.stateView);
@@ -332,23 +345,53 @@ export class RpcServer {
 
       if (method === "POST" && path === "/api/assistant") {
         const body = (await readJson(request)) as Record<string, unknown>;
-        const q = String(body?.question ?? body?.q ?? "").toLowerCase();
+        const q = String(body?.question ?? body?.q ?? "").trim();
+        // Optional LLM backend: set LLM_URL (and optional LLM_API_KEY) to use a
+        // real model. Falls back to the built-in rule-based assistant on any
+        // failure or when unset.
+        const llmUrl = process.env.LLM_URL;
+        if (llmUrl) {
+          try {
+            const headers: Record<string, string> = { "content-type": "application/json" };
+            if (process.env.LLM_API_KEY) headers.authorization = `Bearer ${process.env.LLM_API_KEY}`;
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 15_000);
+            const res = await fetch(llmUrl, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ question: q, context: { height: this.chain.height, supply: this.chain.stateView.totalSupply().toString(), mempool: this.mempool.size } }),
+              signal: controller.signal,
+            });
+            clearTimeout(timer);
+            if (res.ok) {
+              const data = (await res.json()) as Record<string, unknown>;
+              const answer = typeof data.answer === "string" ? data.answer : typeof data.response === "string" ? data.response : null;
+              if (answer) {
+                this.sendJson(response, 200, { question: q, answer, source: "llm" });
+                return;
+              }
+            }
+          } catch {
+            // fall through to rule-based
+          }
+        }
+        const ql = q.toLowerCase();
         const height = this.chain.height;
         const supply = this.chain.stateView.totalSupply();
         const mempool = this.mempool.size;
         let answer = "I can report chain status. Try asking about height, supply, mempool, or balance <address>.";
-        const m = q.match(/balance\s+(fl[1-9A-HJ-NP-Za-km-z]+)/);
+        const m = ql.match(/balance\s+(fl[1-9A-HJ-NP-Za-km-z]+)/);
         if (m) {
           try { answer = `Balance of ${m[1]}: ${this.chain.stateView.balance(m[1] as string)} base units.`; }
           catch { answer = "Could not read that balance."; }
-        } else if (q.includes("height")) {
+        } else if (ql.includes("height")) {
           answer = `Current height: ${height}.`;
-        } else if (q.includes("supply")) {
+        } else if (ql.includes("supply")) {
           answer = `Total supply: ${supply} base units.`;
-        } else if (q.includes("mempool")) {
+        } else if (ql.includes("mempool")) {
           answer = `Mempool size: ${mempool}.`;
         }
-        this.sendJson(response, 200, { question: q, answer });
+        this.sendJson(response, 200, { question: q, answer, source: "rules" });
         return;
       }
 
@@ -361,6 +404,56 @@ export class RpcServer {
         const faucetAddress = addressFromPublicKey(publicKeyFromPrivate(faucetKey));
         const amount = typeof body?.amount === "string" ? BigInt(body.amount) : 1000000n; // 0.01 NIGHTOWL default
         const fee = 1000000n;
+
+        // Abuse protection: per-IP rate limit (60 requests / minute).
+        const ip = request.socket.remoteAddress ?? "unknown";
+        if (!this.checkFaucetRateLimit(ip)) {
+          throw new ChainError("faucet rate limit exceeded", "rate_limited");
+        }
+        // Abuse protection: per-recipient cooldown (60 seconds).
+        const cooldownMs = 60_000;
+        const last = this.faucetCooldowns.get(to);
+        if (last !== undefined && Date.now() - last < cooldownMs) {
+          throw new ChainError("faucet cooldown active for this address", "faucet_cooldown");
+        }
+
+        // Refill limits: per-IP and global.
+        const refillPerIpPerHour = 5;
+        const refillGlobalPerHour = 20;
+        const refillIpCooldownMs = 30_000;
+        const refillGlobalCooldownMs = 10_000;
+        const now = Date.now();
+        const hourMs = 3_600_000;
+        const ipEntries = (this.refillByIp.get(ip) ?? []).filter((t) => now - t < hourMs);
+        if (ipEntries.length >= refillPerIpPerHour) {
+          throw new ChainError("faucet refill limit exceeded for this IP", "rate_limited");
+        }
+        if (now - this.lastGlobalRefill < refillGlobalCooldownMs) {
+          throw new ChainError("faucet refill global cooldown active", "rate_limited");
+        }
+        const globalEntries = this.refillGlobal.filter((t) => now - t < hourMs);
+        this.refillGlobal.length = 0;
+        this.refillGlobal.push(...globalEntries);
+        if (this.refillGlobal.length >= refillGlobalPerHour) {
+          throw new ChainError("faucet global refill limit exceeded", "rate_limited");
+        }
+
+        // Unlimited refill, but one request can force at most ONE block.
+        if (this.chain.stateView.balance(faucetAddress) < amount + fee) {
+          const lastIpRefill = ipEntries[ipEntries.length - 1];
+          if (lastIpRefill !== undefined && now - lastIpRefill < refillIpCooldownMs) {
+            throw new ChainError("faucet refill cooldown active for this IP", "rate_limited");
+          }
+          try {
+            await this.deps.mineOnce?.();
+          } catch {
+            /* no miner */
+          }
+          ipEntries.push(now);
+          this.refillByIp.set(ip, ipEntries);
+          this.refillGlobal.push(now);
+          this.lastGlobalRefill = now;
+        }
         if (this.chain.stateView.balance(faucetAddress) < amount + fee) {
           throw new ChainError("faucet wallet is empty", "faucet_empty");
         }
@@ -372,11 +465,15 @@ export class RpcServer {
         this.deps.onTransaction?.(tx);
         // Confirm immediately when a miner is available.
         try { await this.deps.mineOnce?.(); } catch { /* no miner; tx stays in mempool */ }
+        this.faucetCooldowns.set(to, Date.now());
+        void this.appendFaucetAuditAsync({ to, from: faucetAddress, amount: amount.toString(), hash: entry.hash, ip });
         this.sendJson(response, 202, { accepted: true, hash: entry.hash, from: faucetAddress });
         return;
       }
 
       if (method === "POST" && path === "/api/mine") {
+        const ip = request.socket.remoteAddress ?? "unknown";
+        if (!this.checkWriteRateLimit(ip)) throw new ChainError("rate limit exceeded", "rate_limited");
         if (!this.config.rpc.mineEnabled) {
           throw new ChainError("mining over RPC is disabled on this node", "mining_disabled");
         }
@@ -520,6 +617,50 @@ export class RpcServer {
   }
 
   // -------------------------------------------------------------------------
+  // faucet helpers
+
+  private checkFaucetRateLimit(ip: string): boolean {
+    const now = Date.now();
+    const windowMs = 60_000;
+    const max = 60;
+    const entries = (this.faucetRateLimits.get(ip) ?? []).filter((t) => now - t < windowMs);
+    if (entries.length >= max) {
+      this.faucetRateLimits.set(ip, entries);
+      return false;
+    }
+    entries.push(now);
+    this.faucetRateLimits.set(ip, entries);
+    return true;
+  }
+
+  private checkWriteRateLimit(ip: string): boolean {
+    const now = Date.now();
+    const windowMs = 60_000;
+    const max = 120;
+    const entries = (this.writeRateLimits.get(ip) ?? []).filter((t) => now - t < windowMs);
+    if (entries.length >= max) {
+      this.writeRateLimits.set(ip, entries);
+      return false;
+    }
+    entries.push(now);
+    this.writeRateLimits.set(ip, entries);
+    return true;
+  }
+
+  private appendFaucetAuditAsync(record: Record<string, unknown>): void {
+    // Non-blocking: schedule the file write on the next tick so the response
+    // is not delayed by disk I/O.
+    setImmediate(() => {
+      try {
+        mkdirSync(this.config.dataDir, { recursive: true });
+        appendFileSync(this.faucetAuditPath, `${JSON.stringify({ ...record, at: new Date().toISOString() })}\n`, "utf8");
+      } catch {
+        // Audit logging must never break a dispense.
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
   // responses
 
   private sendHtml(response: ServerResponse, html: string): void {
@@ -565,7 +706,7 @@ function errorStatus(error: unknown): number {
   const code = errorCode(error);
   if (code === "not_found" || code === "liquidity_wallets_unavailable") return 404;
   if (code === "mining_disabled" || code === "no_miner") return 403;
-  if (code === "rate_limited") return 429;
+  if (code === "rate_limited" || code === "faucet_cooldown") return 429;
   if (code === "timeout") return 504;
   if (code === "internal_error") return 500;
   return 400;
