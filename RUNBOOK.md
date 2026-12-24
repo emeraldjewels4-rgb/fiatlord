@@ -1086,12 +1086,13 @@ That script:
 4. when `LIVE_CHECK_DISPATCH_TOKEN` is set in `/etc/loveriver-entangle.env`, asks
    GitHub to run the workflow too, so Actions records the run and its summary;
 5. when the check could not run (no git, timeout, python3, node or curl; a checkout that
-   will not fetch; a clone that fails) or GitHub will not take the dispatch (a
-   missing or refused token, a network error, an unexpected HTTP code), writes
-   `/var/lib/loveriver-entangle/live-check.log` and
+   will not fetch; a clone that fails), the heartbeat report could not be sent (a
+   wrong token, a network error, an unexpected HTTP code), or GitHub will not take
+   the dispatch (a missing or refused token, a network error, an unexpected HTTP
+   code), writes `/var/lib/loveriver-entangle/live-check.log` and
    `/var/lib/loveriver-entangle/LIVE-CHECK-PROBLEM` and exits 2. It does not touch
-   `FAILED`: a bad token is not a broken host. The log keeps the history; the
-   problem marker goes away on the next clean run;
+   `FAILED`: a bad token or a failed heartbeat is not a broken host. The log keeps
+   the history; the problem marker goes away on the next clean run;
 6. when `LIVE_CHECK_SLACK_WEBHOOK` is set, posts one Slack message with the reason
    as soon as the failure starts, and one more saying the check passes again when
    it clears. A failure that is still current sends nothing, so a broken host does
@@ -1100,7 +1101,9 @@ That script:
 7. when `LIVE_CHECK_HEARTBEAT_URL` is set, reports every finished check to an
    outside service: a passing check to that URL, a new failure to `<url>/fail`.
    The service alerts when those reports stop, which is the only way a dead timer
-   or a stopped box is noticed. Without it, silence looks like a healthy host;
+   or a stopped box is noticed. A passing report that cannot be sent is a problem
+   (exit 2, `LIVE-CHECK-PROBLEM` and `live-check.log`), not a host failure. Without
+   it, silence looks like a healthy host;
 8. when the host stays behind main for `LIVE_CHECK_BEHIND_HOURS` (3 by default),
    sends the same Slack alert, so a deploy that never ran does not stay a line in
    the journal. One message per spell, and one when the host catches up;
@@ -1173,6 +1176,9 @@ report per run - for example Healthchecks.io. Each finished check calls it:
 - a new failure calls it with `/fail` on the end, so the service alerts through its
   own email or chat even when the Slack webhook on the box is dead;
 - a failure that is still current sends nothing, the same rule as Slack;
+- when a passing report cannot be sent (HTTP not 2xx, a wrong token, no curl), the
+  run writes `LIVE-CHECK-PROBLEM` and `live-check.log` and exits 2. It does not
+  touch `FAILED`: the host itself passed, but the watcher sees silence;
 - a check that could not run (exit 2) sends nothing. A broken checkout or a missing
   tool is silence, and silence is the truth there: nobody is checking.
 

@@ -156,21 +156,43 @@ def test_a_passing_run_reports_once():
         server.shutdown()
 
 
-def test_a_heartbeat_error_does_not_change_the_exit_code():
-    """A watcher that refuses the report must not turn a pass into a failure, or back."""
-    server, hits = _serve(status=500)
+def test_a_failed_heartbeat_is_a_problem_not_a_host_failure():
+    """A wrong token sends no ping, so the run records a problem and is not green."""
+    server, hits = _serve(status=404)
     try:
         heartbeat = "http://127.0.0.1:%d/hb" % server.server_address[1]
         with tempfile.TemporaryDirectory() as tmp:
-            _, env = _stage(tmp, check_exit=0)
+            data, env = _stage(tmp, check_exit=0)
             passed = _run(env, heartbeat)
-            assert passed.returncode == 0, passed.stdout + passed.stderr
-            assert "could not send the heartbeat" in passed.stdout + passed.stderr
+            out = passed.stdout + passed.stderr
+            assert passed.returncode == 2, out
+            assert "could not send the heartbeat" in out, out
+            assert "HTTP 404" in out, out
+            marker = (data / "LIVE-CHECK-PROBLEM").read_text()
+            assert "LIVE_CHECK_HEARTBEAT_URL" in marker, marker
+            assert "HTTP 404" in marker, marker
+            assert "LIVE_CHECK_HEARTBEAT_URL" in (data / "live-check.log").read_text()
+            assert not (data / "FAILED").exists(), (
+                "a heartbeat problem must not mark the host broken")
 
+            # A good report on the next run clears the problem marker.
+            good, good_hits = _serve(status=200)
+            try:
+                good_heartbeat = "http://127.0.0.1:%d/hb" % good.server_address[1]
+                again = _run(env, good_heartbeat)
+                assert again.returncode == 0, again.stdout + again.stderr
+                assert not (data / "LIVE-CHECK-PROBLEM").exists()
+                assert good_hits.paths == ["/hb"], good_hits.paths
+            finally:
+                good.shutdown()
+
+        # A failing check stays a host failure, even when the watcher refuses it too.
         with tempfile.TemporaryDirectory() as tmp:
-            _, env = _stage(tmp, check_exit=1)
+            data, env = _stage(tmp, check_exit=1)
             failed = _run(env, heartbeat)
             assert failed.returncode == 1, failed.stdout + failed.stderr
+            assert (data / "FAILED").is_file()
+            assert not (data / "LIVE-CHECK-PROBLEM").exists()
 
         # One pass report and one /fail report were attempted, and both were refused.
         assert sorted(hits.paths) == ["/hb", "/hb/fail"], hits.paths
@@ -246,7 +268,7 @@ if __name__ == "__main__":
     test_a_new_failure_reports_fail_once()
     test_a_check_that_could_not_run_reports_nothing()
     test_a_passing_run_reports_once()
-    test_a_heartbeat_error_does_not_change_the_exit_code()
+    test_a_failed_heartbeat_is_a_problem_not_a_host_failure()
     test_an_empty_setting_fails_the_run()
     test_a_misspelled_setting_name_fails_the_run()
     test_a_setting_with_the_wrong_shape_fails_the_run()

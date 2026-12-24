@@ -23,9 +23,10 @@
 #      its summary in Actions.
 #
 # Only step 1 can say the host is broken. A missing tool, a checkout that will not
-# fetch, or a token GitHub refuses means the check or the dispatch did not run; it
-# goes to live-check.log and LIVE-CHECK-PROBLEM and exits 2, and leaves the deploy
-# marker (FAILED) alone. So FAILED still means the host failed, and nothing else.
+# fetch, a failed heartbeat report, or a token GitHub refuses means the check or
+# its report did not go out; it goes to live-check.log and LIVE-CHECK-PROBLEM and
+# exits 2, and leaves the deploy marker (FAILED) alone. So FAILED still means the
+# host failed, and nothing else.
 #
 # A check failure also leaves the box: when LIVE_CHECK_SLACK_WEBHOOK is set, this
 # script posts one Slack message when the failure starts and one when the check
@@ -44,7 +45,9 @@
 # an outside service that expects one report per run, and a new failure reports to
 # <url>/fail. When the reports stop, that service alerts you, because a watcher that
 # lives on the box cannot notice the box is gone. A check that could not run sends
-# no report on purpose: that is silence, and silence is the truth.
+# no report on purpose: that is silence, and silence is the truth. A report that
+# cannot be sent on a passing run is recorded as a problem (exit 2), so a wrong
+# token cannot look green; the host itself is not marked failed.
 #
 #     /opt/loveriver-entangle/live-check.sh --ping   # send one report, prove it works
 #
@@ -88,13 +91,17 @@ behind_state="$data_dir/LIVE-CHECK-BEHIND"
 behind_alerted="$data_dir/LIVE-CHECK-BEHIND-ALERTED"
 alert_failed_marker="$data_dir/LIVE-CHECK-ALERT-FAILED"
 host=$(uname -n 2>/dev/null) || host=the host
+heartbeat_error=""
 
 # Tell the outside service that a run finished. "pass" is the base URL; "fail"
-# adds /fail, which is the convention the usual ping services use. A heartbeat
-# that cannot be sent never changes the result of the check.
+# adds /fail, which is the convention the usual ping services use. A failed pass
+# report is a problem, not a failure of the host: the caller records it and exits
+# 2, so a wrong token cannot look green. A failed /fail report on a host that has
+# already failed changes nothing.
 ping_service() {
   [ -n "$heartbeat" ] || return 0
   if ! command -v curl >/dev/null 2>&1; then
+    heartbeat_error="curl is not installed"
     printf 'live-check: curl is not installed, so no heartbeat was sent\n' >&2
     return 1
   fi
@@ -105,10 +112,12 @@ ping_service() {
   code=$(curl -sS -o /dev/null -m 15 -w '%{http_code}' "$target" 2>/dev/null) || code=000
   case $code in
     2??)
+      heartbeat_error=""
       printf 'live-check: heartbeat sent (%s)\n' "$1"
       return 0
       ;;
     *)
+      heartbeat_error="HTTP $code"
       printf 'live-check: could not send the heartbeat (HTTP %s, 000 means no answer)\n' "$code" >&2
       return 1
       ;;
