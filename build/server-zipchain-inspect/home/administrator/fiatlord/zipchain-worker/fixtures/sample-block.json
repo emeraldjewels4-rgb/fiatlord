@@ -1,0 +1,15 @@
+{
+  "block": {
+    "index": 1,
+    "timestamp": 1700000000,
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "archive_id": "lib1",
+    "archive_digest": "69b86033d507678ff2c29ab6496bac55aba3780df4211bf6539f598cfef1c0bc",
+    "miner_address": "0xparadigm",
+    "target_bits": 10,
+    "nonce": 590,
+    "hash": "00245de758213469ea3fba4a04c11da86602702ec488ea3e99cbf1d6163ae57c"
+  },
+  "note": "mined by the Python node at 10 bits; the JS port must validate it",
+  "header_canonical": "{\"archive_digest\":\"69b86033d507678ff2c29ab6496bac55aba3780df4211bf6539f598cfef1c0bc\",\"archive_id\":\"lib1\",\"index\":1,\"miner_address\":\"0xparadigm\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"target_bits\":10,\"timestamp\":1700000000}"
+}
