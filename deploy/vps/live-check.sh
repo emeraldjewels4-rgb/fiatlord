@@ -402,8 +402,11 @@ esac
 
 # A check that finished is a check that ran, so the heartbeat goes out here and
 # not after the dispatch: a token GitHub refuses must not make the host look
-# silent to the outside service.
-ping_service pass || true
+# silent to the outside service. When the report cannot be sent, the run is a
+# problem rather than green; it is not a host failure, so FAILED is left alone.
+if ! ping_service pass; then
+  problem "the heartbeat to LIVE_CHECK_HEARTBEAT_URL did not go out (${heartbeat_error:-no answer}); the host itself passed, but the outside watcher sees silence"
+fi
 
 # 3. Ask GitHub to run the workflow as well, when a token is configured. The
 #    token needs Actions: write on this repository; it is read from the shared env
