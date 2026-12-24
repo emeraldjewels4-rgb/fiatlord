@@ -90,6 +90,9 @@ export function renderExplorer(options: ExplorerOptions): string {
   <div class="spacer"></div>
   <span class="pill">v${escapeHtml(options.version)}</span>
   <span class="pill" id="peer-pill">peers 0</span>
+  <input id="rpcinput" placeholder="RPC URL" style="background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:6px 10px;font-family:var(--mono);font-size:12px;width:180px;" />
+  <button id="connect" style="background:var(--accent);color:#16130a;border:0;border-radius:10px;padding:6px 14px;font-weight:650;cursor:pointer;font-size:13px;">Connect Wallet</button>
+  <span id="wallet" class="pill" style="display:none;"></span>
 </header>
 
 <main>
@@ -327,6 +330,68 @@ export function renderExplorer(options: ExplorerOptions): string {
     document.getElementById("query").value = initial;
     lookup(initial);
   }
+
+  var rpcBase = (function () {
+    var params = new URLSearchParams(window.location.search);
+    var fromQuery = params.get("rpc");
+    if (fromQuery) return fromQuery.replace(/\/$/, "");
+    try { var saved = localStorage.getItem("loveriver.rpc"); if (saved) return saved; } catch (e) {}
+    return "";
+  })();
+
+  function evmRpcUrl() {
+    // Default to same host on port 8546 (EVM JSON-RPC).
+    if (rpcBase) return rpcBase;
+    return window.location.protocol + "//" + window.location.hostname + ":8546";
+  }
+
+  async function connectWallet() {
+    var button = document.getElementById("connect");
+    var label = document.getElementById("wallet");
+    if (!window.ethereum) {
+      alert("No Web3 wallet found. Install MetaMask to connect.");
+      return;
+    }
+    try {
+      var accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+      var address = accounts && accounts[0];
+      if (!address) return;
+      label.style.display = "";
+      label.textContent = address.slice(0, 6) + "..." + address.slice(-4);
+      button.textContent = "Connected";
+      // Fetch balance via EVM RPC.
+      var res = await fetch(evmRpcUrl(), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [address, "latest"] }),
+      });
+      var data = await res.json();
+      if (data && data.result) {
+        var wei = BigInt(data.result);
+        var nightowl = (wei / 10000000000n).toString();
+        label.textContent = address.slice(0, 6) + "..." + address.slice(-4) + "  " + nightowl + " NIGHTOWL";
+      }
+    } catch (error) {
+      alert("Wallet connection failed: " + (error && error.message ? error.message : error));
+    }
+  }
+
+  document.getElementById("connect").addEventListener("click", function () {
+    connectWallet();
+  });
+
+  (function () {
+    var input = document.getElementById("rpcinput");
+    try { var saved = localStorage.getItem("loveriver.rpc"); if (saved) input.value = saved; } catch (e) {}
+    input.addEventListener("change", function () {
+      var value = input.value.trim();
+      try {
+        if (value) localStorage.setItem("loveriver.rpc", value);
+        else localStorage.removeItem("loveriver.rpc");
+      } catch (e) {}
+      window.location.reload();
+    });
+  })();
 
   refresh();
   setInterval(refresh, 5000);

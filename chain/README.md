@@ -1376,3 +1376,23 @@ FAUCET_PRIVATE_KEY=<faucet private key>
 
 Generate a key with `node --experimental-strip-types -e "import('./src/crypto.ts').then(m=>console.log(m.generateKeyPair().privateKey))"`.
 If `FAUCET_PRIVATE_KEY` is unset, `/api/faucet` returns `faucet_disabled`.
+
+The faucet now refills itself: when its balance is short it mines reward blocks
+(up to ten) before giving up, so a funded miner/faucet wallet effectively has
+unlimited refill. Abuse protection: 60 requests per minute per IP and a 60
+second cooldown per recipient address. Every dispense is appended to
+`<dataDir>/faucet-audit.log` as one JSON line.
+
+## Monitoring and backup
+
+- Health check: `node chain/scripts/monitor.mjs` (exits 0 when healthy).
+- Encrypted backup: `node chain/scripts/backup.mjs create --source <dataDir> --out <file> --passphrase-stdin`.
+- Daily distribution: `chain/scripts/distribute-daily.sh` (self-generates wallets).
+- Load test: `node chain/scripts/load-test.mjs --rpc <url> --count 100 --key <privateKey>`.
+
+## Secrets rotation
+
+1. Generate a new faucet/miner key.
+2. Update `FAUCET_PRIVATE_KEY` and `CHAIN_MINER_KEY` in `secrets.env`.
+3. Restart the container; the old key stops dispensing.
+4. Keep the old key until all in-flight transactions confirm.
