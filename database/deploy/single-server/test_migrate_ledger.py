@@ -3,8 +3,9 @@
 
 By default the tests use the pgserver package (test-only) to start a temporary
 local PostgreSQL instance. To run against an existing throwaway database
-instead, set TEST_PG_DSN to its connection string (the database name must not
-be fiatgodx_scan). Run from database/deploy/single-server:
+instead, set TEST_PG_DSN to its connection string. The database name must end
+in _test, otherwise the test refuses to start. Run from
+database/deploy/single-server:
     .venv/bin/pip install pgserver
     .venv/bin/python -m unittest test_migrate_ledger -v
 """
@@ -31,6 +32,15 @@ except ImportError:  # pragma: no cover
 
 SAMPLE_DUMP = HERE / "testdata" / "sample_ledger.sql"
 SCHEMA_SQL = (HERE / "schema.sql").read_text(encoding="utf-8")
+
+def require_test_database_name(dbname: str) -> None:
+    """Refuse an external test database unless its name ends in _test."""
+    if not dbname.endswith("_test"):
+        raise RuntimeError(
+            "TEST_PG_DSN database name must end in _test; refusing "
+            f"database {dbname!r} so a real database cannot be reset"
+        )
+
 
 MINI_DUMP = """-- mini dump
 CREATE TABLE `ledger_entries` (
@@ -63,11 +73,7 @@ class MigrateLedgerTest(unittest.TestCase):
             cls._tmp = None
             with psycopg.connect(cls.dsn, autocommit=True) as conn:
                 dbname = conn.info.dbname
-            if dbname == "fiatgodx_scan":
-                raise RuntimeError(
-                    "TEST_PG_DSN must point to a throwaway test database, "
-                    "not fiatgodx_scan"
-                )
+            require_test_database_name(dbname)
             return
         if pgserver is None:
             raise unittest.SkipTest("set TEST_PG_DSN or install pgserver")
@@ -109,6 +115,16 @@ class MigrateLedgerTest(unittest.TestCase):
     def fetch_all(self, sql: str, params=None):
         with psycopg.connect(self.dsn) as conn:
             return conn.execute(sql, params).fetchall()
+
+    def test_external_database_name_must_end_with_test(self):
+        require_test_database_name("fiatgodx_migrate_test")
+        for dbname in (
+            "fiatgodx_scan",
+            "fiatgodx_migrate_selftest",
+            "ledger_test_backup",
+        ):
+            with self.assertRaises(RuntimeError):
+                require_test_database_name(dbname)
 
     def test_dry_run_sample(self):
         code, out, err = self.run_cli(SAMPLE_DUMP, apply=False)

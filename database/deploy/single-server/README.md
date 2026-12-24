@@ -107,12 +107,12 @@ a temporary database on another PostgreSQL server instead, create an empty
 database, set `TEST_PG_DSN` to its connection string, and run the test:
 
 ```sh
-psql -U postgres -c 'CREATE DATABASE fiatgodx_migrate_selftest;'
+psql -U postgres -c 'CREATE DATABASE fiatgodx_migrate_test;'
 
-TEST_PG_DSN='host=127.0.0.1 port=5432 dbname=fiatgodx_migrate_selftest user=postgres password=YOUR_PASSWORD' \
+TEST_PG_DSN='host=127.0.0.1 port=5432 dbname=fiatgodx_migrate_test user=postgres password=YOUR_PASSWORD' \
   .venv/bin/python -m unittest test_migrate_ledger -v
 
-psql -U postgres -c 'DROP DATABASE fiatgodx_migrate_selftest;'
+psql -U postgres -c 'DROP DATABASE fiatgodx_migrate_test;'
 ```
 
 Use a connection string that reaches the server. For a server that listens
@@ -120,6 +120,7 @@ only on localhost, open an SSH tunnel first and point `host` and `port` at the
 tunnel.
 
 The test resets the database before each case: it drops and recreates the
-`public` schema. Use only a temporary database. The test refuses to start if
-the database name is `fiatgodx_scan`, so the live ledger is protected. It
-raises an error before any test runs in that case.
+`public` schema. Use only a temporary database. The database name in
+`TEST_PG_DSN` must end in `_test`. If it does not, the test raises an error
+before any test runs. This protects the live `fiatgodx_scan` database and
+other real databases from a wrong connection string.
