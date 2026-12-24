@@ -3,7 +3,7 @@ services:
   bitcoin:
     image: bitcoin/bitcoin:29.2
     restart: unless-stopped
-    command: ["bitcoind", "-datadir=/home/bitcoin/.bitcoin", "-printtoconsole", "-disablewallet"]
+    command: ["bitcoind", "-datadir=/home/bitcoin/.bitcoin", "-printtoconsole", "-disablewallet", "-prune=550"]
     volumes:
       - bitcoin-data:/home/bitcoin/.bitcoin
     healthcheck:
