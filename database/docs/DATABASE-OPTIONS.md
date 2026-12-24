@@ -145,12 +145,19 @@ Source config keys that matter for origin handling:
 `origin_node`, or an invalid local node, drops the record.
 
 The per-node sinks select tables through `topics.regex`: the JDBC sink has no `table.whitelist` property
-(that is a source-side property), so the topic list is what bounds which tables it writes.
+(that is a source-side property), so the topic list is what bounds which tables it writes. Each
+sink excludes its own node prefix with a negative lookahead (`fiatgodx\\.(?!<node>\\.)...`), so a
+local insert is not consumed back from its own topic and applied to the same row.
 The upserting sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
 record key — which the connector requires for `insert.mode: upsert`. Both sinks run
 `ExtractNewRecordState` first (`transforms.unwrap.type`), because Debezium publishes the row
 inside an envelope (`before`, `after`, `op`) and the JDBC sink has no column of those names; the
 transform hands the sink the row itself, which the `RegexRouter` then names as the target table.
+The ledger sink then runs Kafka's `TimestampConverter` on `timestamp` (`target.type: string`,
+`format: yyyy-MM-dd HH:mm:ss`), because Debezium emits a `DATETIME` column as epoch milliseconds
+and the JDBC sink would otherwise try to write that number into `DATETIME`. The sources set
+`decimal.handling.mode: string`, so Debezium emits `amount` as a plain decimal string instead of
+encoded bytes; the JDBC sink writes that string into `DECIMAL(19,4)` without loss.
 `transforms.unwrap.delete.handling.mode: drop` makes the transform discard delete events. Neither
 sink enables `delete.enabled` and the source sets `tombstones.on.delete: false`, so no tombstone is
 produced, and a delete is not applied at the target: the source loses the row, the target keeps
@@ -160,11 +167,12 @@ soft-delete section below); `ledger_entries` keeps the row and refuses the DELET
 conditional: it only applies to a compacted topic, and no `cleanup.policy` or
 `delete.retention.ms` is configured in this repository.
 
-Both sinks run the same two transforms in the same order: `unwrap`, `route`.
-`unwrap` is Debezium's `io.debezium.transforms.ExtractNewRecordState`, and it is what makes the
-sink see a row at all — without it the value is the change-event envelope (`before`, `after`,
-`op`, `source`, and so on) and no column name matches. `delete.handling.mode: drop` applies to
-both: it discards the delete change event, whose value would otherwise be the before-image.
+Both sinks run `unwrap` first, then `route`; the ledger sink runs `timestamp` conversion between
+them (`unwrap`, `ts`, `route`). `unwrap` is Debezium's
+`io.debezium.transforms.ExtractNewRecordState`, and it is what makes the sink see a row at all
+— without it the value is the change-event envelope (`before`, `after`, `op`, `source`, and so
+on) and no column name matches. `delete.handling.mode: drop` applies to both: it discards the
+delete change event, whose value would otherwise be the before-image.
 
 The two sinks then differ, because the tables differ in kind:
 

@@ -164,11 +164,16 @@ account itself must already exist.
   on null or unknown origins and reads the value from a Debezium `after`/`before` envelope or a
   flat record.
 - Sinks: each `sink-<node>-ledger.json` uses `insert.mode: insert` on topics matching
-  `fiatgodx\..*\.ledger_entries`; `sink-<node>-mutable.json` uses `insert.mode: upsert` on
-  topics matching `fiatgodx\..*\.(accounts|settings)` with `pk.mode: record_key` and an empty
-  `pk.fields` (every field of the record key), which `upsert` requires. Both run
-  `ExtractNewRecordState` first — the JDBC sink has no `before`/`after`/`op` columns, so the
-  envelope has to come off — and then a RegexRouter that names the target table.
+  `fiatgodx\.(?!<node>\.).*\.ledger_entries`; `sink-<node>-mutable.json` uses `insert.mode: upsert`
+  on topics matching `fiatgodx\.(?!<node>\.).*\.(accounts|settings)` with `pk.mode: record_key`
+  and an empty `pk.fields` (every field of the record key), which `upsert` requires. Each sink
+  excludes its own node prefix, so a local insert is not consumed back from its own topic.
+  Both run `ExtractNewRecordState` first — the JDBC sink has no `before`/`after`/`op` columns, so
+  the envelope has to come off. The ledger sink then runs `TimestampConverter` (`timestamp`,
+  epoch milliseconds from Debezium, to `yyyy-MM-dd HH:mm:ss`) and both finish with a RegexRouter
+  that names the target table. Each source sets `decimal.handling.mode: string`, so `DECIMAL`
+  values such as `amount` travel as plain decimal strings and the JDBC sink writes them into
+  `DECIMAL(19,4)` without loss.
 - Tombstones are off at the source (`tombstones.on.delete: false`) and neither sink sets
   `delete.enabled`. Debezium still emits the delete event, and that event carries the deleted
   row's **before-image**; `transforms.unwrap.delete.handling.mode: drop` in both sinks discards
