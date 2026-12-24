@@ -1639,6 +1639,64 @@ def backup_timer_phase(
         env_file.write_bytes(original_env)
 
 
+def ownership_phase(bundle: pathlib.Path) -> None:
+    """install.sh must chown the data directory and release tree on a real host.
+
+    A real install runs as root with a service account. The data directory must
+    belong to loveriver-entangle so the service can write prices.sqlite, and the
+    release tree must belong to root so the service can read its own public/
+    tree. These commands are guarded by `if [ -z "$ROOT" ]` so a prefixed test
+    install does not touch the host. This phase reads install.sh and verifies
+    the guards and commands are present, so a regression that removes them is
+    caught without needing root.
+    """
+    script = (bundle / "install.sh").read_text()
+
+    # Regex patterns that match the essential command structure while allowing
+    # flexible whitespace, quotes and comments.  This catches a removed or
+    # broken command without failing on harmless reformatting.
+    checks = (
+        (r'chown\s+loveriver-entangle:loveriver-entangle\s+["\']?\$data_dir["\']?',
+         "data directory chown to loveriver-entangle"),
+        (r'chown\s+-R\s+root:root\s+["\']?\$release_dir["\']?',
+         "release tree chown to root"),
+        (r'find\s+["\']?\$release_dir/public["\']?\s+-type\s+d\s+-exec\s+chmod\s+0755\s+\{\}\s+\+',
+         "public directory permissions (0755)"),
+        (r'find\s+["\']?\$release_dir/public["\']?\s+-type\s+f\s+-exec\s+chmod\s+0644\s+\{\}\s+\+',
+         "public file permissions (0644)"),
+    )
+    for pattern, label in checks:
+        if re.search(pattern, script):
+            ok(f"ownership: install.sh {label}")
+        else:
+            fail(f"ownership: install.sh is missing {label}")
+
+    # Verify the chown commands sit inside an `if [ -z "$ROOT" ]` guard so
+    # they do not run (and fail) during a prefixed test install.  The guard
+    # block is matched flexibly: optional spaces around brackets, semicolon,
+    # and any content between `then` and `fi`.
+    guard_pattern = r'if\s*\[+\s*-z\s*["\']?\$\{?ROOT\}?["\']?\s*\]+\s*;?\s*then\b(.*?)\bfi\b'
+    guard_blocks = re.findall(guard_pattern, script, re.DOTALL)
+
+    data_chown_in_guard = any(
+        re.search(r'chown\s+loveriver-entangle:loveriver-entangle', block)
+        for block in guard_blocks
+    )
+    release_chown_in_guard = any(
+        re.search(r'chown\s+-R\s+root:root', block)
+        for block in guard_blocks
+    )
+
+    if data_chown_in_guard:
+        ok("ownership: data directory chown is guarded for real installs only")
+    else:
+        fail("ownership: data directory chown is not guarded by a real-install check")
+    if release_chown_in_guard:
+        ok("ownership: release tree chown is guarded for real installs only")
+    else:
+        fail("ownership: release tree chown is not guarded by a real-install check")
+
+
 def main() -> int:
     print(f"python {sys.version.split()[0]}", flush=True)
     if sys.version_info[:2] != (3, 12):
@@ -2065,6 +2123,11 @@ def main() -> int:
         # without touching the releases. Runs last so the extra backup file does
         # not change the earlier "exactly one backup" counts.
         backup_timer_phase(bundle, root, node_bin, sqlite3_on_path)
+
+        # --- ownership -------------------------------------------------------
+        # install.sh must chown the data directory to loveriver-entangle and the
+        # release tree to root on a real host, and fix public/ permissions.
+        ownership_phase(bundle)
 
 
         if failures:
