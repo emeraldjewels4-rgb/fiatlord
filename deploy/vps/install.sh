@@ -428,38 +428,40 @@ fi
 build_id=$(printf '%s' "$build_id" | tr -c 'A-Za-z0-9._-' '-')
 release_dir="$releases_dir/$build_id"
 
-# A clean re-install removes all stale state before proceeding: old releases,
-# the previous symlink, old backups and the failure trace. This leaves the host
-# as if it had never been installed, except for the data directory and env file.
+# A clean re-install removes stale state, but only the parts that are safe to
+# remove before the new release is proven: old releases that are neither current
+# nor previous, and the failure trace. The current and previous symlinks stay
+# in place so rollback still works, and backups are kept until the new release
+# has passed its health check (see the deferred cleanup below).
 if [ "$REINSTALL" -eq 1 ]; then
   echo "reinstall: cleaning stale state..."
-  # Remove all releases except the one we are about to create.
+  # Remove old releases except current and previous (and the one being created).
+  current_target=""
+  previous_target=""
+  if [ -L "$current_link" ]; then
+    current_target=$(readlink -f "$current_link" || true)
+  fi
+  if [ -L "$previous_link" ]; then
+    previous_target=$(readlink -f "$previous_link" || true)
+  fi
   if [ -d "$releases_dir" ]; then
     for d in "$releases_dir"/*/; do
       [ -d "$d" ] || continue
       resolved=$(cd "$d" && pwd -P)
-      if [ "$resolved" != "$release_dir" ]; then
-        rm -rf "$d"
-      fi
+      if [ "$resolved" = "$current_target" ]; then continue; fi
+      if [ -n "$previous_target" ] && [ "$resolved" = "$previous_target" ]; then continue; fi
+      if [ "$resolved" = "$release_dir" ]; then continue; fi
+      rm -rf "$d"
     done
-  fi
-  # Remove the previous symlink.
-  rm -f "$previous_link"
-  # Remove old backups (keep the directory itself).
-  if [ -d "$opt_dir/backups" ]; then
-    rm -f "$opt_dir/backups"/loveriver-entangle-*.db
-    rm -f "$opt_dir/backups"/loveriver-entangle-*.part
   fi
   # Clear the failure trace.
   rm -f "$data_dir/FAILED"
-  # Remove the current symlink so we start fresh.
-  rm -f "$current_link"
   echo "reinstall: stale state cleaned."
 fi
 
 # Reinstalling the bundle that is already current must not delete the live
 # release and copy it back: exit before staging anything. Skip this check on a
-# clean re-install, which already removed the current symlink above.
+# clean re-install, which preserves the current symlink for rollback.
 if [ "$REINSTALL" -eq 0 ] && [ -L "$current_link" ] \
   && [ "$(readlink -f "$current_link")" = "$release_dir" ] \
   && cmp -s "$here/BUILD.json" "$release_dir/BUILD.json"; then
@@ -562,6 +564,29 @@ else
   echo "skipping the health check (prefixed install)."
 fi
 
+# Deferred reinstall cleanup: now that the new release has passed its health
+# check, remove old backups while keeping at least the most recent one. The
+# current and previous symlinks were preserved for rollback and remain in place.
+if [ "$REINSTALL" -eq 1 ] && [ -d "$opt_dir/backups" ]; then
+  # Keep the most recent backup; remove the rest.
+  newest_backup=""
+  for f in "$opt_dir/backups"/loveriver-entangle-*.db; do
+    [ -f "$f" ] || continue
+    if [ -z "$newest_backup" ] || [ "$f" \> "$newest_backup" ]; then
+      newest_backup="$f"
+    fi
+  done
+  for f in "$opt_dir/backups"/loveriver-entangle-*.db; do
+    [ -f "$f" ] || continue
+    if [ "$f" != "$newest_backup" ]; then
+      rm -f "$f"
+      rm -f "$f.part"
+    fi
+  done
+  rm -f "$opt_dir/backups"/loveriver-entangle-*.part
+  echo "reinstall: old backups removed, most recent preserved."
+fi
+
 # Prune to the last two releases after a successful restart and health check.
 # Only releases that are current or previous are kept; everything else is
 # removed so the disk does not fill up with old bundles.
@@ -575,8 +600,8 @@ fi
 #     cleanup) is skipped by the [ -d "$d" ] || continue guard.
 #   - This runs only after a successful restart and health check, so a failed
 #     deploy never prunes the release it just tried to install.
-#   - The --reinstall path cleans all releases before the install, so this
-#     prune only needs to handle the normal upgrade case.
+#   - The --reinstall path removes old releases (except current and previous)
+#     before the install; this prune handles any remaining stale releases.
 current_target=$(readlink -f "$current_link")
 previous_target=""
 if [ -L "$previous_link" ]; then
