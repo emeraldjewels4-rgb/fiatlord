@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+const script = new URL("../scripts/monitor.mjs", import.meta.url).pathname;
+
+interface RunResult {
+  code: number;
+  json: {
+    ok: boolean;
+    results: { label: string; ok: boolean; reason?: string }[];
+    alert?: { sent: boolean; status?: number };
+  };
+}
+
+async function runMonitorCli(args: string[]): Promise<RunResult> {
+  try {
+    const { stdout } = await execFileAsync(process.execPath, [script, ...args], { timeout: 15_000 });
+    return { code: 0, json: JSON.parse(stdout) };
+  } catch (error) {
+    const e = error as { code?: number; stdout?: string };
+    return { code: typeof e.code === "number" ? e.code : 1, json: JSON.parse(e.stdout ?? "{}") };
+  }
+}
+
+test("monitor reports healthy chain, faucet, disk, peers and EVM RPC", async () => {
+  const alerts: unknown[] = [];
+  let balance = "500000000";
+  let timestamp = Date.now();
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://stub.local");
+    if (req.method === "POST" && url.pathname === "/webhook") {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        alerts.push(JSON.parse(body));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+      return;
+    }
+    if (req.method === "POST") {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        const payload = JSON.parse(body) as { method?: string };
+        res.writeHead(200, { "content-type": "application/json" });
+        if (payload.method === "eth_chainId") {
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: "0x1e20" }));
+        } else {
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { message: "nope" } }));
+        }
+      });
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    if (url.pathname === "/health") {
+      res.end(JSON.stringify({ status: "ok" }));
+    } else if (url.pathname === "/api/status") {
+      res.end(JSON.stringify({ height: 42, timestamp, peers: 2 }));
+    } else if (url.pathname.startsWith("/api/account/")) {
+      res.end(JSON.stringify({ address: "flFaucet", balance }));
+    } else {
+      res.writeHead(404);
+      res.end("{}");
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const dataDir = await mkdtemp(join(tmpdir(), "monitor-"));
+
+  try {
+    const healthy = await runMonitorCli([
+      "--loveriver", base,
+      "--zipchain", base,
+      "--evm", base,
+      "--faucet", "flFaucet",
+      "--min-faucet", "1000000",
+      "--data-dir", dataDir,
+      "--min-free-disk", "0",
+      "--max-block-age", "10",
+      "--alert-webhook", `${base}/webhook`,
+    ]);
+    assert.equal(healthy.code, 0);
+    assert.equal(healthy.json.ok, true);
+    const labels = healthy.json.results.map((r) => r.label);
+    for (const label of [
+      "loveriver-health",
+      "loveriver-status",
+      "zipchain-health",
+      "faucet-balance",
+      "disk-usage",
+      "evm-rpc",
+      "loveriver-block-age",
+      "loveriver-peers",
+    ]) {
+      assert.ok(labels.includes(label), `missing check ${label}`);
+    }
+    assert.equal(alerts.length, 0);
+
+    // Now make the faucet empty and the head stale: both checks must fail and
+    // the webhook must receive one alert.
+    balance = "0";
+    timestamp = Date.now() - 3_600_000;
+    const failBase = base;
+    const failing = await runMonitorCli([
+      "--loveriver", failBase,
+      "--zipchain", failBase,
+      "--faucet", "flFaucet",
+      "--min-faucet", "1000000",
+      "--max-block-age", "1",
+      "--alert-webhook", `${failBase}/webhook`,
+    ]);
+    assert.equal(failing.code, 1);
+    assert.equal(failing.json.ok, false);
+    const failedLabels = failing.json.results.filter((r) => !r.ok).map((r) => r.label);
+    assert.ok(failedLabels.includes("faucet-balance"));
+    assert.ok(failedLabels.includes("loveriver-block-age"));
+    assert.equal(failing.json.alert?.sent, true);
+    assert.equal(alerts.length, 1);
+  } finally {
+    server.close();
+  }
+});

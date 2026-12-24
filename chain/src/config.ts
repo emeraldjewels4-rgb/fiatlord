@@ -319,11 +319,19 @@ function mergeConfig(base: unknown, override: unknown): unknown {
  * top, validate, and resolve the data directory. Throws ChainError on any
  * disagreement so a misconfigured server never starts on the wrong chain.
  */
+/** The config file in effect: the explicit path, CHAIN_CONFIG, or ./chain.config.json. */
+export function resolveConfigPath(
+  configPath?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  return configPath ?? env.CHAIN_CONFIG ?? (existsSync("chain.config.json") ? "chain.config.json" : undefined);
+}
+
 export function loadConfig(
   configPath?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): ChainConfig {
-  const path = configPath ?? env.CHAIN_CONFIG ?? (existsSync("chain.config.json") ? "chain.config.json" : undefined);
+  const path = resolveConfigPath(configPath, env);
 
   let raw: unknown = {};
   if (path) {

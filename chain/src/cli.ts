@@ -23,7 +23,7 @@ import { createMoneroDaemonClient } from "./monero.ts";
 import { createDogecoinClient } from "./dogecoin.ts";
 import { createBitcoinClient } from "./bitcoin.ts";
 import { createP2PoolClient } from "./p2pool.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, resolveConfigPath } from "./config.ts";
 import { loggerFor } from "./log.ts";
 import { startNode } from "./node.ts";
 import { ChainError, errorMessage } from "./errors.ts";
@@ -313,7 +313,8 @@ function requirePositional(value: string | undefined, label: string): string {
 
 async function runNode(flags: Map<string, string>, mine: boolean | undefined): Promise<void> {
   const log = loggerFor("cli");
-  const config = loadConfig(flags.get("config"));
+  const configPath = resolveConfigPath(flags.get("config"));
+  const config = loadConfig(configPath);
 
   if (!mine && !config.mining.enabled && !config.mining.minerKey) {
     log.warn("starting without a miner key; this node will follow the chain but never produce a block");
@@ -321,9 +322,11 @@ async function runNode(flags: Map<string, string>, mine: boolean | undefined): P
 
   const node = await startNode({
     config,
+    configPath,
     mine,
     minerKey: flags.get("key"),
     version: VERSION,
+    watchConfig: true,
   });
 
   process.stdout.write(
@@ -340,10 +343,24 @@ async function runNode(flags: Map<string, string>, mine: boolean | undefined): P
   );
 
   let shuttingDown = false;
+  const onSighup = (): void => {
+    log.info("config reload requested", { signal: "SIGHUP" });
+    void node.reloadConfig().then((summary) => {
+      if (!summary.ok) {
+        log.error("config reload failed", { reason: summary.error });
+        return;
+      }
+      log.info("config reload finished", {
+        applied: summary.applied,
+        ignored: summary.ignored,
+      });
+    });
+  };
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     log.info("shutting down", { signal });
+    process.off("SIGHUP", onSighup);
     void node.stop().then(
       () => process.exit(0),
       (error: unknown) => {
@@ -355,6 +372,7 @@ async function runNode(flags: Map<string, string>, mine: boolean | undefined): P
 
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGHUP", onSighup);
 
   await new Promise<void>(() => {
     // The servers keep the process alive until a signal arrives.
