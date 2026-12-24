@@ -57,38 +57,6 @@ MULTI_CHAR = (
 
 SINGLE_CHAR = set("+-*/%=<>!(){}[],;:.")
 
-# Unicode superscript and subscript digits carry values like ASCII digits.
-# The lexer accepts them in number literals and normalises them before int()
-# or float() sees the text.
-SUPERSCRIPT_DIGITS = {
-    "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
-    "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
-}
-SUBSCRIPT_DIGITS = {
-    "₀": "0", "₁": "1", "₂": "2", "₃": "3", "₄": "4",
-    "₅": "5", "₆": "6", "₇": "7", "₈": "8", "₉": "9",
-}
-UNICODE_DIGITS = {**SUPERSCRIPT_DIGITS, **SUBSCRIPT_DIGITS}
-ASCII_DIGITS = set("0123456789")
-DIGIT_CHARS = ASCII_DIGITS | set(UNICODE_DIGITS)
-
-
-def _is_digit(char: str) -> bool:
-    return bool(char) and char in DIGIT_CHARS
-
-
-def normalize_digits(text: str) -> str:
-    """Normalise accepted digits to ASCII and reject other decimal digits."""
-    chars: list[str] = []
-    for char in text:
-        if char in UNICODE_DIGITS:
-            chars.append(UNICODE_DIGITS[char])
-        elif char.isdecimal() and char not in ASCII_DIGITS:
-            raise ValueError(f"unsupported digit {char!r}")
-        else:
-            chars.append(char)
-    return "".join(chars)
-
 
 @dataclass(frozen=True)
 class Token:
@@ -118,7 +86,7 @@ class Lexer:
                 self._skip_line_comment()
             elif ch == "/" and self._peek(1) == "*":
                 self._skip_block_comment()
-            elif _is_digit(ch) or (ch == "." and _is_digit(self._peek(1))):
+            elif ch.isdigit() or (ch == "." and self._peek(1).isdigit()):
                 tokens.append(self._number())
             elif ch in "\"'":
                 tokens.append(self._string())
@@ -176,29 +144,29 @@ class Lexer:
         start = self.pos
         line, column = self.line, self.column
 
-        if normalize_digits(self._peek()) == "0" and self._peek(1) and self._peek(1) in "xX":
+        if self._peek() == "0" and self._peek(1) and self._peek(1) in "xX":
             self._advance()
             self._advance()
             if not (
-                _is_digit(self._peek())
+                self._peek().isdigit()
                 or (self._peek() and self._peek().lower() in "abcdef")
             ):
                 self._error("expected hexadecimal digits after 0x")
-            while _is_digit(self._peek()) or (
+            while self._peek().isdigit() or (
                 self._peek() and self._peek().lower() in "abcdef"
             ):
                 self._advance()
             text = self.source[start:self.pos]
-            return Token("NUMBER", int(normalize_digits(text), 16), line, column)
+            return Token("NUMBER", int(text, 16), line, column)
 
-        while _is_digit(self._peek()):
+        while self._peek().isdigit():
             self._advance()
 
         is_float = False
-        if self._peek() == "." and _is_digit(self._peek(1)):
+        if self._peek() == "." and self._peek(1).isdigit():
             is_float = True
             self._advance()
-            while _is_digit(self._peek()):
+            while self._peek().isdigit():
                 self._advance()
 
         if self._peek() and self._peek() in "eE":
@@ -206,15 +174,14 @@ class Lexer:
             self._advance()
             if self._peek() and self._peek() in "+-":
                 self._advance()
-            if not _is_digit(self._peek()):
+            if not self._peek().isdigit():
                 self._error("expected an exponent after e")
-            while _is_digit(self._peek()):
+            while self._peek().isdigit():
                 self._advance()
 
         text = self.source[start:self.pos]
-        normalized = normalize_digits(text)
         try:
-            value = float(normalized) if is_float else int(normalized)
+            value = float(text) if is_float else int(text)
         except ValueError:
             self._error(f"invalid number {text!r}")
         return Token("NUMBER", value, line, column)

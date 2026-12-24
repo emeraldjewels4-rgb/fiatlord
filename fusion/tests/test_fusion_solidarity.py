@@ -11,7 +11,7 @@ from fusion.tools import generate_solidarity as generator
 from fusion.vm import run_bytecode
 
 SOLIDITY_CONSTANT = re.compile(
-    r'string public constant (VERSION|NUMBERS|SHAPES|DECIMALS|LEXICON) = "((?:[^"\\]|\\.)*)";'
+    r'string public constant (VERSION|NUMBERS|SHAPES|LEXICON) = "((?:[^"\\]|\\.)*)";'
 )
 
 
@@ -56,15 +56,9 @@ class SolidarityTest(unittest.TestCase):
         text = output.getvalue()
 
         self.assertIn("version = 1", text)
-        self.assertIn("⁰ = 0", text)
-        self.assertIn("₀ = 0", text)
         self.assertIn("¹ = 000000", text)
         self.assertIn("triangle = square = circle", text)
         self.assertIn("byte = 01", text)
-        self.assertIn("two point five = 2.5", text)
-        self.assertIn("pi = 3.141592653589793", text)
-        self.assertIn("one hundred point five percent = 1.005", text)
-        self.assertIn("three point three five = 3.35", text)
         self.assertIn("financial institute of augmented trade", text)
         self.assertIn("currency by trade of the mind", text)
         self.assertIn("solidarity = life = love = trade = fiat", text)
@@ -99,27 +93,12 @@ class SolidarityTest(unittest.TestCase):
     def test_glossary_data_has_no_duplicate_units_or_lexicon_groups(self) -> None:
         data = generator.load()
 
-        symbols = [item["symbol"] for item in data["numbers"]]
-        self.assertEqual(
-            len(symbols),
-            len(set(symbols)),
-            "duplicate number symbols in fusion/data/solidarity.json",
-        )
-
         unit_names = [unit["name"] for unit in data["units"]]
         self.assertEqual(
             len(unit_names),
             len(set(unit_names)),
             f"duplicate unit names: "
             f"{sorted({n for n in unit_names if unit_names.count(n) > 1})}",
-        )
-
-        decimal_names = [item["name"] for item in data["decimals"]]
-        self.assertEqual(
-            len(decimal_names),
-            len(set(decimal_names)),
-            f"duplicate decimal names: "
-            f"{sorted({n for n in decimal_names if decimal_names.count(n) > 1})}",
         )
 
         groups = [tuple(group) for group in data["lexicon"]]
@@ -136,75 +115,27 @@ class SolidarityTest(unittest.TestCase):
             "repeated lexicon term across groups in fusion/data/solidarity.json",
         )
 
-    def test_generator_rejects_bad_number_entries(self) -> None:
-        data = generator.load()
-        data["numbers"][0]["symbol"] = "a"
-        with self.assertRaises(ValueError) as context:
-            generator.validate(data)
-        self.assertIn("unknown number symbol", str(context.exception))
-
-        data = generator.load()
-        data["numbers"][1]["symbol"] = data["numbers"][0]["symbol"]
-        with self.assertRaises(ValueError) as context:
-            generator.validate(data)
-        self.assertIn("duplicate number symbol", str(context.exception))
-
-        data = generator.load()
-        data["numbers"][0]["value"] = "12x"
-        with self.assertRaises(ValueError) as context:
-            generator.validate(data)
-        self.assertIn("digit string", str(context.exception))
-
-        data = generator.load()
-        data["numbers"][0] = {"symbol": "⁰"}
-        with self.assertRaises(ValueError) as context:
-            generator.validate(data)
-        self.assertIn("exactly 'symbol' and 'value'", str(context.exception))
-
-    def test_generator_rejects_bad_decimal_values_and_names(self) -> None:
-        for value in ("", "abc", "1e5", "NaN", "Infinity", "2.5.1"):
-            data = generator.load()
-            data["decimals"][0]["value"] = value
-            with self.assertRaises(ValueError) as context:
-                generator.validate(data)
-            self.assertIn("decimal value", str(context.exception))
-
-        for name in ("", "  pi", "pi ", "pi = 3", "two\nlines"):
-            data = generator.load()
-            data["decimals"][0]["name"] = name
-            with self.assertRaises(ValueError) as context:
-                generator.validate(data)
-            self.assertIn("name", str(context.exception))
-
-    def test_generator_rejects_duplicate_decimal_names(self) -> None:
-        data = generator.load()
-        data["decimals"].append(dict(data["decimals"][0]))
-        with self.assertRaises(ValueError) as context:
-            generator.validate(data)
-        self.assertIn("duplicate decimal names", str(context.exception))
-
     def test_contract_text_matches_the_bytecode_output(self) -> None:
         data = generator.load()
         constants = solidity_constants(generator.SOLIDITY.read_text(encoding="utf-8"))
-        self.assertEqual(set(constants), {"VERSION", "NUMBERS", "SHAPES", "DECIMALS", "LEXICON"})
+        self.assertEqual(set(constants), {"VERSION", "NUMBERS", "SHAPES", "LEXICON"})
 
         output = io.StringIO()
         run_bytecode(compile_source(self.source), output=output)
         lines = output.getvalue().splitlines()
-        self.assertEqual(len(lines), 6, output.getvalue())
+        self.assertEqual(len(lines), 5, output.getvalue())
 
         self.assertEqual(lines[0], f"version = {data['version']}")
         self.assertEqual(constants["VERSION"], str(data["version"]))
         self.assertEqual(lines[1], constants["NUMBERS"])
         self.assertEqual(lines[2], constants["SHAPES"])
-        self.assertEqual(lines[3], constants["DECIMALS"])
-        self.assertEqual(lines[4], constants["LEXICON"])
+        self.assertEqual(lines[3], constants["LEXICON"])
         self.assertEqual(
-            " ".join(lines[1:5]),
-            constants["NUMBERS"] + " " + constants["SHAPES"] + " " + constants["DECIMALS"] + " " + constants["LEXICON"],
+            " ".join(lines[1:4]),
+            constants["NUMBERS"] + " " + constants["SHAPES"] + " " + constants["LEXICON"],
             "the contract glossary text and the bytecode output must match exactly",
         )
-        self.assertEqual(lines[5], f"solidarity = {data['core']}")
+        self.assertEqual(lines[4], f"solidarity = {data['core']}")
 
 if __name__ == "__main__":
     unittest.main()

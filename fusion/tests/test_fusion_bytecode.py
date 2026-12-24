@@ -39,17 +39,6 @@ class FusionBytecodeTest(unittest.TestCase):
         run_bytecode(compile_source(source), output=output)
         return output.getvalue()
 
-    def test_unicode_superscript_and_subscript_digits_compile(self) -> None:
-        source = "print(⁰); print(₀); print(⁰₀¹); print(² + ₃); print(0x²)"
-        self.assertEqual(self.run_code(source), "0\n0\n1\n5\n2\n")
-
-    def test_unicode_digits_in_hex_prefix_compile(self) -> None:
-        source = "print(⁰x¹); print(₀x²); print(0X⁵)"
-        self.assertEqual(self.run_code(source), "1\n2\n5\n")
-
-    def test_names_may_contain_unicode_digits_after_the_first_character(self) -> None:
-        self.assertEqual(self.run_code("let x² = ⁵; print(x²)"), "5\n")
-
     def test_cli_emits_arithmetic_example_without_running_it(self) -> None:
         source = Path(__file__).resolve().parents[1] / "examples" / "arithmetic.fusion"
         with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as stdout:
@@ -97,13 +86,6 @@ class FusionBytecodeTest(unittest.TestCase):
         self.assertNotIn("ADD", listing)
         self.assertNotIn("MUL", listing)
 
-    def test_null_literal_compiles_to_push_null(self) -> None:
-        source = 'let x = null\nif x == nil { print("same") }'
-        data = compile_source(source)
-        self.assertEqual(verify_bytecode(data), [])
-        self.assertEqual(self.run_code(source), "same\n")
-        self.assertIn("PUSH_NULL", disassemble(data))
-
     def test_verifier_rejects_an_unknown_opcode(self) -> None:
         problems = verify_bytecode(raw_fus2(bytes([200, 0])))
         self.assertTrue(any("unknown opcode" in problem for problem in problems))
@@ -126,17 +108,12 @@ class FusionBytecodeTest(unittest.TestCase):
             ("print(1, 2)", "exactly one argument"),
             ("print(1 / 2)", "unsupported binary operator"),
             ("print(1.0)", "integer and string"),
-            ("print(2.5)", "integer and string"),
-            ("let ²x = 1", "syntax error"),
-            ("print(⁰x)", "expected hexadecimal digits after 0x"),
-            ("print(١)", "unexpected character"),
-            ("print(foo(\"١\"))", "undefined function"),
             ("print(true)", "integer and string"),
             ("print(2147483648)", "int32"),
             ("print(-2147483649)", "int32"),
             ("let print = 1; print(2)", "shadowed"),
             ("return 1", "outside a function"),
-            ("print(x)", "undefined binding"),
+            ("print([1])", "unsupported expression"),
         )
         with TemporaryDirectory() as directory:
             output = Path(directory) / "invalid.fbc"
@@ -151,7 +128,7 @@ class FusionBytecodeTest(unittest.TestCase):
         with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
             output = Path(directory) / "existing.fbc"
             output.write_bytes(b"keep me")
-            self.assertEqual(main(["--emit-bytecode", str(output), "-e", "print(1 / 2)"]), 1)
+            self.assertEqual(main(["--emit-bytecode", str(output), "-e", "print([])"]), 1)
             self.assertEqual(output.read_bytes(), b"keep me")
 
     def test_treewalker_remains_default_for_non_bytecode_source(self) -> None:

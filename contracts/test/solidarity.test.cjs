@@ -18,6 +18,9 @@ const solc = require('solc');
 const DATA = path.resolve(__dirname, '../../fusion/data/solidarity.json');
 const SOURCE = path.resolve(__dirname, '../Solidarity.sol');
 
+// Same mapping the generator uses: one superscript per entry in data.numbers.
+const SUPERSCRIPTS = '¹²³⁴⁵⁶⁷⁸⁹';
+
 function compile() {
   const source = fs.readFileSync(SOURCE, 'utf8');
   const input = {
@@ -40,12 +43,9 @@ function compile() {
 function expectedText() {
   const data = JSON.parse(fs.readFileSync(DATA, 'utf8'));
   const numbers = data.numbers
-    .map((item) => `${item.symbol} = ${item.value}`)
+    .map((digits, i) => `${SUPERSCRIPTS[i]} = ${digits}`)
     .join(' ');
   const shapes = data.shapes.join(' = ');
-  const decimals = (data.decimals || [])
-    .flatMap((item) => [item.name, item.value])
-    .join(' = ');
   const lexicon = [
     ...data.units.flatMap((unit) => [unit.name, unit.value]),
     ...data.lexicon.flat()
@@ -54,9 +54,8 @@ function expectedText() {
     data,
     numbers,
     shapes,
-    decimals,
     lexicon,
-    glossary: `${numbers} ${shapes} ${decimals} ${lexicon}`
+    glossary: `${numbers} ${shapes} ${lexicon}`
   };
 }
 
@@ -85,48 +84,18 @@ async function main() {
     // section that changed instead of only the whole string.
     assert.equal(await contract.NUMBERS(), expected.numbers, 'NUMBERS must match the data file');
     assert.equal(await contract.SHAPES(), expected.shapes, 'SHAPES must match the data file');
-    assert.equal(await contract.DECIMALS(), expected.decimals, 'DECIMALS must match the data file');
     assert.equal(await contract.LEXICON(), expected.lexicon, 'LEXICON must match the data file');
-    assert.equal(glossary, [expected.numbers, expected.shapes, expected.decimals, expected.lexicon].join(' '),
-      'glossary() must join the four constants with one space');
+    assert.equal(glossary, [expected.numbers, expected.shapes, expected.lexicon].join(' '),
+      'glossary() must join the three constants with one space');
     assert.equal(await contract.solidarity(), expected.data.core, 'solidarity() must return the core line');
     assert.equal(await contract.VERSION(), String(expected.data.version), 'VERSION must match the data file');
-
-    // Structured getters return the same entries as the flat text, without
-    // callers having to split on ' = '.
-    const numberEntries = await contract.numberEntries();
-    assert.deepEqual(
-      numberEntries.map((entry) => [entry.symbol, entry.value]),
-      expected.data.numbers.map((entry) => [entry.symbol, entry.value]),
-      'numberEntries() must match the data file'
-    );
-    const decimalEntries = await contract.decimalEntries();
-    assert.deepEqual(
-      decimalEntries.map((entry) => [entry.name, entry.value]),
-      expected.data.decimals.map((entry) => [entry.name, entry.value]),
-      'decimalEntries() must match the data file'
-    );
-    const unitEntries = await contract.unitEntries();
-    assert.deepEqual(
-      unitEntries.map((entry) => [entry.name, entry.value]),
-      expected.data.units.map((entry) => [entry.name, entry.value]),
-      'unitEntries() must match the data file'
-    );
-    const shapeEntries = await contract.shapeEntries();
-    assert.deepEqual([...shapeEntries], expected.data.shapes, 'shapeEntries() must match the data file');
-    const lexiconGroups = await contract.lexiconGroups();
-    assert.deepEqual(
-      lexiconGroups.map((group) => [...group]),
-      expected.data.lexicon,
-      'lexiconGroups() must match the data file'
-    );
 
     // Guard against a test that passes on an empty or shortened deployment.
     assert.ok(glossary.length > 500, 'glossary() must not be truncated');
     assert.ok(glossary.includes('currency by trade of the mind'), 'glossary() must include the last term');
 
     console.log(`ok 1 - deployed Solidarity returns glossary() of ${glossary.length} characters`);
-    console.log('ok 2 - NUMBERS, SHAPES, DECIMALS, LEXICON, VERSION and solidarity() match the data file');
+    console.log('ok 2 - NUMBERS, SHAPES, LEXICON, VERSION and solidarity() match the data file');
     console.log('\n2 passed');
   } finally {
     rpc.destroy();

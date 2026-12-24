@@ -42,7 +42,7 @@ agree — `deleted_at` is `NULL` on both sides under the filter, and
 of the live value. That exclusion list is `DIGEST_EXCLUDED` in the checker.
 
 Key identity comes from each node's actual `PRIMARY KEY`
-(`sql/verify-keys.sql` prints it), because `sink-<node>-mutable.json` uses
+(`sql/verify-keys.sql` prints it), because `sink-mutable.json` uses
 `pk.mode: record_key` — the Kafka record key *is* that primary key — and because
 neither table's DDL is in this repository. A checker that guesses a key column
 compares the wrong rows, so a table with no primary key fails closed as

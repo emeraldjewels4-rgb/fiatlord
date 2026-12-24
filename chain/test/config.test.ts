@@ -85,10 +85,10 @@ test("null maxSupply removes the cap instead of restoring the default", async ()
   assert.equal(config.genesis.maxSupply, undefined);
 });
 
-test("the shipped config has fees on with the fee wallet, and the fork uses it", async () => {
+test("the shipped config keeps the fee wallet while fees are off, and the fork uses it", async () => {
   const config = loadConfig("chain.config.json", {});
 
-  assert.equal(config.fees.enabled, true, "the protocol fee is on in the shipped config");
+  assert.equal(config.fees.enabled, false, "the protocol fee is off before the fork");
   assert.equal(config.fees.wallets.nightowl, "flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo");
 
   config.dataDir = await tempDir();
@@ -97,14 +97,7 @@ test("the shipped config has fees on with the fee wallet, and the fork uses it",
   const chain = await Chain.open(config);
 
   try {
-    const legacy = chain.feePolicyAt(172_799);
-    if (!legacy || legacy.mode === "split") {
-      throw new Error("expected the legacy surcharge policy before block 172,800");
-    }
-    assert.equal(legacy.wallet, config.fees.wallets.nightowl);
-    assert.equal(legacy.surcharge, 66_000_000n);
-    assert.equal(legacy.activationHeight, 0);
-    assert.equal(legacy.burnAddress, undefined, "the shipped config sets no burn address");
+    assert.equal(chain.feePolicyAt(172_799), null, "no protocol fee before block 172,800");
     const policy = chain.feePolicyAt(172_800);
     if (!policy || policy.mode !== "split") {
       throw new Error("expected the split fee policy at block 172,800");

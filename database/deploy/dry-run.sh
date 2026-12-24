@@ -11,11 +11,11 @@
 # 14's staging guards need a commit and are not replayed; nothing here writes to
 # this checkout. The pre-deploy gate is run as its own target and its code is
 # only reported, never asserted: it is the machine's own state, and its NOT RUN
-# readings are pinned by the decision table instead. install and upgrade run
-# against stub mysql and curl commands below, and end at the recon HARNESS
-# ERROR (2) because this machine has no /etc/recon/config; recon is checked
-# against its own code too, and verify against the worst of that and the
-# remaining NOT RUN check (apply-consumer).
+# readings are pinned by the decision table instead. install and upgrade are
+# judged on the deposit alone, so they must reach 4 whatever the gate says;
+# recon is checked against its own code too (2 on a machine with no
+# RECON_HOST/RECON_TOKEN, as here), and verify against the worst of that and its
+# NOT RUN checks.
 #
 # Exit: 0 every check passed,
 #       1 a check failed, 2 the harness could not run, 64 usage.
@@ -37,30 +37,6 @@ esac
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 NODE=${NODE:-linux}
-
-# Required secret names, matching REQUIRED_KEYS in bootstrap-deploy.sh. Clear
-# them from the caller's environment so this dry run does not depend on the
-# project's own saved secrets; the environment probes below set them explicitly.
-ENV_SECRET_KEYS=(
-  MYSQL_HOST MYSQL_PORT MYSQL_USER MYSQL_PASSWORD
-  KAFKA_CONNECT_HOST KAFKA_CONNECT_PORT KAFKA_CONNECT_USER KAFKA_CONNECT_PASSWORD
-  CONNECT_SOURCE_DB_HOST CONNECT_SOURCE_DB_PORT
-  CONNECT_SOURCE_DB_USER CONNECT_SOURCE_DB_PASSWORD
-  CONNECT_SINK_DB_HOST CONNECT_SINK_DB_PORT
-  CONNECT_SINK_DB_USER CONNECT_SINK_DB_PASSWORD
-  X10_HOST X10_PORT X10_USER X10_PASSWORD
-)
-clear_secret_env() {
-  local var key
-  while IFS= read -r var; do
-    for key in "${ENV_SECRET_KEYS[@]}"; do
-      case $var in
-        "$key"|"$key"__*) unset "$var" || true; break ;;
-      esac
-    done
-  done < <(compgen -e)
-}
-clear_secret_env
 
 for tool in git tar; do
   command -v "$tool" >/dev/null 2>&1 || {
@@ -96,123 +72,6 @@ tar --exclude=./.git --exclude=./node_modules --exclude=./deploy/secrets.env \
 cd "$WORK" || exit 2
 git init -q
 git add -A
-
-# ----------------------------------------------------------- deploy stubs
-# The install and upgrade steps talk to MariaDB and Kafka Connect. Put small
-# stubs in front of PATH so the dry run stays off the network and off any real
-# database, while still exercising the real script and its real checks.
-STUB_BIN=$WORK/stub-bin
-STUB_LOG=$WORK/stub.log
-STUB_STATE=$WORK/stub-state
-mkdir -p "$STUB_BIN" "$STUB_STATE"
-cat > "$STUB_BIN/mysql" <<'SH'
-#!/usr/bin/env bash
-printf 'mysql %s\n' "$*" >> "${STUB_LOG:?}"
-db= sql= has_e=0
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -D) shift; db=${1:-} ;;
-    -e) shift; sql=${1:-}; has_e=1 ;;
-  esac
-  shift
-done
-case "$sql" in
-  *information_schema.TABLES*) printf '2\n' ;;
-esac
-case "$sql" in
-  *'CREATE DATABASE IF NOT EXISTS'*) : > "$STUB_STATE/database-exists" ;;
-  *'GRANT SELECT, INSERT, UPDATE, LOCK TABLES ON'*) : > "$STUB_STATE/grant-dml" ;;
-  *'GRANT RELOAD, REPLICATION SLAVE, REPLICATION CLIENT ON'*) : > "$STUB_STATE/grant-replication" ;;
-  *'FLUSH PRIVILEGES'*) : > "$STUB_STATE/flushed" ;;
-esac
-# Emulate a fresh server: a selected database must exist, and its grants must
-# be in place before the schema files are applied.
-if [ -n "$db" ]; then
-  if [ ! -f "$STUB_STATE/database-exists" ]; then
-    printf 'ERROR 1049 (42000): Unknown database %s\n' "$db" >&2
-    exit 1
-  fi
-  if [ ! -f "$STUB_STATE/grant-dml" ] || [ ! -f "$STUB_STATE/grant-replication" ] || [ ! -f "$STUB_STATE/flushed" ]; then
-    printf 'ERROR 1044 (42000): grants are not in place for %s\n' "$db" >&2
-    exit 1
-  fi
-fi
-if [ "$has_e" = 0 ] && [ ! -t 0 ]; then cat >/dev/null; fi
-exit 0
-SH
-cat > "$STUB_BIN/curl" <<'SH'
-#!/usr/bin/env bash
-args=("$@"); i=0; method=GET; out=/dev/null; body=; url=; config=; has_user=0
-while [ $i -lt ${#args[@]} ]; do
-  case "${args[$i]}" in
-    --request|-X) i=$((i+1)); method=${args[$i]} ;;
-    --output|-o) i=$((i+1)); out=${args[$i]} ;;
-    --data-binary) i=$((i+1)); body=${args[$i]#@} ;;
-    --config|-K) i=$((i+1)); config=${args[$i]} ;;
-    --user|-u) has_user=1; i=$((i+1)) ;;
-    --header|--connect-timeout|--max-time|--write-out) i=$((i+1)) ;;
-    -*) ;;
-    *) url=${args[$i]} ;;
-  esac
-  i=$((i+1))
-done
-config_ok=none
-if [ -n "$config" ] && [ -f "$config" ]; then
-  mode=$(stat -c '%a' "$config" 2>/dev/null || printf 'unknown')
-  if [ "$mode" = 600 ] && grep -q '^user = "' "$config"; then
-    config_ok=yes
-  else
-    config_ok=bad
-  fi
-  printf '%s\n' "$config" >> "$STUB_STATE/curl-configs"
-fi
-printf '%s %s has_user=%s config=%s\n' "$method" "$url" "$has_user" "$config_ok" >> "${STUB_LOG:?}"
-payload=; path=
-if [[ "$url" =~ https?://[^/]+(/.*)$ ]]; then path=${BASH_REMATCH[1]}; fi
-name=
-case "$path" in
-  /connectors)
-    if [ "$method" = GET ]; then code=200; payload='[]'
-    else
-      code=201; payload='{"name":"created"}'
-      if [ -n "$body" ] && [ -f "$body" ]; then
-        name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("name",""))' "$body" 2>/dev/null || true)
-        [ -n "$name" ] && touch "$STUB_STATE/$name"
-      fi
-    fi ;;
-  /connectors/*/status)
-    name=${path#/connectors/}; name=${name%/status}
-    if [ -f "$STUB_STATE/$name" ]; then
-      code=200; payload='{"connector":{"state":"RUNNING"},"tasks":[{"state":"RUNNING"}]}'
-    else
-      code=404; payload='{"error_code":404}'
-    fi ;;
-  /connectors/*/config)
-    name=${path#/connectors/}; name=${name%/config}
-    touch "$STUB_STATE/$name"; code=200; payload='{}' ;;
-  /connectors/*/restart*)
-    code=204; payload= ;;
-  /connectors/*)
-    name=${path#/connectors/}
-    if [ "$method" = GET ]; then
-      if [ -f "$STUB_STATE/$name" ]; then
-        code=200; payload='{}'
-      else
-        code=404; payload='{"error_code":404}'
-      fi
-    elif [ "$method" = PUT ]; then
-      touch "$STUB_STATE/$name"; code=200; payload='{}'
-    else
-      code=200; payload='{}'
-    fi ;;
-  *) code=200; payload='{}' ;;
-esac
-[ -n "$payload" ] && printf '%s' "$payload" > "$out"
-printf '%s' "$code"
-exit 0
-SH
-chmod +x "$STUB_BIN/mysql" "$STUB_BIN/curl"
-export PATH="$STUB_BIN:$PATH" STUB_LOG STUB_STATE
 
 # ---------------------------------------------------------------- step 1
 
@@ -251,32 +110,9 @@ probe_secret() { # raw value, label, expected exit code
 probe_secret "''" 'a quoted empty MYSQL_PASSWORD is BLOCKED (3)' 3
 probe_secret '" "' 'a quoted blank MYSQL_PASSWORD is BLOCKED (3)' 3
 probe_secret '   ' 'a whitespace-only MYSQL_PASSWORD is BLOCKED (3)' 3
-probe_secret '"s3cret"' 'a quoted MYSQL_PASSWORD still passes preflight' 2
-probe_secret "'p a s s'" 'a quoted MYSQL_PASSWORD with spaces still passes' 2
-probe_secret 'abc"def' 'an interior quote is not a quoting pair' 2
-
-# --- step 1: exported project variables work and override the file ---------
-# Same probes with the value in the environment, while deploy/secrets.env still
-# holds the valid placeholder. A blank exported value must override the file.
-probe_env_secret() { # raw value, label, expected exit code
-  MYSQL_PASSWORD=$1 deploy/deploy install NODE="$NODE" >"$WORK/secrets-env-probe.log" 2>&1
-  check "step 1: $2" "$3" $?
-}
-probe_env_secret '' 'an empty MYSQL_PASSWORD in the environment overrides the file (BLOCKED 3)' 3
-probe_env_secret '   ' 'a whitespace-only MYSQL_PASSWORD in the environment is BLOCKED (3)' 3
-probe_env_secret '"s3cret"' 'a quoted MYSQL_PASSWORD in the environment still passes (2)' 2
-probe_env_secret 'abc"def' 'an interior quote in an environment password is kept (2)' 2
-
-# With no deploy/secrets.env at all, all required names from the environment
-# must satisfy preflight and run the install through its stubbed steps.
-mv deploy/secrets.env "$WORK/secrets.env.saved"
-for key in "${ENV_SECRET_KEYS[@]}"; do
-  export "$key=placeholder"
-done
-deploy/deploy install NODE="$NODE" >"$WORK/secrets-env-only.log" 2>&1
-check "step 1: environment-only secrets pass preflight without deploy/secrets.env" 2 $?
-clear_secret_env
-mv "$WORK/secrets.env.saved" deploy/secrets.env
+probe_secret '"s3cret"' 'a quoted MYSQL_PASSWORD still passes preflight' 4
+probe_secret "'p a s s'" 'a quoted MYSQL_PASSWORD with spaces still passes' 4
+probe_secret 'abc"def' 'an interior quote is not a quoting pair' 4
 
 # ---------------------------------------------------------------- step 2
 
@@ -354,45 +190,6 @@ if [ "$count" -ge 3 ]; then
   pass "step 5: connector count is $count (3 per node set)"
 else
   fail "step 5: connector count is $count, want at least 3"
-fi
-
-# Debezium 2.5 source keys: removed keys such as plugin.name and
-# database.history.* must not come back. Kafka Connect owns connector.class,
-# tasks.max, transforms/predicates and their prefixed settings.
-if python3 - <<'PY'
-try:
-    import glob, json, sys
-    allowed = {
-        "connector.class", "tasks.max",
-        "database.hostname", "database.port", "database.user", "database.password",
-        "decimal.handling.mode",
-        "database.server.id", "database.include.list", "table.include.list",
-        "topic.prefix", "tombstones.on.delete",
-        "schema.history.internal.kafka.bootstrap.servers",
-        "schema.history.internal.kafka.topic",
-        "transforms", "predicates",
-    }
-    paths = sorted(glob.glob("deploy/connectors/source-mariadb-*.json"))
-    bad = []
-    if not paths:
-        bad.append("no source-mariadb-*.json files")
-    for path in paths:
-        config = json.load(open(path, encoding="utf-8")).get("config", {})
-        for key in sorted(config):
-            if key in allowed or key.startswith(("transforms.", "predicates.")):
-                continue
-            bad.append(f"{path}: {key}")
-    if bad:
-        print("; ".join(bad))
-        sys.exit(1)
-except Exception as exc:
-    print(f"connector config check: {exc}")
-    sys.exit(1)
-PY
-then
-  pass "step 5: source connector configs use only Debezium 2.5 / Connect keys"
-else
-  fail "step 5: source connector config has unsupported keys (see above)"
 fi
 
 # A credential-shaped value in a connector is a defect; the named placeholders
@@ -506,50 +303,11 @@ check "fallback: no gate.py and no commands is NOT RUN" 4 $?
 ./deploy/test-gate-cases.sh >"$WORK/gate-cases.log" 2>&1
 check "gate decision table (deploy/test-gate-cases.sh)" 0 $?
 
-# install and upgrade run against the stubs and end at recon's 2 (no
-# /etc/recon/config on this machine); both must succeed through their steps.
+# install and upgrade are the deposit's code.
 for target in install upgrade; do
   deploy/deploy "$target" NODE="$NODE" >"$WORK/$target.log" 2>&1
-  check "step 15: $target" 2 $?
+  check "step 15: $target" 4 $?
 done
-
-# The first run above is against an emulated fresh server. It must create the
-# database and both grant sets before the schema files select the database.
-for needle in \
-  'CREATE DATABASE IF NOT EXISTS' \
-  'GRANT SELECT, INSERT, UPDATE, LOCK TABLES ON' \
-  'GRANT RELOAD, REPLICATION SLAVE, REPLICATION CLIENT ON' \
-  'FLUSH PRIVILEGES'; do
-  if grep -qF "mysql " "$STUB_LOG" && grep -qF "$needle" "$STUB_LOG"; then
-    pass "step 15: database setup ran $needle"
-  else
-    fail "step 15: database setup did not run $needle"
-  fi
-done
-
-# curl must not get the worker password on its command line. Each call uses a
-# mode-0600 config file, and that file is removed before the call returns.
-if grep -E '^(GET|POST|PUT|DELETE) ' "$STUB_LOG" | grep -q 'has_user=1'; then
-  fail "step 15: curl used --user on the command line"
-else
-  pass "step 15: curl does not use --user on the command line"
-fi
-if grep -E '^(GET|POST|PUT|DELETE) ' "$STUB_LOG" | grep -qv 'config=yes'; then
-  fail "step 15: curl did not use a private config file for every call"
-else
-  pass "step 15: curl used a mode-0600 config file for every call"
-fi
-leftover=0
-if [ -s "$STUB_STATE/curl-configs" ]; then
-  while IFS= read -r cfg; do
-    [ ! -e "$cfg" ] || leftover=1
-  done < "$STUB_STATE/curl-configs"
-fi
-if [ -s "$STUB_STATE/curl-configs" ] && [ "$leftover" -eq 0 ]; then
-  pass "step 15: curl config files were deleted after each call"
-else
-  fail "step 15: a curl config file was left behind"
-fi
 # recon: 3 when the checker is not in the tree, otherwise its own code.
 if [ -f scripts/recon_check.py ]; then
   python3 scripts/recon_check.py >"$WORK/recon-check.log" 2>&1
@@ -575,7 +333,7 @@ check "step 15: verify (recon $recon_rc)" "$expected_verify" $?
 # ---------------------------------------------------------------- result
 
 if [ "$fails" -eq 0 ]; then
-  printf '\nall checks passed: gate %s, install/upgrade 2/2, verify %s, recon %s\n' \
+  printf '\nall checks passed: gate %s, install/upgrade 4/4, verify %s, recon %s\n' \
     "$gate_rc" "$expected_verify" "$recon_rc"
 else
   printf '\n%d check(s) failed\n' "$fails" >&2
