@@ -85,10 +85,10 @@ test("null maxSupply removes the cap instead of restoring the default", async ()
   assert.equal(config.genesis.maxSupply, undefined);
 });
 
-test("the shipped config keeps the fee wallet while fees are off, and the fork uses it", async () => {
+test("the shipped config enables the NIGHTOWL fee and the fork uses the fee wallet", async () => {
   const config = loadConfig("chain.config.json", {});
 
-  assert.equal(config.fees.enabled, false, "the protocol fee is off before the fork");
+  assert.equal(config.fees.enabled, true, "the shipped chain was mined with the protocol fee on");
   assert.equal(config.fees.wallets.nightowl, "flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo");
 
   config.dataDir = await tempDir();
@@ -97,7 +97,12 @@ test("the shipped config keeps the fee wallet while fees are off, and the fork u
   const chain = await Chain.open(config);
 
   try {
-    assert.equal(chain.feePolicyAt(172_799), null, "no protocol fee before block 172,800");
+    const legacy = chain.feePolicyAt(172_799);
+    if (!legacy || legacy.mode === "split") {
+      throw new Error("expected the legacy protocol surcharge before block 172,800");
+    }
+    assert.equal(legacy.wallet, config.fees.wallets.nightowl);
+    assert.equal(legacy.surcharge, 66_000_000n);
     const policy = chain.feePolicyAt(172_800);
     if (!policy || policy.mode !== "split") {
       throw new Error("expected the split fee policy at block 172,800");
