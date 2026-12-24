@@ -99,3 +99,27 @@ Run the self-test with a throwaway local PostgreSQL server:
 .venv/bin/pip install pgserver
 .venv/bin/python -m unittest test_migrate_ledger -v
 ```
+
+### Run the self-test on another PostgreSQL server
+
+By default, the test starts a local PostgreSQL server with `pgserver`. To use
+a temporary database on another PostgreSQL server instead, create an empty
+database, set `TEST_PG_DSN` to its connection string, and run the test:
+
+```sh
+psql -U postgres -c 'CREATE DATABASE fiatgodx_migrate_selftest;'
+
+TEST_PG_DSN='host=127.0.0.1 port=5432 dbname=fiatgodx_migrate_selftest user=postgres password=YOUR_PASSWORD' \
+  .venv/bin/python -m unittest test_migrate_ledger -v
+
+psql -U postgres -c 'DROP DATABASE fiatgodx_migrate_selftest;'
+```
+
+Use a connection string that reaches the server. For a server that listens
+only on localhost, open an SSH tunnel first and point `host` and `port` at the
+tunnel.
+
+The test resets the database before each case: it drops and recreates the
+`public` schema. Use only a temporary database. The test refuses to start if
+the database name is `fiatgodx_scan`, so the live ledger is protected. It
+raises an error before any test runs in that case.

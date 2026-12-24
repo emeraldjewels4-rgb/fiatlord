@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Tests for migrate_ledger.py against a throwaway local PostgreSQL server.
 
-The tests use the pgserver package (test-only) to start a temporary PostgreSQL
-instance. Run from database/deploy/single-server:
+By default the tests use the pgserver package (test-only) to start a temporary
+local PostgreSQL instance. To run against an existing throwaway database
+instead, set TEST_PG_DSN to its connection string (the database name must not
+be fiatgodx_scan). Run from database/deploy/single-server:
     .venv/bin/pip install pgserver
     .venv/bin/python -m unittest test_migrate_ledger -v
 """
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -49,18 +52,35 @@ INSERT INTO `cached_balance` (`origin_node`, `balance`, `updated_at`) VALUES
 """
 
 
-@unittest.skipIf(pgserver is None or psycopg is None, "pgserver and psycopg are needed")
+@unittest.skipIf(psycopg is None, "psycopg is needed")
 class MigrateLedgerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        external_dsn = os.environ.get("TEST_PG_DSN")
+        if external_dsn:
+            cls.dsn = external_dsn
+            cls.server = None
+            cls._tmp = None
+            with psycopg.connect(cls.dsn, autocommit=True) as conn:
+                dbname = conn.info.dbname
+            if dbname == "fiatgodx_scan":
+                raise RuntimeError(
+                    "TEST_PG_DSN must point to a throwaway test database, "
+                    "not fiatgodx_scan"
+                )
+            return
+        if pgserver is None:
+            raise unittest.SkipTest("set TEST_PG_DSN or install pgserver")
         cls._tmp = tempfile.TemporaryDirectory(prefix="migrate-ledger-test-")
         cls.server = pgserver.get_server(cls._tmp.name, cleanup_mode=None)
         cls.dsn = cls.server.get_uri()
 
     @classmethod
     def tearDownClass(cls):
-        cls.server.cleanup()
-        cls._tmp.cleanup()
+        if cls.server is not None:
+            cls.server.cleanup()
+        if cls._tmp is not None:
+            cls._tmp.cleanup()
 
     def setUp(self):
         with psycopg.connect(self.dsn, autocommit=True) as conn:
