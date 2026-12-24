@@ -12,7 +12,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Chain, BlockSummary } from "./chain.ts";
 import type { ChainConfig } from "./config.ts";
-import { isValidAddress } from "./crypto.ts";
+import { addressFromPublicKey, isValidAddress, publicKeyFromPrivate } from "./crypto.ts";
 import { chainAddressOfEthAddress, isEthAddress } from "./evm-address.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { renderExplorer } from "./explorer.ts";
@@ -27,7 +27,7 @@ import { QuoteMetrics } from "./quote-metrics.ts";
 import { createQuoteService } from "./quote-service.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
-import { parseSignedTx, txHash } from "./tx.ts";
+import { createTransaction, parseSignedTx, txHash } from "./tx.ts";
 import { NATIVE_SYMBOL } from "./types.ts";
 import type { Block, SignedTx } from "./types.ts";
 import { DECIMALS } from "./units.ts";
@@ -327,6 +327,28 @@ export class RpcServer {
         const entry = this.mempool.add(tx, this.chain.stateView);
         this.deps.onTransaction?.(tx);
         this.sendJson(response, 202, { accepted: true, hash: entry.hash });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/faucet") {
+        const body = (await readJson(request)) as Record<string, unknown>;
+        const to = typeof body?.address === "string" ? body.address : typeof body?.to === "string" ? body.to : "";
+        if (!isValidAddress(to)) throw new ChainError("invalid recipient address", "bad_address");
+        const faucetKey = process.env.FAUCET_PRIVATE_KEY;
+        if (!faucetKey) throw new ChainError("faucet is not configured (set FAUCET_PRIVATE_KEY)", "faucet_disabled");
+        const faucetAddress = addressFromPublicKey(publicKeyFromPrivate(faucetKey));
+        const amount = typeof body?.amount === "string" ? BigInt(body.amount) : 1000000n; // 0.01 NIGHTOWL default
+        const fee = 1000000n;
+        if (this.chain.stateView.balance(faucetAddress) < amount + fee) {
+          throw new ChainError("faucet wallet is empty", "faucet_empty");
+        }
+        const tx = createTransaction(
+          { to, amount, fee, nonce: this.chain.stateView.nonce(faucetAddress), timestamp: Date.now() },
+          faucetKey,
+        );
+        const entry = this.mempool.add(tx, this.chain.stateView);
+        this.deps.onTransaction?.(tx);
+        this.sendJson(response, 202, { accepted: true, hash: entry.hash, from: faucetAddress });
         return;
       }
 
