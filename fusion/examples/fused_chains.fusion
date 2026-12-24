@@ -1,0 +1,22 @@
+// Fused status of both chains on the merged stack.
+// Input, one value per line: Loveriver height, Loveriver head, Loveriver
+// supply, ZipChain height, ZipChain symbol, ZipChain mined supply.
+// Run with: python3 fusion/fused_stack.py
+
+let lrHeight = input()
+let lrHead = input()
+let lrSupply = input()
+let zcHeight = input()
+let zcSymbol = input()
+let zcSupply = input()
+
+if lrHeight != null && zcHeight != null {
+  print("Fused stack: Loveriver Entangle + ZipChain")
+  print("Loveriver height: " + lrHeight)
+  print("Loveriver head: " + lrHead)
+  print("Loveriver NIGHTOWL supply (base units): " + lrSupply)
+  print("ZipChain height: " + zcHeight)
+  print("ZipChain " + zcSymbol + " mined supply: " + zcSupply)
+} else {
+  print("Missing chain status. Supply six lines: Loveriver height, head, supply, ZipChain height, symbol, mined supply.")
+}

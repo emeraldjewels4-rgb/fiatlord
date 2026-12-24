@@ -37,6 +37,7 @@
 !/.github/workflows/chain-ci.yml
 !/.github/workflows/contracts-ci.yml
 !/.github/workflows/ci.yml
+!/.github/workflows/release.yml
 !/.husky/
 !/.husky/**
 
@@ -62,7 +63,27 @@
 !/build/patch_shell.py
 !/build/check_live_host.py
 !/build/live-host.json
+!/build/make_fused_stack_bundle.py
+!/build/check_fused_stack.py
 !/build/site-loveriver-entangle.worker.bundle.js
+
+# ZipChain nodes: the Python node, the Worker, the PHP node, and the admin
+# templates that php-node.check.mjs runs.
+!/zipchain/
+!/zipchain/**
+/zipchain/__pycache__/
+/zipchain/**/__pycache__/
+/zipchain/**/*.pyc
+!/zipchain-worker/
+!/zipchain-worker/**
+!/scripts/
+!/scripts/templates/
+!/scripts/templates/**
+!/deploy/
+!/deploy/x10hosting/
+!/deploy/x10hosting/api/
+!/deploy/x10hosting/api/zipchain/
+!/deploy/x10hosting/api/zipchain/**
 
 # Staged site inputs (only what index.html references).
 !/build/web/ads.html
@@ -109,6 +130,14 @@
 /fusion/**/*.pyc
 /fusion/native/managed/*/bin/
 /fusion/native/managed/*/obj/
+
+# ByteOS: one Fusion source image, its docs and installers for POSIX shells,
+# PowerShell and Windows. Installed copies and compiled .fbc files stay out.
+!/os/
+!/os/**
+/os/__pycache__/
+/os/byteos.fusion
+/os/byteos.fbc
 
 # The chain: a self-contained Node project with its own lockfile, tests and
 # deploy files. It has no runtime dependencies, but node_modules, chain data,

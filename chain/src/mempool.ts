@@ -38,7 +38,10 @@ interface SenderQueue {
   sender: string;
   transactions: SignedTx[];
   nextNonce: number;
+  /** NIGHTOWL units left for fees, surcharges and native amounts. */
   remaining: bigint;
+  /** Coin units left per coin symbol, loaded from state on first use. */
+  coinRemaining: Map<string, bigint>;
 }
 
 export class Mempool {
@@ -297,6 +300,7 @@ export class Mempool {
           transactions: [],
           nextNonce: state.nonce(sender),
           remaining: state.balance(sender),
+          coinRemaining: new Map(),
         };
         queues.set(sender, queue);
       }
@@ -309,7 +313,14 @@ export class Mempool {
 
     const selected: SignedTx[] = [];
     while (selected.length < limit) {
-      let best: { queue: SenderQueue; tx: SignedTx; fee: bigint; cost: bigint } | null = null;
+      let best: {
+        queue: SenderQueue;
+        tx: SignedTx;
+        fee: bigint;
+        cost: bigint;
+        coinCost: bigint;
+        coinSymbol: string | null;
+      } | null = null;
 
       for (const queue of queues.values()) {
         while (queue.transactions.length > 0 && queue.transactions[0]!.nonce < queue.nextNonce) {
@@ -329,7 +340,31 @@ export class Mempool {
           : legacy?.burnAddress !== undefined && head.to === legacy.burnAddress
             ? 0n
             : (legacy?.surcharge ?? 0n);
-        const cost = parseUnits(head.amount) + fee + surcharge;
+        const headAmount = parseUnits(head.amount);
+        let cost: bigint;
+        let coinCost = 0n;
+        let coinSymbol: string | null = null;
+        if (head.coin !== undefined) {
+          // The amount leaves the coin balance; only the fee and surcharge are NIGHTOWL.
+          if (!state.hasCoin(head.coin)) {
+            queue.transactions.length = 0;
+            continue;
+          }
+          let coinRemaining = queue.coinRemaining.get(head.coin);
+          if (coinRemaining === undefined) {
+            coinRemaining = state.coinBalance(head.coin, queue.sender);
+            queue.coinRemaining.set(head.coin, coinRemaining);
+          }
+          if (headAmount > coinRemaining) {
+            queue.transactions.length = 0;
+            continue;
+          }
+          cost = fee + surcharge;
+          coinCost = headAmount;
+          coinSymbol = head.coin;
+        } else {
+          cost = headAmount + fee + surcharge;
+        }
         if (cost > queue.remaining) {
           // This sender cannot afford the next nonce, so nothing after it can run either.
           queue.transactions.length = 0;
@@ -339,7 +374,7 @@ export class Mempool {
           !best ||
           fee > best.fee ||
           (fee === best.fee && txHash(head) < txHash(best.tx));
-        if (better) best = { queue, tx: head, fee, cost };
+        if (better) best = { queue, tx: head, fee, cost, coinCost, coinSymbol };
       }
 
       if (!best) break;
@@ -348,6 +383,10 @@ export class Mempool {
       best.queue.transactions.shift();
       best.queue.nextNonce += 1;
       best.queue.remaining -= best.cost;
+      if (best.coinSymbol !== null) {
+        const left = best.queue.coinRemaining.get(best.coinSymbol) ?? 0n;
+        best.queue.coinRemaining.set(best.coinSymbol, left - best.coinCost);
+      }
     }
 
     return selected;

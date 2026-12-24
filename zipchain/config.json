@@ -1,0 +1,17 @@
+{
+  "coin_name": "ZipCoin",
+  "coin_symbol": "ZPC",
+  "difficulty_bits": 16,
+  "block_reward": 1,
+  "halving_interval_blocks": 1000,
+  "max_supply": null,
+  "reserved_premine_each": 100,
+  "node_secret": "CHANGE_ME_shared_secret_used_to_sign_redemption_tokens",
+  "token": {
+    "base_price_aud": 1.0,
+    "price_increase_interval_blocks": 5,
+    "price_increase_factor": 1.1,
+    "rebound_threshold_pct": 24,
+    "rebound_price_factor": 2.0
+  }
+}

@@ -135,10 +135,14 @@ export function renderExplorer(options: ExplorerOptions): string {
     return value.slice(0, head) + "…" + value.slice(-tail);
   }
 
-  function amount(units) {
+  function amount(units, decimals) {
+    var places = decimals === undefined ? DECIMALS : decimals;
     var value = BigInt(units || "0");
-    var whole = value / UNIT;
-    var fraction = (value % UNIT).toString().padStart(DECIMALS, "0").replace(/0+$/, "");
+    if (places === 0) return value.toString();
+    var unit = 1n;
+    for (var i = 0; i < places; i += 1) unit *= 10n;
+    var whole = value / unit;
+    var fraction = (value % unit).toString().padStart(places, "0").replace(/0+$/, "");
     return fraction.length > 0 ? whole + "." + fraction : whole.toString();
   }
 
@@ -180,11 +184,14 @@ export function renderExplorer(options: ExplorerOptions): string {
     var items = [
       ["Height", status.height.toLocaleString()],
       ["Difficulty", Number(status.difficulty).toLocaleString()],
-      ["Supply", amount(status.supply) + " NIGHTOWL"],
-      ["Mempool", status.mempool],
-      ["Accounts", status.accounts.toLocaleString()],
-      ["Block time", Math.round(status.blockTimeMs / 1000) + "s"]
+      ["Supply", amount(status.supply) + " NIGHTOWL"]
     ];
+    (status.coins || []).forEach(function (coin) {
+      items.push(["Supply " + coin.symbol, amount(coin.supply, coin.decimals) + " " + coin.symbol]);
+    });
+    items.push(["Mempool", status.mempool]);
+    items.push(["Accounts", status.accounts.toLocaleString()]);
+    items.push(["Block time", Math.round(status.blockTimeMs / 1000) + "s"]);
     host.textContent = "";
     items.forEach(function (item) {
       var card = document.createElement("div");
@@ -224,7 +231,7 @@ export function renderExplorer(options: ExplorerOptions): string {
     });
   }
 
-  function renderTransactions(transactions) {
+  function renderTransactions(transactions, coins) {
     var body = document.getElementById("txs");
     body.textContent = "";
     if (transactions.length === 0) {
@@ -235,10 +242,12 @@ export function renderExplorer(options: ExplorerOptions): string {
     }
     transactions.forEach(function (entry) {
       var row = document.createElement("tr");
+      var symbol = entry.tx.coin || "NIGHTOWL";
+      var meta = coins[symbol] || { decimals: DECIMALS };
       linkCell(row, short(entry.hash, 10, 6), "/?tx=" + entry.hash, "truncate");
       linkCell(row, short(entry.tx.from, 6, 4), "/?address=" + entry.tx.from, "truncate");
       linkCell(row, short(entry.tx.to, 6, 4), "/?address=" + entry.tx.to, "truncate");
-      cell(row, amount(entry.tx.amount), "");
+      cell(row, amount(entry.tx.amount, meta.decimals) + " " + symbol, "");
       body.appendChild(row);
     });
   }
@@ -279,24 +288,29 @@ export function renderExplorer(options: ExplorerOptions): string {
         });
       return;
     }
-    if (/^fl[1-9A-HJ-NP-Za-km-z]+$/.test(value)) {
+    if (/^fl[1-9A-HJ-NP-Za-km-z]+$/.test(value) || /^0x[0-9a-fA-F]{40}$/.test(value)) {
       getJson("/api/account/" + value)
         .then(function (account) { showDetail("Address " + account.address, account); })
         .catch(function () { showDetail("Not found", "No account " + value, true); });
       return;
     }
-    showDetail("Unrecognised query", "Enter a height, a block or transaction hash, or a fl… address.", true);
+    showDetail("Unrecognised query", "Enter a height, a block or transaction hash, a fl… or 0x… address.", true);
   }
 
   function refresh() {
     Promise.all([
       getJson("/api/status"),
       getJson("/api/blocks?limit=10"),
-      getJson("/api/transactions?limit=10")
+      getJson("/api/transactions?limit=10"),
+      getJson("/api/coins")
     ]).then(function (results) {
+      var coinMeta = {};
+      (results[3].coins || []).forEach(function (coin) {
+        coinMeta[coin.symbol] = { decimals: coin.decimals };
+      });
       renderStats(results[0]);
       renderBlocks(results[1].blocks);
-      renderTransactions(results[2].transactions);
+      renderTransactions(results[2].transactions, coinMeta);
     }).catch(function (error) {
       document.getElementById("foot").textContent = "node unreachable: " + error.message;
     });

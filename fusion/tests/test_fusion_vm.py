@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 from fusion.bytecode import (
     ADD,
@@ -15,6 +16,7 @@ from fusion.bytecode import (
     compile_source,
 )
 from fusion.cli import main
+from fusion.runner_utils import require_runner
 from fusion.vm import FusionVMError, run_bytecode, run_file
 
 
@@ -26,6 +28,22 @@ class FusionVMTest(unittest.TestCase):
 
     def test_runs_arithmetic_and_slots(self) -> None:
         self.assertEqual(self.run_code("let x = 6; print(x * 7)"), "42\n")
+
+    def test_input_distinguishes_eof_from_empty_line(self) -> None:
+        source = """
+        def classify(value) {
+          if value == null { return "eof" }
+          if value == "" { return "empty" }
+          return value
+        }
+        print(classify(input()))
+        print(classify(input()))
+        print(classify(input()))
+        """
+        output = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO("\nhello\n")):
+            run_bytecode(compile_source(source), output=output)
+        self.assertEqual(output.getvalue(), "empty\nhello\neof\n")
 
     def test_runs_a_slot_above_255(self) -> None:
         source = "\n".join(f"let v{i} = {i}" for i in range(257)) + "\nprint(v256)"
@@ -80,8 +98,7 @@ class FusionVMTest(unittest.TestCase):
 
     def test_fixtures_match_across_python_and_bun(self) -> None:
         bun = shutil.which("bun")
-        if bun is None:
-            self.skipTest("bun is not available")
+        require_runner(bun is not None, "bun is not available")
         fixtures = {
             "control_flow.fbc": "5\n7\n1\n1\n1\n",
             "functions.fbc": "55\n45\nfusion-vm\n19\n5\n1\n",

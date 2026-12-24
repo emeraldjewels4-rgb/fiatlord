@@ -35,8 +35,15 @@ import { createQuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
 import { startQuoteServer } from "./quote-server.ts";
 import { createWallet, publicKeyWords, readWallet, walletLabel } from "./wallet.ts";
-import { createTransaction } from "./tx.ts";
-import { DECIMALS, formatAmount, parseAmount } from "./units.ts";
+import { createSecp256k1Transaction, createTransaction } from "./tx.ts";
+import { secp256k1AddressFromPrivate } from "./secp256k1.ts";
+import {
+  DECIMALS,
+  formatAmount,
+  formatCoinAmount,
+  parseAmount,
+  parseCoinAmount,
+} from "./units.ts";
 import {
   burnAllFeeWallets,
   burnFeeWallet,
@@ -132,6 +139,9 @@ Options:
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
   --out <path>         Where to write output (wallet new, hub, upgrade plan).
   --to <address>       Recipient address for wallet send.
+  --coin <SYMBOL>      Asset for wallet balance/send (default NIGHTOWL; e.g. ZPC).
+  --eth-key <key|file> secp256k1 (0x) private key or file for wallet send; signs with
+                       personal_sign, for accounts imported from ZipChain.
   --amount <n>         NIGHTOWL for wallet send; integer units for quote.
   --fee <decimal>      Fee in NIGHTOWL (default: 0.001, or the 0.66 NIGHTOWL protocol fee at
                        and after the NIGHTOWL fork; it must be at least 0.66 there).
@@ -382,13 +392,26 @@ async function walletShow(flags: Map<string, string>): Promise<void> {
 
 async function walletBalance(flags: Map<string, string>): Promise<void> {
   const wallet = readWallet(requireFlag(flags, "key"));
-  const account = await rpcGet<{ address: string; balance: string; nonce: number }>(
-    rpcBase(flags),
-    `/api/account/${encodeURIComponent(wallet.address)}`,
-  );
-  process.stdout.write(
-    `address      ${account.address}\nbalance      ${formatAmount(BigInt(account.balance))} NIGHTOWL\nnonce        ${account.nonce}\n`,
-  );
+  const [account, coins] = await Promise.all([
+    rpcGet<{ address: string; balance: string; nonce: number; coins?: Record<string, string> }>(
+      rpcBase(flags),
+      `/api/account/${encodeURIComponent(wallet.address)}`,
+    ),
+    rpcGet<{ coins: { symbol: string; decimals: number }[] }>(rpcBase(flags), "/api/coins"),
+  ]);
+  const lines = [
+    `address      ${account.address}`,
+    `balance      ${formatAmount(BigInt(account.balance))} NIGHTOWL`,
+  ];
+  for (const coin of coins.coins) {
+    if (coin.symbol === "NIGHTOWL") continue;
+    const amount = account.coins?.[coin.symbol];
+    if (amount !== undefined) {
+      lines.push(`balance      ${formatCoinAmount(BigInt(amount), coin.decimals)} ${coin.symbol}`);
+    }
+  }
+  lines.push(`nonce        ${account.nonce}`);
+  process.stdout.write(`${lines.join("\n")}\n`);
 }
 
 async function feeWallet(
@@ -515,19 +538,65 @@ async function feeWallet(
   );
 }
 
+async function readEthPrivateKey(value: string): Promise<string> {
+  const keyPattern = /^(0x)?[0-9a-fA-F]{64}$/;
+  let raw = value.trim();
+  if (!keyPattern.test(raw)) {
+    let text: string;
+    try {
+      text = await readFile(resolve(raw), "utf8");
+    } catch {
+      throw new ChainError("eth-key must be a 32-byte hex key or a readable key file", "bad_key");
+    }
+    let body = text.trim();
+    if (body.startsWith("{")) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        throw new ChainError("eth key file is not valid JSON", "bad_key");
+      }
+      const key = (parsed as Record<string, unknown> | null)?.privateKey;
+      if (typeof key !== "string") {
+        throw new ChainError("eth key file must contain a privateKey string", "bad_key");
+      }
+      body = key.trim();
+    }
+    raw = body;
+  }
+  const normalized = raw.startsWith("0x") || raw.startsWith("0X") ? raw.slice(2) : raw;
+  if (!/^[0-9a-fA-F]{64}$/.test(normalized)) {
+    throw new ChainError("eth-key must be a 32-byte hex secp256k1 private key", "bad_key");
+  }
+  return `0x${normalized.toLowerCase()}`;
+}
+
 async function walletSend(flags: Map<string, string>): Promise<void> {
   const config = loadConfig(flags.get("config"));
-  const wallet = readWallet(requireFlag(flags, "key"));
+  const ethKeyFlag = flags.get("eth-key");
+  const ethPrivateKey = ethKeyFlag === undefined ? null : await readEthPrivateKey(ethKeyFlag);
+  const wallet = ethPrivateKey === null ? readWallet(requireFlag(flags, "key")) : null;
+  const senderAddress =
+    ethPrivateKey === null ? wallet!.address : secp256k1AddressFromPrivate(ethPrivateKey);
   const to = requireFlag(flags, "to");
-  const amount = parseAmount(requireFlag(flags, "amount"));
+  const coin = flags.get("coin");
+  const coinConfig =
+    coin === undefined || coin === "NIGHTOWL"
+      ? undefined
+      : (config.genesis.coins ?? []).find((entry) => entry.symbol === coin);
+  if (coin !== undefined && coin !== "NIGHTOWL" && !coinConfig) {
+    throw new ChainError(`unknown coin ${coin}`, "unknown_coin");
+  }
+  const rawAmount = requireFlag(flags, "amount");
+  const amount = coinConfig ? parseCoinAmount(rawAmount, coinConfig.decimals) : parseAmount(rawAmount);
   const requestedFee = flags.get("fee");
   const memo = flags.get("memo");
 
   const base = rpcBase(flags);
   const [account, status] = await Promise.all([
-    rpcGet<{ balance: string; nonce: number }>(
+    rpcGet<{ balance: string; nonce: number; coins?: Record<string, string> }>(
       base,
-      `/api/account/${encodeURIComponent(wallet.address)}`,
+      `/api/account/${encodeURIComponent(senderAddress)}`,
     ),
     rpcGet<{ height: number }>(base, "/api/status"),
   ]);
@@ -538,7 +607,12 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   // default follows the protocol fee at the fork instead of staying 0.001 and
   // being refused by the minimum it has to satisfy.
   const forkActive = nextHeight >= nightowlForkHeight();
-  const fee = requestedFee === undefined ? sendFeeAt(nextHeight) : parseAmount(requestedFee);
+  // An imported coin account has no NIGHTOWL for a fee. While fees are off
+  // before the fork a zero fee is valid, so a coin transfer with an eth key
+  // defaults to zero and the owner can spend without buying NIGHTOWL first.
+  const feeDefault =
+    ethPrivateKey !== null && coinConfig !== undefined && !forkActive ? 0n : sendFeeAt(nextHeight);
+  const fee = requestedFee === undefined ? feeDefault : parseAmount(requestedFee);
   if (forkActive && fee < NIGHTOWL_MINIMUM_FEE) {
     throw new ChainError(
       `a version-2 fee of ${formatAmount(fee)} NIGHTOWL is below the ` +
@@ -561,24 +635,45 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   }
 
   const balance = BigInt(account.balance);
-  const total = amount + fee + surcharge;
+  const total = (coinConfig ? 0n : amount) + fee + surcharge;
   if (balance < total) {
     throw new ChainError(
       `insufficient funds: balance ${formatAmount(balance)} NIGHTOWL, need ${formatAmount(total)} NIGHTOWL`,
       "insufficient_funds",
     );
   }
+  if (coinConfig) {
+    const coinBalance = BigInt(account.coins?.[coinConfig.symbol] ?? "0");
+    if (coinBalance < amount) {
+      throw new ChainError(
+        `insufficient ${coinConfig.symbol} funds: balance ${coinBalance}, need ${amount}`,
+        "insufficient_funds",
+      );
+    }
+  }
 
-  const tx = createTransaction(
-    { to, amount, fee, nonce: account.nonce, memo: memo === "true" ? undefined : memo },
-    wallet.privateKey,
-  );
+  const transfer = {
+    to,
+    amount,
+    fee,
+    nonce: account.nonce,
+    memo: memo === "true" ? undefined : memo,
+    ...(coinConfig === undefined ? {} : { coin: coinConfig.symbol }),
+  };
+  const tx =
+    ethPrivateKey === null
+      ? createTransaction(transfer, wallet!.privateKey)
+      : createSecp256k1Transaction(transfer, ethPrivateKey);
   const accepted = await rpcPost<{ accepted: boolean; hash: string }>(base, "/api/tx", tx);
 
   const lines = [
-    `from         ${wallet.address}`,
+    `from         ${senderAddress}`,
     `to           ${to}`,
-    `amount       ${formatAmount(amount)} NIGHTOWL`,
+    `amount       ${
+      coinConfig
+        ? `${formatCoinAmount(amount, coinConfig.decimals)} ${coinConfig.symbol}`
+        : `${formatAmount(amount)} NIGHTOWL`
+    }`,
     `network fee  ${formatAmount(fee)} NIGHTOWL`,
   ];
   if (forkActive && requestedFee === undefined) {
@@ -599,7 +694,7 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
     );
   }
   lines.push(
-    `total debit  ${formatAmount(total)} NIGHTOWL`,
+    ...(coinConfig ? [`total debit  ${formatAmount(fee + surcharge)} NIGHTOWL plus the ${coinConfig.symbol} amount`] : [`total debit  ${formatAmount(total)} NIGHTOWL`]),
     `nonce        ${account.nonce}`,
     `tx           ${accepted.hash}`,
     "status       accepted into the mempool; it confirms when a miner includes it",

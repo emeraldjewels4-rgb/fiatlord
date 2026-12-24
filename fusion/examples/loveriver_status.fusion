@@ -1,0 +1,11 @@
+// From the repository root, with the Loveriver node running:
+// curl -fsS http://127.0.0.1:8545/api/status | python3 -c 'import json, sys; s = json.load(sys.stdin); print(s["height"], s["bestHash"], sep="\n")' | python3 -m fusion fusion/examples/loveriver_status.fusion
+
+let height = input()
+let tip = input()
+if height != null && tip != null {
+  print("Height: " + height)
+  print("Tip: " + tip)
+} else {
+  print("Missing Loveriver status. Supply the height and tip on separate lines.")
+}

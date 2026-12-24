@@ -128,7 +128,7 @@ def format_value(value: Any, nested: bool = False) -> str:
         return "[" + ", ".join(format_value(item, True) for item in value) + "]"
     if isinstance(value, dict):
         pieces = [
-            f"{json.dumps(str(key), ensure_ascii=False)}: {format_value(item, True)}"
+            f'"{key}": {format_value(item, True)}'
             for key, item in value.items()
         ]
         return "{" + ", ".join(pieces) + "}"
@@ -578,6 +578,25 @@ class Interpreter:
                     f"{name} expects {expected} argument(s), got {len(args)}"
                 )
 
+        def do_input(args: list[Any]) -> str | None:
+            need("input", args, 0, 1)
+            prompt = "" if len(args) == 0 else str(args[0])
+            if prompt:
+                self.output.write(prompt)
+                self.output.flush()
+            try:
+                line = sys.stdin.readline()
+            except (OSError, EOFError):
+                return None
+            if line == "":
+                return None
+            # Drop a single trailing newline, keep other whitespace.
+            if line.endswith("\n"):
+                line = line[:-1]
+            if line.endswith("\r"):
+                line = line[:-1]
+            return line
+
         def do_print(args: list[Any]) -> None:
             self.output.write(" ".join(format_value(value) for value in args) + "\n")
             self.output.flush()
@@ -836,6 +855,7 @@ class Interpreter:
             "min": builtin("min", do_min),
             "max": builtin("max", do_max),
             "sum": builtin("sum", do_sum),
+            "input": builtin("input", do_input),
         }
 
 

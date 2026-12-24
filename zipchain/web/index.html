@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZipChain</title>
+<style>
+  :root { --bg:#0e1320; --card:#19223a; --line:#2a3656; --txt:#e8eefc; --mut:#9fb0d4;
+          --gold:#ffd24a; --green:#34d399; --blue:#6aa5ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); }
+  header { padding:22px 28px; border-bottom:1px solid var(--line);
+           display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+  h1 { margin:0; font-size:22px; letter-spacing:.5px; }
+  .pill { background:var(--card); border:1px solid var(--line); border-radius:999px;
+          padding:6px 12px; font-size:13px; color:var(--mut); }
+  main { max-width:980px; margin:0 auto; padding:24px 20px 60px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; margin-bottom:22px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  .stat .label { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.6px; }
+  .stat .val { font-size:26px; font-weight:700; margin-top:6px; }
+  .gold { color:var(--gold); } .green { color:var(--green); } .blue { color:var(--blue); }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px; margin-bottom:22px; }
+  .panel h2 { margin:0 0 12px; font-size:16px; }
+  button { cursor:pointer; border:0; border-radius:10px; padding:12px 18px; font-size:15px; font-weight:600; }
+  .mine { background:linear-gradient(90deg,#ffce3a,#ff9d3a); color:#241a00; width:100%; font-size:18px; padding:16px; }
+  .mine:active { transform:translateY(1px); }
+  .log { font-family:ui-monospace,Consolas,monospace; font-size:13px; color:var(--mut);
+         background:#0b1020; border:1px solid var(--line); border-radius:10px; padding:12px; margin-top:14px;
+         max-height:170px; overflow:auto; white-space:pre-wrap; }
+  table { width:100%; border-collapse:collapse; }
+  td,th { text-align:left; padding:10px 8px; border-bottom:1px solid var(--line); font-size:14px; }
+  th { color:var(--mut); font-weight:600; font-size:12px; text-transform:uppercase; }
+  .redeem { background:var(--blue); color:#06122e; }
+  .tag { font-size:11px; padding:2px 8px; border-radius:999px; background:#0b1020; border:1px solid var(--line); color:var(--mut); }
+  .addr { font-family:ui-monospace,monospace; font-size:12px; color:var(--mut); }
+  .note { font-size:12px; color:var(--mut); margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>⛓️ <span id="coinName">ZipChain</span></h1>
+  <div>
+    <span class="pill">your wallet: <span class="addr" id="addr">…</span></span>
+    <span class="pill">block height: <b id="height">0</b></span>
+  </div>
+</header>
+
+<main>
+  <div class="grid">
+    <div class="stat"><div class="label">Your balance</div><div class="val gold"><span id="balance">0</span> <span id="sym">ZPC</span></div></div>
+    <div class="stat"><div class="label">Shop price</div><div class="val green">$<span id="price">0</span> <span class="tag">AUD</span></div></div>
+    <div class="stat"><div class="label">Mined supply</div><div class="val blue"><span id="minted">0</span>%</div></div>
+    <div class="stat"><div class="label">Total issued</div><div class="val"><span id="supply">0</span></div></div>
+  </div>
+
+  <div class="panel">
+    <h2>⛏️ Mine a block</h2>
+    <p class="note">Click to solve the next ZIP puzzle. You download an archive, hash its contents, unlock the prize, and win coins.</p>
+    <button class="mine" id="mineBtn" onclick="mine()">MINE THE NEXT BLOCK</button>
+    <div class="log" id="log">Ready. Click “Mine” to start.</div>
+  </div>
+
+  <div class="panel">
+    <h2>🛍️ Store — spend your coins</h2>
+    <p class="note">Redeem your <span id="sym2">ZPC</span> for art &amp; merchandise. (Prototype: fulfilment is mocked.)</p>
+    <table>
+      <thead><tr><th>Item</th><th>Type</th><th>Price</th><th>Cost in coins</th><th></th></tr></thead>
+      <tbody id="store"></tbody>
+    </table>
+  </div>
+
+  <p class="note">Prototype demo. The shop price is set by this system (it is <b>not</b> a market value and not an investment).</p>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// a per-browser wallet address
+let addr = localStorage.getItem("zipchain_addr");
+if (!addr) {
+  const b = new Uint8Array(20); crypto.getRandomValues(b);
+  addr = [...b].map(x => x.toString(16).padStart(2,"0")).join("");
+  localStorage.setItem("zipchain_addr", addr);
+}
+$("addr").textContent = addr.slice(0,10) + "…";
+
+async function getJSON(u){ return (await fetch(u)).json(); }
+async function postJSON(u,o){ return (await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(o)})).json(); }
+
+function logLine(t){ const el=$("log"); el.textContent = t + "\n" + el.textContent; }
+
+async function refresh(){
+  const info = await getJSON("/info");
+  $("coinName").textContent = info.coin_name; $("height").textContent = info.height;
+  $("sym").textContent = info.coin_symbol; $("sym2").textContent = info.coin_symbol;
+  const price = await getJSON("/price");
+  $("price").textContent = price.token_price_aud; $("minted").textContent = price.minted_pct;
+  $("supply").textContent = price.mined_supply;
+  const bal = await getJSON("/balances");
+  $("balance").textContent = bal[addr] || 0;
+  const cat = await getJSON("/catalogue");
+  $("store").innerHTML = cat.map(i => {
+    const cost = Math.max(1, Math.ceil(i.price_aud / Math.max(price.token_price_aud,0.0001)));
+    return `<tr><td>${i.name}</td><td><span class="tag">${i.type}</span></td>
+            <td>$${i.price_aud}</td><td class="gold">${cost}</td>
+            <td><button class="redeem" onclick="redeem('${i.id}')">Redeem</button></td></tr>`;
+  }).join("");
+}
+
+async function mine(){
+  $("mineBtn").disabled = true; logLine("⛏️  mining…");
+  try {
+    const r = await postJSON("/mine", {address: addr});
+    logLine(`✅ WON block #${r.height} — +${r.reward} coins (prize: ${r.prize}) — hash ${r.hash.slice(0,16)}…`);
+  } catch(e){ logLine("⚠️ " + e); }
+  $("mineBtn").disabled = false; refresh();
+}
+
+async function redeem(id){
+  const r = await postJSON("/redeem", {address: addr, item_id: id});
+  if (r.status === "accepted")
+    logLine(`🛍️ redeemed for ${r.cost} coins — shipped! tracking ${r.fulfilment.tracking_id}`);
+  else
+    logLine(`❌ redeem failed: ${r.reason} (need ${r.cost}, you have ${r.balance})`);
+  refresh();
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

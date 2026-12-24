@@ -1,0 +1,177 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to check, for example v0.2.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    name: Build and test desktop runner
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x64
+            binary: native-build/fusion-bytecode-cpp
+          - os: windows-2022
+            platform: windows-x64
+            binary: native-build/Release/fusion-bytecode-cpp.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cmake -S fusion/native/cpp -B native-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+      - run: cmake --build native-build --config Release
+      - run: python -m fusion.tools.package_runner "${{ matrix.binary }}" "${{ matrix.platform }}" desktop-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: desktop-assets/*
+          if-no-files-found: error
+
+  mobile:
+    name: Build mobile test apps
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: android
+            runtime: android-arm64
+          - os: macos-26
+            platform: ios
+            runtime: iossimulator-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet workload install maui-${{ matrix.platform }}
+      - run: dotnet build fusion/native/mobile/FusionMobile.csproj -p:FusionMobileTarget=net10.0-${{ matrix.platform }} -f net10.0-${{ matrix.platform }} -r ${{ matrix.runtime }} -c Debug
+
+      - name: Archive iOS simulator app
+        if: matrix.platform == 'ios'
+        run: |
+          set -euo pipefail
+          apps=(fusion/native/mobile/bin/Debug/net10.0-ios/iossimulator-arm64/*.app)
+          test -d "${apps[0]}"
+          ditto -c -k --keepParent "${apps[0]}" fusion-ios-simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-app-${{ matrix.platform }}
+          path: ${{ matrix.platform == 'ios' && 'fusion-ios-simulator.zip' || 'fusion/native/mobile/bin/Debug/net10.0-android/android-arm64/*-Signed.apk' }}
+          if-no-files-found: error
+
+  build-release:
+    needs: [desktop, mobile]
+    name: Build and attach Fusion packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check the release tag matches the package version
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import tomllib
+          import fusion
+
+          tag = os.environ["RELEASE_TAG"].strip()
+          version = tag[1:] if tag.startswith("v") else tag
+          with open("pyproject.toml", "rb") as handle:
+              pyproject_version = tomllib.load(handle)["project"]["version"]
+          package_version = fusion.__version__
+          if version != pyproject_version or version != package_version:
+              raise SystemExit(
+                  f"Release tag {tag!r} does not match pyproject.toml "
+                  f"version {pyproject_version!r} and fusion.__version__ "
+                  f"{package_version!r}."
+              )
+          print(f"Release tag {tag!r} matches version {version!r}.")
+          PY
+
+      - name: Build wheel and source archive
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade build
+          python -m build
+
+      - name: Install the wheel in a fresh virtual environment and test byteos --state
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/byteos-venv"
+          venv="$RUNNER_TEMP/byteos-venv"
+          "$venv/bin/python" -m pip install --no-index --no-deps dist/*.whl
+          "$venv/bin/byteos" --version | grep -q '^ByteOS 1.1.0$'
+          cd "$RUNNER_TEMP"
+          unset PYTHONPATH
+          printf 'echo wheel-data > /tmp/wheel-state.txt\nexit\n' | "$venv/bin/byteos" --state "$RUNNER_TEMP/state file.txt" > first.log
+          grep -q 'Demo complete\.' first.log
+          printf 'cat /tmp/wheel-state.txt\nexit\n' | "$venv/bin/byteos" --state "$RUNNER_TEMP/state file.txt" > second.log
+          grep -q 'wheel-data' second.log
+          if grep -q 'Demo complete\.' second.log; then
+            echo 'ByteOS ran the demo after restoring state' >&2
+            exit 1
+          fi
+          test -s "$RUNNER_TEMP/state file.txt"
+          grep -q '^SAVE:' "$RUNNER_TEMP/state file.txt"
+
+      - name: Test the source archive in a fresh virtual environment
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/byteos-sdist-venv"
+          venv="$RUNNER_TEMP/byteos-sdist-venv"
+          "$venv/bin/python" -m pip install --no-deps dist/*.tar.gz
+          "$venv/bin/byteos" --version | grep -q '^ByteOS 1.1.0$'
+          cd "$RUNNER_TEMP"
+          unset PYTHONPATH
+          printf 'echo sdist-data > /tmp/sdist-state.txt\nexit\n' | "$venv/bin/byteos" --state "$RUNNER_TEMP/sdist state.txt" > first.log
+          grep -q 'Demo complete\.' first.log
+          printf 'cat /tmp/sdist-state.txt\nexit\n' | "$venv/bin/byteos" --state "$RUNNER_TEMP/sdist state.txt" > second.log
+          grep -q 'sdist-data' second.log
+          if grep -q 'Demo complete\.' second.log; then
+            echo 'ByteOS ran the demo after restoring state' >&2
+            exit 1
+          fi
+          test -s "$RUNNER_TEMP/sdist state.txt"
+          grep -q '^SAVE:' "$RUNNER_TEMP/sdist state.txt"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
+
+      - name: Attach distributions to the GitHub release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          gh release upload "$RELEASE_TAG" dist/* --clobber
