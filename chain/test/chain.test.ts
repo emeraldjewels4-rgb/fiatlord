@@ -75,7 +75,7 @@ test("includes a signed transfer in a block and indexes it", async () => {
   assert.ok(mined);
   assert.equal(mined!.transactions.length, 1);
   assert.equal(chain.stateView.balance(recipient.address), 250_000_000n);
-  assert.equal(chain.stateView.balance(funder.address), 1_000_000_000n - 1_000_000n);
+  assert.equal(chain.stateView.balance(funder.address), 1_000_000_000n - 251_000_000n);
   assert.equal(chain.stateView.balance(miner.address), 100_000_000n + 1_000_000n);
 
   const found = chain.transaction(txHash(tx));

@@ -16,6 +16,7 @@ import { isValidAddress } from "./crypto.ts";
 import { chainAddressOfEthAddress, isEthAddress } from "./evm-address.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { renderExplorer } from "./explorer.ts";
+import { loadLiquidityWallets } from "./liquidity-wallets.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
@@ -42,6 +43,8 @@ export interface RpcDeps {
   quoteService?: QuoteService;
   /** injected by tests to exercise the public quote limits */
   quoteGuard?: QuoteGuard;
+  /** public trade-liquidity wallet list; default reads keys/generated/drughub-9999/liquidity-wallets.json */
+  liquidityWalletsPath?: string;
   metrics?: QuoteMetrics;
   log?: Logger;
   version?: string;
@@ -63,6 +66,7 @@ export class RpcServer {
   private quoteService: QuoteService | null;
   private readonly quoteGuard: QuoteGuard;
   private readonly quoteMetrics: QuoteMetrics;
+  private readonly liquidityWalletsPath: string | undefined;
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
     this.chain = chain;
@@ -74,6 +78,7 @@ export class RpcServer {
     this.version = deps.version ?? "0.1.0";
     this.startedAt = deps.startedAt ?? Date.now();
     this.quoteMetrics = deps.metrics ?? new QuoteMetrics();
+    this.liquidityWalletsPath = deps.liquidityWalletsPath;
     this.quoteService =
       deps.quoteService ??
       (config.fiat.enabled
@@ -223,6 +228,10 @@ export class RpcServer {
       }
       if (method === "GET" && path === "/api/peers") {
         this.sendJson(response, 200, { nodeId: this.p2p.nodeId, peers: this.p2p.peers() });
+        return;
+      }
+      if (method === "GET" && path === "/api/liquidity/wallets") {
+        this.sendJson(response, 200, await loadLiquidityWallets(this.liquidityWalletsPath));
         return;
       }
       if (method === "GET" && path === "/api/fiat/metrics") {
@@ -508,7 +517,7 @@ function readLimit(raw: string | null, fallback: number): number {
 
 function errorStatus(error: unknown): number {
   const code = errorCode(error);
-  if (code === "not_found") return 404;
+  if (code === "not_found" || code === "liquidity_wallets_unavailable") return 404;
   if (code === "mining_disabled" || code === "no_miner") return 403;
   if (code === "rate_limited") return 429;
   if (code === "timeout") return 504;

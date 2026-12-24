@@ -31,7 +31,7 @@ contract Solidarity {
 
     string public constant DECIMALS = "two point five = 2.5 = pi = 3.141592653589793 = ten point five = 10.5 = one hundred point five percent = 1.005 = three point three five = 3.35";
 
-    string public constant LEXICON = "byte = 01 = bit = 0 or 1 = bytsical = 1 = particle = molecule = lovebyte = lovebit = lovebytsical = loverox = life = forever = infinity = unlimited = limitless = limitlessly = eternal = harmony = financial institute of augmented trade = evaluation = appraisal = currency = harvest = mining = collecting = farming = appraised = evaluated = food = harvesting = chemistry = cooking = molecules = combustion = conversion = particles = medicine = family = man = women = mutation = evolution = beautiful = human = living forever = plant the seed = watch to grow = learn to grow = learning = currency by trade of the mind = lucy = nightowl = drugempire = negatives = positives = beauty = loved ones = lots of positives";
+    string public constant LEXICON = "byte = 01 = bit = 0 or 1 = bytsical = 1 = particle = molecule = lovebyte = lovebit = lovebytsical = loverox = life = forever = infinity = unlimited = limitless = limitlessly = eternal = harmony = financial institute of augmented trade = evaluation = appraisal = currency = harvest = mining = collecting = farming = appraised = evaluated = food = harvesting = chemistry = cooking = molecules = combustion = conversion = particles = medicine = family = man = women = mutation = evolution = beautiful = human = living forever = plant the seed = watch to grow = learn to grow = learning = currency by trade of the mind = lucy = nightowl = drugempire = negatives = positives = beauty = loved ones = lots of positives = metakakoon = same values as nightowl = wallet app = application for a wallet app = tap and pay card = physical printed card = spend any currency = spend any crypto or digital currency = adg = aaron david gaughan = evaluated by adg or evaluators = appraised value = bytecode contract = opcode contract = opcode contracts update";
 
     /// @notice The full glossary, in the order it was recorded.
     function glossary() external pure returns (string memory) {
@@ -40,7 +40,7 @@ contract Solidarity {
 
     /// @notice The core equivalence the glossary repeats.
     function solidarity() external pure returns (string memory) {
-        return "life = love = trade = fiat";
+        return "life = love = trade = fiat = metakakoon = nightowl";
     }
 
     /// @notice Structured number entries, in the same order as NUMBERS.
@@ -110,7 +110,7 @@ contract Solidarity {
 
     /// @notice Lexicon groups, in the same order as the groups in LEXICON.
     function lexiconGroups() external pure returns (string[][] memory groups) {
-        groups = new string[][](10);
+        groups = new string[][](11);
         groups[0] = new string[](6);
         groups[0][0] = "particle";
         groups[0][1] = "molecule";
@@ -175,5 +175,21 @@ contract Solidarity {
         groups[9][5] = "beauty";
         groups[9][6] = "loved ones";
         groups[9][7] = "lots of positives";
+        groups[10] = new string[](15);
+        groups[10][0] = "metakakoon";
+        groups[10][1] = "same values as nightowl";
+        groups[10][2] = "wallet app";
+        groups[10][3] = "application for a wallet app";
+        groups[10][4] = "tap and pay card";
+        groups[10][5] = "physical printed card";
+        groups[10][6] = "spend any currency";
+        groups[10][7] = "spend any crypto or digital currency";
+        groups[10][8] = "adg";
+        groups[10][9] = "aaron david gaughan";
+        groups[10][10] = "evaluated by adg or evaluators";
+        groups[10][11] = "appraised value";
+        groups[10][12] = "bytecode contract";
+        groups[10][13] = "opcode contract";
+        groups[10][14] = "opcode contracts update";
     }
 }

@@ -225,9 +225,6 @@ export class State {
       nonce: sender.nonce + 1,
     });
     this.credit(transfer.to, transfer.amount);
-    // Refill: coins spent are minted back to the sender at once, so supply grows
-    // by the amount spent and the sender loses only the fee.
-    this.credit(transfer.from, transfer.amount);
     const treasury = (transfer.fee * BigInt(policy.treasuryBps)) / 10_000n;
     return { fee: transfer.fee, miner: transfer.fee - treasury, treasury };
   }
@@ -267,12 +264,11 @@ export class State {
     this.accounts.set(tx.from, { balance: nextBalance, nonce: sender.nonce + 1 });
     if (coin === undefined) {
       if (!burning) this.credit(tx.to, amount);
-      // Replace spent or burned coins at once by minting the same amount back
-      // to the sender. Supply grows with every spend instead of shrinking.
-      this.credit(tx.from, amount);
     } else {
       this.debitCoin(coin, tx.from, amount);
       this.creditCoin(coin, tx.to, amount);
+      // ZPC refill: the spent coin balance is minted back to the sender at once,
+      // so ZPC supply grows with every spend while the NIGHTOWL fee still applies.
       this.creditCoin(coin, tx.from, amount);
     }
     return { fee, surcharge };
@@ -318,10 +314,11 @@ export class State {
     this.accounts.set(tx.from, { balance: nextBalance, nonce: sender.nonce + 1 });
     if (coin === undefined) {
       this.credit(tx.to, amount);
-      this.credit(tx.from, amount);
     } else {
       this.debitCoin(coin, tx.from, amount);
       this.creditCoin(coin, tx.to, amount);
+      // ZPC refill: the spent coin balance is minted back to the sender at once,
+      // so ZPC supply grows with every spend while the NIGHTOWL fee still applies.
       this.creditCoin(coin, tx.from, amount);
     }
     const treasury = (fee * BigInt(policy.treasuryBps)) / 10_000n;
