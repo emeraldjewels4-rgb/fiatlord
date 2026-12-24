@@ -21,6 +21,10 @@
 # Roll back to the previous release:
 #
 #     sudo ./install.sh --rollback
+#
+# Force a clean re-install (removes stale releases, backups and state):
+#
+#     sudo ./install.sh --reinstall
 set -euo pipefail
 
 # ROOT prefixes every destination path. Empty (the default) means a real install.
@@ -48,11 +52,13 @@ if ! "$node_bin" -e '
   exit 1
 fi
 
-# Parse the one optional flag.
+# Parse the optional flags.
 ROLLBACK=0
+REINSTALL=0
 for arg in "$@"; do
   case "$arg" in
     --rollback) ROLLBACK=1 ;;
+    --reinstall) REINSTALL=1 ;;
     *)
       echo "unknown argument: $arg" >&2
       exit 1
@@ -422,9 +428,39 @@ fi
 build_id=$(printf '%s' "$build_id" | tr -c 'A-Za-z0-9._-' '-')
 release_dir="$releases_dir/$build_id"
 
+# A clean re-install removes all stale state before proceeding: old releases,
+# the previous symlink, old backups and the failure trace. This leaves the host
+# as if it had never been installed, except for the data directory and env file.
+if [ "$REINSTALL" -eq 1 ]; then
+  echo "reinstall: cleaning stale state..."
+  # Remove all releases except the one we are about to create.
+  if [ -d "$releases_dir" ]; then
+    for d in "$releases_dir"/*/; do
+      [ -d "$d" ] || continue
+      resolved=$(cd "$d" && pwd -P)
+      if [ "$resolved" != "$release_dir" ]; then
+        rm -rf "$d"
+      fi
+    done
+  fi
+  # Remove the previous symlink.
+  rm -f "$previous_link"
+  # Remove old backups (keep the directory itself).
+  if [ -d "$opt_dir/backups" ]; then
+    rm -f "$opt_dir/backups"/loveriver-entangle-*.db
+    rm -f "$opt_dir/backups"/loveriver-entangle-*.part
+  fi
+  # Clear the failure trace.
+  rm -f "$data_dir/FAILED"
+  # Remove the current symlink so we start fresh.
+  rm -f "$current_link"
+  echo "reinstall: stale state cleaned."
+fi
+
 # Reinstalling the bundle that is already current must not delete the live
-# release and copy it back: exit before staging anything.
-if [ -L "$current_link" ] \
+# release and copy it back: exit before staging anything. Skip this check on a
+# clean re-install, which already removed the current symlink above.
+if [ "$REINSTALL" -eq 0 ] && [ -L "$current_link" ] \
   && [ "$(readlink -f "$current_link")" = "$release_dir" ] \
   && cmp -s "$here/BUILD.json" "$release_dir/BUILD.json"; then
   echo "already installed: $release_dir is current."
