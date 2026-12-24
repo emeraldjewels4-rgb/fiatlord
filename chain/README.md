@@ -1358,9 +1358,10 @@ fresh-price, slippage and public request-budget checks remain enforced.
 ## Faucet setup
 
 The `POST /api/faucet` endpoint sends a small NIGHTOWL amount to any address.
-It signs the transfer from a faucet wallet whose private key comes from the
-`FAUCET_PRIVATE_KEY` environment variable (a base58 private key, or a path to
-a wallet JSON file). The faucet wallet must hold funds before it can dispense.
+It signs the transfer from a faucet wallet whose private key comes from
+`rpc.faucetPrivateKey` in the chain config (a base58 private key, or a path to
+a wallet JSON file), which defaults to unset and can also be set via the
+`FAUCET_PRIVATE_KEY` environment variable. The faucet wallet must hold funds before it can dispense.
 
 On a VPS the easiest way to fund it is to make the faucet wallet also the
 miner wallet: set `CHAIN_MINE=1` and `CHAIN_MINER_KEY` to the same key, then

@@ -356,7 +356,7 @@ export class RpcServer {
         const body = (await readJson(request)) as Record<string, unknown>;
         const to = typeof body?.address === "string" ? body.address : typeof body?.to === "string" ? body.to : "";
         if (!isValidAddress(to)) throw new ChainError("invalid recipient address", "bad_address");
-        const faucetKey = process.env.FAUCET_PRIVATE_KEY;
+        const faucetKey = this.config.rpc.faucetPrivateKey;
         if (!faucetKey) throw new ChainError("faucet is not configured (set FAUCET_PRIVATE_KEY)", "faucet_disabled");
         const faucetAddress = addressFromPublicKey(publicKeyFromPrivate(faucetKey));
         const amount = typeof body?.amount === "string" ? BigInt(body.amount) : 1000000n; // 0.01 NIGHTOWL default
