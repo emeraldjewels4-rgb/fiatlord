@@ -17,6 +17,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Install dependencies
         run: |
           bun install
@@ -32,3 +35,7 @@ jobs:
         run: cd tatum && bun test server/reconcile.test.mjs --timeout 30000
       - name: Run chain tests
         run: cd chain && node --test --test-concurrency=1 test/*.test.ts
+      - name: Run backup timer tests
+        run: python3 -m pytest -q test_backup_timer.py
+      - name: Run VPS install tests
+        run: python3 build/check_vps_install.py
