@@ -181,6 +181,7 @@ export class Chain {
       }
 
       if (height > 0) {
+        this.assertTransactionCap(block);
         validateBlock(block, history, this.config);
         const applied = state.applyBlock(
           block,
@@ -487,6 +488,7 @@ export class Chain {
     let state = this.stateAt(forkHeight);
 
     for (const block of candidate) {
+      this.assertTransactionCap(block);
       validateBlock(block, history, this.config);
       const applied = state.applyBlock(
         block,
@@ -534,6 +536,7 @@ export class Chain {
 
   private async appendTip(block: Block): Promise<AddBlockResult> {
     try {
+      this.assertTransactionCap(block);
       validateBlock(block, this.historyWindow(), this.config);
       const applied = this.state.applyBlock(
         block,
@@ -572,6 +575,17 @@ export class Chain {
     this.cumulativeWork.push(this.totalWork + headerWork(block.header.difficulty));
     this.state = state;
     this.indexBlock(block, height);
+  }
+
+  /** Rejects a block whose transaction count exceeds the configured cap. */
+  private assertTransactionCap(block: Block): void {
+    const evmRaws = block.evmTransactions ?? [];
+    if (block.transactions.length + evmRaws.length > this.config.mempool.maxBlockTransactions) {
+      throw new ChainError(
+        `block has ${block.transactions.length + evmRaws.length} transactions, limit is ${this.config.mempool.maxBlockTransactions}`,
+        "too_many_transactions",
+      );
+    }
   }
 
   private historyWindow(): Block[] {
