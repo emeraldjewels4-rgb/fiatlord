@@ -400,6 +400,55 @@ const CHECKED_TICKER = {
 }
 
 {
+  // A dead upstream must not hide frozen numbers behind a freshly stamped row.
+  // If the row is rewritten with a new fetched_at while each quote still has its
+  // original carriedAt, the cold read keeps the quote's own time: the live check
+  // reads that time to see that the numbers did not move.
+  fakeNow = realNow();
+  const oldCarriedAt = fakeNow - 20 * 60_000;
+  const stored = {
+    fetched_at: fakeNow - 20_000,
+    prices: JSON.stringify({
+      btc: { last: 90000, bid: 89900, ask: 90100, carriedAt: oldCarriedAt },
+      eth: { last: 3000, bid: 2990, ask: 3010 },
+    }),
+  };
+  const store = storage(stored);
+  const worker = await load();
+  const restore = fetching(async () => { throw new Error("offline"); });
+  const { response, body: text } = await call(worker, "/api/coinspot/prices",
+    { env: { ...host({}), DB: store.db } });
+  restore();
+
+  const body = jsonBody("cold carried with a fresh row", response, text);
+  eq("a fresh row with an old quote still answers", response.status, 200);
+  eq("the quote keeps its original carriedAt",
+    body.prices?.btc?.carriedAt, oldCarriedAt);
+  check("the quote carriedAt is not the fresh row time",
+    body.prices?.btc?.carriedAt !== stored.fetched_at,
+    `${body.prices?.btc?.carriedAt} vs ${stored.fetched_at}`);
+  eq("the answer still reports the row time", body.carriedAt, stored.fetched_at);
+  eq("a quote without carriedAt falls back to the row time",
+    body.prices?.eth?.carriedAt, stored.fetched_at);
+  eq("a quote without carriedAt is still marked carried",
+    body.prices?.eth?.source, "carried");
+
+  // The same fresh row through the diagnostic cold probe the live check calls.
+  const probeWorker = await load();
+  const probeRestore = fetching(async () => { throw new Error("offline"); });
+  const probe = await call(probeWorker, "/api/coinspot/prices?diag=cold",
+    { env: { ...host({}), DB: store.db } });
+  probeRestore();
+  const probeBody = jsonBody("cold diag with a fresh row", probe.response, probe.body);
+  eq("the cold probe answers from the fresh row", probeBody.source, "stored");
+  eq("the cold probe keeps the quote's original carriedAt",
+    probeBody.prices?.btc?.carriedAt, oldCarriedAt);
+  eq("the cold probe keeps the row time at the top level",
+    probeBody.carriedAt, stored.fetched_at);
+  fakeNow = null;
+}
+
+{
   // What a curl cannot otherwise see: a host that already holds a price never
   // reads the stored row, so its 200 proves nothing about storage. The probe
   // forces exactly the cold-start steps and answers what a just-booted host

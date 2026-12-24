@@ -1,0 +1,15 @@
+[Unit]
+Description=Run the Loveriver Entangle database backup once a day
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
+
+# Without this timer a backup only came with a deploy, so the live check's
+# 48-hour backup age limit really measured the days since the last deploy.
+# Persistent=true runs a missed backup at the next boot if the box was off.
+[Timer]
+OnCalendar=daily
+AccuracySec=1min
+Persistent=true
+Unit=loveriver-entangle-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -182,125 +182,14 @@ restart_service() {
 }
 
 backup_database() {
-  # Take a timestamped VACUUM INTO backup of the live SQLite database
-  # before the current symlink is switched. Keep the last 5 backups.
-  local data_dir db_path backup_dir backup_path partial_path verified price_rows unproven
-  if [ -n "$ROOT" ]; then
-    # On a prefixed (test) install the env file still holds the real host path,
-    # but the seeded database lives under ROOT, so use the install's data dir.
-    data_dir="$ROOT/var/lib/loveriver-entangle"
-    db_path="$data_dir/prices.sqlite"
-  else
-    data_dir=$(env_file_value DATA_DIR /var/lib/loveriver-entangle)
-    db_path="$data_dir/prices.sqlite"
-  fi
-
-  # Nothing to back up when the database file does not exist yet.
-  if [ ! -f "$db_path" ]; then
-    return 0
-  fi
-
-  backup_dir="$opt_dir/backups"
-  mkdir -p "$backup_dir"
-
-  if ! command -v sqlite3 >/dev/null 2>&1; then
-    echo "install.sh: $db_path exists but sqlite3 is not on PATH." >&2
-    echo "install.sh: the pre-switch backup cannot run, so current was not switched." >&2
-    echo "install.sh: install it (apt-get install -y sqlite3) and re-run install.sh." >&2
+  # Pre-switch backup through the same script the daily timer runs, so a deploy
+  # and the timer can never disagree about what a backup is. The bundle's own
+  # script is used so a rollback does not depend on an older installed copy.
+  # On a prefixed (test) install ROOT reaches the script through the env.
+  if ! ROOT="$ROOT" bash "$here/backup.sh"; then
+    echo "install.sh: the pre-switch backup did not finish, so current was not switched." >&2
     return 1
   fi
-
-  backup_path="$backup_dir/loveriver-entangle-$(date +%Y%m%dT%H%M%S).db"
-  # Two switches inside one second would name the same file, and VACUUM INTO
-  # refuses to write over an existing one, so count up until the name is free.
-  local n=1
-  while [ -e "$backup_path" ]; do
-    backup_path="$backup_dir/loveriver-entangle-$(date +%Y%m%dT%H%M%S)-$n.db"
-    n=$((n + 1))
-  done
-  # Write to a temporary name and rename when the file is whole. VACUUM INTO on a
-  # large database runs for seconds, and the live check reads the newest backup;
-  # a rename is one step on one filesystem, so the name the check looks for only
-  # appears once the file is complete. The `.part` suffix keeps it out of that
-  # check's `loveriver-entangle-*.db` glob and out of the pruning below.
-  partial_path="$backup_path.part"
-  rm -f "$partial_path"
-  if ! sqlite3 "$db_path" "VACUUM INTO '$partial_path'"; then
-    echo "install.sh: VACUUM INTO backup of $db_path failed." >&2
-    rm -f "$partial_path"
-    return 1
-  fi
-
-  # Prove the file before it takes the backup name and `current` moves. A backup
-  # that is complete but unreadable is not a backup: quick_check walks the whole
-  # file, and the price row proves the data is in it rather than only the schema.
-  # Neither check writes to the file. The first failure stops the install, so the
-  # reason is kept in `unproven` and printed once.
-  unproven=""
-  if ! verified=$(sqlite3 "$partial_path" 'PRAGMA quick_check;' 2>&1); then
-    unproven="sqlite3 cannot read it: $verified"
-  elif [ "$verified" != ok ]; then
-    unproven="PRAGMA quick_check said: $verified"
-  elif ! price_rows=$(sqlite3 "$partial_path" \
-      'select count(*) from price_snapshot where id = 1 and length(prices) > 0;' 2>&1); then
-    unproven="cannot read the price row: $price_rows"
-  elif [ "$price_rows" != 1 ]; then
-    unproven="$price_rows price row(s) with prices, not 1"
-  fi
-  if [ -n "$unproven" ]; then
-    echo "install.sh: $partial_path is not a backup to switch on: $unproven" >&2
-    echo "install.sh: the backup is not proven, so current was not switched." >&2
-    rm -f "$partial_path"
-    return 1
-  fi
-  echo "checked the backup: quick_check ok, the price row is there"
-
-  if ! mv -f "$partial_path" "$backup_path"; then
-    echo "install.sh: could not rename $partial_path to $backup_path." >&2
-    rm -f "$partial_path"
-    return 1
-  fi
-
-  # Optional off-box copy. BACKUP_COPY_DIR in the env file names a mounted
-  # share or another disk, so a lost disk does not take the backups with it.
-  # A configured directory that cannot take the file stops the install before
-  # `current` moves: the operator asked for a copy that survives this host.
-  local copy_dir copy_name
-  copy_dir=$(env_file_value BACKUP_COPY_DIR "")
-  if [ -n "$copy_dir" ]; then
-    copy_name=$(basename "$backup_path")
-    if [ ! -d "$copy_dir" ]; then
-      echo "install.sh: BACKUP_COPY_DIR is $copy_dir, but that directory is not there." >&2
-      echo "install.sh: mount it, or clear BACKUP_COPY_DIR in $env_file, then re-run install.sh." >&2
-      echo "install.sh: current was not switched." >&2
-      return 1
-    fi
-    if ! cp -p "$backup_path" "$copy_dir/$copy_name"; then
-      echo "install.sh: could not copy $backup_path to $copy_dir." >&2
-      echo "install.sh: current was not switched." >&2
-      return 1
-    fi
-    if [ ! -s "$copy_dir/$copy_name" ]; then
-      echo "install.sh: $copy_dir/$copy_name is empty after the copy." >&2
-      echo "install.sh: current was not switched." >&2
-      return 1
-    fi
-    echo "copied the backup to $copy_dir/$copy_name"
-  fi
-
-  # Keep the last 5 backups; remove older ones by timestamp name. The copy
-  # above comes first, so pruning can never take the backup this run just took
-  # before it reaches the mirror, and the fresh file is never a prune target.
-  find "$backup_dir" -name 'loveriver-entangle-*.db' -printf '%f\n' \
-    | sort -r \
-    | tail -n +6 \
-    | while IFS= read -r old; do
-        [ "$backup_dir/$old" = "$backup_path" ] && continue
-        rm -f "$backup_dir/$old"
-      done
-
-  echo "backed up $db_path to $backup_path"
-  return 0
 }
 
 record_failure() {
@@ -499,6 +388,10 @@ install -m 0755 "${code_owner[@]}" "$here/report-failure.sh" "$opt_dir/report-fa
 # it whatever `current` points at, and it must survive a rollback.
 install -m 0755 "${code_owner[@]}" "$here/live-check.sh" "$opt_dir/live-check.sh"
 
+# The backup script sits beside them for the same reason: the daily timer and a
+# deploy both run it, whatever `current` points at, and it survives a rollback.
+install -m 0755 "${code_owner[@]}" "$here/backup.sh" "$opt_dir/backup.sh"
+
 # Build id for this release: worker stamp plus asset id, so two different
 # bundles never share a release directory.
 build_stamp_id=$("$node_bin" -e '
@@ -581,6 +474,10 @@ install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-alert.servic
 # a small fraction of its ticks.
 install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-live-check.service" "$systemd_dir/loveriver-entangle-live-check.service"
 install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-live-check.timer" "$systemd_dir/loveriver-entangle-live-check.timer"
+# Daily backup: without a timer a backup only came with a deploy, so the live
+# check's 48-hour backup age limit measured the days since the last deploy.
+install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-backup.service" "$systemd_dir/loveriver-entangle-backup.service"
+install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-backup.timer" "$systemd_dir/loveriver-entangle-backup.timer"
 
 # A prefixed test install must never touch the host's systemd.
 if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
@@ -591,6 +488,10 @@ if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
   if ! systemctl enable --now loveriver-entangle-live-check.timer >/dev/null 2>&1; then
     echo "warning: could not enable loveriver-entangle-live-check.timer; run it by hand:" >&2
     echo "  sudo systemctl enable --now loveriver-entangle-live-check.timer" >&2
+  fi
+  if ! systemctl enable --now loveriver-entangle-backup.timer >/dev/null 2>&1; then
+    echo "warning: could not enable loveriver-entangle-backup.timer; run it by hand:" >&2
+    echo "  sudo systemctl enable --now loveriver-entangle-backup.timer" >&2
   fi
   if ! systemctl restart loveriver-entangle; then
     record_failure "loveriver-entangle did not restart after switching to $release_dir"
@@ -641,7 +542,9 @@ fi
 echo "next (real install):"
 echo "  systemctl status loveriver-entangle --no-pager"
 echo "  systemctl list-timers loveriver-entangle-live-check.timer --no-pager"
+echo "  systemctl list-timers loveriver-entangle-backup.timer --no-pager"
 echo "  sudo $opt_dir/live-check.sh   (run the live check now)"
+echo "  sudo $opt_dir/backup.sh   (take a database backup now)"
 echo "  journalctl -u loveriver-entangle -n 50 --no-pager"
 echo "  nginx: copy nginx.conf, set server_name, enable the site, run certbot"
 echo "rollback:"

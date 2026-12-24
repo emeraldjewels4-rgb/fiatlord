@@ -21134,7 +21134,7 @@ var UNIMPLEMENTED_REASON = "CoinSpot signing needs a server; this is a static ho
 var ASSET_PREFIX = "/assets/";
 var IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
 var SHELL_CACHE = "no-cache";
-var WORKER_ID = "dd336e11bd39";
+var WORKER_ID = "9cd4a80fd3a8";
 var VERSION_PATH = "/api/version";
 var NETWORKS_PATH = "/api/networks";
 var NETWORKS_HOST = "fiatgod.x10.mx";
@@ -21310,7 +21310,11 @@ async function fetchUpstream() {
 function carriedBody(snapshot) {
   const prices = {};
   for (const [code, quote2] of Object.entries(snapshot.prices)) {
-    prices[code] = { ...quote2, source: "carried", carriedAt: snapshot.fetchedAt };
+    prices[code] = {
+      ...quote2,
+      source: "carried",
+      carriedAt: quote2?.carriedAt ?? snapshot.fetchedAt
+    };
   }
   return {
     ok: true,

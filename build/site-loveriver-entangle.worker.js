@@ -249,7 +249,7 @@ const SHELL_CACHE = "no-cache";
 // is sha256 of this source with the value zeroed out, restamped by
 // build/worker-id.mjs and asserted by the harness -- a stale stamp fails the
 // staging check rather than shipping.
-const WORKER_ID = "dd336e11bd39";
+const WORKER_ID = "9cd4a80fd3a8";
 const VERSION_PATH = "/api/version";
 
 const NETWORKS_PATH = "/api/networks";
@@ -478,7 +478,15 @@ async function fetchUpstream() {
 function carriedBody(snapshot) {
   const prices = {};
   for (const [code, quote] of Object.entries(snapshot.prices)) {
-    prices[code] = { ...quote, source: "carried", carriedAt: snapshot.fetchedAt };
+    // A quote that already carries its own time keeps it. A row rewritten with a
+    // fresh fetched_at while the numbers stay frozen must not make those quotes
+    // look new: the cold-read check reads this per-quote time to see that they
+    // stopped moving.
+    prices[code] = {
+      ...quote,
+      source: "carried",
+      carriedAt: quote?.carriedAt ?? snapshot.fetchedAt,
+    };
   }
   return {
     ok: true,

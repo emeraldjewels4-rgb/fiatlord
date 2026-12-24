@@ -1535,6 +1535,110 @@ def reinstall_phase(
         fail(f"reinstall: the release list changed: {releases_before} -> {releases_after}")
 
 
+def backup_timer_phase(
+    bundle: pathlib.Path,
+    root: pathlib.Path,
+    node_bin: str,
+    sqlite3_dir: str,
+) -> None:
+    """The installed backup script and daily timer units must work on their own.
+
+    The timer runs /opt/loveriver-entangle/backup.sh once a day, and install.sh
+    runs the same script before a switch. The unit files must schedule it daily,
+    keep a missed run, and report failure through the alert unit. The installed
+    script must make one proved backup, copy it to BACKUP_COPY_DIR, and leave no
+    `.part` file behind.
+    """
+    installed = root / "opt" / "loveriver-entangle"
+    backup_dir = installed / "backups"
+    systemd_dir = root / "etc" / "systemd" / "system"
+    env_file = root / "etc" / "loveriver-entangle.env"
+    script = installed / "backup.sh"
+    if not script.is_file():
+        fail("daily backup: install.sh did not install backup.sh")
+        return
+    if script.read_bytes() != (bundle / "backup.sh").read_bytes():
+        fail("daily backup: the installed backup.sh is not the bundle's file")
+        return
+    if not os.access(script, os.X_OK):
+        fail("daily backup: backup.sh is not executable")
+        return
+    ok("daily backup: install.sh installed backup.sh")
+
+    service = systemd_dir / "loveriver-entangle-backup.service"
+    timer = systemd_dir / "loveriver-entangle-backup.timer"
+    for path, label, needles in (
+        (service, "backup service", (
+            "Type=oneshot",
+            "EnvironmentFile=-/etc/loveriver-entangle.env",
+            "ExecStart=/opt/loveriver-entangle/backup.sh",
+            "OnFailure=loveriver-entangle-alert.service",
+        )),
+        (timer, "backup timer", (
+            "OnCalendar=daily",
+            "Persistent=true",
+            "Unit=loveriver-entangle-backup.service",
+            "WantedBy=timers.target",
+        )),
+    ):
+        if not path.is_file():
+            fail(f"daily backup: install.sh did not write the {label}")
+            return
+        text = path.read_text()
+        missing = [needle for needle in needles if needle not in text]
+        if missing:
+            fail(f"daily backup: the {label} is missing {missing}")
+        else:
+            ok(f"daily backup: the installed {label} has the expected settings")
+
+    original_env = env_file.read_bytes()
+    mirror = root / "var" / "lib" / "offbox-timer"
+    mirror.mkdir(parents=True, exist_ok=True)
+    env_file.write_bytes(original_env + f"\nBACKUP_COPY_DIR={mirror}\n".encode())
+    before = (
+        {p.name for p in backup_dir.glob("loveriver-entangle-*.db")}
+        if backup_dir.is_dir()
+        else set()
+    )
+    env = dict(os.environ)
+    env["ROOT"] = str(root)
+    env["PATH"] = f"{sqlite3_dir}:{env.get('PATH', '')}"
+    try:
+        done = subprocess.run(
+            [str(script)], env=env, capture_output=True, text=True, timeout=120,
+        )
+        combined = done.stdout + done.stderr
+        if done.returncode != 0:
+            fail(f"daily backup: the installed backup.sh exited {done.returncode}")
+            print(tail(combined))
+            return
+        ok("daily backup: the installed backup.sh exits 0")
+        added = sorted(
+            {p.name for p in backup_dir.glob("loveriver-entangle-*.db")} - before
+        )
+        if len(added) != 1:
+            fail(f"daily backup: expected one new backup, got {added}")
+            return
+        name = added[0]
+        if not re.fullmatch(r"loveriver-entangle-[0-9]{8}T[0-9]{6}(?:-[0-9]+)?\.db", name):
+            fail(f"daily backup: unexpected backup name {name}")
+        if (not (mirror / name).is_file()
+                or (mirror / name).read_bytes() != (backup_dir / name).read_bytes()):
+            fail(f"daily backup: the mirror has no byte-identical copy of {name}")
+        else:
+            ok(f"daily backup: {name} is in the backup directory and the mirror")
+        if list(backup_dir.glob("*.part")):
+            fail("daily backup: the run left a .part file behind")
+        else:
+            ok("daily backup: the run left no .part file")
+        if read_row(node_bin, backup_dir / name) is None:
+            fail(f"daily backup: {name} has no price row")
+        else:
+            ok(f"daily backup: {name} holds the price row")
+    finally:
+        env_file.write_bytes(original_env)
+
+
 def main() -> int:
     print(f"python {sys.version.split()[0]}", flush=True)
     if sys.version_info[:2] != (3, 12):
@@ -1954,6 +2058,13 @@ def main() -> int:
             node_bin,
             sqlite3_on_path,
         )
+
+        # --- daily backup timer ---------------------------------------------
+        # The timer runs the installed backup script every day; a deploy runs the
+        # same script. The installed copy must make a proved backup and mirror it
+        # without touching the releases. Runs last so the extra backup file does
+        # not change the earlier "exactly one backup" counts.
+        backup_timer_phase(bundle, root, node_bin, sqlite3_on_path)
 
 
         if failures:

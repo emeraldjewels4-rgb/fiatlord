@@ -1295,19 +1295,22 @@ it. `fetched_at` is read as an epoch number in seconds or milliseconds, or as an
 string, so either store format works. A value that is not a time fails the run, and
 one in the future counts as fresh because it is a clock that moved, not old prices.
 
-There is no settling rule, and none is needed. `install.sh` writes each backup with
-`VACUUM INTO` to `<name>.db.part` and renames it to `<name>.db` when the file is
-whole. A rename on one filesystem is one step, so the name this check looks for only
-appears complete, and the `.part` file matches neither the check's glob nor the
-pruning. A run can land in the middle of a backup and still read a finished file:
+There is no settling rule, and none is needed. `backup.sh` (run daily by
+`loveriver-entangle-backup.timer` and before every switch by `install.sh`) writes
+each backup with `VACUUM INTO` to `<name>.db.part` and renames it to `<name>.db`
+when the file is whole. A rename on one filesystem is one step, so the name this
+check looks for only appears complete, and the `.part` file matches neither the
+check's glob nor the pruning. A run can land in the middle of a backup and still
+read a finished file.
 
-Before the rename, `install.sh` proves the file: `PRAGMA quick_check` on the
+Before the rename, `backup.sh` proves the file: `PRAGMA quick_check` on the
 `.part` file must say `ok`, and `select count(*) from price_snapshot where id = 1
 and length(prices) > 0` must return 1. If either fails, it prints the reason,
-deletes the `.part` file, and stops with `the backup is not proven, so current was
-not switched`. So a release never lands on a backup that is complete but empty or
-unreadable. A good run says `checked the backup: quick_check ok, the price row is
-there`.
+deletes the `.part` file, and stops with
+`<name>.db.part is not proven: <reason>`; an install then adds
+`the pre-switch backup did not finish, so current was not switched`. So a release
+never lands on a backup that is complete but empty or unreadable. A good run says
+`checked the backup: quick_check ok, the price row is there`.
 
 ```
 backup loveriver-entangle-20261212T060000.db, 1.0 h old
@@ -1380,14 +1383,45 @@ the backups directory and `ls -l` the file, and keep the file: it is the evidenc
 - `no row with id = 1` - the backup was taken before the first price write. The next
 backup fixes it; do not delete the old ones on that ground.
 - `no database backup in <dir> yet` - `LIVE_CHECK_BACKUP_DIR` names a different
-directory from the one `install.sh` writes, which is `/opt/loveriver-entangle/backups`
-unless you moved it.
+directory from the one `backup.sh` writes (the daily timer and `install.sh`),
+which is `/opt/loveriver-entangle/backups` unless you moved it.
 
-A new backup is written before `current` moves, so it comes with an upgrade or a
-rollback, not from re-running the bundle that is already current (that run prints
-`already installed` and copies nothing). Do one of those, then run the check again.
-The next passing run clears `FAILED` and posts
+The daily timer takes a backup on its own, and every upgrade or rollback takes one
+before `current` moves; re-running the bundle that is already current does not
+(that run prints `already installed` and copies nothing). If no backup exists yet,
+wait for the next timer run or take one now with
+`sudo /opt/loveriver-entangle/backup.sh`, then run the check again. The next
+passing run clears `FAILED` and posts
 `loveriver-entangle live check passes again on <host>`.
+
+##### The daily backup timer
+
+`loveriver-entangle-backup.timer` runs `/opt/loveriver-entangle/backup.sh` once a
+day at midnight. `Persistent=true` makes a run missed while the box was off start
+again at the next boot. Before this timer a backup only came with a deploy, so the
+48-hour backup age check really measured the days since the last deploy.
+`install.sh` runs the same script before it switches `current` during an upgrade
+or a rollback, so both paths write the same file the same way.
+
+The script reads `DATA_DIR` and `BACKUP_COPY_DIR` from
+`/etc/loveriver-entangle.env`. It writes to
+`/opt/loveriver-entangle/backups/loveriver-entangle-YYYYMMDDTHHMMSS.db`, proves
+the copy with `PRAGMA quick_check` and the price row before the name appears,
+keeps the last 5 local backups, and copies the new file to `BACKUP_COPY_DIR` when
+that is set and keeps the last 5 `loveriver-entangle-*.db` files there too, with
+other files left alone. A run with no `prices.sqlite` yet exits 0
+and says so. A failed backup leaves no `.part` file and no backup name behind;
+the unit shows as failed, and its `OnFailure=loveriver-entangle-alert.service`
+writes `FAILED`, adds a line to `failures.log`, and posts to Slack when
+`LIVE_CHECK_SLACK_WEBHOOK` is set. A backup that starts at the same time as a
+deploy waits on `/opt/loveriver-entangle/backup.lock`, so the two do not overlap.
+An empty or relative `BACKUP_COPY_DIR` fails the run and names the key.
+
+```bash
+systemctl list-timers loveriver-entangle-backup.timer --no-pager
+journalctl -u loveriver-entangle-backup -n 50 --no-pager
+sudo /opt/loveriver-entangle/backup.sh     # take a backup now
+```
 
 ##### Why the cron cannot be fixed from the workflow file
 

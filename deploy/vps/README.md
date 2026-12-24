@@ -29,8 +29,10 @@ not a PHP/SSE failover.
 - **Node 22.13 or newer** at `/usr/bin/node` (NodeSource's `node_22.x` or `node_24.x`).
 - **`sqlite3` on `PATH`** whenever `/var/lib/loveriver-entangle/prices.sqlite` exists. An
   upgrade or rollback takes a `VACUUM INTO` backup first, so the installer
-  stops when the CLI is missing and the database file is there. A first
-  install has no database yet and does not need it.
+  stops when the CLI is missing and the database file is there. The daily
+  backup timer needs the same CLI: when it is missing, that run fails and the
+  alert unit records it. A first install has no database yet and does not need
+  it.
 - Optional: nginx (or Caddy) for TLS. The Node process binds loopback only.
 - Outbound HTTPS for `www.coinspot.com.au` and `fiatgod.x10.mx`.
 
@@ -49,11 +51,15 @@ not a PHP/SSE failover.
       public/             copy of build/web (shell, bundles, web9999)
       BUILD.json          build stamp for this release
   report-failure.sh   records a failed deploy (run by the alert unit)
+  live-check.sh       checks this host every 30 minutes (timer)
+  backup.sh           backs up the database daily and before a switch
 /etc/loveriver-entangle.env     HOST, PORT, PUBLIC_DIR, DATA_DIR
 /var/lib/loveriver-entangle/    prices.sqlite (+ WAL); the only writable path
                       FAILED and failures.log after a failed deploy
 /etc/systemd/system/loveriver-entangle.service
 /etc/systemd/system/loveriver-entangle-alert.service   OnFailure= hook
+/etc/systemd/system/loveriver-entangle-live-check.{service,timer}
+/etc/systemd/system/loveriver-entangle-backup.{service,timer}
 ```
 
 ## Install
@@ -260,35 +266,49 @@ sudo tar -czf loveriver-entangle-data.tar.gz -C /var/lib loveriver-entangle
 sudo systemctl start loveriver-entangle
 ```
 
-Automatic backup before a switch
----------------------------------
+Automatic backups (daily and before a switch)
+---------------------------------------------
 
-`install.sh` backs up the live `prices.sqlite` with `sqlite3 ... VACUUM INTO`
-before it repoints `current` during an upgrade or a rollback. The backup lands
-in `/opt/loveriver-entangle/backups/loveriver-entangle-YYYYMMDDTHHMMSS.db`, and the last 5 are
+`loveriver-entangle-backup.timer` runs `/opt/loveriver-entangle/backup.sh` once
+a day at midnight. `Persistent=true` makes a run missed while the box was off
+start again at the next boot. `install.sh` runs the same script before it
+repoints `current` during an upgrade or a rollback. Before this timer a backup
+only came with a deploy, so the live check's 48-hour backup age limit really
+measured the days since the last deploy. `journalctl -u loveriver-entangle-backup`
+keeps the output, and `systemctl list-timers loveriver-entangle-backup.timer
+--no-pager` shows the next run.
+
+The backup lands in `/opt/loveriver-entangle/backups/loveriver-entangle-YYYYMMDDTHHMMSS.db`, and the last 5 are
 kept; older ones are removed. A fresh install skips it because there is no
-database yet. Two switches inside the same second get `-1`, `-2` and so on
-after the timestamp, because `VACUUM INTO` will not write over a file that is
-already there.
+database yet, and a timer run with no database yet prints a line and exits 0.
+Two backups inside the same second get `-1`, `-2` and so on after the
+timestamp, because `VACUUM INTO` will not write over a file that is already
+there. A backup and a deploy that start together wait on
+`/opt/loveriver-entangle/backup.lock`, so their copies and pruning do not
+overlap.
 
 The file is written to `<name>.db.part` and renamed into place when it is whole.
 `VACUUM INTO` of a large database runs for seconds, and the live check restores the
 newest backup, so a reader can never see half a file under the backup name. A
-failed backup removes its `.part` file and stops the install before `current`
-moves.
+failed backup removes its `.part` file; when `install.sh` ran it, the install
+stops before `current` moves, and when the timer ran it, the service fails and
+starts the alert unit.
 
-Before the rename, `install.sh` proves the file: it runs `PRAGMA quick_check` on
+Before the rename, `backup.sh` proves the file: it runs `PRAGMA quick_check` on
 the `.part` file and reads the price row back. If either fails, it prints why,
-deletes the `.part` file, and stops before `current` moves - a backup that is
-complete but unreadable never takes the backup name.
+deletes the `.part` file, and stops: an install does not move `current`, and the
+timer's run fails - a backup that is complete but unreadable never takes the
+backup name.
 
 The host needs `sqlite3` on `PATH` whenever `prices.sqlite` exists. If it is
 missing while there is data, `install.sh` exits non-zero before it switches
 `current`, so the release that is already live keeps running and is not
-upgraded without a backup. Install it with `sudo apt-get install -y sqlite3`
-and run `install.sh` again. A first install has no database yet and skips the
-backup, so it does not need `sqlite3`. For a one-off full copy (WAL included),
-stop the service and tar the directory as above.
+upgraded without a backup. The daily timer run also fails and the alert unit
+records it. Install it with `sudo apt-get install -y sqlite3` and run
+`install.sh` again, or `sudo /opt/loveriver-entangle/backup.sh` to take a backup
+now. A first install has no database yet and skips the backup, so it does not
+need `sqlite3`. For a one-off full copy (WAL included), stop the service and
+tar the directory as above.
 
 ### Copy the backup off the host
 
@@ -309,9 +329,9 @@ ls -l /mnt/offbox/loveriver-entangle
 
 The copy has the same name as the local file (`loveriver-entangle-YYYYMMDDTHHMMSS.db`).
 When the directory is missing or the copy fails, `install.sh` exits non-zero
-before it switches `current`, so the live release keeps serving and the next
-run still tries to copy. Clear the key, or unmount, only when you accept
-local-only backups again.
+before it switches `current`, so the live release keeps serving, and the daily
+backup run fails with `BACKUP_COPY_DIR` named. The next run tries again. Clear
+the key, or unmount, only when you accept local-only backups again.
 
 Every live check reads the newest file in that mirror too: its age, that it
 restores, and the age of the prices inside it. A share that stopped taking copies
@@ -321,9 +341,10 @@ has to be set. Leave the line out to keep the backups local; the run then prints
 `skip` line naming `BACKUP_COPY_DIR`. An empty value or a misspelled key fails the
 run instead, and the value must be an absolute path.
 
-The mirror is not pruned: `install.sh` deletes old backups in
-`/opt/loveriver-entangle/backups` only. Remove old files on the mirror with your own
-retention, or let the share's snapshot policy do it.
+The mirror is pruned the same way: after the new copy lands, `backup.sh` keeps
+the last 5 `loveriver-entangle-*.db` files there and removes older ones, so the
+share cannot fill up and stop taking copies. Other files in that directory are
+left alone.
 
 A first install takes no backup, because there is no database yet, so a first
 install does not need the mount.
@@ -376,7 +397,8 @@ return to, and says so.
 
 ### A failed deploy leaves a file, not only journal text
 
-`loveriver-entangle.service` carries `OnFailure=loveriver-entangle-alert.service`. That one-shot
+`loveriver-entangle.service` carries `OnFailure=loveriver-entangle-alert.service`, and so
+does the daily backup service `loveriver-entangle-backup.service`. That one-shot
 unit runs `/opt/loveriver-entangle/report-failure.sh`, which writes:
 
 - `/var/lib/loveriver-entangle/FAILED` — the last failure, one line: UTC timestamp and
@@ -388,8 +410,11 @@ check fails, for an upgrade and for a rollback. A successful install or
 rollback removes `FAILED` and appends a recovery line to `failures.log`, so the
 marker only names a failure that is still current.
 
-The recorder also leaves the box. When `LIVE_CHECK_SLACK_WEBHOOK` is set in
-`/etc/loveriver-entangle.env`, it posts one Slack message with the same reason, so a
+A failed daily backup reaches the same unit through `OnFailure=`, so a full disk,
+a missing mirror or a missing `sqlite3` CLI leaves the marker, the log line and
+(via it) the Slack message. The recorder also leaves the box. When
+`LIVE_CHECK_SLACK_WEBHOOK` is set in `/etc/loveriver-entangle.env`, it posts one
+Slack message with the same reason, so a
 deploy that breaks production reaches you without logging in. The alert unit reads
 that file itself; `install.sh` passes the value from the same file. A message Slack
 refuses is printed to the journal and never changes the exit status, and the file
@@ -466,15 +491,17 @@ The SQLite row is compatible across builds; the schema has not changed.
   removes `FAILED`. The same failure is in `journalctl -u loveriver-entangle`.
 - **Old page after deploy** — the shell is `no-cache`; check nginx is not
   caching `/` and that `public/index.html` is the new file.
-- **`prices.sqlite exists but sqlite3 is not on PATH`** — an upgrade or
-  rollback stopped before switching `current`, so the live release is still
+- **`sqlite3 is not on PATH`** — an upgrade or rollback stopped before
+  switching `current`, or the daily backup failed, so the live release is still
   serving. Install the CLI (`sudo apt-get install -y sqlite3`), check
   `sqlite3 /var/lib/loveriver-entangle/prices.sqlite '.tables'` works as root, and run
-  `install.sh` again.
+  `install.sh` again (or `sudo /opt/loveriver-entangle/backup.sh` for the
+  backup).
 - **`BACKUP_COPY_DIR is …, but that directory is not there`** — the off-box
   copy is configured but the share is not mounted, so `install.sh` stopped
-  before switching `current`. Mount it and run `install.sh` again, or remove
-  `BACKUP_COPY_DIR` from `/etc/loveriver-entangle.env` to keep local backups only.
+  before switching `current` or the daily backup failed. Mount it and run
+  `install.sh` again, or remove `BACKUP_COPY_DIR` from
+  `/etc/loveriver-entangle.env` to keep local backups only.
 - **Address already in use** — change `PORT` in `/etc/loveriver-entangle.env` and restart,
   then update the proxy target.
 

@@ -1,0 +1,24 @@
+[Unit]
+Description=Loveriver Entangle daily database backup
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
+After=local-fs.target
+
+# A backup that fails (full disk, missing mirror, unreadable database) leaves the
+# same trace as a failed service: the alert unit writes FAILED and failures.log
+# and, when LIVE_CHECK_SLACK_WEBHOOK is set, sends one Slack message.
+OnFailure=loveriver-entangle-alert.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/loveriver-entangle.env
+ExecStart=/opt/loveriver-entangle/backup.sh
+# A VACUUM INTO copy of a large database runs for seconds. The timer starts the
+# next run only after this one exits, so a stuck backup must cost one run and
+# not every later one.
+TimeoutStartSec=10min
+# Runs as root so it can read the data directory and write the backups beside
+# the releases. It writes nothing outside /opt/loveriver-entangle/backups and
+# BACKUP_COPY_DIR when that is set.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
