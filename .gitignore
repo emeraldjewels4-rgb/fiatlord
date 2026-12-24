@@ -34,6 +34,7 @@
 !/.github/workflows/chain-ci.yml
 !/.github/workflows/contracts-ci.yml
 !/.github/workflows/ci.yml
+!/.github/workflows/vps-deploy.yml
 !/.github/workflows/release.yml
 !/.husky/
 !/.husky/**
