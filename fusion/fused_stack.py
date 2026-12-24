@@ -37,7 +37,7 @@ def collect(loveriver_url: str, zipchain_url: str, timeout: float) -> list[str]:
     native = next((c for c in coins if c.get("native")), {})
     return [
         str(chain.get("height", 0)),
-        str(chain.get("head", "")),
+        str(chain.get("bestHash", chain.get("head", ""))),
         str(native.get("supply", lr.get("supply", "0"))),
         str(info.get("height", 0)),
         str(info.get("coin_symbol", "ZPC")),
