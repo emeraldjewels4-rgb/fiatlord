@@ -334,7 +334,7 @@ export function renderExplorer(options: ExplorerOptions): string {
   var rpcBase = (function () {
     var params = new URLSearchParams(window.location.search);
     var fromQuery = params.get("rpc");
-    if (fromQuery) return fromQuery.replace(/\/$/, "");
+    if (fromQuery) return fromQuery.endsWith("/") ? fromQuery.slice(0, -1) : fromQuery;
     try { var saved = localStorage.getItem("loveriver.rpc"); if (saved) return saved; } catch (e) {}
     return "";
   })();
@@ -382,7 +382,15 @@ export function renderExplorer(options: ExplorerOptions): string {
 
   (function () {
     var input = document.getElementById("rpcinput");
-    try { var saved = localStorage.getItem("loveriver.rpc"); if (saved) input.value = saved; } catch (e) {}
+    try {
+      if (rpcBase) {
+        input.value = rpcBase;
+        try { localStorage.setItem("loveriver.rpc", rpcBase); } catch (e) {}
+      } else {
+        var saved = localStorage.getItem("loveriver.rpc");
+        if (saved) input.value = saved;
+      }
+    } catch (e) {}
     input.addEventListener("change", function () {
       var value = input.value.trim();
       try {
