@@ -22,6 +22,7 @@ services:
       CHAIN_MINER_KEY: ${CHAIN_MINER_KEY:-}
       FAUCET_PRIVATE_KEY: ${FAUCET_PRIVATE_KEY:-}
       CHAIN_EVM_RPC_ENABLED: ${CHAIN_EVM_RPC_ENABLED:-1}
+      CHAIN_EVM_RPC_HOST: ${CHAIN_EVM_RPC_HOST:-0.0.0.0}
     volumes:
       - loveriver-data:/data
   importer:
