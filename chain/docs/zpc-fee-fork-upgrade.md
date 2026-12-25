@@ -19,10 +19,13 @@ any other node that validates or relays blocks too. An old node (`0.2.0`) reject
 a version-2 block that carries a coin fee or the new policy hash. It can stop
 following the chain.
 
-Do not change the fork height. The chain config must include both
-`fees.wallets.nightowl` and every genesis coin's fee wallet, including
-`fees.wallets.zpc` (`flVDRxtnQBehp3CtM4rewwfaUna317fZjDSX`). The policy hash
-changes with these fields.
+Do not change the fork height. Config load requires `fees.wallets.nightowl` and
+a fee wallet for every genesis coin, including `fees.wallets.zpc`
+(`flVDRxtnQBehp3CtM4rewwfaUna317fZjDSX`), even when `fees.enabled` is false.
+Fee-wallet keys are lowercased, and duplicate keys that differ only by case are
+rejected. `CHAIN_FEES_WALLETS` merges its JSON entries into the file wallets by
+lowercase asset code: matching entries are overridden and the other file wallets
+stay in place. The policy hash changes with these fields.
 
 The running node reports its version in `GET /api/status`. A node on `0.3.0`
 reports `"version": "0.3.0"`. An old node reports `"version": "0.2.0"`.

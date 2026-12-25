@@ -562,6 +562,12 @@ def test_the_host_run_passes_the_timer_unit_to_the_check():
     assert "LIVE_CHECK_TIMER_UNIT-loveriver-entangle-live-check.timer" in script
 
 
+def test_the_host_run_passes_the_local_host_and_port_to_the_check():
+    """The host check must query the local dashboard, not the public live-host URL."""
+    script = (ROOT / "deploy" / "vps" / "live-check.sh").read_text(encoding="utf-8")
+    assert '--url "http://${HOST:-127.0.0.1}:${PORT:-8787}"' in script, script[:200]
+
+
 def test_older_build_without_its_binding_stays_a_failure():
     """An ancestor worker id does not excuse a missing database binding."""
     sha, worker = ancestor_builds()[0]
@@ -652,6 +658,7 @@ if __name__ == "__main__":
         test_a_removed_timer_fails_the_local_checks()
         test_an_enabled_timer_keeps_the_local_checks_green()
         test_the_host_run_passes_the_timer_unit_to_the_check()
+        test_the_host_run_passes_the_local_host_and_port_to_the_check()
     except SkipTest as skipped:
         print("skipped: " + str(skipped))
     else:

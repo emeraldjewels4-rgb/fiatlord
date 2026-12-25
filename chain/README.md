@@ -759,10 +759,17 @@ turns the fee on (`fees.enabled: true`).
 "fees": {
   "enabled": true,
   "dir": "./fee-wallets",
-  "wallets": { "nightowl": "<NIGHTOWL address>", "usdc": "0x..." },
+  "wallets": { "nightowl": "<NIGHTOWL address>", "zpc": "<ZPC address>", "usdc": "0x..." },
   "burnAddresses": { "nightowl": "<burn address>" }
 }
 ```
+
+Config load requires `fees.wallets.nightowl` and a fee wallet for every entry in
+`genesis.coins` (for example, `fees.wallets.zpc`), even when `fees.enabled` is
+false. Fee-wallet keys are lowercased, and duplicate keys that differ only by
+case are rejected. `CHAIN_FEES_WALLETS` is a JSON object that merges into the
+file wallets by lowercase asset code: it overrides matching entries and leaves
+the other file wallets in place.
 
 The policy values are compiled, not configurable. The NIGHTOWL protocol fee is
 `0.66` NIGHTOWL at compiled activation height `0`; the EVM desk rate is `10` bps for
@@ -803,16 +810,17 @@ rejected at the wrong height, so the boundary is one block wide.
   `0.66` NIGHTOWL is the same amount version-1 blocks add on top of the network fee,
   so the fork folds that surcharge into the fee instead of increasing it.
 - **The split** sends every version-2 fee to the fee wallets: 0% to the block's
-  miner and 100% to the fee wallets (`0` and `10_000` basis points). For a native
-  NIGHTOWL transfer the whole fee goes to the NIGHTOWL fee wallet; for a genesis
-  coin transfer the minimum goes to the NIGHTOWL fee wallet and the excess goes
-  to that coin's own fee wallet. Both bps and the fee-wallet addresses are inside
-  the policy hash, so a header commits to the exact rates and wallets it was
-  mined under.
-- **The treasury is a precondition.** At and after the fork the chain needs
-  `fees.wallets.nightowl`, because the header commits to its address; without it the
-  node refuses blocks with `missing_fee_treasury` instead of falling back to the
-  surcharge. Enabling that wallet is part of shipping the fork.
+  miner and 100% to the fee wallets (`0` and `10_000` basis points, so the miner
+  gets only the block reward). For a native NIGHTOWL transfer the whole fee goes
+  to the NIGHTOWL fee wallet; for a genesis coin transfer the minimum goes to
+  the NIGHTOWL fee wallet and the excess goes to that coin's own fee wallet.
+  Both bps and the fee-wallet addresses are inside the policy hash, so a header
+  commits to the exact rates and wallets it was mined under.
+- **The treasury is a precondition.** Config load requires
+  `fees.wallets.nightowl` and a fee wallet for every genesis coin even before the
+  fork. At and after the fork the header commits to the NIGHTOWL fee wallet;
+  without it the node refuses blocks with `missing_fee_treasury` instead of
+  falling back to the surcharge.
 
 The fork is inert on every chain this repository builds in a test -- reaching it
 would take a month of mining -- so `test/nightowl-fork.test.ts` builds the boundary by
