@@ -129,6 +129,17 @@ async function checkEvm(baseUrl) {
   }
 }
 
+async function checkZipchain(baseUrl) {
+  const url = baseUrl.replace(/\/+$/, "");
+  const info = await check(
+    "zipchain-health",
+    `${url}/info`,
+    (b) => (b?.service === "ZipChain node" || b?.status === "ok" ? true : "zipchain /info did not identify the node"),
+  );
+  if (info.ok || info.status !== 404) return info;
+  return check("zipchain-health", `${url}/health`, (b) => (b?.status === "ok" ? true : "zipchain /health was not ok"));
+}
+
 function checkDisk(dataDir, minFreeDiskPercent) {
   try {
     const stats = statfsSync(dataDir);
@@ -174,7 +185,7 @@ export async function runMonitor(options, { now = Date.now() } = {}) {
   const checks = [
     check("loveriver-health", `${options.loveriver}/health`, (b) => b?.status === "ok"),
     check("loveriver-status", `${options.loveriver}/api/status`, (b) => typeof b?.height === "number"),
-    check("zipchain-health", `${options.zipchain}/health`, (b) => b?.status === "ok"),
+    checkZipchain(options.zipchain),
   ];
 
   if (options.faucet) {

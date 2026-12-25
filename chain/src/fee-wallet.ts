@@ -28,7 +28,7 @@ import type { WalletFile } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
 import { formatAmount, parseAmount } from "./units.ts";
 
-export type FeeWalletKind = "nightowl" | "evm";
+export type FeeWalletKind = "nightowl" | "evm" | "coin";
 
 export interface FeeWalletRecord extends Partial<WalletFile> {
   version: 1;
@@ -39,6 +39,8 @@ export interface FeeWalletRecord extends Partial<WalletFile> {
   createdAt: string;
   /** ERC-20 contract for an EVM fee wallet; absent for a native asset. */
   token?: string;
+  /** Chain coin symbol for a genesis coin fee wallet (kind "coin"). */
+  coin?: string;
 }
 
 export interface FeeWalletSummary {
@@ -47,6 +49,7 @@ export interface FeeWalletSummary {
   address: string;
   path: string;
   token?: string;
+  coin?: string;
 }
 
 export interface CreateFeeWalletOptions {
@@ -110,6 +113,7 @@ function feeWalletSummary(record: FeeWalletRecord, path: string): FeeWalletSumma
     address: record.address,
     path,
     ...(record.token === undefined ? {} : { token: record.token }),
+    ...(record.coin === undefined ? {} : { coin: record.coin }),
   };
 }
 
@@ -148,18 +152,25 @@ export async function createFeeWallet(
   if (normalized === "nightowl" && token !== undefined) {
     throw new ChainError("NIGHTOWL fee wallets cannot use an ERC-20 token", "bad_token");
   }
+  const coin = (config.genesis.coins ?? []).find(
+    (entry) => entry.symbol.toLowerCase() === normalized,
+  );
+  if (coin !== undefined && token !== undefined) {
+    throw new ChainError(`${coin.symbol} fee wallets cannot use an ERC-20 token`, "bad_token");
+  }
 
   const path = walletPath(config, normalized);
   await mkdir(dirname(path), { recursive: true });
 
   let record: FeeWalletRecord;
-  if (normalized === "nightowl") {
+  if (normalized === "nightowl" || coin !== undefined) {
     const wallet = createWallet();
     record = {
       ...wallet,
       version: 1,
       asset: normalized,
-      kind: "nightowl",
+      kind: coin === undefined ? "nightowl" : "coin",
+      ...(coin === undefined ? {} : { coin: coin.symbol }),
     };
   } else {
     const ethers = await import("ethers");
@@ -239,7 +250,7 @@ export async function readFeeWallet(
     throw new ChainError(`fee wallet ${path} is not a JSON object`, "fee_wallet_invalid");
   }
   const record = raw as Partial<FeeWalletRecord>;
-  if (record.kind !== "nightowl" && record.kind !== "evm") {
+  if (record.kind !== "nightowl" && record.kind !== "evm" && record.kind !== "coin") {
     throw new ChainError(`fee wallet ${path} has no valid kind`, "fee_wallet_invalid");
   }
   if (typeof record.privateKey !== "string" || record.privateKey.length === 0) {
@@ -254,6 +265,12 @@ export async function readFeeWallet(
   ) {
     throw new ChainError(`fee wallet ${path} has no valid token`, "fee_wallet_invalid");
   }
+  if (
+    record.coin !== undefined &&
+    (typeof record.coin !== "string" || record.coin.trim().length === 0)
+  ) {
+    throw new ChainError(`fee wallet ${path} has no valid coin`, "fee_wallet_invalid");
+  }
   return {
     version: 1,
     asset: (record.asset ?? asset).toLowerCase(),
@@ -262,6 +279,7 @@ export async function readFeeWallet(
     privateKey: record.privateKey,
     createdAt: record.createdAt ?? new Date().toISOString(),
     ...(record.token === undefined ? {} : { token: record.token }),
+    ...(record.coin === undefined ? {} : { coin: record.coin }),
   };
 }
 
@@ -313,6 +331,13 @@ export async function burnFeeWallet(
     );
   }
 
+  if (wallet.kind === "coin") {
+    throw new ChainError(
+      `burning the ${wallet.asset.toUpperCase()} fee wallet needs a coin transfer; ` +
+        `send its balance to ${burnAddress} with wallet send --coin ${wallet.coin ?? wallet.asset.toUpperCase()}`,
+      "unsupported_fee_wallet",
+    );
+  }
   const result =
     wallet.kind === "nightowl"
       ? await burnNightowl(wallet, burnAddress, options)
@@ -343,6 +368,15 @@ export async function burnAllFeeWallets(
   // the same as omitting the flag instead of creating an empty RPC URL.
   const evmRpcUrl = options.evmRpcUrl?.trim() || options.rpcUrl;
   for (const wallet of await listFeeWallets(config)) {
+    if (wallet.kind === "coin") {
+      out.push({
+        asset: wallet.asset,
+        ok: true,
+        skipped: true,
+        reason: "chain coin fee wallet burn is not configured",
+      });
+      continue;
+    }
     // A missing burn address is a deployment choice, not a failure: the timer
     // skips the asset and stays green until an address is configured.
     const burnAddress = options.burnAddress ?? burnAddressFor(config.fees, wallet.asset);

@@ -67,7 +67,10 @@ export interface TransferInput {
   nonce: number;
   timestamp?: number;
   memo?: string;
-  /** Genesis coin symbol to move; absent means NIGHTOWL. The fee is always NIGHTOWL. */
+  /**
+   * Genesis coin symbol to move; absent means NIGHTOWL. Before the fee fork the
+   * network fee is NIGHTOWL; from the fork the fee is paid in this same coin.
+   */
   coin?: string;
 }
 
@@ -258,6 +261,8 @@ export function parseSignedTx(input: unknown): SignedTx {
 export interface TxValidationOptions {
   /** the mempool accepts a sender's later nonces before the gap is filled */
   allowFutureNonce?: boolean;
+  /** from the fee fork a coin transfer pays its fee out of the coin balance */
+  feeInCoin?: boolean;
 }
 
 /** Checks a parsed transaction against the state it would execute on. */
@@ -289,19 +294,22 @@ export function validateTransaction(tx: SignedTx, state: State, options: TxValid
     if (!state.hasCoin(tx.coin)) {
       throw new ChainError(`unknown coin ${tx.coin}`, "unknown_coin");
     }
+    const needed = options.feeInCoin ? amount + fee : amount;
     const coinBalance = state.coinBalance(tx.coin, tx.from);
-    if (coinBalance < amount) {
+    if (coinBalance < needed) {
       throw new ChainError(
-        `insufficient ${tx.coin} funds: balance ${coinBalance} < ${amount}`,
+        `insufficient ${tx.coin} funds: balance ${coinBalance} < ${needed}`,
         "insufficient_funds",
       );
     }
-    const nativeBalance = state.balance(tx.from);
-    if (nativeBalance < fee) {
-      throw new ChainError(
-        `insufficient funds for the NIGHTOWL fee: balance ${nativeBalance} < ${fee}`,
-        "insufficient_funds",
-      );
+    if (!options.feeInCoin) {
+      const nativeBalance = state.balance(tx.from);
+      if (nativeBalance < fee) {
+        throw new ChainError(
+          `insufficient funds for the NIGHTOWL fee: balance ${nativeBalance} < ${fee}`,
+          "insufficient_funds",
+        );
+      }
     }
     return;
   }

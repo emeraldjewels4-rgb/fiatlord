@@ -190,6 +190,8 @@ test("watchConfigFile stops calling onChange after close", async () => {
     calls += 1;
   }, { intervalMs: 20 });
   try {
+    // Let the initial stat land before changing the file.
+    await new Promise((resolve) => setTimeout(resolve, 80));
     await writeFile(path, JSON.stringify({ value: 2 }), "utf8");
     await waitFor(() => calls >= 1, "the watcher to notice a change");
     watcher.close();

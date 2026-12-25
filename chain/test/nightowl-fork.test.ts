@@ -131,15 +131,15 @@ function childOf(
  * and it has to change the constant and this test in the same commit, so a
  * silent edit to any of the three cannot reach main unnoticed.
  */
-test("the fork height, minimum fee and split are the approved policy", () => {
+test("the fork height, minimum fee and fee-wallet split are the approved policy", () => {
   assert.equal(NIGHTOWL_FORK_HEIGHT, 172_800);
   assert.equal(NIGHTOWL_MINIMUM_FEE, parseAssetAmount("0.66", DECIMALS));
-  assert.equal(NIGHTOWL_MINER_BPS, 2_000);
-  assert.equal(NIGHTOWL_TREASURY_BPS, 8_000);
+  assert.equal(NIGHTOWL_MINER_BPS, 0);
+  assert.equal(NIGHTOWL_TREASURY_BPS, 10_000);
   assert.equal(NIGHTOWL_MINER_BPS + NIGHTOWL_TREASURY_BPS, 10_000);
 });
 
-test("the compiled policy is the 0.66 NIGHTOWL protocol fee split 20/80", () => {
+test("the compiled policy is the 0.66 NIGHTOWL protocol fee paid to the fee wallet", () => {
   assert.equal(NIGHTOWL_MINIMUM_FEE, parseAssetAmount("0.66", DECIMALS));
 
   const policy = nightowlFeePolicy(treasury.address);
@@ -148,10 +148,32 @@ test("the compiled policy is the 0.66 NIGHTOWL protocol fee split 20/80", () => 
   assert.equal(policy.treasury, treasury.address);
   assert.equal(policy.minerBps, NIGHTOWL_MINER_BPS);
   assert.equal(policy.treasuryBps, NIGHTOWL_TREASURY_BPS);
+  assert.deepEqual(policy.coinMinimumFees, {});
+  assert.deepEqual(policy.coinFeeWallets, {});
   assert.match(policy.policyHash, /^[0-9a-f]{64}$/);
 
   assert.notEqual(nightowlFeePolicyHash(generateKeyPair().address), policy.policyHash);
   assert.throws(() => nightowlFeePolicy("not-an-address"), /not a valid address/);
+});
+
+test("the fork policy gives each genesis coin its own minimum and fee wallet", () => {
+  const zpcWallet = generateKeyPair().address;
+  const coins = [
+    { symbol: "ZPC", decimals: 0, allocations: [] },
+    { symbol: "TWO", decimals: 2, allocations: [] },
+  ];
+  const wallets = { nightowl: treasury.address, zpc: zpcWallet };
+  const policy = nightowlFeePolicy(treasury.address, coins, wallets);
+  assert.equal(policy.minimumFee, NIGHTOWL_MINIMUM_FEE);
+  assert.equal(policy.coinMinimumFees.ZPC, 1n);
+  assert.equal(policy.coinMinimumFees.TWO, 66n);
+  assert.equal(policy.coinFeeWallets.ZPC, zpcWallet);
+  assert.equal(policy.coinFeeWallets.TWO, undefined);
+  assert.equal(policy.policyHash, nightowlFeePolicyHash(treasury.address, coins, wallets));
+  assert.notEqual(policy.policyHash, nightowlFeePolicyHash(treasury.address, coins, {
+    nightowl: treasury.address,
+    zpc: generateKeyPair().address,
+  }));
 });
 
 test("the fork height is where the versions change", () => {
@@ -160,12 +182,22 @@ test("the fork height is where the versions change", () => {
   assert.equal(blockVersionAt(NIGHTOWL_FORK_HEIGHT + 1), NIGHTOWL_BLOCK_VERSION);
 });
 
-test("a version-2 fee is split without losing a unit", () => {
+test("a native version-2 fee goes to the NIGHTOWL fee wallet and a coin fee keeps its base and excess", () => {
   const fee = NIGHTOWL_MINIMUM_FEE + 123n;
-  const split = nightowlFeeSplit(fee);
-  assert.equal(split.miner + split.treasury, fee);
-  assert.equal(split.treasury, (fee * BigInt(NIGHTOWL_TREASURY_BPS)) / 10_000n);
-  assert.throws(() => nightowlFeeSplit(NIGHTOWL_MINIMUM_FEE - 1n), /below the 0.66 NIGHTOWL minimum/);
+  const native = nightowlFeeSplit(fee);
+  assert.equal(native.miner, 0n);
+  assert.equal(native.treasury, fee);
+  assert.equal(native.coinWallet, 0n);
+  assert.throws(() => nightowlFeeSplit(NIGHTOWL_MINIMUM_FEE - 1n), /below the 0.66 minimum/);
+
+  const coin = nightowlFeeSplit(5n, 1n, { coin: true, hasOwnWallet: true });
+  assert.equal(coin.miner, 0n);
+  assert.equal(coin.treasury, 1n, "the 1 ZPC minimum goes to the NIGHTOWL fee wallet");
+  assert.equal(coin.coinWallet, 4n, "the rest goes to the coin's own fee wallet");
+  assert.throws(
+    () => nightowlFeeSplit(5n, 1n, { coin: true, hasOwnWallet: false }),
+    /own fee wallet/,
+  );
 });
 
 test("wallet send defaults to the protocol fee at and after the fork", () => {
@@ -180,8 +212,9 @@ test("wallet send defaults to the protocol fee at and after the fork", () => {
   // The default has to satisfy the check it feeds, or every post-fork send would
   // fail on the CLI's own minimum.
   const split = nightowlFeeSplit(sendFeeAt(NIGHTOWL_FORK_HEIGHT));
-  assert.equal(split.miner + split.treasury, NIGHTOWL_MINIMUM_FEE);
-  assert.equal(split.treasury, (NIGHTOWL_MINIMUM_FEE * BigInt(NIGHTOWL_TREASURY_BPS)) / 10_000n);
+  assert.equal(split.miner, 0n);
+  assert.equal(split.treasury, NIGHTOWL_MINIMUM_FEE);
+  assert.equal(sendFeeAt(NIGHTOWL_FORK_HEIGHT, 0), 1n);
 });
 
 test("the block at the fork height must be version 2 and commit to the policy", async () => {
@@ -281,7 +314,7 @@ function blockAt(
  * history, validated, and then applied to a funded state with a signed transfer
  * whose fee is exactly the policy minimum.
  */
-test("a real version-2 block splits its fee 20/80 with nothing created or lost", async () => {
+test("a real version-2 block sends its fee to the NIGHTOWL wallet with nothing created or lost", async () => {
   const config = await forkConfig();
   const chain = await openChain(config);
   try {
@@ -322,22 +355,18 @@ test("a real version-2 block splits its fee 20/80 with nothing created or lost",
     assert.doesNotThrow(() => validateBlock(block, history, config));
 
     const applied = state.applyBlock(block, reward, policy);
-    const treasuryShare = (fee * BigInt(policy.treasuryBps)) / 10_000n;
-    const minerShare = fee - treasuryShare;
 
-    // The fee is divided once: 20% to the miner, 80% to the treasury, no dust.
+    // The whole native fee goes to the NIGHTOWL fee wallet; the miner gets only
+    // the block reward.
     assert.equal(applied.fees, fee);
     assert.equal(applied.surcharge, 0n, "a version-2 block charges no surcharge");
-    assert.equal(applied.treasury, treasuryShare);
-    assert.equal(minerShare, (fee * BigInt(policy.minerBps)) / 10_000n);
-    assert.equal(minerShare + applied.treasury, fee);
-    assert.equal(treasuryShare, minerShare * 4n, "20/80 exactly at the minimum fee");
+    assert.equal(applied.treasury, fee);
 
-    // Every account moved by exactly the split and nothing else.
+    // Every account moved by exactly the fee transfer and reward.
     assert.equal(applied.state.balance(sender.address), starting - amount - fee);
     assert.equal(applied.state.balance(recipient.address), amount);
-    assert.equal(applied.state.balance(blockMiner.address), reward + minerShare);
-    assert.equal(applied.state.balance(treasury.address), treasuryShare);
+    assert.equal(applied.state.balance(blockMiner.address), reward);
+    assert.equal(applied.state.balance(treasury.address), fee);
 
     // Supply is conserved: the only new value is the block reward.
     const total = [...applied.state.accounts.values()].reduce(
@@ -404,12 +433,11 @@ test("a mined version-2 block is appended by the chain and pays both parties", a
     assert.deepEqual(block.transactions.map(txHash), [txHash(tx)]);
 
     const reward = blockRewardAt(config, 1);
-    const treasuryShare = (fee * BigInt(NIGHTOWL_TREASURY_BPS)) / 10_000n;
-    const minerShare = fee - treasuryShare;
 
-    // Read from the chain, after the append: the mined block paid both sides.
-    assert.equal(chain.stateView.balance(blockMiner.address), reward + minerShare);
-    assert.equal(chain.stateView.balance(treasury.address), treasuryShare);
+    // Read from the chain, after the append: the fee wallet got the fee and the
+    // miner got the block reward.
+    assert.equal(chain.stateView.balance(blockMiner.address), reward);
+    assert.equal(chain.stateView.balance(treasury.address), fee);
     assert.equal(chain.stateView.balance(sender.address), starting - amount - fee);
     assert.equal(chain.stateView.balance(recipient.address), amount);
 

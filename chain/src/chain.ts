@@ -254,7 +254,7 @@ export class Chain {
           "missing_fee_treasury",
         );
       }
-      return nightowlFeePolicy(treasury);
+      return nightowlFeePolicy(treasury, this.config.genesis.coins ?? [], fees.wallets);
     }
     if (!fees.enabled || height < fees.activationHeight) return null;
     const wallet = fees.wallets.nightowl;

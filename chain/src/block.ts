@@ -311,7 +311,11 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
         "missing_fee_treasury",
       );
     }
-    const expectedHash = nightowlFeePolicyHash(treasury);
+    const expectedHash = nightowlFeePolicyHash(
+      treasury,
+      config.genesis.coins ?? [],
+      config.fees.wallets,
+    );
     if (header.feePolicyHash !== expectedHash) {
       throw new ChainError(
         `block fee policy hash ${header.feePolicyHash ?? "missing"} does not match ${expectedHash}`,

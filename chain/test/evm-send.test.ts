@@ -114,11 +114,11 @@ test("mines an EVM transfer, splits its fee and confirms it", async () => {
     const fee = 67_200_000n;
     assert.equal(state.balance(address), 1_000_000_000n - 100_000_000n - fee);
     assert.equal(state.balance(recipient), 100_000_000n);
-    assert.equal(state.balance(treasury), (fee * 8_000n) / 10_000n, "the treasury takes 80%");
+    assert.equal(state.balance(treasury), fee, "the NIGHTOWL fee wallet takes the whole fee");
     assert.equal(
       state.balance(miner.address),
-      blockRewardAt(config, 1, 1_000_000_000n) + fee - (fee * 8_000n) / 10_000n,
-      "the miner takes the reward plus 20% of the fee",
+      blockRewardAt(config, 1, 1_000_000_000n),
+      "the miner takes the block reward only",
     );
     assert.equal(node.mempool.evmAll().length, 0, "the confirmed transfer leaves the mempool");
 

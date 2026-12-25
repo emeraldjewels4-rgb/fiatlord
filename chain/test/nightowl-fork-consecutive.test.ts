@@ -1,14 +1,14 @@
 /**
- * The split on the block after the fork, not only at the boundary. The mined
- * version-2 test proves the first mined version-2 block pays 20/80; a split
- * that was special-cased for the fork height, or that drifted on the next
+ * The fee on the block after the fork, not only at the boundary. The mined
+ * version-2 test proves the first mined version-2 block pays the fee wallet; a
+ * rule that was special-cased for the fork height, or that drifted on the next
  * block, would still pass it. This mines a second consecutive version-2 block
  * on the same chain and checks both the per-block deltas and the cumulative
  * balances.
  *
- * Both blocks carry a fee-paying transfer at the policy minimum and are mined
- * by the same miner, so the only value that moves the miner and the treasury is
- * the block reward and the split itself.
+ * Both blocks carry a fee-paying native transfer at the policy minimum and are
+ * mined by the same miner, so the only value that moves the miner and the
+ * NIGHTOWL fee wallet is the block reward and the fee.
  */
 
 import assert from "node:assert/strict";
@@ -19,8 +19,6 @@ import { generateKeyPair } from "../src/crypto.ts";
 import {
   NIGHTOWL_BLOCK_VERSION,
   NIGHTOWL_MINIMUM_FEE,
-  NIGHTOWL_MINER_BPS,
-  NIGHTOWL_TREASURY_BPS,
   nightowlFeePolicy,
   setNightowlForkHeightForTests,
 } from "../src/nightowl-fork.ts";
@@ -28,7 +26,7 @@ import { Mempool } from "../src/mempool.ts";
 import { createTransaction, txHash } from "../src/tx.ts";
 import { minerFor, openChain, testConfig } from "./helpers.ts";
 
-test("consecutive mined version-2 blocks keep paying the 20/80 split", async () => {
+test("consecutive mined version-2 blocks keep paying the fee wallet", async () => {
   const sender = generateKeyPair();
   const recipient = generateKeyPair();
   const secondRecipient = generateKeyPair();
@@ -48,11 +46,6 @@ test("consecutive mined version-2 blocks keep paying the 20/80 split", async () 
   const chain = await openChain(config);
   try {
     const policyHash = nightowlFeePolicy(treasury.address).policyHash;
-    const treasuryShare = (fee * BigInt(NIGHTOWL_TREASURY_BPS)) / 10_000n;
-    const minerShare = (fee * BigInt(NIGHTOWL_MINER_BPS)) / 10_000n;
-    assert.equal(minerShare + treasuryShare, fee, "the split loses no unit");
-    assert.equal(treasuryShare, minerShare * 4n, "20/80 at the policy minimum");
-
     const mempool = new Mempool(config.mempool.maxTransactions);
 
     // Block 1: the first version-2 block, mined by the chain itself.
@@ -70,11 +63,11 @@ test("consecutive mined version-2 blocks keep paying the 20/80 split", async () 
     const reward1 = blockRewardAt(config, 1);
     const minerAfterFirst = chain.stateView.balance(blockMiner.address);
     const treasuryAfterFirst = chain.stateView.balance(treasury.address);
-    assert.equal(minerAfterFirst, reward1 + minerShare);
-    assert.equal(treasuryAfterFirst, treasuryShare);
+    assert.equal(minerAfterFirst, reward1);
+    assert.equal(treasuryAfterFirst, fee);
 
     // Block 2: the very next block, still version 2. A fresh transfer from the
-    // same sender (nonce 1) pays the same minimum fee into the same split.
+    // same sender (nonce 1) pays the same minimum fee into the fee wallet.
     const tx2 = createTransaction(
       {
         to: secondRecipient.address,
@@ -100,13 +93,13 @@ test("consecutive mined version-2 blocks keep paying the 20/80 split", async () 
     const minerAfterSecond = chain.stateView.balance(blockMiner.address);
     const treasuryAfterSecond = chain.stateView.balance(treasury.address);
 
-    // Per-block deltas: the second block paid the same 20/80 again.
-    assert.equal(minerAfterSecond - minerAfterFirst, reward2 + minerShare);
-    assert.equal(treasuryAfterSecond - treasuryAfterFirst, treasuryShare);
+    // Per-block deltas: the second block paid the fee to the fee wallet again.
+    assert.equal(minerAfterSecond - minerAfterFirst, reward2);
+    assert.equal(treasuryAfterSecond - treasuryAfterFirst, fee);
 
-    // Cumulative: two blocks, two rewards, two splits.
-    assert.equal(minerAfterSecond, reward1 + reward2 + minerShare * 2n);
-    assert.equal(treasuryAfterSecond, treasuryShare * 2n);
+    // Cumulative: two blocks, two rewards, two fee payments.
+    assert.equal(minerAfterSecond, reward1 + reward2);
+    assert.equal(treasuryAfterSecond, fee * 2n);
     assert.equal(
       chain.stateView.balance(sender.address),
       starting - amount - fee - secondAmount - fee,

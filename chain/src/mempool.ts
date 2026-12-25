@@ -9,6 +9,7 @@
 
 import { ChainError } from "./errors.ts";
 import type { EvmTransfer } from "./evm-tx.ts";
+import { minimumFeeForTransaction } from "./state.ts";
 import type { FeePolicy, State } from "./state.ts";
 import { parseSignedTx, txHash, validateTransaction } from "./tx.ts";
 import type { SignedTx } from "./types.ts";
@@ -70,7 +71,7 @@ export class Mempool {
   }
 
   /** Adds a transaction after validating it against the tip state. */
-  add(tx: SignedTx, state: State): MempoolEntry {
+  add(tx: SignedTx, state: State, options: { feeInCoin?: boolean } = {}): MempoolEntry {
     const hash = txHash(tx);
     if (this.entries.has(hash)) {
       throw new ChainError("transaction is already in the mempool", "duplicate_transaction");
@@ -78,7 +79,7 @@ export class Mempool {
 
     // Later nonces are accepted so a wallet can send two transfers quickly;
     // selection still runs a sender's queue in order from its next nonce.
-    validateTransaction(tx, state, { allowFutureNonce: true });
+    validateTransaction(tx, state, { allowFutureNonce: true, ...options });
     this.releaseConflicts(tx);
 
     if (this.entries.size >= this.maxTransactions) {
@@ -330,7 +331,7 @@ export class Mempool {
         if (!head || head.nonce !== queue.nextNonce) continue;
 
         const fee = parseUnits(head.fee);
-        if (split && fee < split.minimumFee) {
+        if (split && fee < minimumFeeForTransaction(head, split)) {
           // A later nonce cannot run until this one does, so the whole queue waits.
           queue.transactions.length = 0;
           continue;
@@ -345,7 +346,6 @@ export class Mempool {
         let coinCost = 0n;
         let coinSymbol: string | null = null;
         if (head.coin !== undefined) {
-          // The amount leaves the coin balance; only the fee and surcharge are NIGHTOWL.
           if (!state.hasCoin(head.coin)) {
             queue.transactions.length = 0;
             continue;
@@ -355,12 +355,14 @@ export class Mempool {
             coinRemaining = state.coinBalance(head.coin, queue.sender);
             queue.coinRemaining.set(head.coin, coinRemaining);
           }
-          if (headAmount > coinRemaining) {
+          const coinNeeded = split ? headAmount + fee : headAmount;
+          if (coinNeeded > coinRemaining) {
             queue.transactions.length = 0;
             continue;
           }
-          cost = fee + surcharge;
-          coinCost = headAmount;
+          // Post-fork the fee is in the coin itself; legacy fees stay NIGHTOWL.
+          cost = split ? 0n : fee + surcharge;
+          coinCost = coinNeeded;
           coinSymbol = head.coin;
         } else {
           cost = headAmount + fee + surcharge;
