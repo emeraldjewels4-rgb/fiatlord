@@ -59,6 +59,9 @@ export interface RpcDeps {
   startedAt?: number;
 }
 
+const FAUCET_RATE_LIMIT = 60;
+const WRITE_RATE_LIMIT = 120;
+
 export class RpcServer {
   private readonly chain: Chain;
   private readonly mempool: Mempool;
@@ -669,7 +672,16 @@ export class RpcServer {
       if (status === 429) {
         response.setHeader("retry-after", "60");
         const ip = clientIp(request);
-        const rateLimit = this.quoteGuard.rateLimitStatus(ip);
+        const rateLimit =
+          path === "/api/fiat/quote"
+            ? this.quoteGuard.rateLimitStatus(ip)
+            : path === "/api/faucet"
+              ? this.windowRateLimitStatus(ip, this.faucetStateData.rateLimits, FAUCET_RATE_LIMIT)
+              : this.windowRateLimitStatus(
+                  ip,
+                  this.faucetStateData.writeRateLimits,
+                  WRITE_RATE_LIMIT,
+                );
         response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
         response.setHeader("x-ratelimit-remaining", "0");
         response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
@@ -854,11 +866,10 @@ export class RpcServer {
 
   private checkFaucetRateLimit(ip: string): boolean {
     const now = Date.now();
-    const max = 60;
     const entries = (this.faucetStateData.rateLimits[ip] ?? []).filter(
       (t) => now - t < FAUCET_WINDOW_MS,
     );
-    if (entries.length >= max) {
+    if (entries.length >= FAUCET_RATE_LIMIT) {
       this.faucetStateData.rateLimits[ip] = entries;
       this.scheduleFaucetStateSave();
       return false;
@@ -871,11 +882,10 @@ export class RpcServer {
 
   private checkWriteRateLimit(ip: string): boolean {
     const now = Date.now();
-    const max = 120;
     const entries = (this.faucetStateData.writeRateLimits[ip] ?? []).filter(
       (t) => now - t < FAUCET_WINDOW_MS,
     );
-    if (entries.length >= max) {
+    if (entries.length >= WRITE_RATE_LIMIT) {
       this.faucetStateData.writeRateLimits[ip] = entries;
       this.scheduleFaucetStateSave();
       return false;
@@ -884,6 +894,23 @@ export class RpcServer {
     this.faucetStateData.writeRateLimits[ip] = entries;
     this.scheduleFaucetStateSave();
     return true;
+  }
+
+  private windowRateLimitStatus(
+    ip: string,
+    entriesByIp: Record<string, number[]>,
+    limit: number,
+  ): { limit: number; remaining: number; reset: number } {
+    const now = Date.now();
+    const entries = (entriesByIp[ip] ?? []).filter((t) => now - t < FAUCET_WINDOW_MS);
+    const oldest = entries[0];
+    return {
+      limit,
+      remaining: Math.max(0, limit - entries.length),
+      reset: Math.ceil(
+        (oldest === undefined ? now + FAUCET_WINDOW_MS : oldest + FAUCET_WINDOW_MS) / 1000,
+      ),
+    };
   }
 
   /** Best-effort webhook alert for a rate-limited client, with a cooldown. */

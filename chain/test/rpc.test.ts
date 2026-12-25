@@ -26,13 +26,17 @@ async function postJson(
   url: string,
   body: unknown,
   headers: Record<string, string> = {},
-): Promise<{ status: number; body: unknown }> {
+): Promise<{ status: number; body: unknown; headers: Headers }> {
   const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
-  return { status: response.status, body: (await response.json()) as unknown };
+  return {
+    status: response.status,
+    body: (await response.json()) as unknown,
+    headers: response.headers,
+  };
 }
 
 test("serves status, the explorer, mining and block lookup", async () => {
@@ -341,6 +345,9 @@ test("faucet rate limits proxied clients by the last X-Forwarded-For entry", asy
     assert.equal(limited.status, 429, JSON.stringify(limited.body));
     assert.equal((limited.body as { code: string }).code, "rate_limited");
     assert.match(String((limited.body as { error: string }).error), /faucet rate limit exceeded/);
+    assert.equal(limited.headers.get("x-ratelimit-limit"), "60");
+    assert.equal(limited.headers.get("x-ratelimit-remaining"), "0");
+    assert.match(limited.headers.get("x-ratelimit-reset") ?? "", /^\d+$/);
 
     const differentClient = await postJson(
       `${base}/api/faucet`,
@@ -388,6 +395,14 @@ test("write and quote rate limits key on the real proxied client", async () => {
     );
     assert.equal(txLimited.status, 429, JSON.stringify(txLimited.body));
     assert.equal((txLimited.body as { code: string }).code, "rate_limited");
+    assert.equal(txLimited.headers.get("retry-after"), "60");
+    assert.equal(txLimited.headers.get("x-ratelimit-limit"), "120");
+    assert.equal(txLimited.headers.get("x-ratelimit-remaining"), "0");
+    assert.match(txLimited.headers.get("x-ratelimit-reset") ?? "", /^\d+$/);
+    assert.match(
+      txLimited.headers.get("access-control-expose-headers") ?? "",
+      /x-ratelimit-limit/,
+    );
     const txOther = await postJson(
       `${base}/api/tx`,
       {},
@@ -412,6 +427,10 @@ test("write and quote rate limits key on the real proxied client", async () => {
     );
     assert.equal(mineLimited.status, 429, JSON.stringify(mineLimited.body));
     assert.equal((mineLimited.body as { code: string }).code, "rate_limited");
+    assert.equal(mineLimited.headers.get("retry-after"), "60");
+    assert.equal(mineLimited.headers.get("x-ratelimit-limit"), "120");
+    assert.equal(mineLimited.headers.get("x-ratelimit-remaining"), "0");
+    assert.match(mineLimited.headers.get("x-ratelimit-reset") ?? "", /^\d+$/);
     const mineOther = await postJson(
       `${base}/api/mine`,
       {},
