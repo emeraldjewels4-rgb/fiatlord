@@ -757,10 +757,17 @@ place; nothing is converted between assets first.
 "fees": {
   "enabled": false,
   "dir": "./fee-wallets",
-  "wallets": { "nightowl": "<NIGHTOWL address>", "usdc": "0x..." },
+  "wallets": { "nightowl": "<NIGHTOWL address>", "zpc": "<ZPC address>", "usdc": "0x..." },
   "burnAddresses": { "nightowl": "<burn address>" }
 }
 ```
+
+Config load requires `fees.wallets.nightowl` and a fee wallet for every entry in
+`genesis.coins` (for example, `fees.wallets.zpc`), even when `fees.enabled` is
+false. Fee-wallet keys are lowercased, and duplicate keys that differ only by
+case are rejected. `CHAIN_FEES_WALLETS` is a JSON object that merges into the
+file wallets by lowercase asset code: it overrides matching entries and leaves
+the other file wallets in place.
 
 The policy values are compiled, not configurable. The NIGHTOWL protocol fee is
 `0.66` NIGHTOWL at compiled activation height `0`; the EVM desk rate is `10` bps for
@@ -781,7 +788,7 @@ the same compiled fee policy.
 
 > **The three fork numbers are final.** `NIGHTOWL_FORK_HEIGHT` (`172_800`),
 > `NIGHTOWL_MINIMUM_FEE` (`0.66` NIGHTOWL) and `NIGHTOWL_MINER_BPS` / `NIGHTOWL_TREASURY_BPS`
-> (`2_000` / `8_000`) are the approved policy, pinned by the tripwire test in
+> (`0` / `10_000`) are the approved policy, pinned by the tripwire test in
 > `test/nightowl-fork.test.ts`. Each is a consensus value, so once a block at the fork
 > is mined, changing one is another fork, not a release note.
 
@@ -799,15 +806,17 @@ rejected at the wrong height, so the boundary is one block wide.
   refused (`fee_below_minimum`) and a header cannot claim the policy without it.
   `0.66` NIGHTOWL is the same amount version-1 blocks add on top of the network fee,
   so the fork folds that surcharge into the fee instead of increasing it.
-- **The split** divides every version-2 fee: 20% to the block's miner, 80% to the
-  treasury (`2_000` and `8_000` basis points; the treasury share is floored and
-  the remainder never leaves the fee). Both bps and the treasury address are
-  inside the policy hash, so a header commits to the exact rates it was mined
-  under.
-- **The treasury is a precondition.** At and after the fork the chain needs
-  `fees.wallets.nightowl`, because the header commits to its address; without it the
-  node refuses blocks with `missing_fee_treasury` instead of falling back to the
-  surcharge. Enabling that wallet is part of shipping the fork.
+- **The split** sends every version-2 fee to the fee wallets. A native NIGHTOWL
+  transfer sends its whole fee to the NIGHTOWL fee wallet. A genesis coin transfer
+  sends the minimum to the NIGHTOWL fee wallet and any excess to that coin's own
+  fee wallet. The miner gets only the block reward (`0` basis points to the miner,
+  `10_000` to the treasury). Both bps and the treasury address are inside the
+  policy hash, so a header commits to the exact rates it was mined under.
+- **The treasury is a precondition.** Config load requires
+  `fees.wallets.nightowl` and a fee wallet for every genesis coin even before the
+  fork. At and after the fork the header commits to the NIGHTOWL fee wallet;
+  without it the node refuses blocks with `missing_fee_treasury` instead of
+  falling back to the surcharge.
 
 The fork is inert on every chain this repository builds in a test -- reaching it
 would take a month of mining -- so `test/nightowl-fork.test.ts` builds the boundary by
