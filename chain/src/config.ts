@@ -314,6 +314,32 @@ function mergeConfig(base: unknown, override: unknown): unknown {
   return out;
 }
 
+/** Lowercase asset codes once and reject case-insensitive duplicates. */
+function normalizeFeeWalletKeys(
+  wallets: Record<string, unknown>,
+  source: string,
+): Record<string, string> {
+  const normalized: Record<string, string> = {};
+  for (const [asset, address] of Object.entries(wallets)) {
+    const key = asset.toLowerCase();
+    if (Object.hasOwn(normalized, key)) {
+      throw new ChainError(
+        `${source} has duplicate asset code ${key} after lowercasing`,
+        "config_invalid",
+      );
+    }
+    normalized[key] = address as string;
+  }
+  return normalized;
+}
+
+function normalizeConfigFeeWalletKeys(config: ChainConfig): void {
+  if (!isPlainObject(config.fees)) return;
+  const fees = config.fees as { wallets?: unknown };
+  if (!isPlainObject(fees.wallets)) return;
+  fees.wallets = normalizeFeeWalletKeys(fees.wallets, "fees.wallets");
+}
+
 /**
  * Read chain.config.json (or the path given), layer environment overrides on
  * top, validate, and resolve the data directory. Throws ChainError on any
@@ -354,6 +380,7 @@ export function loadConfig(
   // letting the default put it back.
   if (hasUnlimitedSupply(raw)) delete merged.genesis.maxSupply;
   normalizeGenesisTimestamp(merged);
+  normalizeConfigFeeWalletKeys(merged);
   applyEnvOverrides(merged, env);
   // Validate the user's list before filling the legacy fallback so an explicit
   // venue list does not have to carry the old, now-unused URL fields. The
@@ -468,7 +495,13 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
         "config_invalid",
       );
     }
-    (config.fees as { wallets?: unknown }).wallets = parsed;
+    if (isPlainObject(parsed)) {
+      const override = normalizeFeeWalletKeys(parsed, "CHAIN_FEES_WALLETS");
+      const existing = isPlainObject(config.fees.wallets) ? config.fees.wallets : {};
+      (config.fees as { wallets?: unknown }).wallets = { ...existing, ...override };
+    } else {
+      (config.fees as { wallets?: unknown }).wallets = parsed;
+    }
   }
   if (env.CHAIN_FEES_BURN_ADDRESSES !== undefined) {
     let parsed: unknown;
@@ -779,8 +812,8 @@ export function validateConfig(config: ChainConfig): void {
   ] as const) {
     if (!isPlainObject(value)) fail(`fees.${field} must be an object`);
     for (const [asset, address] of Object.entries(value)) {
-      // Runtime lookup accepts an all-lowercase or all-uppercase key. Reject
-      // mixed case here so a key like `NiGhToWl` cannot skip the address check.
+      // Fee-wallet keys are lowercased before validation. Burn-address keys may
+      // be all-lowercase or all-uppercase; reject mixed case here.
       if (!/^(?:[a-z0-9]{1,16}|[A-Z0-9]{1,16})$/.test(asset)) {
         fail(`fees.${field} keys must be lowercase or uppercase asset codes`);
       }
@@ -800,12 +833,18 @@ export function validateConfig(config: ChainConfig): void {
       }
     }
   }
-  const nightowlWallet = config.fees.wallets.nightowl ?? config.fees.wallets.NIGHTOWL;
-  if (nightowlWallet !== undefined && !isValidAddress(nightowlWallet)) {
-    fail("fees.wallets.nightowl must be a valid NIGHTOWL address");
+  for (const coin of genesis.coins ?? []) {
+    const asset = coin.symbol.toLowerCase();
+    if (!Object.hasOwn(config.fees.wallets, asset)) {
+      fail(`fees.wallets.${asset} is required for genesis coin ${coin.symbol}`);
+    }
   }
-  if (config.fees.enabled && nightowlWallet === undefined) {
-    fail("fees.wallets.nightowl is required when fees.enabled is true");
+  const nightowlWallet = config.fees.wallets.nightowl ?? config.fees.wallets.NIGHTOWL;
+  if (nightowlWallet === undefined) {
+    fail("fees.wallets.nightowl is required for the NIGHTOWL fee fork");
+  }
+  if (!isValidAddress(nightowlWallet)) {
+    fail("fees.wallets.nightowl must be a valid NIGHTOWL address");
   }
   const nightowlBurnAddress = config.fees.burnAddresses.nightowl ?? config.fees.burnAddresses.NIGHTOWL;
   if (nightowlBurnAddress !== undefined && !isValidAddress(nightowlBurnAddress)) {

@@ -131,6 +131,7 @@ async function writeNodeConfig(path: string, dataDir: string, extra: Record<stri
     rpc: { host: "127.0.0.1", port: 0, mineEnabled: true },
     mining: { enabled: false, minerKey: null },
     mempool: { maxTransactions: 100, maxBlockTransactions: 20 },
+    fees: { enabled: false, wallets: { nightowl: newWallet().address } },
     ...extra,
   };
   await writeFile(path, JSON.stringify(body), "utf8");
