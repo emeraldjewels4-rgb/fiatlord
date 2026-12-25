@@ -24,7 +24,7 @@ function loadHelpers(): HelperExports {
 }
 
 const helpers = loadHelpers();
-const page = renderExplorer({ chainId: "loveriver-entangle-1", version: "0.1.0" });
+const page = renderExplorer({ chainId: "loveriver-entangle-1", version: "0.1.0", evmForkHeight: 0 });
 
 test("explorer renders the wallet connect and send controls", () => {
   assert.match(page, /id="connect"/);
@@ -46,7 +46,8 @@ test("explorer script wires MetaMask network and send methods", () => {
   assert.match(page, /eth_getTransactionReceipt/);
   assert.match(page, /chainId: "0x1e20"/);
   assert.match(page, /chainName: "Lover River Entangle"/);
-  assert.match(page, /symbol: "NIGHTOWL", decimals: 18/);
+  assert.match(page, /symbol: "NIGHT", decimals: 18/);
+  assert.doesNotMatch(page, /symbol: "NIGHTOWL"/);
   assert.match(page, /eth_requestAccounts/);
   assert.match(page, /accountsChanged/);
   assert.ok(page.includes("location.origin + \"/evm-rpc\""), "remote hosts use the /evm-rpc proxy");
@@ -114,7 +115,29 @@ test("NIGHTOWL amounts convert to 18-decimal wei and hex", () => {
 });
 
 test("chainId text is HTML-escaped", () => {
-  const unsafe = renderExplorer({ chainId: "<script>alert(1)</script>", version: "1" });
+  const unsafe = renderExplorer({ chainId: "<script>alert(1)</script>", version: "1", evmForkHeight: 0 });
   assert.ok(!unsafe.includes("<script>alert(1)</script>"));
   assert.ok(unsafe.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+});
+
+
+test("explorer fetches relative API paths and relative links", () => {
+  for (const path of [
+    "api/block/",
+    "api/tx/",
+    "api/account/",
+    "api/status",
+    "api/blocks?limit=10",
+    "api/transactions?limit=10",
+    "api/coins",
+  ]) {
+    assert.ok(page.includes(`getJson("${path}`), `expected relative API path ${path}`);
+  }
+  assert.doesNotMatch(page, /getJson\("\/api\//);
+  assert.ok(page.includes('"?block=" + block.height'));
+  assert.ok(page.includes('"?block=" + block.hash'));
+  assert.ok(page.includes('"?tx=" + entry.hash'));
+  assert.ok(page.includes('"?address=" + entry.tx.from'));
+  assert.ok(page.includes('"?address=" + entry.tx.to'));
+  assert.doesNotMatch(page, /"\/\?block=|"\/\?tx=|"\/\?address=/);
 });

@@ -14,6 +14,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { blockHash } from "./block.ts";
 import type { Chain } from "./chain.ts";
+import { clientIp } from "./client-ip.ts";
 import type { ChainConfig } from "./config.ts";
 import {
   chainAddressOfEthAddress,
@@ -804,26 +805,6 @@ export class EvmRpcServer {
 
 // ---------------------------------------------------------------------------
 // helpers
-
-/**
- * Client IP for rate limiting. When the request arrives from a local reverse
- * proxy (nginx), use the last X-Forwarded-For entry: nginx appends the real
- * client address there, so an attacker-supplied prefix cannot spoof a bucket.
- */
-function clientIp(request: IncomingMessage): string {
-  const remote = request.socket.remoteAddress ?? "unknown";
-  const loopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
-  if (loopback) {
-    const header = request.headers["x-forwarded-for"];
-    const raw = Array.isArray(header) ? header.join(",") : header;
-    if (raw) {
-      const parts = raw.split(",").map((part) => part.trim()).filter(Boolean);
-      const last = parts[parts.length - 1];
-      if (last) return last;
-    }
-  }
-  return remote;
-}
 
 function positiveIntFromEnv(name: string, fallback: number): number {
   const raw = process.env[name];

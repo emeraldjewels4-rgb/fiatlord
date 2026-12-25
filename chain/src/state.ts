@@ -14,6 +14,7 @@ import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
 import type { EvmTransfer } from "./evm-tx.ts";
 import { validateTransaction } from "./tx.ts";
+import { NATIVE_SYMBOL } from "./types.ts";
 import type { Account, Block, SignedTx } from "./types.ts";
 
 const EMPTY_ACCOUNT: Account = { balance: 0n, nonce: 0 };
@@ -28,18 +29,41 @@ export interface LegacyFeePolicy {
   burnAddress?: string;
 }
 
-/** The post-fork policy: one fee, split between the miner and the treasury. */
+/**
+ * The post-fork policy: a fee paid in the transferred coin. The base minimum
+ * goes to the NIGHTOWL fee wallet and any excess goes to the coin's own fee
+ * wallet. For a native transfer both shares go to the NIGHTOWL fee wallet.
+ */
 export interface SplitFeePolicy {
   mode: "split";
+  /** Minimum fee for a native NIGHTOWL transfer. */
   minimumFee: bigint;
   minerBps: number;
   treasuryBps: number;
+  /** The NIGHTOWL fee wallet; receives the base fee share in the paid coin. */
   treasury: string;
+  /** Minimum fee for each genesis coin, in that coin's own smallest unit. */
+  coinMinimumFees: Readonly<Record<string, bigint>>;
+  /** Own fee wallet for each genesis coin; receives fee above the minimum. */
+  coinFeeWallets: Readonly<Record<string, string>>;
   /** Canonical hash committed by a version-2 block header. */
   policyHash: string;
 }
 
 export type FeePolicy = LegacyFeePolicy | SplitFeePolicy;
+
+/** The post-fork fee minimum for one transaction, in its fee coin's units. */
+export function minimumFeeForTransaction(
+  tx: Pick<SignedTx, "coin">,
+  policy: SplitFeePolicy,
+): bigint {
+  if (tx.coin === undefined) return policy.minimumFee;
+  const minimum = policy.coinMinimumFees[tx.coin];
+  if (minimum === undefined) {
+    throw new ChainError(`coin ${tx.coin} has no fee minimum in the fork policy`, "missing_coin_fee_policy");
+  }
+  return minimum;
+}
 
 export interface CoinSupplyGenesis {
   symbol: string;
@@ -175,10 +199,9 @@ export class State {
    * anything it has not already applied.
    */
   applyTx(tx: SignedTx, feePolicy?: FeePolicy | null): void {
-    validateTransaction(tx, this);
+    validateTransaction(tx, this, { feeInCoin: feePolicy?.mode === "split" });
     if (feePolicy?.mode === "split") {
-      const paid = this.executeSplit(tx, feePolicy);
-      if (paid.treasury > 0n) this.credit(feePolicy.treasury, paid.treasury);
+      this.executeSplit(tx, feePolicy);
       return;
     }
     const burning =
@@ -225,8 +248,8 @@ export class State {
       nonce: sender.nonce + 1,
     });
     this.credit(transfer.to, transfer.amount);
-    const treasury = (transfer.fee * BigInt(policy.treasuryBps)) / 10_000n;
-    return { fee: transfer.fee, miner: transfer.fee - treasury, treasury };
+    if (transfer.fee > 0n) this.credit(policy.treasury, transfer.fee);
+    return { fee: transfer.fee, miner: 0n, treasury: transfer.fee };
   }
 
   /**
@@ -267,17 +290,18 @@ export class State {
     } else {
       this.debitCoin(coin, tx.from, amount);
       this.creditCoin(coin, tx.to, amount);
-      // ZPC refill: the spent coin balance is minted back to the sender at once,
-      // so ZPC supply grows with every spend while the NIGHTOWL fee still applies.
+      // Preserve the live pre-fork ZPC refill rule so existing blocks validate.
       this.creditCoin(coin, tx.from, amount);
     }
     return { fee, surcharge };
   }
 
   /**
-   * The post-fork transition. The fee is inside the amount debited, not added to
-   * it, and is split without rounding away a unit. No address is exempt: a
-   * transfer to the old burn address is an ordinary transfer after the fork.
+   * The post-fork transition. A native transfer pays its fee in NIGHTOWL. A coin
+   * transfer pays its fee in that same coin: the minimum goes to the NIGHTOWL
+   * fee wallet and any excess goes to the coin's own fee wallet, both credited
+   * in that coin. No address is exempt; a transfer to the old burn address is an
+   * ordinary transfer after the fork.
    */
   private executeSplit(
     tx: SignedTx,
@@ -287,42 +311,49 @@ export class State {
     const amount = BigInt(tx.amount);
     const fee = BigInt(tx.fee);
     const coin = tx.coin;
-    const nativeAmount = coin === undefined ? amount : 0n;
-    if (fee < policy.minimumFee) {
+    const asset = coin ?? NATIVE_SYMBOL;
+    const minimum = minimumFeeForTransaction(tx, policy);
+    if (fee < minimum) {
       throw new ChainError(
-        `transaction fee ${fee} is below the ${policy.minimumFee} NIGHTOWL minimum`,
+        `transaction fee ${fee} ${asset} is below the ${minimum} ${asset} minimum`,
         "fee_below_minimum",
       );
     }
-    const nextBalance = sender.balance - nativeAmount - fee;
-    if (nextBalance < 0n) {
-      throw new ChainError(
-        `insufficient funds: ${tx.from} cannot pay ${nativeAmount + fee}`,
-        "insufficient_funds",
-      );
-    }
-    if (coin !== undefined) {
-      const coinBalance = this.coinBalance(coin, tx.from);
-      if (coinBalance < amount) {
+    if (coin === undefined) {
+      const nextBalance = sender.balance - amount - fee;
+      if (nextBalance < 0n) {
         throw new ChainError(
-          `insufficient ${coin} funds: balance ${coinBalance} < ${amount}`,
+          `insufficient funds: ${tx.from} cannot pay ${amount + fee}`,
           "insufficient_funds",
         );
       }
+      this.accounts.set(tx.from, { balance: nextBalance, nonce: sender.nonce + 1 });
+      this.credit(tx.to, amount);
+      if (fee > 0n) this.credit(policy.treasury, fee);
+      return { fee, miner: 0n, treasury: fee };
     }
 
-    this.accounts.set(tx.from, { balance: nextBalance, nonce: sender.nonce + 1 });
-    if (coin === undefined) {
-      this.credit(tx.to, amount);
-    } else {
-      this.debitCoin(coin, tx.from, amount);
-      this.creditCoin(coin, tx.to, amount);
-      // ZPC refill: the spent coin balance is minted back to the sender at once,
-      // so ZPC supply grows with every spend while the NIGHTOWL fee still applies.
-      this.creditCoin(coin, tx.from, amount);
+    const coinBalance = this.coinBalance(coin, tx.from);
+    if (coinBalance < amount + fee) {
+      throw new ChainError(
+        `insufficient ${coin} funds: balance ${coinBalance} < ${amount + fee}`,
+        "insufficient_funds",
+      );
     }
-    const treasury = (fee * BigInt(policy.treasuryBps)) / 10_000n;
-    return { fee, miner: fee - treasury, treasury };
+    const excess = fee - minimum;
+    const ownWallet = excess > 0n ? policy.coinFeeWallets[coin] : undefined;
+    if (excess > 0n && ownWallet === undefined) {
+      throw new ChainError(
+        `a ${coin} fee above the ${minimum} ${coin} minimum needs fees.wallets.${coin.toLowerCase()}`,
+        "missing_coin_fee_wallet",
+      );
+    }
+    this.accounts.set(tx.from, { balance: sender.balance, nonce: sender.nonce + 1 });
+    this.debitCoin(coin, tx.from, amount + fee);
+    this.creditCoin(coin, tx.to, amount);
+    if (minimum > 0n) this.creditCoin(coin, policy.treasury, minimum);
+    if (excess > 0n && ownWallet !== undefined) this.creditCoin(coin, ownWallet, excess);
+    return { fee, miner: 0n, treasury: 0n };
   }
 
   /**
@@ -345,7 +376,7 @@ export class State {
       let minerFees = 0n;
       let treasury = 0n;
       for (const tx of block.transactions) {
-        validateTransaction(tx, next);
+        validateTransaction(tx, next, { feeInCoin: true });
         const paid = next.executeSplit(tx, feePolicy);
         fees += paid.fee;
         minerFees += paid.miner;
@@ -358,7 +389,6 @@ export class State {
         treasury += paid.treasury;
       }
       next.credit(block.header.miner, reward + minerFees);
-      if (treasury > 0n) next.credit(feePolicy.treasury, treasury);
       return { state: next, fees, surcharge: 0n, treasury };
     }
 

@@ -56,12 +56,14 @@ import {
 import { feeUnits, feeWalletFor, NIGHTOWL_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
 import {
   NIGHTOWL_MINIMUM_FEE,
+  nightowlFeePolicy,
   nightowlFeeSplit,
   nightowlForkHeight,
   sendFeeAt,
 } from "./nightowl-fork.ts";
+import { minimumFeeForTransaction } from "./state.ts";
 
-const VERSION = "0.1.0";
+const VERSION = "0.3.0";
 
 const HELP = `loveriver-entangle ${VERSION}
 
@@ -139,12 +141,18 @@ Options:
   --rpc <url>          Node RPC base URL (default: http://127.0.0.1:8545).
   --out <path>         Where to write output (wallet new, hub, upgrade plan).
   --to <address>       Recipient address for wallet send.
-  --coin <SYMBOL>      Asset for wallet balance/send (default NIGHTOWL; e.g. ZPC).
-  --eth-key <key|file> secp256k1 (0x) private key or file for wallet send; signs with
-                       personal_sign, for accounts imported from ZipChain.
-  --amount <n>         NIGHTOWL for wallet send; integer units for quote.
-  --fee <decimal>      Fee in NIGHTOWL (default: 0.001, or the 0.66 NIGHTOWL protocol fee at
-                       and after the NIGHTOWL fork; it must be at least 0.66 there).
+  --coin <SYMBOL>      Genesis coin for wallet send (default NIGHTOWL; e.g. ZPC).
+  --eth-key <key|file> secp256k1 (0x) private key or file for wallet balance/send;
+                       signs sends with personal_sign, for accounts imported from ZipChain.
+  --amount <n>         Decimal NIGHTOWL for a NIGHTOWL wallet send; units of the
+                       --coin symbol for a coin send (ZPC has 0 decimals); integer
+                       smallest units for quote.
+  --fee <decimal>      Fee in the transferred coin from block 172800: 0.66 NIGHTOWL
+                       for native sends, or the coin's own minimum (1 ZPC for ZPC).
+                       The minimum goes to the NIGHTOWL fee wallet; anything above
+                       it goes to the coin's own fee wallet. Before the fork the
+                       default is 0.001 NIGHTOWL.
+                       A genesis ZPC account signed with --eth-key defaults to 0).
   --asset <code>       Asset for fee-wallet new/show/set-token/burn.
   --burn-address <a>   Override fees.burnAddresses for a fee-wallet burn.
   --keep-key           Keep the fee wallet key after a successful burn.
@@ -620,26 +628,54 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   ]);
 
   const nextHeight = status.height + 1;
-  // At and after the fork the network fee is the whole protocol fee and the
-  // legacy surcharge is gone; before it, the surcharge is added on top. So the
-  // default follows the protocol fee at the fork instead of staying 0.001 and
-  // being refused by the minimum it has to satisfy.
+  // At and after the fork the network fee is the whole protocol fee, paid in the
+  // transferred coin: the minimum goes to the NIGHTOWL fee wallet and any excess
+  // goes to the coin's own fee wallet. Before it, the legacy NIGHTOWL surcharge
+  // still applies on top of the fee.
   const forkActive = nextHeight >= nightowlForkHeight();
-  // An imported coin account has no NIGHTOWL for a fee. While fees are off
-  // before the fork a zero fee is valid, so a coin transfer with an eth key
-  // defaults to zero and the owner can spend without buying NIGHTOWL first.
+  let policy = null;
+  if (forkActive) {
+    const treasury = config.fees.wallets.nightowl ?? config.fees.wallets.NIGHTOWL;
+    if (!treasury) {
+      throw new ChainError(
+        "block is at or after the NIGHTOWL fork, but fees.wallets.nightowl is not configured",
+        "missing_fee_treasury",
+      );
+    }
+    policy = nightowlFeePolicy(treasury, config.genesis.coins ?? [], config.fees.wallets);
+  }
   const feeDefault =
-    ethPrivateKey !== null && coinConfig !== undefined && !forkActive ? 0n : sendFeeAt(nextHeight);
-  const fee = requestedFee === undefined ? feeDefault : parseAmount(requestedFee);
-  if (forkActive && fee < NIGHTOWL_MINIMUM_FEE) {
+    ethPrivateKey !== null && coinConfig !== undefined && !forkActive
+      ? 0n
+      : sendFeeAt(nextHeight, coinConfig?.decimals);
+  const fee =
+    requestedFee === undefined
+      ? feeDefault
+      : coinConfig
+        ? parseCoinAmount(requestedFee, coinConfig.decimals)
+        : parseAmount(requestedFee);
+  const minimum = policy
+    ? minimumFeeForTransaction({ coin: coinConfig?.symbol }, policy)
+    : 0n;
+  const feeUnit = coinConfig ? coinConfig.symbol : "NIGHTOWL";
+  const showFee = (value: bigint): string =>
+    policy && coinConfig
+      ? `${formatCoinAmount(value, coinConfig.decimals)} ${coinConfig.symbol}`
+      : `${formatAmount(value)} NIGHTOWL`;
+  if (policy && fee < minimum) {
     throw new ChainError(
-      `a version-2 fee of ${formatAmount(fee)} NIGHTOWL is below the ` +
-        `${formatAmount(NIGHTOWL_MINIMUM_FEE)} NIGHTOWL minimum; ` +
-        `pass --fee ${formatAmount(NIGHTOWL_MINIMUM_FEE)} or more`,
+      `a version-2 fee of ${showFee(fee)} is below the ${showFee(minimum)} minimum; ` +
+        `pass --fee ${coinConfig ? formatCoinAmount(minimum, coinConfig.decimals) : formatAmount(minimum)} or more`,
       "fee_below_minimum",
     );
   }
-  const split = forkActive ? nightowlFeeSplit(fee) : null;
+  const ownWallet = coinConfig ? policy?.coinFeeWallets[coinConfig.symbol] : undefined;
+  const split = policy
+    ? nightowlFeeSplit(fee, minimum, {
+        coin: coinConfig !== undefined,
+        hasOwnWallet: ownWallet !== undefined,
+      })
+    : null;
   const surcharge =
     split === null && config.fees.enabled && nextHeight >= NIGHTOWL_FEE_ACTIVATION_HEIGHT
       ? feeUnits(DECIMALS)
@@ -653,16 +689,24 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   }
 
   const balance = BigInt(account.balance);
-  const total = (coinConfig ? 0n : amount) + fee + surcharge;
-  if (balance < total) {
-    throw new ChainError(
-      `insufficient funds: balance ${formatAmount(balance)} NIGHTOWL, need ${formatAmount(total)} NIGHTOWL`,
-      "insufficient_funds",
-    );
-  }
-  if (coinConfig) {
-    const coinBalance = BigInt(account.coins?.[coinConfig.symbol] ?? "0");
-    if (coinBalance < amount) {
+  const coinBalance = coinConfig ? BigInt(account.coins?.[coinConfig.symbol] ?? "0") : 0n;
+  if (policy && coinConfig) {
+    const needed = amount + fee;
+    if (coinBalance < needed) {
+      throw new ChainError(
+        `insufficient ${coinConfig.symbol} funds: balance ${coinBalance}, need ${needed} (amount plus fee)`,
+        "insufficient_funds",
+      );
+    }
+  } else {
+    const total = (coinConfig ? 0n : amount) + fee + surcharge;
+    if (balance < total) {
+      throw new ChainError(
+        `insufficient funds: balance ${formatAmount(balance)} NIGHTOWL, need ${formatAmount(total)} NIGHTOWL`,
+        "insufficient_funds",
+      );
+    }
+    if (coinConfig && coinBalance < amount) {
       throw new ChainError(
         `insufficient ${coinConfig.symbol} funds: balance ${coinBalance}, need ${amount}`,
         "insufficient_funds",
@@ -692,27 +736,39 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
         ? `${formatCoinAmount(amount, coinConfig.decimals)} ${coinConfig.symbol}`
         : `${formatAmount(amount)} NIGHTOWL`
     }`,
-    `network fee  ${formatAmount(fee)} NIGHTOWL`,
+    `network fee  ${showFee(fee)}`,
   ];
-  if (forkActive && requestedFee === undefined) {
-    lines.push(
-      `fee default  the ${formatAmount(NIGHTOWL_MINIMUM_FEE)} NIGHTOWL protocol fee (pass --fee to change)`,
-    );
+  if (policy && requestedFee === undefined) {
+    lines.push(`fee default  the ${showFee(minimum)} minimum for ${feeUnit} (pass --fee to change)`);
   }
-  if (split) {
-    lines.push(
-      `miner fee    ${formatAmount(split.miner)} NIGHTOWL`,
-      `treasury fee ${formatAmount(split.treasury)} NIGHTOWL`,
-      `treasury     ${config.fees.wallets.nightowl}`,
-    );
+  if (split && policy) {
+    if (coinConfig) {
+      lines.push(
+        `nightowl fee ${showFee(split.treasury)}`,
+        `nightowl wallet ${policy.treasury}`,
+        `coin fee     ${showFee(split.coinWallet)}`,
+        ...(ownWallet === undefined ? [] : [`coin wallet  ${ownWallet}`]),
+      );
+    } else {
+      lines.push(
+        `nightowl fee ${formatAmount(split.treasury)} NIGHTOWL`,
+        `nightowl wallet ${policy.treasury}`,
+      );
+    }
   } else if (surcharge > 0n && surchargeWallet) {
     lines.push(
       `protocol fee ${formatAmount(surcharge)} NIGHTOWL`,
       `fee wallet   ${surchargeWallet}`,
     );
   }
+  const totalLine =
+    policy && coinConfig
+      ? `total debit  ${formatCoinAmount(amount + fee, coinConfig.decimals)} ${coinConfig.symbol} (amount plus fee)`
+      : coinConfig
+        ? `total debit  ${formatAmount(fee + surcharge)} NIGHTOWL plus the ${coinConfig.symbol} amount`
+        : `total debit  ${formatAmount(amount + fee + surcharge)} NIGHTOWL`;
   lines.push(
-    ...(coinConfig ? [`total debit  ${formatAmount(fee + surcharge)} NIGHTOWL plus the ${coinConfig.symbol} amount`] : [`total debit  ${formatAmount(total)} NIGHTOWL`]),
+    totalLine,
     `nonce        ${account.nonce}`,
     `tx           ${accepted.hash}`,
     "status       accepted into the mempool; it confirms when a miner includes it",

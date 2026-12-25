@@ -14,12 +14,14 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Chain, BlockSummary } from "./chain.ts";
 import type { ChainConfig } from "./config.ts";
 import { addressFromPublicKey, isValidAddress, publicKeyFromPrivate } from "./crypto.ts";
+import { clientIp } from "./client-ip.ts";
 import { chainAddressOfEthAddress, isEthAddress } from "./evm-address.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { FAUCET_DAY_MS, FAUCET_REFILL_WINDOW_MS, FAUCET_WINDOW_MS, FaucetStateStore } from "./faucet-state.ts";
 import type { FaucetPruneOptions, FaucetStateData } from "./faucet-state.ts";
 import { TxIndex, normalizeChainAddress } from "./tx-index.ts";
 import { renderExplorer } from "./explorer.ts";
+import { evmForkHeight } from "./evm-tx.ts";
 import { loadLiquidityWallets } from "./liquidity-wallets.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
@@ -31,6 +33,8 @@ import { QuoteMetrics } from "./quote-metrics.ts";
 import { createQuoteService } from "./quote-service.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
+import { NIGHTOWL_MINIMUM_FEE } from "./nightowl-fork.ts";
+import { minimumFeeForTransaction } from "./state.ts";
 import { createTransaction, parseSignedTx, txHash } from "./tx.ts";
 import { NATIVE_SYMBOL } from "./types.ts";
 import type { Block, SignedTx } from "./types.ts";
@@ -208,7 +212,7 @@ export class RpcServer {
 
     try {
       if (method === "GET" && (path === "/" || path === "/index.html")) {
-        this.sendHtml(response, renderExplorer({ chainId: this.config.chainId, version: this.version }));
+        this.sendHtml(response, renderExplorer({ chainId: this.config.chainId, version: this.version, evmForkHeight: evmForkHeight() }));
         return;
       }
       if (method === "GET" && path === "/health") {
@@ -305,7 +309,7 @@ export class RpcServer {
           if (!response.writableEnded) controller.abort();
         });
         const outcome = await this.quoteGuard.run(
-          request.socket.remoteAddress ?? "unknown",
+          clientIp(request),
           (signal) =>
             service.quote(parseQuoteQuery(url.searchParams), {
               signal,
@@ -380,11 +384,26 @@ export class RpcServer {
       }
 
       if (method === "POST" && path === "/api/tx") {
-        const ip = request.socket.remoteAddress ?? "unknown";
+        const ip = clientIp(request);
         if (!this.checkWriteRateLimit(ip)) throw new ChainError("rate limit exceeded", "rate_limited");
         const body = await readJson(request);
         const tx = parseSignedTx(body);
-        const entry = this.mempool.add(tx, this.chain.stateView);
+        const policy = this.chain.feePolicyAt(this.chain.height + 1);
+        if (policy?.mode === "split") {
+          const fee = BigInt(tx.fee);
+          const minimum = minimumFeeForTransaction(tx, policy);
+          if (fee < minimum) {
+            const asset = tx.coin ?? NATIVE_SYMBOL;
+            throw new ChainError(
+              `transaction fee ${fee} ${asset} is below the ${minimum} ${asset} minimum; ` +
+                `send at least ${minimum} ${asset}`,
+              "fee_below_minimum",
+            );
+          }
+        }
+        const entry = this.mempool.add(tx, this.chain.stateView, {
+          feeInCoin: policy?.mode === "split",
+        });
         this.deps.onTransaction?.(tx);
         this.sendJson(response, 202, { accepted: true, hash: entry.hash });
         return;
@@ -450,8 +469,9 @@ export class RpcServer {
         if (!faucetKey) throw new ChainError("faucet is not configured (set FAUCET_PRIVATE_KEY)", "faucet_disabled");
         const faucetAddress = addressFromPublicKey(publicKeyFromPrivate(faucetKey));
         const amount = typeof body?.amount === "string" ? BigInt(body.amount) : 1000000n; // 0.01 NIGHTOWL default
-        const fee = 1000000n;
-        const ip = request.socket.remoteAddress ?? "unknown";
+        const forkActive = this.chain.feePolicyAt(this.chain.height + 1)?.mode === "split";
+        const fee = forkActive ? NIGHTOWL_MINIMUM_FEE : 1000000n;
+        const ip = clientIp(request);
 
         // Idempotency: a client-supplied key (body or Idempotency-Key header)
         // makes a retried request return the original result instead of a
@@ -617,7 +637,7 @@ export class RpcServer {
       }
 
       if (method === "POST" && path === "/api/mine") {
-        const ip = request.socket.remoteAddress ?? "unknown";
+        const ip = clientIp(request);
         if (!this.checkWriteRateLimit(ip)) throw new ChainError("rate limit exceeded", "rate_limited");
         if (!this.config.rpc.mineEnabled) {
           throw new ChainError("mining over RPC is disabled on this node", "mining_disabled");

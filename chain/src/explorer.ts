@@ -9,6 +9,7 @@
 export interface ExplorerOptions {
   chainId: string;
   version: string;
+  evmForkHeight: number;
 }
 
 /**
@@ -150,6 +151,9 @@ export const EXPLORER_HELPERS = `
 `;
 
 export function renderExplorer(options: ExplorerOptions): string {
+  const forkHeight = Number.isSafeInteger(options.evmForkHeight) && options.evmForkHeight >= 0
+    ? options.evmForkHeight
+    : 0;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -274,7 +278,7 @@ export function renderExplorer(options: ExplorerOptions): string {
       <div id="send-status"></div>
       <div class="muted" style="font-size:12px;">
         Click “Add / Switch Network” first. Chain ID 7712 (0x1e20). The wallet uses 18 decimals; the chain stores 8 decimals.
-        Sends are accepted from block 345600 (version-3 fork).
+        Sends are accepted from block ${forkHeight} (version-3 fork).
       </div>
     </div>
   </section>
@@ -358,6 +362,7 @@ ${EXPLORER_HELPERS}
   }
 
   function renderStats(status) {
+    if (typeof status.height === "number") lastKnownHeight = status.height;
     var host = document.getElementById("stats");
     var items = [
       ["Height", status.height.toLocaleString()],
@@ -400,8 +405,8 @@ ${EXPLORER_HELPERS}
     }
     blocks.forEach(function (block) {
       var row = document.createElement("tr");
-      linkCell(row, String(block.height), "/?block=" + block.height, "");
-      linkCell(row, short(block.hash, 10, 6), "/?block=" + block.hash, "truncate");
+      linkCell(row, String(block.height), "?block=" + block.height, "");
+      linkCell(row, short(block.hash, 10, 6), "?block=" + block.hash, "truncate");
       cell(row, age(block.timestamp), "muted");
       cell(row, String(block.transactions));
       cell(row, short(block.miner, 6, 4), "muted truncate");
@@ -422,9 +427,9 @@ ${EXPLORER_HELPERS}
       var row = document.createElement("tr");
       var symbol = entry.tx.coin || "NIGHTOWL";
       var meta = coins[symbol] || { decimals: DECIMALS };
-      linkCell(row, short(entry.hash, 10, 6), "/?tx=" + entry.hash, "truncate");
-      linkCell(row, short(entry.tx.from, 6, 4), "/?address=" + entry.tx.from, "truncate");
-      linkCell(row, short(entry.tx.to, 6, 4), "/?address=" + entry.tx.to, "truncate");
+      linkCell(row, short(entry.hash, 10, 6), "?tx=" + entry.hash, "truncate");
+      linkCell(row, short(entry.tx.from, 6, 4), "?address=" + entry.tx.from, "truncate");
+      linkCell(row, short(entry.tx.to, 6, 4), "?address=" + entry.tx.to, "truncate");
       cell(row, amount(entry.tx.amount, meta.decimals) + " " + symbol, "");
       body.appendChild(row);
     });
@@ -451,23 +456,23 @@ ${EXPLORER_HELPERS}
     if (!value) return;
 
     if (/^\\d+$/.test(value)) {
-      getJson("/api/block/" + value)
+      getJson("api/block/" + value)
         .then(function (block) { showDetail("Block " + block.height, block); })
         .catch(function () { showDetail("Not found", "No block at height " + value, true); });
       return;
     }
     if (/^[0-9a-f]{64}$/.test(value)) {
-      getJson("/api/block/" + value)
+      getJson("api/block/" + value)
         .then(function (block) { showDetail("Block " + block.height, block); })
         .catch(function () {
-          return getJson("/api/tx/" + value)
+          return getJson("api/tx/" + value)
             .then(function (tx) { showDetail("Transaction", tx); })
             .catch(function () { showDetail("Not found", "No block or transaction " + value, true); });
         });
       return;
     }
     if (/^fl[1-9A-HJ-NP-Za-km-z]+$/.test(value) || /^0x[0-9a-fA-F]{40}$/.test(value)) {
-      getJson("/api/account/" + value)
+      getJson("api/account/" + value)
         .then(function (account) { showDetail("Address " + account.address, account); })
         .catch(function () { showDetail("Not found", "No account " + value, true); });
       return;
@@ -477,10 +482,10 @@ ${EXPLORER_HELPERS}
 
   function refresh() {
     Promise.all([
-      getJson("/api/status"),
-      getJson("/api/blocks?limit=10"),
-      getJson("/api/transactions?limit=10"),
-      getJson("/api/coins")
+      getJson("api/status"),
+      getJson("api/blocks?limit=10"),
+      getJson("api/transactions?limit=10"),
+      getJson("api/coins")
     ]).then(function (results) {
       var coinMeta = {};
       (results[3].coins || []).forEach(function (coin) {
@@ -519,11 +524,31 @@ ${EXPLORER_HELPERS}
   }
 
   var connectedAddress = "";
+  var reconnectAfterAdd = false;
+  var EVM_FORK_HEIGHT = ${forkHeight};
+  var lastKnownHeight = null;
+
+  function errorCode(error) {
+    if (!error) return undefined;
+    if (error.code !== undefined) return error.code;
+    if (error.data && error.data.originalError && error.data.originalError.code !== undefined) {
+      return error.data.originalError.code;
+    }
+    return undefined;
+  }
 
   function errorText(error) {
     if (!error) return "unknown error";
     var text = error.message || error.reason || String(error);
-    if (error.code !== undefined) text += " (code " + error.code + ")";
+    var detail = "";
+    if (error.data) {
+      if (typeof error.data.message === "string") detail = error.data.message;
+      else if (error.data.originalError) detail = error.data.originalError.message || error.data.originalError.reason || "";
+    }
+    if (!detail && error.cause && error.cause.message) detail = error.cause.message;
+    if (detail && text.indexOf(detail) === -1) text += ": " + detail;
+    var code = errorCode(error);
+    if (code !== undefined && text.indexOf("(code " + code + ")") === -1) text += " (code " + code + ")";
     return text;
   }
 
@@ -537,7 +562,8 @@ ${EXPLORER_HELPERS}
     return {
       chainId: "0x1e20",
       chainName: "Lover River Entangle",
-      nativeCurrency: { name: "NIGHTOWL", symbol: "NIGHTOWL", decimals: 18 },
+      // Wallets accept 1-6 characters for the symbol; the chain currency keeps the longer NIGHTOWL name.
+      nativeCurrency: { name: "NIGHTOWL", symbol: "NIGHT", decimals: 18 },
       rpcUrls: [evmRpcUrl()],
       blockExplorerUrls: [window.location.origin + "/explorer/"]
     };
@@ -589,6 +615,21 @@ ${EXPLORER_HELPERS}
     }
   }
 
+  async function reconnectWallet() {
+    try {
+      await window.ethereum.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] });
+    } catch (error) {
+      // Older wallets do not support wallet_revokePermissions; the reconnect below still runs.
+    }
+    var accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+    var address = accounts && accounts[0];
+    if (!address) throw new Error("Wallet returned no account after reconnecting.");
+    showWalletPanel(address);
+    document.getElementById("connect").textContent = "Connected";
+    await refreshBalance(address);
+    return address;
+  }
+
   async function addOrSwitchNetwork() {
     if (!window.ethereum) {
       setStatus("No Web3 wallet found. Install MetaMask first.", "error");
@@ -599,10 +640,12 @@ ${EXPLORER_HELPERS}
       await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: params.chainId }] });
       setStatus("Network selected: " + params.chainName + " (7712).", "ok");
     } catch (error) {
-      var code = error && (error.code || (error.data && error.data.originalError && error.data.originalError.code));
+      var code = errorCode(error);
       if (code === 4902) {
         try {
           await window.ethereum.request({ method: "wallet_addEthereumChain", params: [params] });
+          // MetaMask can drop this site's account permission after adding a chain (issue #47773).
+          reconnectAfterAdd = true;
           setStatus("Network added: " + params.chainName + " (7712).", "ok");
         } catch (addError) {
           setStatus("Could not add network: " + errorText(addError), "error");
@@ -611,6 +654,41 @@ ${EXPLORER_HELPERS}
         setStatus("Could not switch network: " + errorText(error), "error");
       }
     }
+  }
+
+  async function readChainHeight() {
+    try {
+      var res = await fetch(evmRpcUrl(), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
+      });
+      var data = await res.json();
+      if (data && typeof data.result === "string") {
+        var height = parseInt(data.result, 16);
+        if (!isNaN(height)) return height;
+      }
+    } catch (error) {}
+    return lastKnownHeight;
+  }
+
+  async function forkGateMessage(error) {
+    var text = errorText(error);
+    var gateStart = text.match(/EVM transfers start at block [0-9]+/);
+    var code = errorCode(error);
+    if (!gateStart && code !== -32603 && code !== -32000) return "";
+    var height = await readChainHeight();
+    if (gateStart) {
+      var nextBlock = text.match(/the next block is [0-9]+/);
+      var detail = gateStart[0];
+      if (nextBlock) detail += "; " + nextBlock[0];
+      else if (height !== null) detail += "; the next block is " + (height + 1);
+      return "Send rejected: " + detail + (height === null ? "." : ". Current chain height: " + height + ".");
+    }
+    if (height !== null && height + 1 < EVM_FORK_HEIGHT) {
+      return "Send rejected: EVM transfers start at block " + EVM_FORK_HEIGHT + "; the next block is " + (height + 1) + ". Current chain height: " + height + ". Transfers are locked until block " + EVM_FORK_HEIGHT + ".";
+    }
+    return "";
   }
 
   async function waitForReceipt(hash, timeoutMs) {
@@ -653,12 +731,30 @@ ${EXPLORER_HELPERS}
     }
     var submit = document.querySelector("#send-form button");
     submit.disabled = true;
-    setStatus("Waiting for wallet signature…", "");
     try {
-      var hash = await window.ethereum.request({
-        method: "eth_sendTransaction",
-        params: [{ from: connectedAddress, to: to, value: toHexQuantity(value) }],
-      });
+      if (reconnectAfterAdd) {
+        reconnectAfterAdd = false;
+        setStatus("Reconnecting wallet after adding the network…", "");
+        await reconnectWallet();
+      }
+      setStatus("Waiting for wallet signature…", "");
+      var submitTransaction = function () {
+        return window.ethereum.request({
+          method: "eth_sendTransaction",
+          params: [{ from: connectedAddress, to: to, value: toHexQuantity(value) }],
+        });
+      };
+      var hash;
+      try {
+        hash = await submitTransaction();
+      } catch (error) {
+        if (errorCode(error) !== 4100) throw error;
+        // MetaMask #47773: after adding a network, revoke and reconnect before sending again.
+        setStatus("Reconnecting wallet after the network change…", "");
+        await reconnectWallet();
+        setStatus("Waiting for wallet signature…", "");
+        hash = await submitTransaction();
+      }
       setStatus("Transaction submitted: " + hash + " (waiting for a block)", "");
       var receipt = await waitForReceipt(hash, 40000);
       if (receipt) {
@@ -670,7 +766,9 @@ ${EXPLORER_HELPERS}
       }
       await refreshBalance(connectedAddress);
     } catch (error) {
-      setStatus("Send failed: " + errorText(error), "error");
+      var gate = await forkGateMessage(error);
+      if (gate) setStatus(gate, "error");
+      else setStatus("Send failed: " + errorText(error), "error");
     } finally {
       submit.disabled = false;
     }
@@ -695,6 +793,7 @@ ${EXPLORER_HELPERS}
         refreshBalance(accounts[0]);
       } else {
         connectedAddress = "";
+        reconnectAfterAdd = false;
         document.getElementById("wallet").style.display = "none";
         document.getElementById("connect").textContent = "Connect Wallet";
         document.getElementById("wallet-panel").style.display = "none";

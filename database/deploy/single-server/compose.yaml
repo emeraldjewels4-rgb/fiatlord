@@ -23,6 +23,8 @@ services:
       FAUCET_PRIVATE_KEY: ${FAUCET_PRIVATE_KEY:-}
       CHAIN_EVM_RPC_ENABLED: ${CHAIN_EVM_RPC_ENABLED:-1}
       CHAIN_EVM_RPC_HOST: ${CHAIN_EVM_RPC_HOST:-0.0.0.0}
+      # Host-published ports (nginx) reach the container from the Docker gateway.
+      CHAIN_TRUSTED_PROXIES: ${CHAIN_TRUSTED_PROXIES:-172.18.0.1}
     volumes:
       - loveriver-data:/data
   importer:

@@ -10,6 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { clientIp } from "./client-ip.ts";
 import { configuredFiatVenues } from "./config.ts";
 import type { FiatConfig, FeesConfig } from "./config.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
@@ -57,10 +58,6 @@ function statusFor(error: unknown): number {
   if (code === "rate_limited") return 429;
   if (code === "timeout") return 504;
   return 500;
-}
-
-function clientKey(request: IncomingMessage): string {
-  return request.socket.remoteAddress ?? "unknown";
 }
 
 export async function startQuoteServer(options: QuoteServerOptions): Promise<RunningQuoteServer> {
@@ -139,7 +136,7 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
         // Parse inside the guard so a malformed request still spends a rate
         // slot and cannot bypass the public admission limits.
         const outcome = await guard.run(
-          clientKey(request),
+          clientIp(request),
           (signal) => service.quote(parseQuoteQuery(url.searchParams), { signal }),
           controller.signal,
         );

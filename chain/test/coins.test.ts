@@ -41,23 +41,21 @@ async function postJson(url: string, body: unknown): Promise<{ status: number; b
   return { status: response.status, body: (await response.json()) as unknown };
 }
 
-test("the shipped genesis creates the documented ZPC supply without a cap", async () => {
+test("the shipped genesis creates the documented ZPC supply with its 1,000,000,000 ZPC cap", async () => {
   const config = loadConfig("chain.config.json", {});
   const zpc = config.genesis.coins?.find((coin) => coin.symbol === "ZPC");
   assert.ok(zpc, "the shipped config has a ZPC genesis coin");
-  assert.equal(zpc.maxSupply, null, "ZPC has no supply cap");
+  assert.equal(zpc.maxSupply, "1000000000", "ZPC has a 1,000,000,000 ZPC cap");
   assert.equal(zpc.decimals, 0);
 
-  assert.equal(zpc.allocations.length, 10732);
+  assert.equal(zpc.allocations.length, 733);
   const expectedCoin = zpc.allocations.reduce((sum, allocation) => sum + BigInt(allocation.amount), 0n);
   const expectedNative = config.genesis.allocations.reduce(
     (sum, allocation) => sum + BigInt(allocation.amount),
     0n,
   );
-  assert.equal(expectedCoin, 9_999_705_005_658n);
-  // The 733 existing holders stay first; the 9999 new wallets follow them.
+  assert.equal(expectedCoin, 705_005_658n);
   assert.equal(zpc.allocations[0]!.amount, "1");
-  assert.equal(zpc.allocations[733]!.amount, "1000000000");
 
   config.dataDir = await tempDir();
   config.p2p.port = 0;
