@@ -2,7 +2,7 @@
 
 - Chain id: `loveriver-entangle-1`
 - Genesis hash: `00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a`
-- Seed peer: `93.127.143.110:20100` (TCP 20100 is bound; allow TCP 20100 in the hosting firewall for outside peers).
+- Seed peer: `93.127.143.110:8443` (alternate `93.127.143.110:20100`). Both ports reach the same seed node.
 - Miner address: `flVKtZaNsNpP6KYb2p1t5gd8brAwocRguTzY` (from `/api/mining`).
 - Block time: 15 seconds
 - Genesis difficulty: 4,000,000
@@ -41,14 +41,21 @@ Every node must use this `chain.config.json`.
 
 | Port | Use | Access |
 | --- | --- | --- |
-| 20100/tcp | Peer connections | Public |
+| 20100/tcp | Peer connections (default node port) | Public |
+| 8443/tcp | Peer connections (host port mapped to node 20100) | Public |
 | 8545/tcp | API and explorer | Loopback only |
 | 8546/tcp | EVM JSON-RPC | Off |
+
+The live seed accepts peers on both TCP `8443` and TCP `20100`. Use `8443`
+on networks that allow only common web ports. The node still listens on TCP
+`20100` inside the container.
 
 ## Seed host commands (release v0.3.0)
 
 Do not run the start command until the preflight passes. Do not start a public
-node on a host without an inbound TCP `20100` route.
+node on a host without an inbound TCP `20100` route. The live Docker seed maps
+public TCP `8443` and TCP `20100` to node TCP `20100`. The bare-host steps below
+listen directly on `20100`.
 
 ### 1. Clean checkout
 
@@ -138,7 +145,8 @@ curl -fsS http://127.0.0.1:8545/api/status | jq '{chainId,height,genesisHash,pee
 curl -fsS http://127.0.0.1:8545/api/mining | jq '{miner,chain}'
 ```
 
-Fill the seed peer as `<public-ip>:20100`, the miner address from `/api/mining`,
+Fill the seed peer as `<public-ip>:8443` (or `<public-ip>:20100` if that port is
+open), the miner address from `/api/mining`,
 and the API result in this file only after these commands answer.
 
 ## Fee wallet
@@ -180,22 +188,22 @@ The script installs Node.js 24, creates the miner wallet, opens TCP `20100` in
 Windows Firewall, and starts the node as the task `LoveriverEntangle`. The API
 stays on `127.0.0.1:8545`.
 
-Pass `-Peers <seed-host>:20100` after the seed peer is live. Full steps are in
+Pass `-Peers <seed-host>:8443` after the seed peer is live. Full steps are in
 `chain/deploy/windows/README.md`.
 
 ## Join
 
-The seed peer is `93.127.143.110:20100`. Allow TCP 20100 in the hosting firewall before outside nodes join. Replace `<seed-host>` with that address.
+The seed peer is `93.127.143.110:8443` (alternate `93.127.143.110:20100`). Both ports reach the seed node. Replace `<seed-host>` with the seed address.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/main/chain/deploy/bootstrap-vps.sh | REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git BRANCH=main MINER=0 PEERS=<seed-host>:20100 bash
+curl -fsSL https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/main/chain/deploy/bootstrap-vps.sh | REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git BRANCH=main MINER=0 PEERS=<seed-host>:8443 bash
 ```
 
 From source:
 
 ```bash
 cd chain
-CHAIN_P2P_PEERS=<seed-host>:20100 CHAIN_MINE=0 npx tsx src/cli.ts node
+CHAIN_P2P_PEERS=<seed-host>:8443 CHAIN_MINE=0 npx tsx src/cli.ts node
 ```
 
 ## Check a node

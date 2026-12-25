@@ -200,10 +200,12 @@ Invoke-WebRequest -Uri "https://raw.githubusercontent.com/emeraldjewels4-rgb/fia
 powershell -ExecutionPolicy Bypass -File $script -Force <same options as before>
 ```
 
-Pass the same options the node used before. Examples:
+Pass the same options the node used before. The live seed is
+`93.127.143.110:8443` (alternate `93.127.143.110:20100`). Both ports reach the
+same seed node. Replace `<seed-host>` with the seed address. Examples:
 
-- Miner with the seed peer: `-Force -Peers <seed-host>:20100`
-- RPC-only node: `-Force -NoMine -Peers <seed-host>:20100`
+- Miner with the seed peer: `-Force -Peers <seed-host>:8443`
+- RPC-only node: `-Force -NoMine -Peers <seed-host>:8443`
 - Custom ports: add `-P2PPort <n> -RpcPort <n>`
 - Monthly fee burn task: add `-FeeBurnTask`
 

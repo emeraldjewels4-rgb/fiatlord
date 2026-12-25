@@ -16,6 +16,8 @@ services:
     restart: unless-stopped
     ports:
       - "20100:20100"
+      # Alternate public peer port for networks that do not pass 20100.
+      - "8443:20100"
       - "127.0.0.1:8545:8545"
       - "127.0.0.1:8546:8546"
     environment:

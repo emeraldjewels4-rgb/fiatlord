@@ -1,8 +1,9 @@
 # Running more than one node
 
-A second node follows the chain by connecting to a peer on TCP `20100`. Nodes
-are static: there is no discovery protocol, so each node dials the peers listed
-in `CHAIN_P2P_PEERS`. Inbound peers are accepted until `p2p.maxPeers` (32).
+A second node follows the chain by connecting to a peer on TCP `8443` or TCP
+`20100`. Nodes are static: there is no discovery protocol, so each node dials
+the peers listed in `CHAIN_P2P_PEERS`. Inbound peers are accepted until
+`p2p.maxPeers` (32).
 
 All nodes must use the same `chain.config.json`. The handshake checks the chain
 id and the genesis hash; a node with a different genesis is refused.
@@ -11,12 +12,17 @@ id and the genesis hash; a node with a different genesis is refused.
 
 | Port | Use | Exposure |
 | --- | --- | --- |
-| `20100/tcp` | Peer connections (`CHAIN_P2P_PORT`) | Public; open it in the firewall |
+| `20100/tcp` | Peer connections (default `CHAIN_P2P_PORT`) | Public; open it in the firewall |
+| `8443/tcp` | Peer connections on the live seed (host port mapped to node `20100`) | Public |
 | `8545/tcp` | API and explorer (`CHAIN_RPC_PORT`) | Loopback only |
 | `8546/tcp` | EVM JSON-RPC for wallets (`CHAIN_EVM_RPC_PORT`) | Loopback only |
 
 Do not open `8545` or `8546` directly. Both APIs are unauthenticated. Publish
 only what users need through a reverse proxy, as shown below.
+
+The live seed is `93.127.143.110:8443` (alternate `93.127.143.110:20100`). Both
+ports reach the same seed node. Use `8443` for the seed address. Replace
+`<seed-host>` in the examples with the seed address.
 
 ## Add a follower on a VPS
 
@@ -27,7 +33,7 @@ reachable:
 sudo REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git \
      BRANCH=main \
      MINER=0 \
-     PEERS=<seed-host>:20100 \
+     PEERS=<seed-host>:8443 \
      bash chain/deploy/bootstrap-vps.sh
 ```
 
@@ -53,7 +59,7 @@ Useful lines in `/etc/loveriver-entangle.env` (the example is
 ```ini
 CHAIN_P2P_HOST=0.0.0.0
 CHAIN_P2P_PORT=20100
-CHAIN_P2P_PEERS=<seed-host>:20100,<other-host>:20100
+CHAIN_P2P_PEERS=<seed-host>:8443,<other-host>:20100
 CHAIN_P2P_DENY=
 CHAIN_RPC_HOST=127.0.0.1
 CHAIN_RPC_PORT=8545
@@ -81,7 +87,7 @@ CHAIN_CONFIG=./chain.config.json \
 CHAIN_DATA_DIR=./data2 \
 CHAIN_P2P_HOST=0.0.0.0 \
 CHAIN_P2P_PORT=20100 \
-CHAIN_P2P_PEERS=<seed-host>:20100 \
+CHAIN_P2P_PEERS=<seed-host>:8443 \
 CHAIN_RPC_HOST=127.0.0.1 \
 CHAIN_RPC_PORT=8545 \
 CHAIN_EVM_RPC_ENABLED=1 \

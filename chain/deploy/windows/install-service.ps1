@@ -61,7 +61,7 @@
   powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -Check
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -NoMine -Peers 93.127.143.110:20100
+  powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -NoMine -Peers 93.127.143.110:8443
 #>
 [CmdletBinding()]
 param(

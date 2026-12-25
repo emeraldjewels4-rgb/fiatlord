@@ -76,7 +76,7 @@ The script:
 Example with a seed peer:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File $script -OpenFirewall -Peers 93.127.143.110:20100
+powershell -ExecutionPolicy Bypass -File $script -OpenFirewall -Peers 93.127.143.110:8443
 ```
 
 ## Check the node
