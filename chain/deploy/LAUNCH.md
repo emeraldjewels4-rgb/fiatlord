@@ -8,7 +8,7 @@
 - Genesis difficulty: 4,000,000
 - Block reward: 1 NIGHTOWL, no halving
 - NIGHTOWL max supply: unlimited, no cap
-- Starting supply: 9,998,999,990,001 NIGHTOWL: 9,999 wallets hold 999,999,999 NIGHTOWL each
+- Starting supply: 99,989,999,900,010 NIGHTOWL: 9,999 wallets hold 9,999,999,990 NIGHTOWL each
 - ZPC supply: 705,005,658 ZPC: 733 wallets hold the ZipCoin (ZPC) genesis allocations
 - ZPC details: 0 decimals (one unit is one ZPC), max supply `1000000000` ZPC, no mining reward
 - NIGHTOWL fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
@@ -23,7 +23,7 @@ The chain tests and Windows installer checks pass when run directly.
 
 ## Starting balances
 
-The first block credits 9,999 addresses with 999,999,999 NIGHTOWL each. The total is 9,998,999,990,001 NIGHTOWL.
+The first block credits 9,999 addresses with 9,999,999,990 NIGHTOWL each. The total is 99,989,999,900,010 NIGHTOWL.
 
 The first block also credits 733 addresses with ZPC (ZipCoin). The total is 705,005,658 ZPC. ZPC has 0 decimals, so one unit is one whole ZPC. Its `maxSupply` is `1000000000` ZPC. Mining pays NIGHTOWL only; no ZPC is minted after genesis.
 
