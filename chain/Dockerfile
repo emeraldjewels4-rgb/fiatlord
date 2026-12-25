@@ -1,6 +1,6 @@
-# The node has no runtime dependencies: node:24 runs the TypeScript sources
-# directly (type stripping) and `npm install` is only needed for typechecking
-# and tests, which belong in CI rather than in the image.
+# The node has runtime dependencies (ethers, mssql, ssh2, @noble/curves).
+# Node 24 runs the TypeScript sources directly, so the image installs only
+# production packages with npm ci.
 #
 # Debian 12 slim is the base. It has the same glibc as the Debian VPS install,
 # so a container and a systemd host run the same binaries.
@@ -11,7 +11,8 @@ RUN groupadd --system loveriver-entangle \
  && useradd --system --gid loveriver-entangle --shell /usr/sbin/nologin loveriver-entangle
 
 WORKDIR /app
-COPY package.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 COPY chain.config.json ./
 COPY src ./src
 
