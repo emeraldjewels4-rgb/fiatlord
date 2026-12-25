@@ -658,6 +658,10 @@ export class RpcServer {
     } catch (error) {
       if (response.writableEnded || response.destroyed) return;
       const status = errorStatus(error);
+      if (status === 429) {
+        response.setHeader("retry-after", "60");
+        this.quoteMetrics.record("rate_limited");
+      }
       this.sendJson(response, status, { error: errorMessage(error), code: errorCode(error) });
     }
   }

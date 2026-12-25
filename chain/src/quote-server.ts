@@ -181,7 +181,12 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
       if (!(error instanceof ChainError) || error.code !== "bad_request") {
         log.warn("quote request failed", { requestId, reason: errorMessage(error), path });
       }
-      json(response, statusFor(error), { ok: false, error: errorMessage(error), code: errorCode(error) });
+      const status = statusFor(error);
+      if (status === 429) {
+        response.setHeader("retry-after", "60");
+        metrics.record("rate_limited");
+      }
+      json(response, status, { ok: false, error: errorMessage(error), code: errorCode(error) });
     }
   };
 

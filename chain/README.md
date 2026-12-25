@@ -947,6 +947,17 @@ Environment overrides are
 `CHAIN_FIAT_VELORA_URL`, `CHAIN_FIAT_VELORA_PARTNER`, and
 `CHAIN_FIAT_CHAIN_KEYS` (JSON).
 
+### Rate limits and trusted proxies
+
+Write, faucet and quote endpoints key on the real client IP. Behind a reverse
+proxy, the limiter uses the last `X-Forwarded-For` entry, which nginx appends,
+so a client-supplied prefix cannot choose another bucket. The proxy is trusted
+when it connects from loopback or from an address in `CHAIN_TRUSTED_PROXIES`
+(comma-separated; use the Docker bridge gateway such as `172.18.0.1` when nginx
+reaches a container through a published port). `clientIp` reads this variable on
+every request, so changing it needs no rebuild. A limited response carries
+`Retry-After: 60` and records a `rate_limited` counter in the quote metrics.
+
 ### Quote metrics
 
 Both quote surfaces keep process-lifetime counters and expose them as JSON:
@@ -957,8 +968,7 @@ the standalone server at `GET /metrics`, and a `fiat.enabled` node at
 `fiat_feed_backoff`, `fiat_feed_stale`, `fiat_all_failed`, `fiat_outlier`,
 `lifi_cache_hit`, `lifi_cache_miss`, `lifi_single_flight`, `lifi_success`,
 `lifi_failure`, `velora_request`, `velora_success`, `velora_failure`,
-`price_failure`, `aggregator_failure`, `http_quote_ok` and
-`http_quote_failure`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
+`price_failure`, `aggregator_failure`, `http_quote_ok`, `http_quote_failure` and `rate_limited`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
 total, average and max). Counters are event names only, never symbols, routes or
 request ids, so cardinality stays bounded. They reset when the process restarts;
 they are not a persistent metrics store.
