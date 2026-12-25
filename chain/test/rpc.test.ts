@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
 import type { IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +14,7 @@ import { startNode } from "../src/node.ts";
 import { startQuoteServer } from "../src/quote-server.ts";
 import type { QuoteService } from "../src/quote-service.ts";
 import { createTransaction } from "../src/tx.ts";
-import { newWallet, silentLogger, testConfig } from "./helpers.ts";
+import { newWallet, silentLogger, testConfig, waitFor } from "./helpers.ts";
 
 async function getJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
@@ -425,6 +427,14 @@ test("write and quote rate limits key on the real proxied client", async () => {
     assert.equal((await quote("198.51.100.20")).status, 400);
     const quoteLimited = await quote("203.0.113.7, 198.51.100.20");
     assert.equal(quoteLimited.status, 429);
+    assert.equal(quoteLimited.headers.get("retry-after"), "60");
+    assert.equal(quoteLimited.headers.get("x-ratelimit-limit"), "1");
+    assert.equal(quoteLimited.headers.get("x-ratelimit-remaining"), "0");
+    assert.match(quoteLimited.headers.get("x-ratelimit-reset") ?? "", /^\d+$/);
+    assert.match(
+      quoteLimited.headers.get("access-control-expose-headers") ?? "",
+      /x-ratelimit-limit/,
+    );
     const quoteBody = (await quoteLimited.json()) as { code?: string; error?: string };
     assert.equal(quoteBody.code, "rate_limited");
     assert.match(quoteBody.error ?? "", /too many quote requests/);
@@ -446,6 +456,65 @@ test("write and quote rate limits key on the real proxied client", async () => {
     }
   } finally {
     await node.stop();
+  }
+  const statePath = join(config.dataDir, "quote-guard-state.json");
+  assert.equal(existsSync(statePath), true, "quote guard state must be written under the data directory");
+  const saved = JSON.parse(await readFile(statePath, "utf8")) as {
+    buckets?: Record<string, { count?: number }>;
+  };
+  assert.equal(saved.buckets?.["198.51.100.20"]?.count, 1);
+});
+
+test("the node alerts ALERT_WEBHOOK_URL when a client is rate limited", async () => {
+  const alerts: Array<{ client?: string; text?: string }> = [];
+  const hook = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      try {
+        alerts.push(JSON.parse(body) as { client?: string; text?: string });
+      } catch {
+        // Ignore a malformed alert body.
+      }
+      response.writeHead(200).end("ok");
+    });
+  });
+  await new Promise<void>((resolve) => hook.listen(0, "127.0.0.1", resolve));
+  const hookPort = (hook.address() as AddressInfo).port;
+  const previous = process.env.ALERT_WEBHOOK_URL;
+  process.env.ALERT_WEBHOOK_URL = `http://127.0.0.1:${hookPort}/hook`;
+  const config = await testConfig({
+    fiat: { ...defaultConfig().fiat, enabled: true, rateLimitPerMinute: 1 },
+  });
+  config.rpc.mineEnabled = false;
+  const quoteService = {
+    quote: async () => {
+      throw new Error("quote service must not run for an invalid query");
+    },
+  } as unknown as QuoteService;
+  const node = await startNode({
+    config,
+    mine: false,
+    nodeId: "b2b2b2b2b2b2b2b2",
+    log: silentLogger,
+    quoteService,
+  });
+  try {
+    const url = `http://127.0.0.1:${node.ports.rpc}/api/fiat/quote?from=BTC&to=AUD&amount=1`;
+    const id = { "x-forwarded-for": "198.51.100.56" };
+    assert.equal((await fetch(url, { headers: id })).status, 400);
+    assert.equal((await fetch(url, { headers: id })).status, 429);
+    await waitFor(() => alerts.length > 0, "rate-limit alert webhook");
+    assert.equal(alerts[0]?.client, "198.51.100.56");
+    assert.match(alerts[0]?.text ?? "", /rate limit/);
+  } finally {
+    await node.stop();
+    if (previous === undefined) delete process.env.ALERT_WEBHOOK_URL;
+    else process.env.ALERT_WEBHOOK_URL = previous;
+    hook.closeAllConnections();
+    await new Promise<void>((resolve) => hook.close(() => resolve()));
   }
 });
 

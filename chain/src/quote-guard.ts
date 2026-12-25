@@ -8,6 +8,8 @@
  */
 
 import { ChainError } from "./errors.ts";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 export interface QuoteGuardOptions {
   /** Requests allowed per client in one fixed window. */
@@ -17,6 +19,8 @@ export interface QuoteGuardOptions {
   requestTimeoutMs?: number;
   maxUrlLength?: number;
   now?: () => number;
+  /** Optional JSON file used to persist buckets across restarts. */
+  statePath?: string;
 }
 
 const DEFAULT_MAX_REQUESTS = 60;
@@ -61,6 +65,8 @@ export class QuoteGuard {
   private readonly requestTimeoutMs: number;
   private readonly maxUrlLength: number;
   private readonly now: () => number;
+  private readonly statePath?: string;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly buckets = new Map<string, { start: number; count: number }>();
   private active = 0;
 
@@ -71,6 +77,8 @@ export class QuoteGuard {
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.maxUrlLength = options.maxUrlLength ?? DEFAULT_MAX_URL_LENGTH;
     this.now = options.now ?? Date.now;
+    this.statePath = options.statePath;
+    this.loadState();
   }
 
   /** Reject an oversized URL before URLSearchParams or the service sees it. */
@@ -87,12 +95,14 @@ export class QuoteGuard {
     if (!bucket || at - bucket.start >= this.windowMs) {
       this.buckets.set(client, { start: at, count: 1 });
       this.prune(at);
+      this.scheduleSave();
       return;
     }
     if (bucket.count >= this.maxRequests) {
       throw new ChainError("too many quote requests", "rate_limited");
     }
     bucket.count += 1;
+    this.scheduleSave();
   }
 
   /**
@@ -142,6 +152,74 @@ export class QuoteGuard {
       } else {
         void work.then(release, release);
       }
+    }
+  }
+
+  /** Read-only snapshot of the current fixed window for `client`. */
+  rateLimitStatus(client: string): { limit: number; remaining: number; reset: number } {
+    const at = this.now();
+    const bucket = this.buckets.get(client);
+    if (!bucket || at - bucket.start >= this.windowMs) {
+      return {
+        limit: this.maxRequests,
+        remaining: this.maxRequests,
+        reset: Math.ceil((at + this.windowMs) / 1000),
+      };
+    }
+    return {
+      limit: this.maxRequests,
+      remaining: Math.max(0, this.maxRequests - bucket.count),
+      reset: Math.ceil((bucket.start + this.windowMs) / 1000),
+    };
+  }
+
+  /** Writes any pending bucket snapshot to disk now. */
+  flush(): void {
+    if (!this.statePath || !this.saveTimer) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    this.saveState();
+  }
+
+  private loadState(): void {
+    if (!this.statePath) return;
+    try {
+      const raw = JSON.parse(readFileSync(this.statePath, "utf8")) as unknown;
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return;
+      const buckets = (raw as { buckets?: unknown }).buckets;
+      if (typeof buckets !== "object" || buckets === null || Array.isArray(buckets)) return;
+      const now = this.now();
+      for (const [client, value] of Object.entries(buckets as Record<string, unknown>)) {
+        if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+        const entry = value as { start?: unknown; count?: unknown };
+        if (typeof entry.start !== "number" || typeof entry.count !== "number") continue;
+        if (now - entry.start >= this.windowMs) continue;
+        this.buckets.set(client, { start: entry.start, count: entry.count });
+      }
+    } catch {
+      // A missing or corrupt file starts empty.
+    }
+  }
+
+  private scheduleSave(): void {
+    if (!this.statePath) return;
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.saveState();
+    }, 250);
+    this.saveTimer.unref?.();
+  }
+
+  private saveState(): void {
+    if (!this.statePath) return;
+    try {
+      mkdirSync(dirname(this.statePath), { recursive: true });
+      const tmp = `${this.statePath}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ buckets: Object.fromEntries(this.buckets) }), "utf8");
+      renameSync(tmp, this.statePath);
+    } catch {
+      // Persistence must never break a quote.
     }
   }
 

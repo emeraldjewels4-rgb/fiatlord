@@ -956,7 +956,11 @@ when it connects from loopback or from an address in `CHAIN_TRUSTED_PROXIES`
 (comma-separated; use the Docker bridge gateway such as `172.18.0.1` when nginx
 reaches a container through a published port). `clientIp` reads this variable on
 every request, so changing it needs no rebuild. A limited response carries
-`Retry-After: 60` and records a `rate_limited` counter in the quote metrics.
+`Retry-After: 60`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+`X-RateLimit-Reset`, and records a `rate_limited` counter in the quote metrics.
+Quote-guard buckets are persisted to `quote-guard-state.json` under the data
+directory, and a 429 can trigger `ALERT_WEBHOOK_URL` with a five-minute
+cooldown.
 
 ### Quote metrics
 

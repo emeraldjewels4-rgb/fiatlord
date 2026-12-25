@@ -82,6 +82,7 @@ export class RpcServer {
   private readonly faucetPruneOptions: FaucetPruneOptions;
   private faucetSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private faucetStateDirty = false;
+  private lastRateLimitAlertAt = 0;
   /** in-flight faucet requests carrying an idempotency key */
   private readonly faucetInFlight = new Map<
     string,
@@ -134,6 +135,7 @@ export class RpcServer {
       maxConcurrent: config.fiat.maxConcurrentQuotes,
       requestTimeoutMs: config.fiat.requestTimeoutMs,
       maxUrlLength: config.fiat.maxUrlLength,
+      statePath: `${config.dataDir}/quote-guard-state.json`,
     });
   }
 
@@ -179,6 +181,7 @@ export class RpcServer {
 
   async stop(): Promise<void> {
     this.flushFaucetState();
+    this.quoteGuard.flush?.();
     if (!this.server) return;
     const server = this.server;
     this.server = null;
@@ -296,6 +299,7 @@ export class RpcServer {
           return;
         }
         const started = Date.now();
+        const ip = clientIp(request);
         this.quoteGuard.checkUrlLength(request.url);
         const service =
           this.quoteService ??
@@ -309,7 +313,7 @@ export class RpcServer {
           if (!response.writableEnded) controller.abort();
         });
         const outcome = await this.quoteGuard.run(
-          clientIp(request),
+          ip,
           (signal) =>
             service.quote(parseQuoteQuery(url.searchParams), {
               signal,
@@ -319,6 +323,10 @@ export class RpcServer {
         const mapped = quoteHttpResponse(outcome);
         this.quoteMetrics.record(outcome.ok ? "http_quote_ok" : "http_quote_failure");
         this.quoteMetrics.observe("http_quote_ms", Date.now() - started);
+        const rateLimit = this.quoteGuard.rateLimitStatus(ip);
+        response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
+        response.setHeader("x-ratelimit-remaining", String(rateLimit.remaining));
+        response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
         this.log.info("quote answered", {
           requestId,
           status: mapped.status,
@@ -660,7 +668,13 @@ export class RpcServer {
       const status = errorStatus(error);
       if (status === 429) {
         response.setHeader("retry-after", "60");
+        const ip = clientIp(request);
+        const rateLimit = this.quoteGuard.rateLimitStatus(ip);
+        response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
+        response.setHeader("x-ratelimit-remaining", "0");
+        response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
         this.quoteMetrics.record("rate_limited");
+        this.maybeAlertRateLimit(ip, errorMessage(error));
       }
       this.sendJson(response, status, { error: errorMessage(error), code: errorCode(error) });
     }
@@ -872,6 +886,28 @@ export class RpcServer {
     return true;
   }
 
+  /** Best-effort webhook alert for a rate-limited client, with a cooldown. */
+  private maybeAlertRateLimit(client: string, reason: string): void {
+    const webhook = process.env.ALERT_WEBHOOK_URL;
+    if (!webhook) return;
+    const now = Date.now();
+    if (now - this.lastRateLimitAlertAt < 300_000) return;
+    this.lastRateLimitAlertAt = now;
+    void fetch(webhook, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        text: `Loveriver rate limit: client ${client} was limited (${reason})`,
+        client,
+        reason,
+        at: new Date(now).toISOString(),
+      }),
+      signal: AbortSignal.timeout(5_000),
+    }).catch(() => {
+      /* alerts must never break a request */
+    });
+  }
+
   /** Debounced write of the faucet state. `stop()` flushes immediately. */
   private scheduleFaucetStateSave(): void {
     this.faucetStateDirty = true;
@@ -972,7 +1008,7 @@ function corsHeaders(): Record<string, string> {
     "access-control-allow-origin": "*",
     "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-headers": "content-type,idempotency-key",
-    "access-control-expose-headers": "x-request-id",
+    "access-control-expose-headers": "x-request-id, retry-after, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset",
   };
 }
 

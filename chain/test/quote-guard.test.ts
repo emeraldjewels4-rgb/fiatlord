@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { QuoteGuard } from "../src/quote-guard.ts";
+import { removeDir, tempDir } from "./helpers.ts";
 
 test("the request rate is counted per client in a fixed window", async () => {
   let clock = 1_000;
@@ -60,6 +63,48 @@ test("a timed-out task does not wedge the concurrency slot", async () => {
   );
   assert.equal(seen?.aborted, true);
   assert.equal(await guard.run("b", async () => "next"), "next");
+});
+
+test("the guard reports the remaining window and persists buckets across restarts", async () => {
+  const dir = await tempDir();
+  const statePath = join(dir, "quote-guard-state.json");
+  try {
+    let clock = 1_000;
+    const guard = new QuoteGuard({
+      maxRequestsPerWindow: 1,
+      windowMs: 60_000,
+      now: () => clock,
+      statePath,
+    });
+    assert.deepEqual(guard.rateLimitStatus("a"), { limit: 1, remaining: 1, reset: 61 });
+    await guard.run("a", async () => 1);
+    assert.deepEqual(guard.rateLimitStatus("a"), { limit: 1, remaining: 0, reset: 61 });
+    guard.flush();
+    assert.equal(existsSync(statePath), true, "flush must write the state file");
+
+    // A restart inside the same window keeps the spent bucket.
+    const restarted = new QuoteGuard({
+      maxRequestsPerWindow: 1,
+      windowMs: 60_000,
+      now: () => clock,
+      statePath,
+    });
+    assert.equal(restarted.rateLimitStatus("a").remaining, 0);
+    await assert.rejects(restarted.run("a", async () => 2), /too many quote requests/);
+    assert.equal(await restarted.run("b", async () => 3), 3);
+
+    // A restart after the window expires starts clean.
+    clock += 60_000;
+    const expired = new QuoteGuard({
+      maxRequestsPerWindow: 1,
+      windowMs: 60_000,
+      now: () => clock,
+      statePath,
+    });
+    assert.equal(expired.rateLimitStatus("a").remaining, 1);
+  } finally {
+    await removeDir(dir);
+  }
 });
 
 test("an oversized request URL is rejected before parsing", () => {

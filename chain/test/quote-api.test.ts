@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { test } from "node:test";
 import { defaultConfig } from "../src/config.ts";
 import { startNode } from "../src/node.ts";
@@ -7,7 +10,7 @@ import { QuoteGuard } from "../src/quote-guard.ts";
 import { QuoteMetrics } from "../src/quote-metrics.ts";
 import { startQuoteServer } from "../src/quote-server.ts";
 import { parseQuoteQuery } from "../src/quote-request.ts";
-import { silentLogger, testConfig } from "./helpers.ts";
+import { removeDir, silentLogger, tempDir, testConfig, waitFor } from "./helpers.ts";
 
 const SUCCESS: QuoteOutcome = {
   ok: true,
@@ -259,13 +262,89 @@ test("the standalone server applies its guard before the service", async () => {
       `http://127.0.0.1:${server.port}/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8`,
     );
     assert.equal(first.status, 200);
+    assert.equal(first.headers.get("x-ratelimit-limit"), "1");
+    assert.equal(first.headers.get("x-ratelimit-remaining"), "0");
+    assert.match(first.headers.get("x-ratelimit-reset") ?? "", /^\d+$/);
     const second = await fetch(
       `http://127.0.0.1:${server.port}/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8`,
     );
     assert.equal(second.status, 429);
     assert.equal(((await second.json()) as { code?: string }).code, "rate_limited");
+    assert.equal(second.headers.get("retry-after"), "60");
+    assert.equal(second.headers.get("x-ratelimit-limit"), "1");
+    assert.equal(second.headers.get("x-ratelimit-remaining"), "0");
+    assert.match(second.headers.get("x-ratelimit-reset") ?? "", /^\d+$/);
+    assert.match(
+      second.headers.get("access-control-expose-headers") ?? "",
+      /x-ratelimit-limit/,
+    );
   } finally {
     await server.stop();
+  }
+});
+
+test("the standalone server persists guard buckets and alerts on a 429", async () => {
+  const dir = await tempDir();
+  const statePath = join(dir, "quote-guard-state.json");
+  const alerts: Array<{ client?: string; text?: string }> = [];
+  const hook = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      try {
+        alerts.push(JSON.parse(body) as { client?: string; text?: string });
+      } catch {
+        // Ignore a malformed alert body.
+      }
+      response.writeHead(200).end("ok");
+    });
+  });
+  await new Promise<void>((resolve) => hook.listen(0, "127.0.0.1", resolve));
+  const hookPort = (hook.address() as AddressInfo).port;
+  const previous = process.env.ALERT_WEBHOOK_URL;
+  process.env.ALERT_WEBHOOK_URL = `http://127.0.0.1:${hookPort}/hook`;
+  const fiat = { ...defaultConfig().fiat, enabled: true };
+  const query = "/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8";
+  const first = await startQuoteServer({
+    fiat,
+    port: 0,
+    service: stubService(SUCCESS),
+    guard: new QuoteGuard({ maxRequestsPerWindow: 1, windowMs: 60_000, statePath }),
+  });
+  let second: Awaited<ReturnType<typeof startQuoteServer>> | null = null;
+  try {
+    const id = { "x-forwarded-for": "198.51.100.55" };
+    const ok = await fetch(`http://127.0.0.1:${first.port}${query}`, { headers: id });
+    assert.equal(ok.status, 200);
+    const limited = await fetch(`http://127.0.0.1:${first.port}${query}`, { headers: id });
+    assert.equal(limited.status, 429);
+    await waitFor(() => alerts.length > 0, "rate-limit alert webhook");
+    assert.equal(alerts[0]?.client, "198.51.100.55");
+    assert.match(alerts[0]?.text ?? "", /rate limit/);
+    await first.stop();
+
+    // The saved bucket keeps the client limited after a restart, and the
+    // five-minute cooldown suppresses a second alert.
+    second = await startQuoteServer({
+      fiat,
+      port: 0,
+      service: stubService(SUCCESS),
+      guard: new QuoteGuard({ maxRequestsPerWindow: 1, windowMs: 60_000, statePath }),
+    });
+    const afterRestart = await fetch(`http://127.0.0.1:${second.port}${query}`, { headers: id });
+    assert.equal(afterRestart.status, 429);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(alerts.length, 1);
+  } finally {
+    await second?.stop();
+    await first.stop();
+    if (previous === undefined) delete process.env.ALERT_WEBHOOK_URL;
+    else process.env.ALERT_WEBHOOK_URL = previous;
+    hook.closeAllConnections();
+    await new Promise<void>((resolve) => hook.close(() => resolve()));
+    await removeDir(dir);
   }
 });
 
