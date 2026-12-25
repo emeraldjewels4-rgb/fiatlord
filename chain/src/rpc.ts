@@ -14,6 +14,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Chain, BlockSummary } from "./chain.ts";
 import type { ChainConfig } from "./config.ts";
 import { addressFromPublicKey, isValidAddress, publicKeyFromPrivate } from "./crypto.ts";
+import { clientIp } from "./client-ip.ts";
 import { chainAddressOfEthAddress, isEthAddress } from "./evm-address.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { FAUCET_DAY_MS, FAUCET_REFILL_WINDOW_MS, FAUCET_WINDOW_MS, FaucetStateStore } from "./faucet-state.ts";
@@ -308,7 +309,7 @@ export class RpcServer {
           if (!response.writableEnded) controller.abort();
         });
         const outcome = await this.quoteGuard.run(
-          request.socket.remoteAddress ?? "unknown",
+          clientIp(request),
           (signal) =>
             service.quote(parseQuoteQuery(url.searchParams), {
               signal,
@@ -383,7 +384,7 @@ export class RpcServer {
       }
 
       if (method === "POST" && path === "/api/tx") {
-        const ip = request.socket.remoteAddress ?? "unknown";
+        const ip = clientIp(request);
         if (!this.checkWriteRateLimit(ip)) throw new ChainError("rate limit exceeded", "rate_limited");
         const body = await readJson(request);
         const tx = parseSignedTx(body);
@@ -470,7 +471,7 @@ export class RpcServer {
         const amount = typeof body?.amount === "string" ? BigInt(body.amount) : 1000000n; // 0.01 NIGHTOWL default
         const forkActive = this.chain.feePolicyAt(this.chain.height + 1)?.mode === "split";
         const fee = forkActive ? NIGHTOWL_MINIMUM_FEE : 1000000n;
-        const ip = request.socket.remoteAddress ?? "unknown";
+        const ip = clientIp(request);
 
         // Idempotency: a client-supplied key (body or Idempotency-Key header)
         // makes a retried request return the original result instead of a
@@ -636,7 +637,7 @@ export class RpcServer {
       }
 
       if (method === "POST" && path === "/api/mine") {
-        const ip = request.socket.remoteAddress ?? "unknown";
+        const ip = clientIp(request);
         if (!this.checkWriteRateLimit(ip)) throw new ChainError("rate limit exceeded", "rate_limited");
         if (!this.config.rpc.mineEnabled) {
           throw new ChainError("mining over RPC is disabled on this node", "mining_disabled");

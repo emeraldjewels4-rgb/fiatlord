@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { clientIp } from "../src/client-ip.ts";
+import { defaultConfig } from "../src/config.ts";
 import { ethAddressOfChainAddress } from "../src/evm-address.ts";
 import { startNode } from "../src/node.ts";
+import { startQuoteServer } from "../src/quote-server.ts";
+import type { QuoteService } from "../src/quote-service.ts";
 import { createTransaction } from "../src/tx.ts";
 import { newWallet, silentLogger, testConfig } from "./helpers.ts";
 
@@ -276,6 +281,169 @@ test("faucet enforces per-recipient cooldown", async () => {
     assert.equal(first.status, 202, JSON.stringify(first.body));
     const second = await postJson(`${base}/api/faucet`, { address: recipient.address });
     assert.equal(second.status, 429, JSON.stringify(second.body));
+  } finally {
+    await node.stop();
+  }
+});
+
+test("clientIp trusts forwarded headers only from loopback and configured proxies", () => {
+  const request = (remoteAddress: string, forwarded?: string): IncomingMessage =>
+    ({
+      socket: { remoteAddress },
+      headers: forwarded ? { "x-forwarded-for": forwarded } : {},
+    }) as unknown as IncomingMessage;
+  const previous = process.env.CHAIN_TRUSTED_PROXIES;
+
+  try {
+    delete process.env.CHAIN_TRUSTED_PROXIES;
+    assert.equal(clientIp(request("127.0.0.1", "203.0.113.7, 198.51.100.1")), "198.51.100.1");
+    assert.equal(clientIp(request("172.18.0.1", "203.0.113.7, 198.51.100.1")), "172.18.0.1");
+
+    process.env.CHAIN_TRUSTED_PROXIES = "172.18.0.1";
+    assert.equal(clientIp(request("172.18.0.1", "203.0.113.7, 198.51.100.1")), "198.51.100.1");
+    assert.equal(clientIp(request("::ffff:172.18.0.1", "198.51.100.2")), "198.51.100.2");
+    assert.equal(clientIp(request("10.1.2.3", "8.8.8.8")), "10.1.2.3");
+    assert.equal(clientIp(request("198.51.100.9", "203.0.113.7")), "198.51.100.9");
+  } finally {
+    if (previous === undefined) delete process.env.CHAIN_TRUSTED_PROXIES;
+    else process.env.CHAIN_TRUSTED_PROXIES = previous;
+  }
+});
+
+test("faucet rate limits proxied clients by the last X-Forwarded-For entry", async () => {
+  const wallet = newWallet();
+  const config = await testConfig({ mining: { enabled: false, minerKey: wallet.privateKey } });
+  config.rpc.faucetPrivateKey = wallet.privateKey;
+  config.genesis.allocations = [{ address: wallet.address, amount: "10000000000" }];
+  const node = await startNode({ config, mine: false, nodeId: "b0b0b0b0b0b0b0b0", log: silentLogger });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  const recipient = newWallet();
+  const other = newWallet();
+  try {
+    // Every attempt counts toward the IP limit, including ones refused by the recipient cooldown.
+    for (let i = 0; i < 60; i += 1) {
+      const res = await postJson(
+        `${base}/api/faucet`,
+        { address: recipient.address },
+        { "x-forwarded-for": "198.51.100.1" },
+      );
+      assert.equal(res.status, i === 0 ? 202 : 429, JSON.stringify(res.body));
+      if (i > 0) assert.equal((res.body as { code: string }).code, "faucet_cooldown");
+    }
+    // nginx appends the real client address, so a spoofed prefix is still the same bucket.
+    const limited = await postJson(
+      `${base}/api/faucet`,
+      { address: recipient.address },
+      { "x-forwarded-for": "203.0.113.7, 198.51.100.1" },
+    );
+    assert.equal(limited.status, 429, JSON.stringify(limited.body));
+    assert.equal((limited.body as { code: string }).code, "rate_limited");
+    assert.match(String((limited.body as { error: string }).error), /faucet rate limit exceeded/);
+
+    const differentClient = await postJson(
+      `${base}/api/faucet`,
+      { address: other.address },
+      { "x-forwarded-for": "198.51.100.2" },
+    );
+    assert.equal(differentClient.status, 202, JSON.stringify(differentClient.body));
+  } finally {
+    await node.stop();
+  }
+});
+
+test("write and quote rate limits key on the real proxied client", async () => {
+  const config = await testConfig({
+    fiat: { ...defaultConfig().fiat, enabled: true, rateLimitPerMinute: 1 },
+  });
+  config.rpc.mineEnabled = false;
+  const quoteService = {
+    quote: async () => {
+      throw new Error("quote service must not run for an invalid query");
+    },
+  } as unknown as QuoteService;
+  const node = await startNode({
+    config,
+    mine: false,
+    nodeId: "b1b1b1b1b1b1b1b1",
+    log: silentLogger,
+    quoteService,
+  });
+  const base = `http://127.0.0.1:${node.ports.rpc}`;
+  try {
+    // /api/tx shares the 120/min write limit; invalid bodies still count.
+    for (let i = 0; i < 120; i += 1) {
+      const res = await postJson(
+        `${base}/api/tx`,
+        {},
+        { "x-forwarded-for": `203.0.113.${i + 1}, 198.51.100.10` },
+      );
+      assert.equal(res.status, 400, JSON.stringify(res.body));
+    }
+    const txLimited = await postJson(
+      `${base}/api/tx`,
+      {},
+      { "x-forwarded-for": "203.0.113.250, 198.51.100.10" },
+    );
+    assert.equal(txLimited.status, 429, JSON.stringify(txLimited.body));
+    assert.equal((txLimited.body as { code: string }).code, "rate_limited");
+    const txOther = await postJson(
+      `${base}/api/tx`,
+      {},
+      { "x-forwarded-for": "203.0.113.251, 198.51.100.11" },
+    );
+    assert.equal(txOther.status, 400, JSON.stringify(txOther.body));
+
+    // /api/mine shares the same write limiter, with its own bucket per client IP.
+    for (let i = 0; i < 120; i += 1) {
+      const res = await postJson(
+        `${base}/api/mine`,
+        {},
+        { "x-forwarded-for": `203.0.113.${i + 1}, 198.51.100.12` },
+      );
+      assert.equal(res.status, 403, JSON.stringify(res.body));
+      assert.equal((res.body as { code: string }).code, "mining_disabled");
+    }
+    const mineLimited = await postJson(
+      `${base}/api/mine`,
+      {},
+      { "x-forwarded-for": "203.0.113.250, 198.51.100.12" },
+    );
+    assert.equal(mineLimited.status, 429, JSON.stringify(mineLimited.body));
+    assert.equal((mineLimited.body as { code: string }).code, "rate_limited");
+    const mineOther = await postJson(
+      `${base}/api/mine`,
+      {},
+      { "x-forwarded-for": "203.0.113.251, 198.51.100.13" },
+    );
+    assert.equal(mineOther.status, 403, JSON.stringify(mineOther.body));
+    assert.equal((mineOther.body as { code: string }).code, "mining_disabled");
+
+    // The quote guard has its own 1/min bucket for this test; malformed queries still count.
+    const quoteUrl = `${base}/api/fiat/quote?from=BTC&to=AUD&amount=1`;
+    const quote = (forwarded: string): Promise<Response> =>
+      fetch(quoteUrl, { headers: { "x-forwarded-for": forwarded } });
+    assert.equal((await quote("198.51.100.20")).status, 400);
+    const quoteLimited = await quote("203.0.113.7, 198.51.100.20");
+    assert.equal(quoteLimited.status, 429);
+    const quoteBody = (await quoteLimited.json()) as { code?: string; error?: string };
+    assert.equal(quoteBody.code, "rate_limited");
+    assert.match(quoteBody.error ?? "", /too many quote requests/);
+    assert.equal((await quote("203.0.113.8, 198.51.100.21")).status, 400);
+
+    // The standalone quote server shares the guard and must key on the same client IP.
+    const standalone = await startQuoteServer({ fiat: config.fiat, port: 0, service: quoteService });
+    try {
+      const standaloneUrl = `http://127.0.0.1:${standalone.port}/quote?from=BTC&to=AUD&amount=1`;
+      const standaloneQuote = (forwarded: string): Promise<Response> =>
+        fetch(standaloneUrl, { headers: { "x-forwarded-for": forwarded } });
+      assert.equal((await standaloneQuote("198.51.100.30")).status, 400);
+      const standaloneLimited = await standaloneQuote("203.0.113.9, 198.51.100.30");
+      assert.equal(standaloneLimited.status, 429);
+      assert.equal(((await standaloneLimited.json()) as { code?: string }).code, "rate_limited");
+      assert.equal((await standaloneQuote("203.0.113.10, 198.51.100.31")).status, 400);
+    } finally {
+      await standalone.stop();
+    }
   } finally {
     await node.stop();
   }
