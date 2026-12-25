@@ -62,5 +62,11 @@ Outputs:
 - `build/loveriver-fused-stack.tar.gz` — tarball with `loveriver-fused-stack/` at its root
 
 `check_fused_stack.py` extracts the tarball and runs the Fusion example, the
-fused status demo, ZipChain Python tests, Worker checks, PHP lint when `php` is
-on PATH, and selected chain tests from the extracted bundle.
+fused status demo, ZipChain Python tests, Worker checks, PHP lint on the shipped
+PHP files, and selected chain tests from the extracted bundle.
+
+PHP lint is optional for local checks: when `php` is not on PATH the lint is
+skipped with a note. The automated release check requires PHP: the release
+workflow installs the PHP CLI and runs the check with `--require-php`, so a
+missing PHP CLI fails the check. When `CI` or `GITHUB_ACTIONS` is set, PHP is
+required too. Set `PHP_BIN` to choose a specific PHP binary.

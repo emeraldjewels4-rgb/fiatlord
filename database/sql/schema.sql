@@ -19,7 +19,7 @@ CREATE TABLE cached_balance (
   PRIMARY KEY (origin_node)
 ) ENGINE=InnoDB;
 
--- accounts and settings: captured by the source and upserted by sink-mutable.json,
+-- accounts and settings: captured by the source and upserted by sink-<node>-mutable.json,
 -- but deliberately not defined here. Neither table's columns or key are recorded
 -- anywhere in this repository, both already exist on every node, and a guessed
 -- definition would be wrong on a fresh install while `CREATE TABLE IF NOT

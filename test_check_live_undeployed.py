@@ -68,7 +68,6 @@ class Host(http.server.BaseHTTPRequestHandler):
     version: dict = {}
     prices_ok = True
     cold_ok = True
-    cold_carried_age_ms = 20_000
 
     def log_message(self, *args) -> None:
         pass
@@ -93,11 +92,10 @@ class Host(http.server.BaseHTTPRequestHandler):
                     "ok": False, "diag": "cold", "source": "none",
                     "error": "price feed unavailable",
                 })
-            carried_at = now - self.cold_carried_age_ms
-            prices = {"btc": {"last": 1.0, "source": "carried", "carriedAt": carried_at}}
+            prices = {"btc": {"last": 1.0, "source": "carried", "carriedAt": now - 20_000}}
             return self.send_json(200, {
                 "ok": True, "prices": prices, "diag": "cold", "source": "stored",
-                "cleared": True, "ageMs": 20_000, "carriedAt": carried_at,
+                "cleared": True, "ageMs": 20_000, "carriedAt": now - 20_000,
                 "stored": {"present": True, "ageMs": 20_000}, "snapshot": {"state": "idle"},
             })
         if path == "/api/coinspot/prices":
@@ -117,17 +115,11 @@ def known_hub_version(**overrides) -> dict:
     return version
 
 
-def run_check(version: dict, *, prices_ok: bool = True, cold_ok: bool = True,
-              carried_age_ms: int = 20_000) -> tuple[int, str]:
-    """Run the real check against a local host that reports `version`.
-
-    `carried_age_ms` is how old the cold read's quote `carriedAt` is. The row's
-    own ageMs stays at 20 s, so a large value is a fresh row over frozen quotes.
-    """
+def run_check(version: dict, *, prices_ok: bool = True, cold_ok: bool = True) -> tuple[int, str]:
+    """Run the real check against a local host that reports `version`."""
     Host.version = version
     Host.prices_ok = prices_ok
     Host.cold_ok = cold_ok
-    Host.cold_carried_age_ms = carried_age_ms
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -156,7 +148,6 @@ def run_local_check(data: pathlib.Path, backups: pathlib.Path,
     Host.version = {"ok": True, "worker": KNOWN_WORKER, "assets": KNOWN_ASSETS, "db": "bound"}
     Host.prices_ok = True
     Host.cold_ok = True
-    Host.cold_carried_age_ms = 20_000
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -225,9 +216,6 @@ def test_a_backup_that_restores_passes_the_local_checks():
         assert rc == 4, "expected the exception exit, got %d:\n%s" % (rc, out)
         assert "check(s) failed" not in out, out
         assert "its price row reads back" in out, out
-        # A setting that is absent is skipped by name, not silently ignored.
-        assert "BACKUP_COPY_DIR is not set" in out, out
-        assert "LIVE_CHECK_TIMER_UNIT is empty or unset" in out, out
         assert ("restore loveriver-entangle-20261212T060000.db (0.0 MB) -> 1 quote(s)"
                 in out), out
         # The backup is read where it lies, so nothing is written beside it.
@@ -281,6 +269,7 @@ def run_live_check_with_git(root: pathlib.Path, git_script: str,
         "LIVE_CHECK_GIT_TIMEOUT": git_timeout,
         "LOVERIVER_ENTANGLE_DATA_DIR": str(data),
         "LIVE_CHECK_SLACK_WEBHOOK": "",
+        "LIVE_CHECK_HEARTBEAT_URL": "",
         "LIVE_CHECK_DISPATCH_TOKEN": "",
     })
     started = time.monotonic()
@@ -635,14 +624,6 @@ def test_known_hub_build_still_fails_when_the_cold_read_does_not_answer():
     assert "cold read answers 200" in out, out
 
 
-def test_a_fresh_row_with_frozen_prices_fails_the_cold_read():
-    """A dead upstream can keep fetched_at fresh while the quotes stop moving."""
-    rc, out = run_check(known_hub_version(), carried_age_ms=20 * 60_000)
-    assert rc == 1, "expected a failure, got exit %d:\n%s" % (rc, out)
-    assert "cold read quotes are inside the five-minute window" in out, out
-    assert "oldest carriedAt" in out, out
-
-
 def test_known_worker_with_a_different_page_is_not_exempt():
     """The documented pair is exact; a different page stays an unknown build."""
     rc, out = run_check(known_hub_version(assets=PAGE_ID))
@@ -660,7 +641,6 @@ if __name__ == "__main__":
         test_known_hub_build_without_its_binding_stays_a_failure()
         test_known_hub_build_still_fails_when_prices_do_not_answer()
         test_known_hub_build_still_fails_when_the_cold_read_does_not_answer()
-        test_a_fresh_row_with_frozen_prices_fails_the_cold_read()
         test_known_worker_with_a_different_page_is_not_exempt()
         test_a_backup_that_restores_passes_the_local_checks()
         test_a_backup_that_cannot_restore_fails_the_local_checks()

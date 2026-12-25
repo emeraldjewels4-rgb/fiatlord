@@ -1,0 +1,25 @@
+{
+  "name": "source-mariadb-x10",
+  "config": {
+    "connector.class": "io.debezium.connector.mysql.MySqlConnector",
+    "tasks.max": "1",
+    "database.hostname": "HOST",
+    "database.port": 3306,
+    "database.user": "scan",
+    "database.password": "PLACEHOLDER",
+    "decimal.handling.mode": "string",
+    "database.server.id": "10010",
+    "database.include.list": "fiatgodx_scan",
+    "table.include.list": "fiatgodx_scan.ledger_entries,fiatgodx_scan.cached_balance,fiatgodx_scan.accounts,fiatgodx_scan.settings",
+    "topic.prefix": "fiatgodx.x10",
+    "tombstones.on.delete": "false",
+    "schema.history.internal.kafka.bootstrap.servers": "localhost:9072",
+    "schema.history.internal.kafka.topic": "schema-changes.fiatgodx.x10",
+    "transforms": "filterOrigin",
+    "transforms.filterOrigin.type": "org.apache.kafka.connect.transforms.Filter",
+    "transforms.filterOrigin.predicate": "isOtherOrigin",
+    "predicates": "isOtherOrigin",
+    "predicates.isOtherOrigin.type": "org.fiatgodx.kafka.connect.OriginNodePredicate",
+    "predicates.isOtherOrigin.origin.node": "x10"
+  }
+}

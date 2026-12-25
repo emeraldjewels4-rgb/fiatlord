@@ -36,7 +36,7 @@ APPLIED_AT = {}
 def record_identity(table, fields, key=None):
     """Stable per-row guard key.
 
-    The record key is the row's primary key (`sink-mutable.json` uses
+    The record key is the row's primary key (`sink-<node>-mutable.json` uses
     `pk.mode: record_key`). Without one, fall back to the first column, which
     is the key this applier already upserts on.
     """

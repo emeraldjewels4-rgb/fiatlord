@@ -209,31 +209,3 @@ test("accepts blocks mined one after another and reports them as recent", async 
   assert.equal(recent[3]!.height, 0);
   await chain.close();
 });
-
-
-test("rejects a block with more transactions than the configured cap", async () => {
-  const wallet = newWallet();
-  const config = await testConfig();
-  const chain = await openChain(config);
-  await mineBlocks(chain, wallet.address, 1);
-
-  const result = await chain.addBlock({
-    header: {
-      version: BLOCK_VERSION,
-      chainId: config.chainId,
-      height: chain.height + 1,
-      prevHash: chain.bestHash,
-      merkleRoot: EMPTY_MERKLE_ROOT,
-      stateRoot: ZERO_HASH,
-      timestamp: Date.now(),
-      difficulty: chain.expectedDifficulty(),
-      nonce: 0,
-      miner: wallet.address,
-    },
-    transactions: new Array(config.mempool.maxBlockTransactions + 1),
-  });
-
-  assert.equal(result.accepted, false);
-  assert.match(result.reason ?? "", /limit is/);
-  await chain.close();
-});

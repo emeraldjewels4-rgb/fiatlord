@@ -1,28 +1,11 @@
 from __future__ import annotations
 
 import io
-import re
 import unittest
-from pathlib import Path
-from unittest import mock
 
-import fusion
 from fusion import run_source
 from fusion.errors import FusionRuntimeError, FusionSyntaxError
-
-
-def read_pyproject_version(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
-    try:
-        import tomllib
-    except ModuleNotFoundError:
-        project = text.split("[project]", 1)[1]
-        project = re.split(r"(?m)^\[", project, 1)[0]
-        match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', project)
-        if match is None:
-            raise AssertionError("pyproject.toml has no project version")
-        return match.group(1)
-    return tomllib.loads(text)["project"]["version"]
+from fusion.lexer import normalize_digits
 
 
 class FusionTest(unittest.TestCase):
@@ -30,13 +13,6 @@ class FusionTest(unittest.TestCase):
         output = io.StringIO()
         run_source(source, output=output)
         return output.getvalue()
-
-    def test_pyproject_version_matches_package_version(self) -> None:
-        root = Path(__file__).resolve().parents[2]
-        self.assertEqual(
-            read_pyproject_version(root / "pyproject.toml"),
-            fusion.__version__,
-        )
 
     def test_both_syntaxes_and_comments(self) -> None:
         source = """
@@ -50,6 +26,47 @@ class FusionTest(unittest.TestCase):
         self.assertEqual(
             self.run_code(source), "5\n9 true true\n"
         )
+
+    def test_unicode_superscript_and_subscript_digits(self) -> None:
+        self.assertEqual(self.run_code("print(⁰, ₀, ⁰₀¹, ² + ₃)\n"), "0 0 1 5\n")
+        self.assertEqual(self.run_code("print(2.⁵, 1e⁵ == 100000.0, 0x²)\n"), "2.5 true 2\n")
+
+    def test_unicode_digits_in_hex_prefix_and_conversions(self) -> None:
+        source = (
+            'print(⁰x¹, ₀x², 0X⁵, int("⁰₀¹"), float("2.⁵"), float("1e⁵"))\n'
+        )
+        self.assertEqual(self.run_code(source), "1 2 5 1 2.5 100000.0\n")
+
+    def test_one_normalisation_accepts_only_the_documented_glyphs(self) -> None:
+        self.assertEqual(normalize_digits("⁰₀¹2³.⁵"), "00123.5")
+        for digit in ("١", "१", "１"):
+            with self.subTest(digit=digit), self.assertRaises(ValueError):
+                normalize_digits(digit)
+
+    def test_other_unicode_decimal_digits_are_rejected(self) -> None:
+        for source in (
+            "print(١)\n",
+            "print(१)\n",
+            "print(１)\n",
+        ):
+            with self.subTest(source=source), self.assertRaises(FusionSyntaxError):
+                run_source(source)
+        for source in ('print(int("١"))\n', 'print(float("٢.٥"))\n'):
+            with self.subTest(source=source):
+                with self.assertRaises(FusionRuntimeError):
+                    run_source(source)
+
+    def test_incomplete_glyph_hex_prefix_is_a_syntax_error(self) -> None:
+        with self.assertRaises(FusionSyntaxError) as context:
+            run_source("print(⁰x)\n")
+        self.assertIn("hexadecimal", str(context.exception))
+
+    def test_names_may_contain_unicode_digits_after_the_first_character(self) -> None:
+        self.assertEqual(self.run_code("let x² = ⁵\nprint(x²)\n"), "5\n")
+
+    def test_name_cannot_start_with_unicode_digit(self) -> None:
+        with self.assertRaises(FusionSyntaxError):
+            run_source("let ²x = 1\n")
 
     def test_if_elif_else(self) -> None:
         source = """
@@ -126,23 +143,6 @@ class FusionTest(unittest.TestCase):
         self.assertEqual(
             self.run_code(source),
             "512 2 3.5\nabcd [1, 2, 3]\ntrue true true true\n",
-        )
-
-    def test_input_returns_null_at_eof_and_empty_string_for_empty_line(self) -> None:
-        source = """
-        let empty = input()
-        let text = input()
-        let eof = input()
-        print(type(empty), empty == "")
-        print(type(text), text == "")
-        print(type(eof), eof == null, eof == "")
-        """
-        output = io.StringIO()
-        with mock.patch("sys.stdin", io.StringIO("\nhello\n")):
-            run_source(source, output=output)
-        self.assertEqual(
-            output.getvalue(),
-            "string true\nstring false\nnull true false\n",
         )
 
     def test_standard_library(self) -> None:

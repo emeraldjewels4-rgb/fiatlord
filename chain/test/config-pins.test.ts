@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Chain } from "../src/chain.ts";
+import { loadConfig } from "../src/config.ts";
+import { silentLogger } from "../src/log.ts";
+
+const REPO_ROOT = join(import.meta.dirname, "..", "..");
+const CONFIG_PATH = join(REPO_ROOT, "chain", "chain.config.json");
+const ZERO_HASH = "0".repeat(64);
+// The fused stack bundle leaves out files such as .github/workflows. When the
+// bundle check sets this root, pinned files missing from the bundle are read
+// from that checkout instead.
+const FALLBACK_ROOT = process.env.CONFIG_PINS_FALLBACK_ROOT ?? null;
+
+/**
+ * Files that pin the shipped chain config's SHA-256 and/or its genesis hash.
+ * Windows scripts, the Windows install workflow and the deploy docs must all
+ * agree with chain/chain.config.json; a stale pin fails this test in CI.
+ */
+const PINNED: Array<{ path: string; needs: { configSha?: boolean; genesisHash?: boolean } }> = [
+  { path: ".github/workflows/windows-install.yml", needs: { configSha: true, genesisHash: true } },
+  { path: "chain/deploy/windows/watchdog.ps1", needs: { configSha: true, genesisHash: true } },
+  { path: "chain/deploy/windows/install-service.ps1", needs: { configSha: true, genesisHash: true } },
+  { path: "chain/deploy/windows/watchdog.tests.ps1", needs: { configSha: true, genesisHash: true } },
+  { path: "chain/deploy/windows/README.md", needs: { configSha: true, genesisHash: true } },
+  { path: "chain/deploy/windows/build-installer.sh", needs: { configSha: true, genesisHash: true } },
+  { path: "chain/deploy/LAUNCH.md", needs: { genesisHash: true } },
+  { path: "chain/deploy/seed-preflight.sh", needs: { genesisHash: true } },
+];
+
+function readPinned(root: string, path: string): string | null {
+  try {
+    return readFileSync(join(root, path), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function shippedGenesisHash(): Promise<string> {
+  const config = loadConfig(CONFIG_PATH, {});
+  config.dataDir = mkdtempSync(join(tmpdir(), "config-pins-"));
+  config.p2p.port = 0;
+  config.rpc.port = 0;
+  const chain = await Chain.open(config, { log: silentLogger });
+  try {
+    return chain.genesisHash;
+  } finally {
+    await chain.close();
+    rmSync(config.dataDir, { recursive: true, force: true });
+  }
+}
+
+test("deploy files pin the shipped config SHA-256 and genesis hash", async (t) => {
+  const configSha = createHash("sha256").update(readFileSync(CONFIG_PATH)).digest("hex");
+  const genesisHash = await shippedGenesisHash();
+  const allowed = new Set([configSha, genesisHash]);
+  const skipped: string[] = [];
+
+  for (const { path, needs } of PINNED) {
+    let text = readPinned(REPO_ROOT, path);
+    if (text === null && FALLBACK_ROOT) text = readPinned(FALLBACK_ROOT, path);
+    if (text === null) {
+      if (FALLBACK_ROOT) {
+        skipped.push(path);
+        continue;
+      }
+      assert.fail(`${path} is missing`);
+    }
+    const hashes = [...new Set(text.match(/\b[0-9a-f]{64}\b/g) ?? [])].filter((hash) => hash !== ZERO_HASH);
+    const stale = hashes.filter((hash) => !allowed.has(hash));
+    assert.deepEqual(
+      stale,
+      [],
+      `${path} pins stale hash(es); update them to config ${configSha} and genesis ${genesisHash}`,
+    );
+    if (needs.configSha) {
+      assert.ok(hashes.includes(configSha), `${path} must pin the shipped config SHA-256 ${configSha}`);
+    }
+    if (needs.genesisHash) {
+      assert.ok(hashes.includes(genesisHash), `${path} must pin the shipped genesis hash ${genesisHash}`);
+    }
+  }
+  if (skipped.length > 0) t.diagnostic(`pinned files not found in bundle or checkout: ${skipped.join(", ")}`);
+});

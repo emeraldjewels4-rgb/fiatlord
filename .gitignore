@@ -15,6 +15,7 @@
 !/check_sources.py
 !/package.json
 !/package-lock.json
+!/hardhat.config.js
 !/web9999.spec.mjs
 !/mining.spec.mjs
 !/playwright.config.mjs
@@ -22,6 +23,8 @@
 # Fee-consolidation source only; wallet records, keys and generated plans stay ignored.
 !/.scripts/
 !/.scripts/apply-receiving-representations.cjs
+!/.scripts/check-deploy-secrets.cjs
+!/.scripts/check-deploy-secrets.test.cjs
 !/.scripts/readiness.test.cjs
 
 # CI.
@@ -34,8 +37,6 @@
 !/.github/workflows/chain-ci.yml
 !/.github/workflows/contracts-ci.yml
 !/.github/workflows/ci.yml
-!/.github/workflows/vps-deploy.yml
-!/.github/workflows/release.yml
 !/.husky/
 !/.husky/**
 
@@ -61,27 +62,7 @@
 !/build/patch_shell.py
 !/build/check_live_host.py
 !/build/live-host.json
-!/build/make_fused_stack_bundle.py
-!/build/check_fused_stack.py
 !/build/site-loveriver-entangle.worker.bundle.js
-
-# ZipChain nodes: the Python node, the Worker, the PHP node, and the admin
-# templates that php-node.check.mjs runs.
-!/zipchain/
-!/zipchain/**
-/zipchain/__pycache__/
-/zipchain/**/__pycache__/
-/zipchain/**/*.pyc
-!/zipchain-worker/
-!/zipchain-worker/**
-!/scripts/
-!/scripts/templates/
-!/scripts/templates/**
-!/deploy/
-!/deploy/x10hosting/
-!/deploy/x10hosting/api/
-!/deploy/x10hosting/api/zipchain/
-!/deploy/x10hosting/api/zipchain/**
 
 # Staged site inputs (only what index.html references).
 !/build/web/ads.html
@@ -104,8 +85,11 @@
 !/x10_agent.py
 !/x10_deploy.py
 !/x10_fuse.py
+!/x10_provenance.py
+!/x10_rebuild_records.py
 !/test_x10_ai_review.py
 !/test_x10_agent.py
+!/test_x10_fuse_provenance.py
 # The live check's own regression test: it drives build/check_live.py against a
 # local host, so it belongs with the check rather than with the pipeline tests.
 !/test_check_live_undeployed.py
@@ -125,14 +109,6 @@
 /fusion/**/*.pyc
 /fusion/native/managed/*/bin/
 /fusion/native/managed/*/obj/
-
-# ByteOS: one Fusion source image, its docs and installers for POSIX shells,
-# PowerShell and Windows. Installed copies and compiled .fbc files stay out.
-!/os/
-!/os/**
-/os/__pycache__/
-/os/byteos.fusion
-/os/byteos.fbc
 
 # The chain: a self-contained Node project with its own lockfile, tests and
 # deploy files. It has no runtime dependencies, but node_modules, chain data,
@@ -170,12 +146,27 @@
 !/contracts/Solidarity.sol
 !/contracts/Solidarity.build.json
 !/contracts/build.cjs
+!/contracts/build-record.cjs
 !/contracts/build-solidarity.cjs
+!/contracts/deploy-metakakoon.cjs
+!/contracts/metakakoon-constructor-values.json
+!/contracts/preflight-mainnet.cjs
+!/contracts/deploy-mainnet-asset-tokens.cjs
+!/contracts/AssetToken.sol
+!/contracts/AssetToken.build.json
+!/contracts/build-asset-token.cjs
+!/contracts/mainnet-asset-tokens.dry-run.json
 !/contracts/package.json
 !/contracts/package-lock.json
 !/contracts/test/
+!/contracts/checks/
+!/contracts/checks/asset-token-build.test.cjs
 !/contracts/test/cycle.test.cjs
 !/contracts/test/solidarity.test.cjs
+!/contracts/test/deploy-metakakoon.test.cjs
+!/contracts/test/preflight-mainnet.test.cjs
+!/contracts/test/deploy-mainnet-asset-tokens.test.cjs
+!/contracts/test/asset-token.test.cjs
 #!/contracts/cycle.test.cjs
 !/contracts/immut2.js
 !/contracts/immut5.js

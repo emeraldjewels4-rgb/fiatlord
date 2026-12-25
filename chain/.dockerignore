@@ -7,3 +7,4 @@ deploy
 .dockerignore
 Dockerfile
 README.md
+package-lock.json

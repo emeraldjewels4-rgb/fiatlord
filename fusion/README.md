@@ -33,14 +33,6 @@ python -m pip install -e .
 fusion fusion/examples/hello.fusion
 ```
 
-The same package installs the `byteos` console command and includes the ByteOS
-image as package data:
-
-```bash
-byteos
-byteos --state ~/.byteos.state
-```
-
 ## One source, several targets
 
 The interpreter stays dependency-free. A bytecode subset can be compiled to
@@ -117,8 +109,8 @@ install or invoke a toolchain for each language.
 The small native runners live in `fusion/native/`:
 
 - `fusion/native/cpp/` — standalone C++17 runner, CMake project
-- `fusion/native/managed/` — shared C# bytecode VM plus the C# entry point,
-  targeting .NET 8
+- `fusion/native/managed/` — shared C# bytecode VM plus C# and Visual Basic
+  entry points targeting .NET 8
 
 The native runners and the Bun runner implement the same FUS2 contract,
 including the instruction limit, and print `42` for `build/polyglot/program.fbc`
@@ -131,43 +123,17 @@ build/fusion-bytecode-cpp.exe build/polyglot/program.fbc
 dotnet build fusion/native/managed/CSharp/Fusion.Bytecode.CSharp.csproj -c Release
 dotnet fusion/native/managed/CSharp/bin/Release/net8.0/Fusion.Bytecode.CSharp.dll build/polyglot/program.fbc
 
+dotnet build fusion/native/managed/VisualBasic/Fusion.Bytecode.VisualBasic.vbproj -c Release
+dotnet fusion/native/managed/VisualBasic/bin/Release/net8.0/Fusion.Bytecode.VisualBasic.dll build/polyglot/program.fbc
+
 bun fusion/js/fus1-vm.ts build/polyglot/program.fbc
 ```
-
-
-### Desktop and phone runners
-
-The release workflow builds a portable Linux x64 archive and a Windows x64
-ZIP. Extract the archive into a new directory. Run
-`./fusion-runner hello.fbc` on Linux or `.\fusion-runner.exe hello.fbc`
-in PowerShell. Both should print `42`. Use `byteos.fbc` to boot ByteOS.
-
-To upgrade, extract the newer runner beside the old one, open an existing
-`.fbc` with it, and switch to the new executable after checking its output.
-The runner accepts legacy FUS1 and FUS2 version 1 files. A future format
-version requires a runner that implements it. To upgrade a program, compile
-its Fusion source with `fusion program.fusion --emit-bytecode program.fbc`
-and open that file with the runner.
-
-The Android and iOS projects in `fusion/native/mobile` use the shared .NET
-runner. Enter any program input, then tap **Open and run a bytecode file** and
-choose a local `.fbc`. Picking a newer file runs that version. The release
-workflow builds an Android ARM64 debug app and an iOS ARM64 simulator app.
-Public device builds require the publisher's registered application IDs,
-signing configuration and increasing build numbers. The debug ID is for local
-testing only.
 
 `fusion/examples/quantum.fusion` is a classical state-vector simulation of a
 Bell circuit. It uses only the normal Fusion interpreter and does not claim to
 run on quantum hardware. `fusion/examples/green_dragon.fusion` is a
 deterministic Green Dragon text-adventure demo that exercises functions,
 objects, loops and string building without input or randomness.
-
-`fusion/examples/byteos.fusion` is ByteOS, a small Windows-and-Linux-style
-operating system image that compiles to FUS2 bytecode and runs on the Fusion VM.
-Install it as a `byteos` command on Linux, macOS, PowerShell or Windows with
-`os/install.sh`, `os/install.ps1` or `os/install.cmd`. Use `byteos --state FILE`
-to keep its virtual filesystem between sessions; see `os/README.md`.
 
 ## Bun, elliptic and optional GPT drafting
 
@@ -187,7 +153,7 @@ message, verifies it, and prints only the public key. It never writes a key.
 The polyglot emitters write source for C++, C#, Visual Basic, Rust,
 Node/JavaScript, TypeScript, Python, Swift, Kotlin, Java, Ruby, and Go. Bun is
 available here. GCC and the .NET 8
-SDK were installed temporarily to verify the C++ and C# runners,
+SDK were installed temporarily to verify the C++, C#, and Visual Basic runners,
 then removed. The Rust, Java, Ruby, and Go files are generated source, not
 tested builds.
 
@@ -239,6 +205,17 @@ if report.total > 20 && report.values.length == 3 {
 - objects: `{ name: "Ada", scores: [7, 8] }`
 - functions: declarations and anonymous `fn(x) { ... }` expressions
 
+Number literals accept ASCII digits `0-9`, Unicode superscripts
+`⁰¹²³⁴⁵⁶⁷⁸⁹` and Unicode subscripts `₀₁₂₃₄₅₆₇₈₉`. Other Unicode decimal
+digits, such as `١` or `१`, are rejected. One shared normalisation function
+maps the accepted glyphs to ASCII for number literals, the hex prefix `0x` or
+`0X` (so `⁰x²` and `₀x²` are hex), and the `int()` and `float()` builtins on
+strings (so `int("⁰₀¹")` is `1` and `float("2.⁵")` is `2.5`). Names may
+include these glyphs after the first character, as in `x²`. FUS2 bytecode still
+supports only signed 32-bit integers, so decimal literals stay in the
+interpreter. The glossary `DECIMALS` section is text data, not a bytecode number
+type.
+
 Arrays and objects are mutable. Strings are immutable. Negative indexes read
 from the end, Python-style. Arrays and strings expose `.length`; object members
 are read and written with dots (`user.name`) or brackets (`user["name"]`).
@@ -289,7 +266,6 @@ defined.
 | `upper`, `lower`, `trim` | string helpers |
 | `abs`, `min`, `max`, `sum`, `sqrt`, `floor`, `ceil` | numeric helpers |
 | `slice(value, start[, end])` | substring or sub-list |
-| `input([prompt])` | read a line of text from standard input; returns `null` at end of input and `""` for an empty line |
 
 ## Solidarity glossary
 
@@ -307,6 +283,19 @@ the new creation and runtime hashes in `contracts/Solidarity.build.json`. The
 test suite fails while the generated files or the recorded hashes do not match
 the data file.
 
+The glossary exports `VERSION`, `NUMBERS`, `SHAPES`, `DECIMALS` and `LEXICON`.
+`NUMBERS` joins the explicit `symbol` and `value` pairs in `data.numbers`, such
+as `⁰ = 0` and `¹ = 000000`. `DECIMALS` maps names such as `two point five` to
+`2.5`.
+
+The contract also has structured getters that do not need ` = ` splitting:
+`numberEntries()`, `decimalEntries()`, `unitEntries()`, `shapeEntries()` and
+`lexiconGroups()` return the same entries in the same order.
+
+The generator rejects unknown or duplicate number symbols, number values
+that are not digit strings, decimal values that are not finite decimal strings,
+and names that are empty, padded, multi-line or contain ` = `.
+
 ## Limits
 
 This is an interpreter for experiments, not a production language:
@@ -317,9 +306,9 @@ This is an interpreter for experiments, not a production language:
 - no garbage-collection concerns beyond Python's own
 - interpreter runtime errors carry no line numbers; bytecode errors do
 - recursion depth and `range()` size are bounded only by Python
-- bytecode supports i32 values, UTF-8 strings, arrays, objects, `null`,
-  `abs`/`min`/`max`, and `for ... in range(...)`; booleans, closures and float
-  math stay in the interpreter
+- bytecode supports only i32 values, UTF-8 strings, `abs`/`min`/`max`, and
+  `for ... in range(...)`; arrays, objects, closures and float math stay in
+  the interpreter
 - there is no WebAssembly target and no self-hosting milestone yet
 - the language server publishes syntax diagnostics only; completion, hover and
   go-to-definition are not implemented

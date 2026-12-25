@@ -30,7 +30,7 @@ ALTER TABLE IF EXISTS settings
 --   UPDATE accounts SET deleted_at = NOW() WHERE ...;
 --
 -- that is, data, carried to every node by the upsert sink (`insert.mode:
--- upsert`, `pk.mode: record_key` in deploy/connectors/sink-mutable.json) like
+-- upsert`, `pk.mode: record_key` in deploy/connectors/sink-<node>-mutable.json) like
 -- any other value change. A hard DELETE is not carried: the source connector's
 -- `transforms.unwrap.delete.handling.mode` is `drop` and it sets no
 -- `delete.enabled`, so a delete event never reaches the sink and the row simply
@@ -86,7 +86,7 @@ ALTER TABLE IF EXISTS settings
 --
 -- Why revive rather than release the key:
 --
---   * The stack already upserts. sink-mutable.json runs `insert.mode: upsert`,
+--   * The stack already upserts. sink-<node>-mutable.json runs `insert.mode: upsert`,
 --     and scripts/apply_consumer.py applies the mutable tables with INSERT ...
 --     ON DUPLICATE KEY UPDATE over every column it is given -- that is, every
 --     column not in IMMUTABLE_COLUMNS (`origin_node`, `created_at`), so
@@ -131,9 +131,10 @@ ALTER TABLE IF EXISTS settings
 --   * Debezium captures a generated column as an ordinary field and the sink
 --     then names it in its INSERT, which MariaDB refuses with 1906 ("value
 --     specified for generated column ... has been ignored"), so the task would
---     stop. Add the column to the source connector's existing RemoveField
---     `transforms.dropOrigin.spec` (currently `origin_node`) so neither sink
---     sees it.
+--     stop. Exclude the generated column from the source record with a
+--     ReplaceField transform or a column include/exclude setting so neither
+--     sink sees it. Do not touch origin_node: the source keeps it and filters
+--     other origins through OriginNodePredicate.
 --
 -- Rejected, both tested:
 --

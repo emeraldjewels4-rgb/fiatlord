@@ -306,6 +306,12 @@ CHAIN_MINER_KEY=${CONF_DIR}/miner.json
 CHAIN_LOG_LEVEL=info
 CHAIN_FEES_DIR=${FEE_DIR}
 CHAIN_FEE_BURN_EVM_RPC=https://robinhood-mainnet.gateway.tatum.io
+# Fiat quotes: the shipped chain.config.json sets fiat.enabled true. Set
+# CHAIN_FIAT_ENABLED=0 to turn the node's fiat endpoints off.
+CHAIN_FIAT_ENABLED=1
+# Fee-bearing LI.FI quotes need LIFI_INTEGRATOR set to the desk's verified
+# integrator id. Without it those quotes fail closed with lifi_integrator_missing.
+# LIFI_INTEGRATOR=
 EOF
   chmod 600 "${ENV_FILE}"
   chown root:root "${ENV_FILE}"

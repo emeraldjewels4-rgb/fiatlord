@@ -176,18 +176,6 @@ if [ -n "$copy_dir" ]; then
   # Keep the mirror small too: without this the daily timer fills the share and
   # the copy stops. Only the files this script names are pruned, and only in
   # the top directory; anything else on the share is left alone.
-  #
-  # Edge cases handled:
-  #   - Exactly 5 or fewer files: tail -n +6 produces no output, nothing pruned.
-  #   - The just-copied file is always the newest (sorted first), so it never
-  #     appears in the tail -n +6 list. The [ "$old" = "$copy_name" ] guard is
-  #     redundant but harmless.
-  #   - A concurrent backup (protected by flock above) cannot overlap pruning.
-  #   - Files not matching loveriver-entangle-*.db are never touched.
-  #   - If the copy fails, the script exits before reaching this point, so no
-  #     stale mirror pruning happens on a failed copy.
-  #   - The while loop runs in a subshell (piped from find|sort|tail), so no
-  #     variables set inside it leak out. Only rm -f is called, which is safe.
   find "$copy_dir" -maxdepth 1 -name 'loveriver-entangle-*.db' -printf '%f\n' \
     | sort -r \
     | tail -n +6 \
@@ -200,18 +188,6 @@ fi
 # Keep the last 5 backups; remove older ones by timestamp name. The copy above
 # comes first, so pruning can never take the backup this run just took before it
 # reaches the mirror, and the fresh file is never a prune target.
-#
-# Edge cases handled:
-#   - Exactly 5 or fewer files: tail -n +6 produces no output, nothing pruned.
-#   - The just-created backup is always the newest (sorted first), so it never
-#     appears in the tail -n +6 list. The guard is redundant but harmless.
-#   - flock (above) serialises concurrent runs, so two prunes cannot overlap.
-#   - The .part file is never pruned (glob is *.db, not *.part).
-#   - If the backup or copy fails, the script exits before this point (set -e),
-#     so no pruning happens on a failed backup.
-#   - The while loop runs in a subshell (piped from find|sort|tail), so no
-#     variables leak. Only rm -f is called, which is safe even if a file
-#     disappeared between find and rm.
 find "$backup_dir" -name 'loveriver-entangle-*.db' -printf '%f\n' \
   | sort -r \
   | tail -n +6 \

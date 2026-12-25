@@ -5,9 +5,16 @@
 
 The check uses the shipped artefact, not the repo tree. Exit 0 means every
 focused check passed from the extracted bundle.
+
+PHP lint runs on every shipped PHP file. Local checks keep PHP optional: when
+the PHP CLI is missing the lint is skipped with a note. The automated release
+check requires PHP: in CI (CI or GITHUB_ACTIONS is set) or with --require-php,
+a missing PHP CLI fails the check. Set PHP_BIN to use a specific PHP binary.
 """
 from __future__ import annotations
 
+import argparse
+import os
 import pathlib
 import shutil
 import subprocess
@@ -20,6 +27,52 @@ TARBALL = ROOT / "build" / "loveriver-fused-stack.tar.gz"
 ARCNAME = "loveriver-fused-stack"
 
 failures: list[str] = []
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Check the fused stack bundle.")
+    parser.add_argument(
+        "--require-php",
+        action="store_true",
+        help="fail when the PHP CLI is missing; the automated release check passes this",
+    )
+    return parser.parse_args(argv)
+
+
+def in_ci() -> bool:
+    for name in ("CI", "GITHUB_ACTIONS"):
+        value = os.environ.get(name, "").strip().lower()
+        if value and value not in ("0", "false", "no", "off"):
+            return True
+    return False
+
+
+def php_binary() -> str | None:
+    php = os.environ.get("PHP_BIN") or shutil.which("php")
+    if php and shutil.which(php) is None and not pathlib.Path(php).is_file():
+        return None
+    return php
+
+
+def lint_php(base: pathlib.Path, require_php: bool) -> None:
+    php = php_binary()
+    if not php:
+        message = "php CLI not found on PATH; install php-cli or set PHP_BIN"
+        if require_php:
+            fail("php lint", message)
+        else:
+            print(f"skip php lint ({message}; local checks keep PHP optional)", flush=True)
+        return
+    php_files = sorted(list(base.glob("deploy/x10hosting/api/zipchain/**/*.php")) + list(base.glob("scripts/templates/*.php")))
+    bad = []
+    for path in php_files:
+        done = subprocess.run([php, "-l", str(path)], capture_output=True, text=True)
+        if done.returncode != 0:
+            bad.append(done.stdout + done.stderr)
+    if bad:
+        fail("php lint", "\n".join(bad))
+    else:
+        ok(f"php lint ({len(php_files)} files)")
 
 
 def ok(message: str) -> None:
@@ -43,7 +96,9 @@ def run(label: str, args: list[str], cwd: pathlib.Path, stdin: str | None = None
     return done
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    require_php = args.require_php or in_ci()
     built = subprocess.run(
         [sys.executable, str(ROOT / "build" / "make_fused_stack_bundle.py")],
         cwd=ROOT, capture_output=True, text=True,
@@ -99,26 +154,24 @@ def main() -> int:
         if deps.is_dir() and not (chain / "node_modules").exists():
             (chain / "node_modules").symlink_to(deps, target_is_directory=True)
             print("note chain dependencies linked from the checkout", flush=True)
+        chain_env = os.environ.copy()
+        chain_env["CONFIG_PINS_FALLBACK_ROOT"] = str(ROOT)
         run(
-            "chain coins/config/state tests",
-            ["node", "--test", "--test-concurrency=1", "test/coins.test.ts", "test/config.test.ts", "test/state.test.ts"],
+            "chain coins/config/state/pin tests",
+            [
+                "node",
+                "--test",
+                "--test-concurrency=1",
+                "test/coins.test.ts",
+                "test/config.test.ts",
+                "test/state.test.ts",
+                "test/config-pins.test.ts",
+            ],
             chain,
+            env=chain_env,
         )
 
-        php = shutil.which("php")
-        if php:
-            php_files = sorted(list(base.glob("deploy/x10hosting/api/zipchain/**/*.php")) + list(base.glob("scripts/templates/*.php")))
-            bad = []
-            for path in php_files:
-                done = subprocess.run([php, "-l", str(path)], capture_output=True, text=True)
-                if done.returncode != 0:
-                    bad.append(done.stdout + done.stderr)
-            if bad:
-                fail("php lint", "\n".join(bad))
-            else:
-                ok(f"php lint ({len(php_files)} files)")
-        else:
-            print("skip php lint (php not on PATH)", flush=True)
+        lint_php(base, require_php)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
 

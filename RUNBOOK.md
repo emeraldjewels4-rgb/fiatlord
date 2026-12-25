@@ -1067,8 +1067,7 @@ Disabling or removing the timer stops every run, so only the outside heartbeat
 notices. A run that does happen - by hand, or after the schedule is put back -
 reads the unit's own state and fails when it is not `enabled` and `active`, the
 same way it fails on a backup that is too old. `LIVE_CHECK_TIMER_UNIT` names
-another unit. Leave it out to use the default; an empty value fails the run,
-because empty used to switch the timer check off without a word.
+another unit; an empty value skips that check.
 
 That script:
 
@@ -1086,13 +1085,12 @@ That script:
 4. when `LIVE_CHECK_DISPATCH_TOKEN` is set in `/etc/loveriver-entangle.env`, asks
    GitHub to run the workflow too, so Actions records the run and its summary;
 5. when the check could not run (no git, timeout, python3, node or curl; a checkout that
-   will not fetch; a clone that fails), the heartbeat report could not be sent (a
-   wrong token, a network error, an unexpected HTTP code), or GitHub will not take
-   the dispatch (a missing or refused token, a network error, an unexpected HTTP
-   code), writes `/var/lib/loveriver-entangle/live-check.log` and
+   will not fetch; a clone that fails) or GitHub will not take the dispatch (a
+   missing or refused token, a network error, an unexpected HTTP code), writes
+   `/var/lib/loveriver-entangle/live-check.log` and
    `/var/lib/loveriver-entangle/LIVE-CHECK-PROBLEM` and exits 2. It does not touch
-   `FAILED`: a bad token or a failed heartbeat is not a broken host. The log keeps
-   the history; the problem marker goes away on the next clean run;
+   `FAILED`: a bad token is not a broken host. The log keeps the history; the
+   problem marker goes away on the next clean run;
 6. when `LIVE_CHECK_SLACK_WEBHOOK` is set, posts one Slack message with the reason
    as soon as the failure starts, and one more saying the check passes again when
    it clears. A failure that is still current sends nothing, so a broken host does
@@ -1101,18 +1099,10 @@ That script:
 7. when `LIVE_CHECK_HEARTBEAT_URL` is set, reports every finished check to an
    outside service: a passing check to that URL, a new failure to `<url>/fail`.
    The service alerts when those reports stop, which is the only way a dead timer
-   or a stopped box is noticed. A passing report that cannot be sent is a problem
-   (exit 2, `LIVE-CHECK-PROBLEM` and `live-check.log`), not a host failure. Without
-   it, silence looks like a healthy host;
+   or a stopped box is noticed. Without it, silence looks like a healthy host;
 8. when the host stays behind main for `LIVE_CHECK_BEHIND_HOURS` (3 by default),
    sends the same Slack alert, so a deploy that never ran does not stay a line in
-   the journal. One message per spell, and one when the host catches up;
-9. before anything runs, audits its settings: an empty `BACKUP_COPY_DIR`,
-   `LIVE_CHECK_HEARTBEAT_URL` or `LIVE_CHECK_TIMER_UNIT`, a misspelled
-   `LIVE_CHECK_*`/`BACKUP_*` name, or a heartbeat URL that is not `http(s)://`
-   fails the run and names the key. A setting that is simply absent is not an
-   error: `LIVE_CHECK_HEARTBEAT_URL` prints a line saying no heartbeat is sent,
-   and `BACKUP_COPY_DIR` a `skip` line saying the off-box copy was not checked.
+   the journal. One message per spell, and one when the host catches up.
 
 ##### Make the failure reach you: the Slack webhook
 
@@ -1176,9 +1166,6 @@ report per run - for example Healthchecks.io. Each finished check calls it:
 - a new failure calls it with `/fail` on the end, so the service alerts through its
   own email or chat even when the Slack webhook on the box is dead;
 - a failure that is still current sends nothing, the same rule as Slack;
-- when a passing report cannot be sent (HTTP not 2xx, a wrong token, no curl), the
-  run writes `LIVE-CHECK-PROBLEM` and `live-check.log` and exits 2. It does not
-  touch `FAILED`: the host itself passed, but the watcher sees silence;
 - a check that could not run (exit 2) sends nothing. A broken checkout or a missing
   tool is silence, and silence is the truth there: nobody is checking.
 
@@ -1193,9 +1180,7 @@ To set it up:
    base URL: the script adds `/fail` itself;
 2. add `LIVE_CHECK_HEARTBEAT_URL=<ping url>` to `/etc/loveriver-entangle.env`, and
    keep that file at `0640 root:loveriver-entangle`. The unit reads the file at each
-   start, so a new URL needs no restart. Leave the line out to run without the
-   heartbeat (the check says so); an empty value or a misspelled name fails the
-   run. The value must start with `http://` or `https://`;
+   start, so a new URL needs no restart;
 3. test it. `live-check.sh` reads its settings from the environment only, so a run
    by hand has to load the file first. Otherwise it says
    `LIVE_CHECK_HEARTBEAT_URL is not set`:
@@ -1295,22 +1280,19 @@ it. `fetched_at` is read as an epoch number in seconds or milliseconds, or as an
 string, so either store format works. A value that is not a time fails the run, and
 one in the future counts as fresh because it is a clock that moved, not old prices.
 
-There is no settling rule, and none is needed. `backup.sh` (run daily by
-`loveriver-entangle-backup.timer` and before every switch by `install.sh`) writes
-each backup with `VACUUM INTO` to `<name>.db.part` and renames it to `<name>.db`
-when the file is whole. A rename on one filesystem is one step, so the name this
-check looks for only appears complete, and the `.part` file matches neither the
-check's glob nor the pruning. A run can land in the middle of a backup and still
-read a finished file.
+There is no settling rule, and none is needed. `install.sh` writes each backup with
+`VACUUM INTO` to `<name>.db.part` and renames it to `<name>.db` when the file is
+whole. A rename on one filesystem is one step, so the name this check looks for only
+appears complete, and the `.part` file matches neither the check's glob nor the
+pruning. A run can land in the middle of a backup and still read a finished file:
 
-Before the rename, `backup.sh` proves the file: `PRAGMA quick_check` on the
+Before the rename, `install.sh` proves the file: `PRAGMA quick_check` on the
 `.part` file must say `ok`, and `select count(*) from price_snapshot where id = 1
 and length(prices) > 0` must return 1. If either fails, it prints the reason,
-deletes the `.part` file, and stops with
-`<name>.db.part is not proven: <reason>`; an install then adds
-`the pre-switch backup did not finish, so current was not switched`. So a release
-never lands on a backup that is complete but empty or unreadable. A good run says
-`checked the backup: quick_check ok, the price row is there`.
+deletes the `.part` file, and stops with `the backup is not proven, so current was
+not switched`. So a release never lands on a backup that is complete but empty or
+unreadable. A good run says `checked the backup: quick_check ok, the price row is
+there`.
 
 ```
 backup loveriver-entangle-20261212T060000.db, 1.0 h old
@@ -1383,45 +1365,14 @@ the backups directory and `ls -l` the file, and keep the file: it is the evidenc
 - `no row with id = 1` - the backup was taken before the first price write. The next
 backup fixes it; do not delete the old ones on that ground.
 - `no database backup in <dir> yet` - `LIVE_CHECK_BACKUP_DIR` names a different
-directory from the one `backup.sh` writes (the daily timer and `install.sh`),
-which is `/opt/loveriver-entangle/backups` unless you moved it.
+directory from the one `install.sh` writes, which is `/opt/loveriver-entangle/backups`
+unless you moved it.
 
-The daily timer takes a backup on its own, and every upgrade or rollback takes one
-before `current` moves; re-running the bundle that is already current does not
-(that run prints `already installed` and copies nothing). If no backup exists yet,
-wait for the next timer run or take one now with
-`sudo /opt/loveriver-entangle/backup.sh`, then run the check again. The next
-passing run clears `FAILED` and posts
+A new backup is written before `current` moves, so it comes with an upgrade or a
+rollback, not from re-running the bundle that is already current (that run prints
+`already installed` and copies nothing). Do one of those, then run the check again.
+The next passing run clears `FAILED` and posts
 `loveriver-entangle live check passes again on <host>`.
-
-##### The daily backup timer
-
-`loveriver-entangle-backup.timer` runs `/opt/loveriver-entangle/backup.sh` once a
-day at midnight. `Persistent=true` makes a run missed while the box was off start
-again at the next boot. Before this timer a backup only came with a deploy, so the
-48-hour backup age check really measured the days since the last deploy.
-`install.sh` runs the same script before it switches `current` during an upgrade
-or a rollback, so both paths write the same file the same way.
-
-The script reads `DATA_DIR` and `BACKUP_COPY_DIR` from
-`/etc/loveriver-entangle.env`. It writes to
-`/opt/loveriver-entangle/backups/loveriver-entangle-YYYYMMDDTHHMMSS.db`, proves
-the copy with `PRAGMA quick_check` and the price row before the name appears,
-keeps the last 5 local backups, and copies the new file to `BACKUP_COPY_DIR` when
-that is set and keeps the last 5 `loveriver-entangle-*.db` files there too, with
-other files left alone. A run with no `prices.sqlite` yet exits 0
-and says so. A failed backup leaves no `.part` file and no backup name behind;
-the unit shows as failed, and its `OnFailure=loveriver-entangle-alert.service`
-writes `FAILED`, adds a line to `failures.log`, and posts to Slack when
-`LIVE_CHECK_SLACK_WEBHOOK` is set. A backup that starts at the same time as a
-deploy waits on `/opt/loveriver-entangle/backup.lock`, so the two do not overlap.
-An empty or relative `BACKUP_COPY_DIR` fails the run and names the key.
-
-```bash
-systemctl list-timers loveriver-entangle-backup.timer --no-pager
-journalctl -u loveriver-entangle-backup -n 50 --no-pager
-sudo /opt/loveriver-entangle/backup.sh     # take a backup now
-```
 
 ##### Why the cron cannot be fixed from the workflow file
 
@@ -1602,11 +1553,9 @@ python build/check_live.py --url http://127.0.0.1:8787
   feed the browser could not fetch itself (that host sends no CORS header).
 - An ordinary prices GET must answer quotes; that is what writes the row.
 - `GET /api/coinspot/prices?diag=cold` must then read the row back and carry it
-  inside the five-minute window. Each quote's `carriedAt` must also be inside
-  that window: a dead upstream can be mirrored again with a fresh `fetched_at`
-  while the numbers stay frozen, so the row's age alone is not proof that the
-  quotes moved. It is retried for a few seconds because the write is scheduled
-  after the prices answer, so the first probe can arrive before the row does.
+  inside the five-minute window. It is retried for a few seconds because the
+  write is scheduled after the prices answer, so the first probe can arrive
+  before the row does.
 
 `python build/check_live.py` exits 0 when the host matches, 1 when a check
 fails, 3 when the host is healthy and runs an older commit of this checkout, and

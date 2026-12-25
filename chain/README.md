@@ -166,11 +166,29 @@ when the operator allows it, one mining round.
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/mining` | Local miner state, chain head, mempool size and difficulty |
 | GET | `/api/peers` | Connected peers |
+| GET | `/api/liquidity/wallets` | Public trade-liquidity wallet list (no keys) |
 | POST | `/api/tx` | Submit a signed transaction |
 | POST | `/api/mine` | Mine one block (requires `rpc.mineEnabled`) |
 
 The list endpoints clamp nothing: `limit` accepts any positive integer and
 returns as many rows as exist.
+
+### Trade-liquidity wallet list
+
+`GET /api/liquidity/wallets` reads `keys/generated/drughub-9999/liquidity-wallets.json`
+by default. That path is ignored by git, so a fresh clone has no list. Make the
+file from the tracked sample:
+
+```bash
+mkdir -p keys/generated/drughub-9999
+cp config/liquidity-wallets.sample.json keys/generated/drughub-9999/liquidity-wallets.json
+```
+
+Edit the copy with your own public addresses. Keep `publicAddressesOnly` set to
+`true` and do not add private keys. To use another path, set
+`CHAIN_LIQUIDITY_WALLETS_PATH`. The loader copies only the public fields, so an
+extra field in the file is never returned. If the file is missing, the route
+answers HTTP 404 with code `liquidity_wallets_unavailable` and names the path.
 
 ### EVM JSON-RPC (wallets)
 
@@ -917,7 +935,11 @@ required. Fee-bearing LI.FI quotes need `LIFI_INTEGRATOR` set to a verified
 integrator id with an active fee agreement; without it the quote fails closed
 with `lifi_integrator_missing` before the provider call. The shipped config
 sets `fees.enabled: true`, so on-chain quotes from a fee-wallet asset carry the
-service fee and are fee-bearing.
+service fee and are fee-bearing. When fiat quotes and fees are both on and
+`LIFI_INTEGRATOR` is unset, the node logs a warning at startup and records
+`lifi_integrator_missing` in `/api/fiat/metrics`. Operators see the
+misconfiguration before any quote fails. Set `LIFI_INTEGRATOR` to a verified
+integrator id to clear it.
 
 The public quote surfaces accept only the documented query keys, once each.
 Unknown or duplicated parameters are a 400 before any pricing. Both endpoints
@@ -951,8 +973,8 @@ the standalone server at `GET /metrics`, and a `fiat.enabled` node at
 `fiat_feed_backoff`, `fiat_feed_stale`, `fiat_all_failed`, `fiat_outlier`,
 `lifi_cache_hit`, `lifi_cache_miss`, `lifi_single_flight`, `lifi_success`,
 `lifi_failure`, `velora_request`, `velora_success`, `velora_failure`,
-`price_failure`, `aggregator_failure`, `http_quote_ok` and
-`http_quote_failure`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
+`price_failure`, `aggregator_failure`, `lifi_integrator_missing`,
+`http_quote_ok` and `http_quote_failure`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
 total, average and max). Counters are event names only, never symbols, routes or
 request ids, so cardinality stays bounded. They reset when the process restarts;
 they are not a persistent metrics store.
@@ -1342,45 +1364,3 @@ needs configured destinations and a settlement implementation; AUD allocations
 are not BTC transfers. Protocol fees remain governed by the existing chain policy.
 Invalid spreads are rejected explicitly instead of silently clamped. Balance,
 fresh-price, slippage and public request-budget checks remain enforced.
-
-## Faucet setup
-
-The `POST /api/faucet` endpoint sends a small NIGHTOWL amount to any address.
-It signs the transfer from a faucet wallet whose private key comes from
-`rpc.faucetPrivateKey` in the chain config (a base58 private key, or a path to
-a wallet JSON file), which defaults to unset and can also be set via the
-`FAUCET_PRIVATE_KEY` environment variable. The faucet wallet must hold funds before it can dispense.
-
-On a VPS the easiest way to fund it is to make the faucet wallet also the
-miner wallet: set `CHAIN_MINE=1` and `CHAIN_MINER_KEY` to the same key, then
-the mining rewards fund the faucet. In `database/deploy/single-server/compose.yaml`
-these are passed through from `secrets.env`:
-
-```
-CHAIN_MINE=1
-CHAIN_MINER_KEY=<faucet private key>
-FAUCET_PRIVATE_KEY=<faucet private key>
-```
-
-Generate a key with `node --experimental-strip-types -e "import('./src/crypto.ts').then(m=>console.log(m.generateKeyPair().privateKey))"`.
-If `FAUCET_PRIVATE_KEY` is unset, `/api/faucet` returns `faucet_disabled`.
-
-The faucet now refills itself: when its balance is short it mines reward blocks
-(up to ten) before giving up, so a funded miner/faucet wallet effectively has
-unlimited refill. Abuse protection: 60 requests per minute per IP and a 60
-second cooldown per recipient address. Every dispense is appended to
-`<dataDir>/faucet-audit.log` as one JSON line.
-
-## Monitoring and backup
-
-- Health check: `node chain/scripts/monitor.mjs` (exits 0 when healthy).
-- Encrypted backup: `node chain/scripts/backup.mjs create --source <dataDir> --out <file> --passphrase-stdin`.
-- Daily distribution: `chain/scripts/distribute-daily.sh` (self-generates wallets).
-- Load test: `node chain/scripts/load-test.mjs --rpc <url> --count 100 --key <privateKey>`.
-
-## Secrets rotation
-
-1. Generate a new faucet/miner key.
-2. Update `FAUCET_PRIVATE_KEY` and `CHAIN_MINER_KEY` in `secrets.env`.
-3. Restart the container; the old key stops dispensing.
-4. Keep the old key until all in-flight transactions confirm.
