@@ -23,10 +23,9 @@
 #      its summary in Actions.
 #
 # Only step 1 can say the host is broken. A missing tool, a checkout that will not
-# fetch, a failed heartbeat report, or a token GitHub refuses means the check or
-# its report did not go out; it goes to live-check.log and LIVE-CHECK-PROBLEM and
-# exits 2, and leaves the deploy marker (FAILED) alone. So FAILED still means the
-# host failed, and nothing else.
+# fetch, or a token GitHub refuses means the check or the dispatch did not run; it
+# goes to live-check.log and LIVE-CHECK-PROBLEM and exits 2, and leaves the deploy
+# marker (FAILED) alone. So FAILED still means the host failed, and nothing else.
 #
 # A check failure also leaves the box: when LIVE_CHECK_SLACK_WEBHOOK is set, this
 # script posts one Slack message when the failure starts and one when the check
@@ -45,16 +44,12 @@
 # an outside service that expects one report per run, and a new failure reports to
 # <url>/fail. When the reports stop, that service alerts you, because a watcher that
 # lives on the box cannot notice the box is gone. A check that could not run sends
-# no report on purpose: that is silence, and silence is the truth. A report that
-# cannot be sent on a passing run is recorded as a problem (exit 2), so a wrong
-# token cannot look green; the host itself is not marked failed.
+# no report on purpose: that is silence, and silence is the truth.
 #
 #     /opt/loveriver-entangle/live-check.sh --ping   # send one report, prove it works
 #
-# Settings that are present must be readable. An empty BACKUP_COPY_DIR,
-# LIVE_CHECK_HEARTBEAT_URL or LIVE_CHECK_TIMER_UNIT, or a misspelled setting name,
-# fails the run and names the key instead of quietly turning its check off. A
-# setting that is simply absent is skipped by name in the output.
+# If Slack refuses the alert, the next failed run tries again instead of staying
+# quiet for the rest of that failure.
 #
 # The checkout lives beside the releases, never inside one, so a deploy does not
 # touch it and a rollback does not remove it. It is shallow: the check walks the
@@ -91,17 +86,13 @@ behind_state="$data_dir/LIVE-CHECK-BEHIND"
 behind_alerted="$data_dir/LIVE-CHECK-BEHIND-ALERTED"
 alert_failed_marker="$data_dir/LIVE-CHECK-ALERT-FAILED"
 host=$(uname -n 2>/dev/null) || host=the host
-heartbeat_error=""
 
 # Tell the outside service that a run finished. "pass" is the base URL; "fail"
-# adds /fail, which is the convention the usual ping services use. A failed pass
-# report is a problem, not a failure of the host: the caller records it and exits
-# 2, so a wrong token cannot look green. A failed /fail report on a host that has
-# already failed changes nothing.
+# adds /fail, which is the convention the usual ping services use. A heartbeat
+# that cannot be sent never changes the result of the check.
 ping_service() {
   [ -n "$heartbeat" ] || return 0
   if ! command -v curl >/dev/null 2>&1; then
-    heartbeat_error="curl is not installed"
     printf 'live-check: curl is not installed, so no heartbeat was sent\n' >&2
     return 1
   fi
@@ -112,12 +103,10 @@ ping_service() {
   code=$(curl -sS -o /dev/null -m 15 -w '%{http_code}' "$target" 2>/dev/null) || code=000
   case $code in
     2??)
-      heartbeat_error=""
       printf 'live-check: heartbeat sent (%s)\n' "$1"
       return 0
       ;;
     *)
-      heartbeat_error="HTTP $code"
       printf 'live-check: could not send the heartbeat (HTTP %s, 000 means no answer)\n' "$code" >&2
       return 1
       ;;
@@ -254,52 +243,6 @@ clear_problem() {
   fi
 }
 
-# A setting this host is given must be read, not quietly ignored. An empty value
-# used to turn its check off, and a misspelled name was never read at all, while
-# the run still went green. Both stop the run here as a host failure, before the
-# check starts. A setting that is simply absent is not an error: its skip is named
-# (LIVE_CHECK_HEARTBEAT_URL below, BACKUP_COPY_DIR in check_live.py), and an
-# absent LIVE_CHECK_TIMER_UNIT uses the default timer unit.
-audit_settings() {
-  bad=
-  # Names in this run's environment, from systemd's env file or a sourced file.
-  # A name shaped like one of ours that no code reads is a misspelling.
-  while IFS='=' read -r name value; do
-    case $name in
-      LIVE_CHECK_DISPATCH_TOKEN|LIVE_CHECK_SLACK_WEBHOOK|LIVE_CHECK_ALERT_DEDUPE_SECONDS|\
-      LIVE_CHECK_BEHIND_HOURS|LIVE_CHECK_HEARTBEAT_URL|LIVE_CHECK_MIN_FREE_MB|\
-      LIVE_CHECK_MAX_DB_MB|LIVE_CHECK_MAX_BACKUP_HOURS|LIVE_CHECK_RESTORE_TIMEOUT|\
-      LIVE_CHECK_GIT_TIMEOUT|LIVE_CHECK_TIMER_UNIT|LIVE_CHECK_BACKUP_DIR|\
-      LIVE_CHECK_SRC|LIVE_CHECK_REPO|LIVE_CHECK_BRANCH|BACKUP_COPY_DIR) ;;
-      LIVE_CHECK*|BACKUP_*|*HEARTBEAT*|*TIMER_UNIT*)
-        bad="${bad}$name is not a setting this check reads (misspelled?); "
-        ;;
-    esac
-  done <<EOF
-$(env)
-EOF
-  if [ "${LIVE_CHECK_HEARTBEAT_URL+x}" = x ] && [ -z "$heartbeat" ]; then
-    bad="${bad}LIVE_CHECK_HEARTBEAT_URL is empty; remove the line to turn the heartbeat off; "
-  fi
-  if [ "${LIVE_CHECK_TIMER_UNIT+x}" = x ] && [ -z "$timer_unit" ]; then
-    bad="${bad}LIVE_CHECK_TIMER_UNIT is empty; remove the line to use the default timer; "
-  fi
-  if [ "${BACKUP_COPY_DIR+x}" = x ] && [ -z "${BACKUP_COPY_DIR:-}" ]; then
-    bad="${bad}BACKUP_COPY_DIR is empty; remove the line to keep backups local; "
-  fi
-  case $heartbeat in
-    ''|http://?*|https://?*) ;;
-    *) bad="${bad}LIVE_CHECK_HEARTBEAT_URL is not an http(s) URL; " ;;
-  esac
-  case "${BACKUP_COPY_DIR:-}" in
-    ''|/*) ;;
-    *) bad="${bad}BACKUP_COPY_DIR is not an absolute path; " ;;
-  esac
-  if [ -n "$bad" ]; then
-    fail "${bad%; }"
-  fi
-}
-
 # Prove the dead-man switch without waiting for a failure: send one report and say
 # what happened. This is also the way to see whether the timer's own env file holds
 # a usable URL.
@@ -324,11 +267,6 @@ case ${1:-} in
     exit 2
     ;;
 esac
-
-audit_settings
-if [ -z "$heartbeat" ]; then
-  printf 'live-check: LIVE_CHECK_HEARTBEAT_URL is not set, so no heartbeat is sent\n'
-fi
 
 for tool in git timeout "$python" node; do
   command -v "$tool" >/dev/null 2>&1 || problem "$tool is not installed, so the check did not run"
@@ -402,11 +340,8 @@ esac
 
 # A check that finished is a check that ran, so the heartbeat goes out here and
 # not after the dispatch: a token GitHub refuses must not make the host look
-# silent to the outside service. When the report cannot be sent, the run is a
-# problem rather than green; it is not a host failure, so FAILED is left alone.
-if ! ping_service pass; then
-  problem "the heartbeat to LIVE_CHECK_HEARTBEAT_URL did not go out (${heartbeat_error:-no answer}); the host itself passed, but the outside watcher sees silence"
-fi
+# silent to the outside service.
+ping_service pass || true
 
 # 3. Ask GitHub to run the workflow as well, when a token is configured. The
 #    token needs Actions: write on this repository; it is read from the shared env

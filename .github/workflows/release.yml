@@ -77,8 +77,34 @@ jobs:
           path: ${{ matrix.platform == 'ios' && 'fusion-ios-simulator.zip' || 'fusion/native/mobile/bin/Debug/net10.0-android/android-arm64/*-Signed.apk' }}
           if-no-files-found: error
 
+  fused-stack:
+    name: Check the fused stack bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The check requires PHP on a release so the shipped PHP files are always
+      # linted; when PHP is missing the check fails instead of skipping.
+      - name: Install PHP CLI
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends php-cli
+
+      - name: Install chain dependencies
+        run: cd chain && npm ci
+
+      - name: Run the fused stack check
+        run: python3 build/check_fused_stack.py --require-php
+
   build-release:
-    needs: [desktop, mobile]
+    needs: [desktop, mobile, fused-stack]
     name: Build and attach Fusion packages
     runs-on: ubuntu-latest
     timeout-minutes: 10

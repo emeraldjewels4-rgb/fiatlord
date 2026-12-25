@@ -646,6 +646,26 @@ function defaultAggregator(
   return providers.length === 1 ? providers[0]! : new FallbackAggregator(providers);
 }
 
+/**
+ * Fees and fiat quotes can both be on with no LI.FI integrator id. Then every
+ * fee-bearing LI.FI quote fails closed with `lifi_integrator_missing`. Report
+ * that misconfiguration once when the desk is created, so an operator sees it
+ * in the log and at /api/fiat/metrics before the first quote fails.
+ */
+function warnLifiIntegratorMissing(
+  fiat: FiatConfig,
+  options: CreateQuoteServiceOptions,
+): void {
+  if (!fiat.enabled || !options.fees?.enabled) return;
+  const integrator = options.lifiIntegrator ?? process.env.LIFI_INTEGRATOR ?? null;
+  if (integrator?.trim()) return;
+  options.metrics?.record("lifi_integrator_missing");
+  options.log?.warn(
+    "fees and fiat quotes are on but LIFI_INTEGRATOR is unset; fee-bearing LI.FI quotes will fail with lifi_integrator_missing",
+    { fiat: true, fees: true, lifiIntegrator: null },
+  );
+}
+
 export function createQuoteService(
   fiat: FiatConfig,
   options: CreateQuoteServiceOptions = {},
@@ -657,6 +677,7 @@ export function createQuoteService(
     aggregator = new FallbackAggregator(options.aggregators);
   } else {
     aggregator = defaultAggregator(fiat, options);
+    warnLifiIntegratorMissing(fiat, options);
   }
 
   return new QuoteService({

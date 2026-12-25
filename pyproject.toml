@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fusion-lang"
-version = "0.2.0"
+version = "0.1.0"
 description = "A small language that mixes Python-like and JavaScript-like syntax"
 readme = "fusion/README.md"
 requires-python = ">=3.10"
@@ -16,12 +16,9 @@ classifiers = [
 
 [project.scripts]
 fusion = "fusion.cli:main"
-byteos = "fusion.byteos:main"
 
 [tool.setuptools]
-packages = ["fusion", "fusion.examples"]
-include-package-data = false
+packages = ["fusion"]
 
 [tool.setuptools.package-data]
-fusion = ["README.md"]
-"fusion.examples" = ["*.fusion", "lib/*.fusion"]
+fusion = ["README.md", "examples/*.fusion"]

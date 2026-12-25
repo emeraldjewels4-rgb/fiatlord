@@ -86,6 +86,179 @@ def bridged_rows():
     return record.get("deployments", [])
 
 
+def _norm_tx(value):
+    """Transaction hashes are compared bare and lower-case."""
+    return bare(value or "")
+
+
+def _same_int(left, right):
+    try:
+        return int(left) == int(right)
+    except (TypeError, ValueError):
+        return False
+
+
+def _check_provenance(deployments, solutions, bridged, note):
+    """Check that provenance source transactions match the records and feed."""
+    provenance = load(PROVENANCE)
+    if provenance is None:
+        note(False, "build/provenance.json is missing")
+    elif not isinstance(provenance, dict):
+        note(False, "build/provenance.json must be a JSON object")
+        provenance = None
+    else:
+        note(provenance.get("format") == "x10-fuse-provenance/1",
+             f"provenance: format {provenance.get('format')}")
+
+        mined_sources = provenance.get("mined")
+        if not isinstance(mined_sources, dict):
+            note(False, "provenance: mined must be an object")
+            mined_sources = {}
+        record_solutions = {}
+        for row in solutions:
+            record_solutions.setdefault(row.get("chain"), {})[_norm_tx(row.get("tx"))] = row
+
+        missing = sorted(set(deployments) - set(mined_sources), key=str)
+        extra = sorted(set(mined_sources) - set(deployments), key=str)
+        note(not missing and not extra,
+             "provenance mined: chains match build/mined.json"
+             + (f" (missing: {', '.join(map(str, missing))})" if missing else "")
+             + (f" (extra: {', '.join(map(str, extra))})" if extra else ""))
+
+        for chain, source in sorted(mined_sources.items(), key=lambda item: str(item[0])):
+            if not isinstance(source, dict):
+                note(False, f"provenance mined {chain}: entry is not an object")
+                continue
+            record = deployments.get(chain)
+            if not isinstance(record, dict):
+                continue
+
+            dep = source.get("deployment") if isinstance(source.get("deployment"), dict) else {}
+            mismatches = []
+            if _norm_tx(dep.get("tx")) != _norm_tx(record.get("tx")):
+                mismatches.append("transaction")
+            if "block" in dep and not _same_int(dep.get("block"), record.get("block")):
+                mismatches.append("block")
+            if "timestamp" in dep and not _same_int(dep.get("timestamp"), record.get("deployedAt")):
+                mismatches.append("timestamp")
+            if "contract" in source and str(source.get("contract") or "").lower() != str(record.get("address") or "").lower():
+                mismatches.append("contract")
+            note(not mismatches,
+                 f"provenance mined {chain}: deployment source matches build/mined.json"
+                 + (f" ({', '.join(mismatches)})" if mismatches else ""))
+
+            prov_solutions = source.get("solutions")
+            if not isinstance(prov_solutions, list):
+                note(False, f"provenance mined {chain}: solutions must be a list")
+                prov_solutions = []
+            chain_record = record_solutions.get(chain, {})
+            seen_prov = set()
+            for index, sol in enumerate(prov_solutions, start=1):
+                if not isinstance(sol, dict):
+                    note(False, f"provenance mined {chain} solution {index}: entry is not an object")
+                    continue
+                tx = _norm_tx(sol.get("tx"))
+                row = chain_record.get(tx)
+                if row is None:
+                    note(False,
+                         f"provenance mined {chain} solution {index}: transaction {sol.get('tx')} is not in build/mined.json")
+                    continue
+                mismatches = []
+                if tx in seen_prov:
+                    mismatches.append("duplicate transaction")
+                seen_prov.add(tx)
+                if "block" in sol and not _same_int(sol.get("block"), row.get("block")):
+                    mismatches.append("block")
+                if "timestamp" in sol and not _same_int(sol.get("timestamp"), row.get("at")):
+                    mismatches.append("timestamp")
+                if "hash" in sol and _norm_tx(sol.get("hash")) != _norm_tx(row.get("hash")):
+                    mismatches.append("hash")
+                if "prevHash" in sol and _norm_tx(sol.get("prevHash")) != _norm_tx(row.get("prevHash")):
+                    mismatches.append("prevHash")
+                if "miner" in sol and str(sol.get("miner") or "").lower() != str(row.get("miner") or "").lower():
+                    mismatches.append("miner")
+                if "nonce" in sol and not _same_int(sol.get("nonce"), row.get("nonce")):
+                    mismatches.append("nonce")
+                if "reward" in sol and not _same_int(sol.get("reward"), row.get("reward")):
+                    mismatches.append("reward")
+                if "gasUsed" in sol and not _same_int(sol.get("gasUsed"), row.get("gasUsed")):
+                    mismatches.append("gasUsed")
+                note(not mismatches,
+                     f"provenance mined {chain} solution {sol.get('block', index)}: source matches build/mined.json"
+                     + (f" ({', '.join(mismatches)})" if mismatches else ""))
+            note(len(seen_prov) == len(chain_record) and seen_prov == set(chain_record),
+                 f"provenance mined {chain}: covers all {len(chain_record)} recorded solution transactions")
+
+        bridge_sources = provenance.get("bridged")
+        if not isinstance(bridge_sources, list):
+            note(False, "provenance: bridged must be a list")
+            bridge_sources = []
+        record_bridge = {row.get("chain"): row for row in bridged}
+        source_bridge = {}
+        for index, source in enumerate(bridge_sources, start=1):
+            if not isinstance(source, dict):
+                note(False, f"provenance bridged {index}: entry is not an object")
+                continue
+            chain = source.get("chain")
+            if chain in source_bridge:
+                note(False, f"provenance bridged {chain}: duplicate chain")
+            source_bridge[chain] = source
+            row = record_bridge.get(chain)
+            if row is None:
+                note(False, f"provenance bridged {chain}: chain is not in build/multichain.json")
+                continue
+
+            dep = source.get("deployment") if isinstance(source.get("deployment"), dict) else {}
+            mismatches = []
+            if _norm_tx(dep.get("tx")) != _norm_tx(row.get("txHash")):
+                mismatches.append("deployment transaction")
+            if "block" in dep and not _same_int(dep.get("block"), row.get("block")):
+                mismatches.append("deployment block")
+            if "chainId" in source and not _same_int(source.get("chainId"), row.get("chainId")):
+                mismatches.append("chainId")
+            if "contract" in source and str(source.get("contract") or "").lower() != str(row.get("predicted") or "").lower():
+                mismatches.append("contract")
+            if "contractName" in source and source.get("contractName") != row.get("contract"):
+                mismatches.append("contract name")
+            note(not mismatches,
+                 f"provenance bridged {chain}: deployment source matches build/multichain.json"
+                 + (f" ({', '.join(mismatches)})" if mismatches else ""))
+
+            prov_mints_raw = source.get("mints")
+            if not isinstance(prov_mints_raw, list):
+                note(False, f"provenance bridged {chain}: mints must be a list")
+                prov_mints_raw = []
+            prov_mints = [
+                _norm_tx(item.get("tx")) if isinstance(item, dict) else _norm_tx(item)
+                for item in prov_mints_raw
+            ]
+            rec_mints = [_norm_tx(item) for item in (row.get("mints") or [])]
+            mints_ok = (
+                len(prov_mints) == len(set(prov_mints))
+                and sorted(prov_mints) == sorted(rec_mints)
+            )
+            note(mints_ok,
+                 f"provenance bridged {chain}: all {len(rec_mints)} mint transactions match build/multichain.json"
+                 + ("" if mints_ok else f" (record {len(rec_mints)}, provenance {len(prov_mints)})"))
+
+        missing = sorted(set(record_bridge) - set(source_bridge), key=str)
+        extra = sorted(set(source_bridge) - set(record_bridge), key=str)
+        note(not missing and not extra,
+             "provenance bridged: chains match build/multichain.json"
+             + (f" (missing: {', '.join(map(str, missing))})" if missing else "")
+             + (f" (extra: {', '.join(map(str, extra))})" if extra else ""))
+
+    try:
+        feed = build_feed()
+    except (KeyError, TypeError, ValueError) as exc:
+        note(False, f"feed: cannot build feed ({exc})")
+    else:
+        note("provenance" in feed, "feed: provenance block is present")
+        if "provenance" in feed:
+            note(feed.get("provenance") == provenance,
+                 "feed: provenance block matches build/provenance.json")
+
+
 def check():
     """Cross-check the records. Returns a list of (ok, message) findings."""
     findings = []
@@ -149,7 +322,8 @@ def check():
     note(supply == sum(int(row.get("reward") or 0) for row in solutions),
          f"supply equals the sum of {len(solutions)} recorded rewards")
 
-    for row in bridged_rows():
+    bridged = bridged_rows()
+    for row in bridged:
         chain = row.get("chain")
         note(ADDRESS.match(str(row.get("predicted") or "")) is not None,
              f"bridged {chain}: address {row.get('predicted')}")
@@ -159,6 +333,7 @@ def check():
              f"bridged {chain}: {len(mints)} mint transactions")
         note(int(row.get("mintedPerChain") or 0) > 0,
              f"bridged {chain}: minted {int(row.get('mintedPerChain') or 0) / 10 ** 18:g}")
+    _check_provenance(deployments, solutions, bridged, note)
     return findings
 
 

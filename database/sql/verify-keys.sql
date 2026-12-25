@@ -1,6 +1,6 @@
 -- Which captured tables have a primary key, and which columns form it.
 --
--- sink-mutable.json uses `pk.mode: record_key` with an empty `pk.fields`, so
+-- sink-<node>-mutable.json uses `pk.mode: record_key` with an empty `pk.fields`, so
 -- the Kafka record key of every upserted table is that table's PRIMARY KEY.
 -- A captured table without one yields null keys, and the JDBC sink rejects
 -- the record. Run this on each node to settle `accounts` and `settings`

@@ -186,18 +186,25 @@ check('private key derives the wallet address', deriveKeypair(wallet.private_key
 check('public key is derived from the same key', deriveKeypair(wallet.private_key).public_key, wallet.public_key);
 check('the block it paid for is recorded', wallet.block, 7);
 
-// A key with leading zeros is the case that used to come back truncated. Draw
-// until one appears, bounded so a broken RNG cannot hang the check.
-let sawLeadingZero = false;
-for (let i = 0; i < 64 && !sawLeadingZero; i += 1) {
-  const drawn = generateWallet(i);
-  if (drawn.private_key.startsWith('0')) {
-    sawLeadingZero = true;
-    check('a key starting with 0 still round-trips', deriveKeypair(drawn.private_key).address, drawn.address);
-    check('a key starting with 0 is still 64 characters', drawn.private_key.length, 64);
-  }
+// A key with leading zeros is the case that used to come back truncated. Stub
+// the random source so the draw is fixed: 31 zero bytes then 0x01 is the valid
+// private key 1, which always starts with 0.
+const leadingZeroBytes = new Uint8Array(32);
+leadingZeroBytes[31] = 1;
+const originalGetRandomValues = crypto.getRandomValues;
+crypto.getRandomValues = (bytes) => {
+  bytes.set(leadingZeroBytes.subarray(0, bytes.length));
+  return bytes;
+};
+let drawn;
+try {
+  drawn = generateWallet(8);
+} finally {
+  crypto.getRandomValues = originalGetRandomValues;
 }
-checkTrue('found a leading-zero key to test (probability 1/16 per draw)', sawLeadingZero);
+checkTrue('the drawn key starts with 0', drawn.private_key.startsWith('0'), drawn.private_key);
+check('a key starting with 0 still round-trips', deriveKeypair(drawn.private_key).address, drawn.address);
+check('a key starting with 0 is still 64 characters', drawn.private_key.length, 64);
 
 const fresh = randomKeypair(() => new Uint8Array(32).map(() => Math.floor(Math.random() * 256)));
 check('randomKeypair agrees with itself', deriveKeypair(fresh.private_key).address, fresh.address);

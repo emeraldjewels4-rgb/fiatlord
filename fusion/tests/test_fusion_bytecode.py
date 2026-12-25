@@ -39,6 +39,17 @@ class FusionBytecodeTest(unittest.TestCase):
         run_bytecode(compile_source(source), output=output)
         return output.getvalue()
 
+    def test_unicode_superscript_and_subscript_digits_compile(self) -> None:
+        source = "print(⁰); print(₀); print(⁰₀¹); print(² + ₃); print(0x²)"
+        self.assertEqual(self.run_code(source), "0\n0\n1\n5\n2\n")
+
+    def test_unicode_digits_in_hex_prefix_compile(self) -> None:
+        source = "print(⁰x¹); print(₀x²); print(0X⁵)"
+        self.assertEqual(self.run_code(source), "1\n2\n5\n")
+
+    def test_names_may_contain_unicode_digits_after_the_first_character(self) -> None:
+        self.assertEqual(self.run_code("let x² = ⁵; print(x²)"), "5\n")
+
     def test_cli_emits_arithmetic_example_without_running_it(self) -> None:
         source = Path(__file__).resolve().parents[1] / "examples" / "arithmetic.fusion"
         with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as stdout:
@@ -108,6 +119,11 @@ class FusionBytecodeTest(unittest.TestCase):
             ("print(1, 2)", "exactly one argument"),
             ("print(1 / 2)", "unsupported binary operator"),
             ("print(1.0)", "integer and string"),
+            ("print(2.5)", "integer and string"),
+            ("let ²x = 1", "syntax error"),
+            ("print(⁰x)", "expected hexadecimal digits after 0x"),
+            ("print(١)", "unexpected character"),
+            ("print(int(\"١\"))", "undefined function"),
             ("print(true)", "integer and string"),
             ("print(2147483648)", "int32"),
             ("print(-2147483649)", "int32"),

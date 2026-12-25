@@ -1,24 +1,48 @@
 # Coins and assets
 
-This repository creates **one coin: LVR**. Everything else below is either a
-legacy mirror label or an external asset that the dashboard and quote desk read.
+This repository creates **one coin: NIGHTOWL**. NIGHTOWL is the native coin of
+the Loveriver Entangle chain. "Loveriver" is the name of the chain and its old
+coin name; it is not a separate coin. Everything else below is either a legacy
+mirror label or an external asset that the dashboard and quote desk read.
 
 | Name | What it is | Status |
 | --- | --- | --- |
-| **LVR** | Native coin of the Loveriver Entangle chain | Experimental chain coin |
+| **NIGHTOWL** | Native coin of the Loveriver Entangle chain | Experimental chain coin; tradeable asset in the desk lists |
 | **LWC/AUD**, `LWCBridged` | Legacy x10 mirror labels | Not a coin issued here |
 | **BTC, ETH, USDC, USDT, AVAX, AUD** | External market and quote assets | Not issued here |
 
-## LVR — the native chain coin
+## NIGHTOWL — the native chain coin
 
-LVR is the native coin of the proof-of-work chain in [`chain/`](chain/README.md)
+NIGHTOWL is the native coin of the proof-of-work chain in [`chain/`](chain/README.md)
 (chain id `loveriver-entangle-1`). It pays block rewards and transaction fees
 and is the unit shown by the wallet, API and explorer.
 
-- 8 decimals: 1 LVR = 100,000,000 units.
-- Initial block reward: 50 LVR, halving every 2,000,000 blocks.
+- 8 decimals: 1 NIGHTOWL = 100,000,000 units.
+- Block reward: 1 NIGHTOWL per block. The reward never halves
+  (`genesis.halvingInterval` is 0).
+- Supply: no cap (`genesis.maxSupply` is null). The first block credits 9,999
+  wallets with 9,999,999,990 NIGHTOWL each, total 99,989,999,900,010 NIGHTOWL.
+  Mining then adds 1 NIGHTOWL per block.
+- Protocol fee: `fees.enabled` is on. Before block 172,800 a transfer pays the
+  network fee (0.001 NIGHTOWL by default) plus a 0.66 NIGHTOWL protocol
+  surcharge to `fees.wallets.nightowl`. From block 172,800 the whole fee is at
+  least 0.66 NIGHTOWL and splits 20% to the miner and 80% to
+  `fees.wallets.nightowl`.
 - The chain is experimental and unaudited. It has no exchange or custody
   integration, and its coins should not be treated as valuable.
+
+## Tradeable assets (desk list)
+
+NIGHTOWL is a tradeable asset in the desk lists:
+
+- `chain/chain.config.json` sets `fees.wallets.nightowl` to
+  `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo` as the NIGHTOWL fee wallet. The
+  quote desk uses `fees.wallets` for its per-asset fees.
+- `contracts/deploy-mainnet-asset-tokens.cjs` lists NIGHTOWL with BTC, ETH,
+  USDC, USDT, AVAX and AUD for the mainnet AssetToken deployment on Ethereum,
+  Polygon, Base and Arbitrum One. The ERC-20 NIGHTOWL has 18 decimals and a
+  fixed 1,000,000,000 supply; the native coin uses 8 decimals. That deployment
+  is still a dry run, so no ERC-20 NIGHTOWL market or liquidity exists yet.
 
 ## LWC/AUD and `LWCBridged` — legacy mirror labels
 
@@ -38,25 +62,26 @@ read their prices, show balances or route trades, but the project does not
 issue, mint or custody them.
 
 Each asset follows the rules of its own network or issuer. Holding or trading
-one is not a claim on LVR, and quoting it does not make it part of this chain.
+one is not a claim on NIGHTOWL, and quoting it does not make it part of this chain.
 
 ## Fee wallets
 
-Fees are charged in the **asset's own unit**, not converted to LVR or AUD. The
-default `0.66` means 0.66 LVR on an LVR transfer, 0.66 USDC on a USDC swap, and
+Fees are charged in the **asset's own unit**, not converted to NIGHTOWL or AUD. The
+default `0.66` means 0.66 NIGHTOWL on a NIGHTOWL transfer, 0.66 USDC on a USDC swap, and
 0.66 BTC on a BTC trade. Each asset has its own fee wallet, and the monthly
 burn destroys each asset in place.
 
-LVR is the only asset whose fee is enforced by this chain's state transition:
+NIGHTOWL is the only asset whose fee is enforced by this chain's state transition:
 when `fees.enabled` is on, the surcharge is deducted on top of the normal
-network fee and credited to `fees.wallets.lvr`. Transfers to the configured
-`fees.burnAddresses.lvr` are not credited, so the monthly LVR burn reduces
-total supply. EVM quotes and swaps carry a separate fee transfer in the source
-asset. BTC and AUD have no signer or custody here, so their fee addresses can
-be configured for disclosure but cannot be burned by this repository.
+network fee and credited to `fees.wallets.nightowl`. Transfers to the configured
+`fees.burnAddresses.nightowl` are not credited, so a monthly NIGHTOWL burn would
+reduce total supply; the shipped config leaves `fees.burnAddresses` empty. EVM
+quotes and swaps carry a separate fee transfer in the source asset. BTC and AUD
+have no signer or custody here, so their fee addresses can be configured for
+disclosure but cannot be burned by this repository.
 
 ## Short version
 
-**LVR is the only coin this repository creates.** LWC/AUD is a legacy mirror
-label; BTC, ETH, USDC, USDT, AVAX and AUD are external assets used for pricing
-and routing.
+**NIGHTOWL is the only coin this repository creates**, and Loveriver is the name
+of its chain. LWC/AUD is a legacy mirror label; BTC, ETH, USDC, USDT, AVAX and
+AUD are external assets used for pricing and routing.

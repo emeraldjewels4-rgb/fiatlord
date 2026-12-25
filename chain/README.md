@@ -163,16 +163,34 @@ when the operator allows it, one mining round.
 | GET | `/api/address/:address/transactions?limit=20&before=<ms>` | Indexed transaction history for an address |
 | GET | `/api/account/:address` | Balance and nonce |
 | GET | `/api/accounts?limit=50` | Richest accounts |
-| GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`) |
-| GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`) |
+| GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`, on in the shipped config) |
+| GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`, on in the shipped config) |
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/mining` | Local miner state, chain head, mempool size and difficulty |
 | GET | `/api/peers` | Connected peers |
+| GET | `/api/liquidity/wallets` | Public trade-liquidity wallet list (no keys) |
 | POST | `/api/tx` | Submit a signed transaction |
 | POST | `/api/mine` | Mine one block (requires `rpc.mineEnabled`) |
 
 The list endpoints clamp nothing: `limit` accepts any positive integer and
 returns as many rows as exist.
+
+### Trade-liquidity wallet list
+
+`GET /api/liquidity/wallets` reads `keys/generated/drughub-9999/liquidity-wallets.json`
+by default. That path is ignored by git, so a fresh clone has no list. Make the
+file from the tracked sample:
+
+```bash
+mkdir -p keys/generated/drughub-9999
+cp config/liquidity-wallets.sample.json keys/generated/drughub-9999/liquidity-wallets.json
+```
+
+Edit the copy with your own public addresses. Keep `publicAddressesOnly` set to
+`true` and do not add private keys. To use another path, set
+`CHAIN_LIQUIDITY_WALLETS_PATH`. The loader copies only the public fields, so an
+extra field in the file is never returned. If the file is missing, the route
+answers HTTP 404 with code `liquidity_wallets_unavailable` and names the path.
 
 ### EVM JSON-RPC (wallets)
 
@@ -917,13 +935,21 @@ quote shape. Set `fiat.veloraUrl` to `null` (or `CHAIN_FIAT_VELORA_URL=off`) to
 disable the independent fallback.
 
 The node's RPC serves the same request at `GET /api/fiat/quote?...` when
-`fiat.enabled` is on (or `CHAIN_FIAT_ENABLED=1`). It is off by default, so a
-node that does not quote makes no outbound calls. `CHAIN_FIAT_SPREAD_BPS`,
+`fiat.enabled` is on (or `CHAIN_FIAT_ENABLED=1`). The shipped
+`chain.config.json` sets `fiat.enabled: true`, so fiat quotes are on. Set
+`fiat.enabled: false` (or `CHAIN_FIAT_ENABLED=0`) to turn them off; a node that
+does not quote makes no outbound calls. `CHAIN_FIAT_SPREAD_BPS`,
 `CHAIN_FIAT_MAX_AGE_MS`, `CHAIN_FIAT_AGGREGATOR_URL` and `CHAIN_FIAT_VENUES`
 (JSON) override the rest. `LIFI_API_KEY` raises LI.FI's rate limit but is not
-required. `LIFI_INTEGRATOR` is required for fee-bearing LI.FI quotes:
-distribution fees are only settled for a verified integrator with an active fee
-agreement.
+required. Fee-bearing LI.FI quotes need `LIFI_INTEGRATOR` set to a verified
+integrator id with an active fee agreement; without it the quote fails closed
+with `lifi_integrator_missing` before the provider call. The shipped config
+sets `fees.enabled: true`, so on-chain quotes from a fee-wallet asset carry the
+service fee and are fee-bearing. When fiat quotes and fees are both on and
+`LIFI_INTEGRATOR` is unset, the node logs a warning at startup and records
+`lifi_integrator_missing` in `/api/fiat/metrics`. Operators see the
+misconfiguration before any quote fails. Set `LIFI_INTEGRATOR` to a verified
+integrator id to clear it.
 
 The public quote surfaces accept only the documented query keys, once each.
 Unknown or duplicated parameters are a 400 before any pricing. Both endpoints
@@ -981,7 +1007,8 @@ the standalone server at `GET /metrics`, and a `fiat.enabled` node at
 `fiat_feed_backoff`, `fiat_feed_stale`, `fiat_all_failed`, `fiat_outlier`,
 `lifi_cache_hit`, `lifi_cache_miss`, `lifi_single_flight`, `lifi_success`,
 `lifi_failure`, `velora_request`, `velora_success`, `velora_failure`,
-`price_failure`, `aggregator_failure`, `http_quote_ok`, `http_quote_failure` and `rate_limited`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
+`price_failure`, `aggregator_failure`, `lifi_integrator_missing`,
+`http_quote_ok`, `http_quote_failure` and `rate_limited`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
 total, average and max). Counters are event names only, never symbols, routes or
 request ids, so cardinality stays bounded. They reset when the process restarts;
 they are not a persistent metrics store.
@@ -1143,7 +1170,9 @@ reverted transaction is an error that includes its hash; an unconfirmed one is
 returned as pending. A service fee is only accepted when the route confirms it
 is included atomically; it is never sent as a separate pre-paid transaction.
 Fee-bearing LI.FI quotes need `LIFI_INTEGRATOR` set to the desk's verified
-integrator id, or the quote fails closed before the provider call.
+integrator id, or the quote fails closed with `lifi_integrator_missing` before
+the provider call. The shipped config sets `fees.enabled: true`, so on-chain
+quotes from a fee-wallet asset are fee-bearing.
 
 This is a real transaction: you pay gas and the route can revert. Start with a
 small amount, use a dedicated key, and verify the router and recipient. It only

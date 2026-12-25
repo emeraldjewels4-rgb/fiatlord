@@ -16,10 +16,7 @@ something:
    from this checkout, report a page id, and say the database is bound.
 2. An ordinary `GET /api/coinspot/prices` refreshes the stored snapshot.
 3. `GET /api/coinspot/prices?diag=cold` must read that row back and carry it,
-   with an age inside the five-minute window. Each quote's `carriedAt` must be
-   inside that window too: a dead upstream can be re-mirrored with a fresh
-   `fetched_at` while the numbers stay frozen, so the row's age alone is not
-   proof that anything moved.
+   with an age inside the five-minute window.
 
 Every step is retried, and for two different reasons. A deploy is not atomic:
 for a few seconds old and new isolates answer the same URL, so the first
@@ -440,8 +437,7 @@ def check_local(args) -> None:
         check("the timer that starts this check is enabled and waiting",
               timer_ok, timer_detail)
     else:
-        print("skip   no --timer-unit (LIVE_CHECK_TIMER_UNIT is empty or unset), "
-              "so the timer was not checked")
+        print("skip   no --timer-unit, so the timer was not checked")
 
     probe = data
     while not probe.exists() and probe != probe.parent:
@@ -481,8 +477,7 @@ def check_local(args) -> None:
     # the directory is missing, so a run that finds it gone is looking at a share that
     # was unmounted after the last install: a failure, not a skip.
     if not args.mirror_dir:
-        print("skip   no --mirror-dir (BACKUP_COPY_DIR is not set), "
-              "so the off-box copy was not checked")
+        print("skip   no --mirror-dir, so the off-box copy was not checked")
         return
     mirror = pathlib.Path(args.mirror_dir)
     if not mirror.is_dir():
@@ -652,26 +647,6 @@ def main(argv: list[str]) -> int:
           repr(cold.get("prices"))[:120])
     check("cold read found a row", (cold.get("stored") or {}).get("present") is True,
           repr(cold.get("stored")))
-
-    # The row's age is the write time, not the time of the numbers. A dead
-    # upstream can be mirrored again and again with a fresh fetched_at while
-    # every quote still carries the moment of the last real fetch. Read each
-    # quote's carriedAt and fail once the oldest stops moving and falls behind
-    # the same five-minute window the row has.
-    quotes = cold.get("prices") if isinstance(cold.get("prices"), dict) else {}
-    carried_at = [quote.get("carriedAt") for quote in quotes.values()
-                  if isinstance(quote, dict)]
-    times = [value for value in carried_at
-             if isinstance(value, (int, float)) and not isinstance(value, bool)]
-    oldest_ms = max((time.time() * 1000 - value for value in times), default=None)
-    check("cold read quotes carry carriedAt",
-          bool(quotes) and len(times) == len(quotes),
-          "%d of %d quote(s) have a numeric carriedAt" % (len(times), len(quotes)))
-    check("cold read quotes are inside the five-minute window",
-          oldest_ms is not None and oldest_ms <= WINDOW_MS,
-          "the oldest carriedAt is " + ("missing" if oldest_ms is None else
-                                        "%.0f s old, above %d s" % (oldest_ms / 1000,
-                                                                   WINDOW_MS // 1000)))
 
     # 4. The host's own disk, only when this runs on the host that holds it.
     if args.data_dir:

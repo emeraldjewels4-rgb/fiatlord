@@ -52,11 +52,6 @@ FILES = [
     "live-check.sh",
     "loveriver-entangle-live-check.service",
     "loveriver-entangle-live-check.timer",
-    # The daily backup runs from its own timer, and install.sh runs the same
-    # script before a switch. The script and both units must ship together.
-    "backup.sh",
-    "loveriver-entangle-backup.service",
-    "loveriver-entangle-backup.timer",
     "nginx.conf",
     "README.md",
     "install.sh",
@@ -99,7 +94,6 @@ def main() -> int:
     for name in FILES:
         shutil.copy2(SOURCE / name, STAGE / name)
     (STAGE / "install.sh").chmod(0o755)
-    (STAGE / "backup.sh").chmod(0o755)
 
     # Copied, not referenced: the VPS must run exactly the file the Sites
     # deployment uploads, and the bundle is the record of which file that was.

@@ -37,7 +37,7 @@ from .ast_nodes import (
     While,
 )
 from .errors import FusionRuntimeError
-from .lexer import Lexer
+from .lexer import Lexer, normalize_digits
 from .parser import Parser
 
 
@@ -168,8 +168,9 @@ def equals(left: Any, right: Any) -> bool:
 
 
 class Interpreter:
-    def __init__(self, output: TextIO | None = None):
+    def __init__(self, output: TextIO | None = None, input: TextIO | None = None):
         self.output = output if output is not None else sys.stdout
+        self.input = input if input is not None else sys.stdin
         self.globals = Environment()
         for name, function in self._builtins().items():
             self.globals.define(name, function)
@@ -583,6 +584,13 @@ class Interpreter:
             self.output.flush()
             return None
 
+        def do_input(args: list[Any]) -> str:
+            need("input", args, 0)
+            line = self.input.readline()
+            if not line:
+                raise FusionRuntimeError("input() ran out of input")
+            return line.rstrip("\n")
+
         def do_len(args: list[Any]) -> int:
             need("len", args, 1)
             value = args[0]
@@ -623,7 +631,7 @@ class Interpreter:
                 if isinstance(value, (int, float)):
                     return int(value)
                 if isinstance(value, str):
-                    return int(value.strip(), 10)
+                    return int(normalize_digits(value.strip()), 10)
             except (ValueError, OverflowError):
                 pass
             raise FusionRuntimeError(f"cannot convert {type_name(value)} to an integer")
@@ -637,7 +645,7 @@ class Interpreter:
                 if isinstance(value, (int, float)):
                     return float(value)
                 if isinstance(value, str):
-                    return float(value.strip())
+                    return float(normalize_digits(value.strip()))
             except (ValueError, OverflowError):
                 pass
             raise FusionRuntimeError(f"cannot convert {type_name(value)} to a number")
@@ -811,6 +819,7 @@ class Interpreter:
 
         return {
             "print": builtin("print", do_print),
+            "input": builtin("input", do_input),
             "len": builtin("len", do_len),
             "range": builtin("range", do_range),
             "str": builtin("str", do_str),

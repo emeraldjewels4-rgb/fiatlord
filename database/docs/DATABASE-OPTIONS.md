@@ -11,8 +11,9 @@ CREATE USER 'scan'@'%' IDENTIFIED BY 'strong_password';
 -- Grants. This account reads and writes rows but holds no DELETE and no DROP,
 -- so it cannot run the ledger guard check in "DB Verify" below: that check
 -- needs an account granted DELETE (and INSERT) on ledger_entries.
-GRANT SELECT, INSERT, UPDATE ON fiatgodx_scan.* TO 'scan'@'%';
-GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'scan'@'%';
+-- LOCK TABLES and RELOAD let Debezium take its snapshot locks.
+GRANT SELECT, INSERT, UPDATE, LOCK TABLES ON fiatgodx_scan.* TO 'scan'@'%';
+GRANT RELOAD, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'scan'@'%';
 FLUSH PRIVILEGES;
 ```
 
@@ -23,7 +24,8 @@ FLUSH PRIVILEGES;
 SELECT * FROM fiatgodx_scan.cached_balance;
 
 -- Coins freshness: age > 86400 s → stale, per --coins-check. The check is
--- handed an HTTP status/body or age; it never contacts a host itself.
+-- handed an HTTP status/body or age and never contacts a host itself; the
+-- pre-deploy gate fetches COINS_URL (default the public web9999 coins endpoint).
 ```
 
 ## DB Verify
@@ -110,90 +112,52 @@ ON DUPLICATE KEY UPDATE
 ```
 
 ## Kafka Connect Commands
+The per-node files are `source-mariadb-<node>.json`, `sink-<node>-mutable.json` and
+`sink-<node>-ledger.json` for `windows`, `linux` or `x10`. Each source keeps `origin_node`,
+filters other origins with `Filter` + `OriginNodePredicate`, and has a unique
+`database.server.id` and `topic.prefix`. Replace the placeholder host and password values
+from `deploy/secrets.env` or the process environment at registration; do not commit real
+values.
+
 ```bash
-# Create source connector (Debezium MariaDB)
-curl -X POST -H "Content-Type: application/json" \
-  http://connect:8083/connectors \
-  -d '{
-    "name": "mariadb-source-1",
-    "config": {
-      "connector.class": "io.debezium.connector.mysql.MySqlConnector",
-      "database.hostname": "HOST",
-      "database.port": 3306,
-      "database.user": "scan",
-      "database.password": "PLACEHOLDER",
-      "database.database": "fiatgodx_scan",
-      "database.server.id": "10063",
-      "database.server.name": "fiatgodx",
-      "plugin.name": "mysql",
-      "tombstones.on.delete": "false",
-      "transforms": "dropOrigin",
-      "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
-      "transforms.dropOrigin.spec": "origin_node",
-      "database.history.kafka.bootstrap.servers": "localhost:9072",
-      "database.history.kafka.topic": "schema-changes-fiatgodx"
-    }
-  }'
-
-# Create sink connector (JDBC, mutable tables)
-curl -X POST -H "Content-Type: application/json" \
-  http://connect:8083/connectors \
-  -d '-d '{
-    "name": "jdbc-sink-mutable-1",
-    "config": {
-      "connector.class": "io.confluent.connect.jdbc.JdbcSinkConnector",
-      "connection.url": "jdbc:mysql://HOST:3306/fiatgodx_scan",
-      "connection.user": "scan",
-      "connection.password": "PASSWORD",
-      "insert.mode": "upsert",
-      "pk.mode": "record_key",
-      "pk.fields": "",
-      "topics": "fiatgodx.accounts,fiatgodx.settings",
-      "transforms": "unwrap,route,stripPrefix",
-      "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
-  "transforms.unwrap.drop.tombstones": "true",
-      "transforms.unwrap.delete.handling.mode": "drop",
-      "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
-      "transforms.route.regex": "(fiatgodx\\.)?(.+)",
-      "transforms.route.replacement": "$2",
-      "transforms.stripPrefix.type": "org.apache.kafka.connect.transforms.RegexRouter",
-      "transforms.stripPrefix.regex": "fiatgodx\\.",
-      "transforms.stripPrefix.replacement": ""
-    }
-  }''
-
-# Create sink connector (JDBC, ledger_entries insert-only)
-curl -X POST -H "Content-Type: application/json" \
-  http://connect:8083/connectors \
-  -d '-d '{
-    "name": "jdbc-sink-ledger-1",
-    "config": {
-      "connector.class": "io.confluent.connect.jdbc.JdbcSinkConnector",
-      "connection.url": "jdbc:mysql://HOST:3306/fiatgodx_scan",
-      "connection.user": "scan",
-      "connection.password": "PASSWORD",
-      "insert.mode": "insert",
-      "topics": "fiatgodx.ledger_entries",
-      "transforms": "unwrap,route,stripPrefix",
-      "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
-      "transforms.unwrap.delete.handling.mode": "drop",
-      "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
-      "transforms.route.regex": "(fiatgodx\\.)?(.+)",
-      "transforms.route.replacement": "$2",
-      "transforms.stripPrefix.type": "org.apache.kafka.connect.transforms.RegexRouter",
-      "transforms.stripPrefix.regex": "fiatgodx\\.",
-      "transforms.stripPrefix.replacement": ""
-    }
-  }''
+NODE=windows KAFKA_CONNECT_URL=http://127.0.0.1:8083
+for name in "source-mariadb-$NODE" "sink-$NODE-mutable" "sink-$NODE-ledger"; do
+  file="deploy/connectors/$name.json"
+  curl --fail --silent --show-error --request PUT \
+    --header 'content-type: application/json' \
+    --data "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["config"]))' "$file")" \
+    "$KAFKA_CONNECT_URL/connectors/$name/config"
+done
 ```
 
-The sinks select tables through `topics`: the JDBC sink has no `table.whitelist` property
-(that is a source-side property), so the topic list is what bounds which tables it writes.
+Source config keys that matter for origin handling:
+
+```json
+"transforms": "filterOrigin",
+"transforms.filterOrigin.type": "org.apache.kafka.connect.transforms.Filter",
+"transforms.filterOrigin.predicate": "isOtherOrigin",
+"predicates": "isOtherOrigin",
+"predicates.isOtherOrigin.type": "org.fiatgodx.kafka.connect.OriginNodePredicate",
+"predicates.isOtherOrigin.origin.node": "windows"
+```
+
+`origin.node` must match the node file name. The predicate is fail-closed: a null or unknown
+`origin_node`, or an invalid local node, drops the record.
+
+The per-node sinks select tables through `topics.regex`: the JDBC sink has no `table.whitelist` property
+(that is a source-side property), so the topic list is what bounds which tables it writes. Each
+sink excludes its own node prefix with a negative lookahead (`fiatgodx\\.(?!<node>\\.)...`), so a
+local insert is not consumed back from its own topic and applied to the same row.
 The upserting sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
 record key — which the connector requires for `insert.mode: upsert`. Both sinks run
 `ExtractNewRecordState` first (`transforms.unwrap.type`), because Debezium publishes the row
 inside an envelope (`before`, `after`, `op`) and the JDBC sink has no column of those names; the
-transform hands the sink the row itself, which the two `RegexRouter` transforms then rename.
+transform hands the sink the row itself, which the `RegexRouter` then names as the target table.
+The ledger sink then runs Kafka's `TimestampConverter` on `timestamp` (`target.type: string`,
+`format: yyyy-MM-dd HH:mm:ss`), because Debezium emits a `DATETIME` column as epoch milliseconds
+and the JDBC sink would otherwise try to write that number into `DATETIME`. The sources set
+`decimal.handling.mode: string`, so Debezium emits `amount` as a plain decimal string instead of
+encoded bytes; the JDBC sink writes that string into `DECIMAL(19,4)` without loss.
 `transforms.unwrap.delete.handling.mode: drop` makes the transform discard delete events. Neither
 sink enables `delete.enabled` and the source sets `tombstones.on.delete: false`, so no tombstone is
 produced, and a delete is not applied at the target: the source loses the row, the target keeps
@@ -203,22 +167,23 @@ soft-delete section below); `ledger_entries` keeps the row and refuses the DELET
 conditional: it only applies to a compacted topic, and no `cleanup.policy` or
 `delete.retention.ms` is configured in this repository.
 
-Both sinks run the same three transforms in the same order: `unwrap`, `route`, `stripPrefix`.
-`unwrap` is Debezium's `io.debezium.transforms.ExtractNewRecordState`, and it is what makes the
-sink see a row at all — without it the value is the change-event envelope (`before`, `after`,
-`op`, `source`, and so on) and no column name matches. `delete.handling.mode: drop` applies to
-both: it discards the delete change event, whose value would otherwise be the before-image.
+Both sinks run `unwrap` first, then `route`; the ledger sink runs `timestamp` conversion between
+them (`unwrap`, `ts`, `route`). `unwrap` is Debezium's
+`io.debezium.transforms.ExtractNewRecordState`, and it is what makes the sink see a row at all
+— without it the value is the change-event envelope (`before`, `after`, `op`, `source`, and so
+on) and no column name matches. `delete.handling.mode: drop` applies to both: it discards the
+delete change event, whose value would otherwise be the before-image.
 
 The two sinks then differ, because the tables differ in kind:
 
-- `sink-mutable.json` carries `accounts`/`settings` removals as **soft deletes**: it drops
+- `sink-<node>-mutable.json` carries `accounts`/`settings` removals as **soft deletes**: it drops
   tombstones (`drop.tombstones: true`) and sets no `delete.enabled`, so a removal is an ordinary
   value record whose `deleted_at` is set. The column and its index come from
   `sql/soft-delete.sql` — see the soft-delete section below. A hard `DELETE` on an origin
   therefore stops propagating — `delete.handling.mode: drop` discards the delete event and the
   source emits no tombstone (`tombstones.on.delete: false`) — so the row stays live on every
   other node.
-- `sink-ledger.json` sets neither `delete.enabled` nor `pk.mode`, and its unwrap drops delete
+- `sink-<node>-ledger.json` sets neither `delete.enabled` nor `pk.mode`, and its unwrap drops delete
   events. `ledger_entries` stays insert-only, and `sql/schema.sql` enforces it: the
   `ledger_entries_no_delete` trigger rejects each row a DELETE would remove with SQLSTATE 45000,
   so the deletion fails where it is attempted and the row stays on every node. The guard is

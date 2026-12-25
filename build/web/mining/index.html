@@ -175,14 +175,15 @@
         ['ZEC', 'Equihash'],
         ['GRS', 'Groestl'],
         ['XMR', 'RandomX'],
-        ['LVR', 'LVR PoW'],
+        ['LVR', 'NIGHTOWL PoW'],
+        ['NIGHTOWL', 'NIGHTOWL PoW'],
       ]);
 
       const coins = [];
       let query = '';
 
       function laneFor(symbol) {
-        return LANES.get(String(symbol ?? '').toUpperCase()) ?? null;
+        return LANES.get(String(symbol ?? '').trim().toUpperCase()) ?? null;
       }
 
       function hashrate(value) {

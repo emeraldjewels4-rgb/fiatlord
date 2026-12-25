@@ -45,6 +45,12 @@ cp -a "$ROOT/deploy" "$WORK/deploy" || exit 2
 mkdir -p "$WORK/scripts" || exit 2
 cp "$ROOT/scripts/gate.py" "$WORK/scripts/gate.py" || exit 2
 
+# Pin the gate's live status/body input so this decision table does not depend
+# on the network. The stubbed scripts/coins_check.py prints its own reading and
+# ignores these arguments; the gate still passes them through.
+export COINS_HTTP_STATUS=200
+export COINS_RESPONSE_BODY='{"ok":true,"age_seconds":0}'
+
 fails=0
 pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; fails=$((fails + 1)); }

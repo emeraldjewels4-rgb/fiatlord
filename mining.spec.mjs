@@ -183,6 +183,47 @@ test('the coins SSE snapshot updates hashrate and freshness on the mining page',
   await expect(page.locator('#status')).toContainText('3 networks from /api/web9999/coins');
 });
 
+test('the Loveriver lane and hashrate show for both LVR and NIGHTOWL symbols', async ({ page }) => {
+  const loveriver = {
+    ok: true,
+    stale: false,
+    count: 2,
+    coins: [
+      {
+        chain: 'loveriver-entangle',
+        name: 'Loveriver',
+        symbol: 'LVR',
+        blocks: 1200,
+        difficulty: 4096,
+        mempool: 2,
+        hashrate: 4200000,
+        age_seconds: 12,
+        read_at: 1795680000,
+        error: null,
+      },
+      {
+        chain: 'loveriver-entangle',
+        name: 'Loveriver Entangle',
+        symbol: 'NIGHTOWL',
+        blocks: 1300,
+        difficulty: 8192,
+        mempool: 0,
+        hashrate: 8200000,
+        age_seconds: 12,
+        read_at: 1795680000,
+        error: null,
+      },
+    ],
+  };
+
+  await openMining(page, { coins: loveriver });
+
+  await expect(page.locator('#pow-count')).toHaveText('2');
+  await expect(page.locator('#coins tbody tr')).toHaveCount(2);
+  await expect(page.locator('#coins tbody tr', { hasText: 'LVR · NIGHTOWL PoW' })).toContainText('4.20 MH/s');
+  await expect(page.locator('#coins tbody tr', { hasText: 'NIGHTOWL · NIGHTOWL PoW' })).toContainText('8.20 MH/s');
+});
+
 test('web9999 Mining link navigates to the mining page', async ({ page }) => {
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url());

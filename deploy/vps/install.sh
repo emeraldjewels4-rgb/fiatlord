@@ -21,10 +21,6 @@
 # Roll back to the previous release:
 #
 #     sudo ./install.sh --rollback
-#
-# Force a clean re-install (removes stale releases, backups and state):
-#
-#     sudo ./install.sh --reinstall
 set -euo pipefail
 
 # ROOT prefixes every destination path. Empty (the default) means a real install.
@@ -52,13 +48,11 @@ if ! "$node_bin" -e '
   exit 1
 fi
 
-# Parse the optional flags.
+# Parse the one optional flag.
 ROLLBACK=0
-REINSTALL=0
 for arg in "$@"; do
   case "$arg" in
     --rollback) ROLLBACK=1 ;;
-    --reinstall) REINSTALL=1 ;;
     *)
       echo "unknown argument: $arg" >&2
       exit 1
@@ -188,14 +182,125 @@ restart_service() {
 }
 
 backup_database() {
-  # Pre-switch backup through the same script the daily timer runs, so a deploy
-  # and the timer can never disagree about what a backup is. The bundle's own
-  # script is used so a rollback does not depend on an older installed copy.
-  # On a prefixed (test) install ROOT reaches the script through the env.
-  if ! ROOT="$ROOT" bash "$here/backup.sh"; then
-    echo "install.sh: the pre-switch backup did not finish, so current was not switched." >&2
+  # Take a timestamped VACUUM INTO backup of the live SQLite database
+  # before the current symlink is switched. Keep the last 5 backups.
+  local data_dir db_path backup_dir backup_path partial_path verified price_rows unproven
+  if [ -n "$ROOT" ]; then
+    # On a prefixed (test) install the env file still holds the real host path,
+    # but the seeded database lives under ROOT, so use the install's data dir.
+    data_dir="$ROOT/var/lib/loveriver-entangle"
+    db_path="$data_dir/prices.sqlite"
+  else
+    data_dir=$(env_file_value DATA_DIR /var/lib/loveriver-entangle)
+    db_path="$data_dir/prices.sqlite"
+  fi
+
+  # Nothing to back up when the database file does not exist yet.
+  if [ ! -f "$db_path" ]; then
+    return 0
+  fi
+
+  backup_dir="$opt_dir/backups"
+  mkdir -p "$backup_dir"
+
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    echo "install.sh: $db_path exists but sqlite3 is not on PATH." >&2
+    echo "install.sh: the pre-switch backup cannot run, so current was not switched." >&2
+    echo "install.sh: install it (apt-get install -y sqlite3) and re-run install.sh." >&2
     return 1
   fi
+
+  backup_path="$backup_dir/loveriver-entangle-$(date +%Y%m%dT%H%M%S).db"
+  # Two switches inside one second would name the same file, and VACUUM INTO
+  # refuses to write over an existing one, so count up until the name is free.
+  local n=1
+  while [ -e "$backup_path" ]; do
+    backup_path="$backup_dir/loveriver-entangle-$(date +%Y%m%dT%H%M%S)-$n.db"
+    n=$((n + 1))
+  done
+  # Write to a temporary name and rename when the file is whole. VACUUM INTO on a
+  # large database runs for seconds, and the live check reads the newest backup;
+  # a rename is one step on one filesystem, so the name the check looks for only
+  # appears once the file is complete. The `.part` suffix keeps it out of that
+  # check's `loveriver-entangle-*.db` glob and out of the pruning below.
+  partial_path="$backup_path.part"
+  rm -f "$partial_path"
+  if ! sqlite3 "$db_path" "VACUUM INTO '$partial_path'"; then
+    echo "install.sh: VACUUM INTO backup of $db_path failed." >&2
+    rm -f "$partial_path"
+    return 1
+  fi
+
+  # Prove the file before it takes the backup name and `current` moves. A backup
+  # that is complete but unreadable is not a backup: quick_check walks the whole
+  # file, and the price row proves the data is in it rather than only the schema.
+  # Neither check writes to the file. The first failure stops the install, so the
+  # reason is kept in `unproven` and printed once.
+  unproven=""
+  if ! verified=$(sqlite3 "$partial_path" 'PRAGMA quick_check;' 2>&1); then
+    unproven="sqlite3 cannot read it: $verified"
+  elif [ "$verified" != ok ]; then
+    unproven="PRAGMA quick_check said: $verified"
+  elif ! price_rows=$(sqlite3 "$partial_path" \
+      'select count(*) from price_snapshot where id = 1 and length(prices) > 0;' 2>&1); then
+    unproven="cannot read the price row: $price_rows"
+  elif [ "$price_rows" != 1 ]; then
+    unproven="$price_rows price row(s) with prices, not 1"
+  fi
+  if [ -n "$unproven" ]; then
+    echo "install.sh: $partial_path is not a backup to switch on: $unproven" >&2
+    echo "install.sh: the backup is not proven, so current was not switched." >&2
+    rm -f "$partial_path"
+    return 1
+  fi
+  echo "checked the backup: quick_check ok, the price row is there"
+
+  if ! mv -f "$partial_path" "$backup_path"; then
+    echo "install.sh: could not rename $partial_path to $backup_path." >&2
+    rm -f "$partial_path"
+    return 1
+  fi
+
+  # Optional off-box copy. BACKUP_COPY_DIR in the env file names a mounted
+  # share or another disk, so a lost disk does not take the backups with it.
+  # A configured directory that cannot take the file stops the install before
+  # `current` moves: the operator asked for a copy that survives this host.
+  local copy_dir copy_name
+  copy_dir=$(env_file_value BACKUP_COPY_DIR "")
+  if [ -n "$copy_dir" ]; then
+    copy_name=$(basename "$backup_path")
+    if [ ! -d "$copy_dir" ]; then
+      echo "install.sh: BACKUP_COPY_DIR is $copy_dir, but that directory is not there." >&2
+      echo "install.sh: mount it, or clear BACKUP_COPY_DIR in $env_file, then re-run install.sh." >&2
+      echo "install.sh: current was not switched." >&2
+      return 1
+    fi
+    if ! cp -p "$backup_path" "$copy_dir/$copy_name"; then
+      echo "install.sh: could not copy $backup_path to $copy_dir." >&2
+      echo "install.sh: current was not switched." >&2
+      return 1
+    fi
+    if [ ! -s "$copy_dir/$copy_name" ]; then
+      echo "install.sh: $copy_dir/$copy_name is empty after the copy." >&2
+      echo "install.sh: current was not switched." >&2
+      return 1
+    fi
+    echo "copied the backup to $copy_dir/$copy_name"
+  fi
+
+  # Keep the last 5 backups; remove older ones by timestamp name. The copy
+  # above comes first, so pruning can never take the backup this run just took
+  # before it reaches the mirror, and the fresh file is never a prune target.
+  find "$backup_dir" -name 'loveriver-entangle-*.db' -printf '%f\n' \
+    | sort -r \
+    | tail -n +6 \
+    | while IFS= read -r old; do
+        [ "$backup_dir/$old" = "$backup_path" ] && continue
+        rm -f "$backup_dir/$old"
+      done
+
+  echo "backed up $db_path to $backup_path"
+  return 0
 }
 
 record_failure() {
@@ -385,10 +490,6 @@ fi
 mkdir -p "$opt_dir" "$releases_dir" "$data_dir" "$etc_dir" "$systemd_dir"
 chmod 0755 "$opt_dir"
 chmod 0750 "$data_dir"
-# The service runs as loveriver-entangle, so the data directory must be owned by it.
-if [ -z "$ROOT" ]; then
-  chown loveriver-entangle:loveriver-entangle "$data_dir"
-fi
 
 # The failure recorder sits at a fixed path, outside any release: the alert unit
 # must be able to run it when `current` is the thing that is broken.
@@ -397,10 +498,6 @@ install -m 0755 "${code_owner[@]}" "$here/report-failure.sh" "$opt_dir/report-fa
 # The live check sits beside it for the same reason: the timer must be able to run
 # it whatever `current` points at, and it must survive a rollback.
 install -m 0755 "${code_owner[@]}" "$here/live-check.sh" "$opt_dir/live-check.sh"
-
-# The backup script sits beside them for the same reason: the daily timer and a
-# deploy both run it, whatever `current` points at, and it survives a rollback.
-install -m 0755 "${code_owner[@]}" "$here/backup.sh" "$opt_dir/backup.sh"
 
 # Build id for this release: worker stamp plus asset id, so two different
 # bundles never share a release directory.
@@ -428,41 +525,9 @@ fi
 build_id=$(printf '%s' "$build_id" | tr -c 'A-Za-z0-9._-' '-')
 release_dir="$releases_dir/$build_id"
 
-# A clean re-install removes stale state, but only the parts that are safe to
-# remove before the new release is proven: old releases that are neither current
-# nor previous, and the failure trace. The current and previous symlinks stay
-# in place so rollback still works, and backups are kept until the new release
-# has passed its health check (see the deferred cleanup below).
-if [ "$REINSTALL" -eq 1 ]; then
-  echo "reinstall: cleaning stale state..."
-  # Remove old releases except current and previous (and the one being created).
-  current_target=""
-  previous_target=""
-  if [ -L "$current_link" ]; then
-    current_target=$(readlink -f "$current_link" || true)
-  fi
-  if [ -L "$previous_link" ]; then
-    previous_target=$(readlink -f "$previous_link" || true)
-  fi
-  if [ -d "$releases_dir" ]; then
-    for d in "$releases_dir"/*/; do
-      [ -d "$d" ] || continue
-      resolved=$(cd "$d" && pwd -P)
-      if [ "$resolved" = "$current_target" ]; then continue; fi
-      if [ -n "$previous_target" ] && [ "$resolved" = "$previous_target" ]; then continue; fi
-      if [ "$resolved" = "$release_dir" ]; then continue; fi
-      rm -rf "$d"
-    done
-  fi
-  # Clear the failure trace.
-  rm -f "$data_dir/FAILED"
-  echo "reinstall: stale state cleaned."
-fi
-
 # Reinstalling the bundle that is already current must not delete the live
-# release and copy it back: exit before staging anything. Skip this check on a
-# clean re-install, which preserves the current symlink for rollback.
-if [ "$REINSTALL" -eq 0 ] && [ -L "$current_link" ] \
+# release and copy it back: exit before staging anything.
+if [ -L "$current_link" ] \
   && [ "$(readlink -f "$current_link")" = "$release_dir" ] \
   && cmp -s "$here/BUILD.json" "$release_dir/BUILD.json"; then
   echo "already installed: $release_dir is current."
@@ -480,13 +545,6 @@ if ! cp -a "$here"/. "$release_dir"/; then
   exit 1
 fi
 chmod 0755 "$release_dir/install.sh"
-# cp -a preserves the ownership of the extracted bundle, which is not root on a
-# real install. Fix it so the service user can read the release tree.
-if [ -z "$ROOT" ]; then
-  chown -R root:root "$release_dir"
-  find "$release_dir/public" -type d -exec chmod 0755 {} +
-  find "$release_dir/public" -type f -exec chmod 0644 {} +
-fi
 
 # Remember the release we are replacing, so rollback and a failed upgrade can
 # return to it. The `previous` link is repointed only after the backup
@@ -523,10 +581,6 @@ install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-alert.servic
 # a small fraction of its ticks.
 install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-live-check.service" "$systemd_dir/loveriver-entangle-live-check.service"
 install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-live-check.timer" "$systemd_dir/loveriver-entangle-live-check.timer"
-# Daily backup: without a timer a backup only came with a deploy, so the live
-# check's 48-hour backup age limit measured the days since the last deploy.
-install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-backup.service" "$systemd_dir/loveriver-entangle-backup.service"
-install -m 0644 "${code_owner[@]}" "$release_dir/loveriver-entangle-backup.timer" "$systemd_dir/loveriver-entangle-backup.timer"
 
 # A prefixed test install must never touch the host's systemd.
 if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
@@ -537,10 +591,6 @@ if [ -z "$ROOT" ] && command -v systemctl >/dev/null 2>&1; then
   if ! systemctl enable --now loveriver-entangle-live-check.timer >/dev/null 2>&1; then
     echo "warning: could not enable loveriver-entangle-live-check.timer; run it by hand:" >&2
     echo "  sudo systemctl enable --now loveriver-entangle-live-check.timer" >&2
-  fi
-  if ! systemctl enable --now loveriver-entangle-backup.timer >/dev/null 2>&1; then
-    echo "warning: could not enable loveriver-entangle-backup.timer; run it by hand:" >&2
-    echo "  sudo systemctl enable --now loveriver-entangle-backup.timer" >&2
   fi
   if ! systemctl restart loveriver-entangle; then
     record_failure "loveriver-entangle did not restart after switching to $release_dir"
@@ -564,44 +614,7 @@ else
   echo "skipping the health check (prefixed install)."
 fi
 
-# Deferred reinstall cleanup: now that the new release has passed its health
-# check, remove old backups while keeping at least the most recent one. The
-# current and previous symlinks were preserved for rollback and remain in place.
-if [ "$REINSTALL" -eq 1 ] && [ -d "$opt_dir/backups" ]; then
-  # Keep the most recent backup; remove the rest.
-  newest_backup=""
-  for f in "$opt_dir/backups"/loveriver-entangle-*.db; do
-    [ -f "$f" ] || continue
-    if [ -z "$newest_backup" ] || [ "$f" \> "$newest_backup" ]; then
-      newest_backup="$f"
-    fi
-  done
-  for f in "$opt_dir/backups"/loveriver-entangle-*.db; do
-    [ -f "$f" ] || continue
-    if [ "$f" != "$newest_backup" ]; then
-      rm -f "$f"
-      rm -f "$f.part"
-    fi
-  done
-  rm -f "$opt_dir/backups"/loveriver-entangle-*.part
-  echo "reinstall: old backups removed, most recent preserved."
-fi
-
 # Prune to the last two releases after a successful restart and health check.
-# Only releases that are current or previous are kept; everything else is
-# removed so the disk does not fill up with old bundles.
-#
-# Edge cases handled:
-#   - If there is no previous release (first install or after --reinstall),
-#     only current is kept and all others are removed.
-#   - The current and previous symlinks are resolved to absolute paths before
-#     comparison, so a symlink that points to a relative path still matches.
-#   - A directory that disappeared between the glob and the rm (concurrent
-#     cleanup) is skipped by the [ -d "$d" ] || continue guard.
-#   - This runs only after a successful restart and health check, so a failed
-#     deploy never prunes the release it just tried to install.
-#   - The --reinstall path removes old releases (except current and previous)
-#     before the install; this prune handles any remaining stale releases.
 current_target=$(readlink -f "$current_link")
 previous_target=""
 if [ -L "$previous_link" ]; then
@@ -628,9 +641,7 @@ fi
 echo "next (real install):"
 echo "  systemctl status loveriver-entangle --no-pager"
 echo "  systemctl list-timers loveriver-entangle-live-check.timer --no-pager"
-echo "  systemctl list-timers loveriver-entangle-backup.timer --no-pager"
 echo "  sudo $opt_dir/live-check.sh   (run the live check now)"
-echo "  sudo $opt_dir/backup.sh   (take a database backup now)"
 echo "  journalctl -u loveriver-entangle -n 50 --no-pager"
 echo "  nginx: copy nginx.conf, set server_name, enable the site, run certbot"
 echo "rollback:"
