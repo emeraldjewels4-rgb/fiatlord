@@ -82987,7 +82987,7 @@
     "burnAddresses": {}
   },
   "fiat": {
-    "enabled": false,
+    "enabled": true,
     "base": "AUD",
     "spreadBps": 50,
     "maxAgeMs": 120000,
