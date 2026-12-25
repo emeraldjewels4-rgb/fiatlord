@@ -161,8 +161,8 @@ when the operator allows it, one mining round.
 | GET | `/api/transactions?limit=20` | Latest transactions |
 | GET | `/api/account/:address` | Balance and nonce |
 | GET | `/api/accounts?limit=50` | Richest accounts |
-| GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`) |
-| GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`) |
+| GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`, on in the shipped config) |
+| GET | `/api/fiat/metrics` | quote/cache/feed counters (requires `fiat.enabled`, on in the shipped config) |
 | GET | `/api/mempool` | Pending transactions |
 | GET | `/api/mining` | Local miner state, chain head, mempool size and difficulty |
 | GET | `/api/peers` | Connected peers |
@@ -907,13 +907,17 @@ quote shape. Set `fiat.veloraUrl` to `null` (or `CHAIN_FIAT_VELORA_URL=off`) to
 disable the independent fallback.
 
 The node's RPC serves the same request at `GET /api/fiat/quote?...` when
-`fiat.enabled` is on (or `CHAIN_FIAT_ENABLED=1`). It is off by default, so a
-node that does not quote makes no outbound calls. `CHAIN_FIAT_SPREAD_BPS`,
+`fiat.enabled` is on (or `CHAIN_FIAT_ENABLED=1`). The shipped
+`chain.config.json` sets `fiat.enabled: true`, so fiat quotes are on. Set
+`fiat.enabled: false` (or `CHAIN_FIAT_ENABLED=0`) to turn them off; a node that
+does not quote makes no outbound calls. `CHAIN_FIAT_SPREAD_BPS`,
 `CHAIN_FIAT_MAX_AGE_MS`, `CHAIN_FIAT_AGGREGATOR_URL` and `CHAIN_FIAT_VENUES`
 (JSON) override the rest. `LIFI_API_KEY` raises LI.FI's rate limit but is not
-required. `LIFI_INTEGRATOR` is required for fee-bearing LI.FI quotes:
-distribution fees are only settled for a verified integrator with an active fee
-agreement.
+required. Fee-bearing LI.FI quotes need `LIFI_INTEGRATOR` set to a verified
+integrator id with an active fee agreement; without it the quote fails closed
+with `lifi_integrator_missing` before the provider call. The shipped config
+sets `fees.enabled: true`, so on-chain quotes from a fee-wallet asset carry the
+service fee and are fee-bearing.
 
 The public quote surfaces accept only the documented query keys, once each.
 Unknown or duplicated parameters are a 400 before any pricing. Both endpoints
@@ -1110,7 +1114,9 @@ reverted transaction is an error that includes its hash; an unconfirmed one is
 returned as pending. A service fee is only accepted when the route confirms it
 is included atomically; it is never sent as a separate pre-paid transaction.
 Fee-bearing LI.FI quotes need `LIFI_INTEGRATOR` set to the desk's verified
-integrator id, or the quote fails closed before the provider call.
+integrator id, or the quote fails closed with `lifi_integrator_missing` before
+the provider call. The shipped config sets `fees.enabled: true`, so on-chain
+quotes from a fee-wallet asset are fee-bearing.
 
 This is a real transaction: you pay gas and the route can revert. Start with a
 small amount, use a dedicated key, and verify the router and recipient. It only
