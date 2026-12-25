@@ -76,9 +76,9 @@ test("the guard reports the remaining window and persists buckets across restart
       now: () => clock,
       statePath,
     });
-    assert.deepEqual(guard.rateLimitStatus("a"), { limit: 1, remaining: 1, reset: 61 });
+    assert.deepEqual(await guard.rateLimitStatus("a"), { limit: 1, remaining: 1, reset: 61 });
     await guard.run("a", async () => 1);
-    assert.deepEqual(guard.rateLimitStatus("a"), { limit: 1, remaining: 0, reset: 61 });
+    assert.deepEqual(await guard.rateLimitStatus("a"), { limit: 1, remaining: 0, reset: 61 });
     guard.flush();
     assert.equal(existsSync(statePath), true, "flush must write the state file");
 
@@ -89,7 +89,7 @@ test("the guard reports the remaining window and persists buckets across restart
       now: () => clock,
       statePath,
     });
-    assert.equal(restarted.rateLimitStatus("a").remaining, 0);
+    assert.equal((await restarted.rateLimitStatus("a")).remaining, 0);
     await assert.rejects(restarted.run("a", async () => 2), /too many quote requests/);
     assert.equal(await restarted.run("b", async () => 3), 3);
 
@@ -101,7 +101,7 @@ test("the guard reports the remaining window and persists buckets across restart
       now: () => clock,
       statePath,
     });
-    assert.equal(expired.rateLimitStatus("a").remaining, 1);
+    assert.equal((await expired.rateLimitStatus("a")).remaining, 1);
   } finally {
     await removeDir(dir);
   }

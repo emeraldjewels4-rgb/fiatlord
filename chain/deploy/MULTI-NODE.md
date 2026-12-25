@@ -104,6 +104,33 @@ default for `rpc.host` is `0.0.0.0`.
 `deploy/docker-compose.yml` has a three-node Compose example (`node1`, `node2`,
 `node3`) where each service lists the other two in `CHAIN_P2P_PEERS`.
 
+## Shared rate limits across nodes
+
+Each node keeps local quote, write and faucet limits by default. That means a
+client that reaches two nodes gets the full limit from each one. To make the
+limits count across all nodes, point every node at the same Redis:
+
+```ini
+CHAIN_RATE_LIMIT_REDIS_URL=redis://127.0.0.1:6379/0
+```
+
+Use `rediss://` or an AUTH password in the URL when Redis is not on a private
+network. Keep Redis on loopback, a private network or behind TLS; do not
+publish an unauthenticated Redis port. `CHAIN_RATE_LIMIT_REDIS_PREFIX` changes
+the key prefix (`loveriver:ratelimit` by default); nodes on different chains
+should also use different prefixes.
+
+The quote, write and faucet limiters use atomic fixed-window counters in Redis,
+keyed by limiter name and client IP. The fixed-window reset time and
+`X-RateLimit-*` headers come from Redis. If Redis is unreachable, each node
+logs a warning and enforces its own local limits until Redis comes back, so
+requests are still bounded during an outage.
+
+The three-node `deploy/docker-compose.yml` example includes a private Redis
+service and sets `CHAIN_RATE_LIMIT_REDIS_URL` on `node1`, `node2` and `node3`.
+For a standalone quote server, set the same variable on every quote-server
+process.
+
 ## Peers and bans
 
 - Add `CHAIN_P2P_PEERS=host:port,host:port` and restart. One live peer is

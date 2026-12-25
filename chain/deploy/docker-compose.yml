@@ -20,6 +20,9 @@ x-node: &node
   networks:
     - chain
   stop_grace_period: 30s
+  depends_on:
+    redis:
+      condition: service_healthy
 
 services:
   node1:
@@ -27,6 +30,7 @@ services:
     container_name: loveriver-entangle-node1
     command: ["node"]
     environment:
+      CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
       CHAIN_P2P_PEERS: "node2:20100,node3:20100"
       CHAIN_MINE: "1"
       CHAIN_MINER_KEY: "/run/secrets/miner.json"
@@ -43,6 +47,7 @@ services:
     container_name: loveriver-entangle-node2
     command: ["node"]
     environment:
+      CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
       CHAIN_P2P_PEERS: "node1:20100,node3:20100"
       CHAIN_RPC_HOST: "0.0.0.0"
     volumes:
@@ -56,6 +61,7 @@ services:
     container_name: loveriver-entangle-node3
     command: ["node"]
     environment:
+      CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
       CHAIN_P2P_PEERS: "node1:20100,node2:20100"
       CHAIN_RPC_HOST: "0.0.0.0"
     volumes:
@@ -63,6 +69,20 @@ services:
     ports:
       - "20102:20100"
       - "8547:8545"
+
+  redis:
+    image: redis:7-alpine
+    container_name: loveriver-entangle-redis
+    restart: unless-stopped
+    # Rate-limit counters are fixed windows; they do not need disk persistence.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks:
+      - chain
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 networks:
   chain:

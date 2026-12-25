@@ -962,6 +962,15 @@ Quote-guard buckets are persisted to `quote-guard-state.json` under the data
 directory, and a 429 can trigger `ALERT_WEBHOOK_URL` with a five-minute
 cooldown.
 
+When more than one node serves the API, set `CHAIN_RATE_LIMIT_REDIS_URL` to
+one shared Redis on every node (for example `redis://:password@host:6379/0`, or
+`rediss://...` for TLS). Quote, write and faucet limits then use atomic Redis
+fixed-window counters, so one total bucket covers all nodes. `CHAIN_RATE_LIMIT_REDIS_PREFIX`
+changes the key prefix (`loveriver:ratelimit` by default). If Redis is
+unreachable, each node logs a warning and enforces its local limits instead.
+The multi-node Compose example includes a Redis service and sets this variable
+on every node.
+
 ### Quote metrics
 
 Both quote surfaces keep process-lifetime counters and expose them as JSON:

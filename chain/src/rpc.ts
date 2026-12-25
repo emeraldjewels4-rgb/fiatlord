@@ -28,6 +28,8 @@ import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
 import type { P2P } from "./p2p.ts";
 import { QuoteGuard } from "./quote-guard.ts";
+import { createSharedRateLimiter } from "./rate-limit-store.ts";
+import type { RateLimitBackend, RateLimitStatus } from "./rate-limit-store.ts";
 import { quoteHttpResponse } from "./quote-http.ts";
 import { QuoteMetrics } from "./quote-metrics.ts";
 import { createQuoteService } from "./quote-service.ts";
@@ -76,6 +78,9 @@ export class RpcServer {
   private listeningPort = 0;
   private quoteService: QuoteService | null;
   private readonly quoteGuard: QuoteGuard;
+  private readonly sharedWriteLimiter: RateLimitBackend | null;
+  private readonly sharedFaucetLimiter: RateLimitBackend | null;
+  private sharedLimitWarned = false;
   private readonly quoteMetrics: QuoteMetrics;
   private readonly liquidityWalletsPath: string | undefined;
   // Faucet abuse protection state, persisted to the data directory.
@@ -133,13 +138,19 @@ export class RpcServer {
             fees: config.fees,
           })
         : null);
-    this.quoteGuard = deps.quoteGuard ?? new QuoteGuard({
-      maxRequestsPerWindow: config.fiat.rateLimitPerMinute,
-      maxConcurrent: config.fiat.maxConcurrentQuotes,
-      requestTimeoutMs: config.fiat.requestTimeoutMs,
-      maxUrlLength: config.fiat.maxUrlLength,
-      statePath: `${config.dataDir}/quote-guard-state.json`,
-    });
+    this.quoteGuard =
+      deps.quoteGuard ??
+      new QuoteGuard({
+        maxRequestsPerWindow: config.fiat.rateLimitPerMinute,
+        maxConcurrent: config.fiat.maxConcurrentQuotes,
+        requestTimeoutMs: config.fiat.requestTimeoutMs,
+        maxUrlLength: config.fiat.maxUrlLength,
+        statePath: `${config.dataDir}/quote-guard-state.json`,
+        shared: createSharedRateLimiter("quote", this.log) ?? undefined,
+        log: this.log,
+      });
+    this.sharedWriteLimiter = createSharedRateLimiter("write", this.log);
+    this.sharedFaucetLimiter = createSharedRateLimiter("faucet", this.log);
   }
 
   get port(): number {
@@ -184,7 +195,9 @@ export class RpcServer {
 
   async stop(): Promise<void> {
     this.flushFaucetState();
-    this.quoteGuard.flush?.();
+    this.quoteGuard.close();
+    this.sharedWriteLimiter?.close?.();
+    this.sharedFaucetLimiter?.close?.();
     if (!this.server) return;
     const server = this.server;
     this.server = null;
@@ -326,7 +339,7 @@ export class RpcServer {
         const mapped = quoteHttpResponse(outcome);
         this.quoteMetrics.record(outcome.ok ? "http_quote_ok" : "http_quote_failure");
         this.quoteMetrics.observe("http_quote_ms", Date.now() - started);
-        const rateLimit = this.quoteGuard.rateLimitStatus(ip);
+        const rateLimit = await this.quoteGuard.rateLimitStatus(ip);
         response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
         response.setHeader("x-ratelimit-remaining", String(rateLimit.remaining));
         response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
@@ -396,7 +409,9 @@ export class RpcServer {
 
       if (method === "POST" && path === "/api/tx") {
         const ip = clientIp(request);
-        if (!this.checkWriteRateLimit(ip)) throw new ChainError("rate limit exceeded", "rate_limited");
+        if (!(await this.checkWriteRateLimit(ip))) {
+          throw new ChainError("rate limit exceeded", "rate_limited");
+        }
         const body = await readJson(request);
         const tx = parseSignedTx(body);
         const policy = this.chain.feePolicyAt(this.chain.height + 1);
@@ -524,7 +539,7 @@ export class RpcServer {
 
         const dispense = async (): Promise<{ status: number; body: unknown }> => {
           // Abuse protection: per-IP rate limit (60 requests / minute).
-          if (!this.checkFaucetRateLimit(ip)) {
+          if (!(await this.checkFaucetRateLimit(ip))) {
             throw new ChainError("faucet rate limit exceeded", "rate_limited");
           }
           const now = Date.now();
@@ -649,7 +664,9 @@ export class RpcServer {
 
       if (method === "POST" && path === "/api/mine") {
         const ip = clientIp(request);
-        if (!this.checkWriteRateLimit(ip)) throw new ChainError("rate limit exceeded", "rate_limited");
+        if (!(await this.checkWriteRateLimit(ip))) {
+          throw new ChainError("rate limit exceeded", "rate_limited");
+        }
         if (!this.config.rpc.mineEnabled) {
           throw new ChainError("mining over RPC is disabled on this node", "mining_disabled");
         }
@@ -672,16 +689,7 @@ export class RpcServer {
       if (status === 429) {
         response.setHeader("retry-after", "60");
         const ip = clientIp(request);
-        const rateLimit =
-          path === "/api/fiat/quote"
-            ? this.quoteGuard.rateLimitStatus(ip)
-            : path === "/api/faucet"
-              ? this.windowRateLimitStatus(ip, this.faucetStateData.rateLimits, FAUCET_RATE_LIMIT)
-              : this.windowRateLimitStatus(
-                  ip,
-                  this.faucetStateData.writeRateLimits,
-                  WRITE_RATE_LIMIT,
-                );
+        const rateLimit = await this.rateLimitStatusFor(path, ip);
         response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
         response.setHeader("x-ratelimit-remaining", "0");
         response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
@@ -864,7 +872,20 @@ export class RpcServer {
   // -------------------------------------------------------------------------
   // faucet helpers
 
-  private checkFaucetRateLimit(ip: string): boolean {
+  private async checkFaucetRateLimit(ip: string): Promise<boolean> {
+    if (this.sharedFaucetLimiter) {
+      try {
+        const decision = await this.sharedFaucetLimiter.hit(ip, FAUCET_RATE_LIMIT, FAUCET_WINDOW_MS);
+        this.sharedLimitWarned = false;
+        return decision.allowed;
+      } catch (error) {
+        this.warnSharedLimiter(error);
+      }
+    }
+    return this.checkLocalFaucetRateLimit(ip);
+  }
+
+  private checkLocalFaucetRateLimit(ip: string): boolean {
     const now = Date.now();
     const entries = (this.faucetStateData.rateLimits[ip] ?? []).filter(
       (t) => now - t < FAUCET_WINDOW_MS,
@@ -880,7 +901,20 @@ export class RpcServer {
     return true;
   }
 
-  private checkWriteRateLimit(ip: string): boolean {
+  private async checkWriteRateLimit(ip: string): Promise<boolean> {
+    if (this.sharedWriteLimiter) {
+      try {
+        const decision = await this.sharedWriteLimiter.hit(ip, WRITE_RATE_LIMIT, FAUCET_WINDOW_MS);
+        this.sharedLimitWarned = false;
+        return decision.allowed;
+      } catch (error) {
+        this.warnSharedLimiter(error);
+      }
+    }
+    return this.checkLocalWriteRateLimit(ip);
+  }
+
+  private checkLocalWriteRateLimit(ip: string): boolean {
     const now = Date.now();
     const entries = (this.faucetStateData.writeRateLimits[ip] ?? []).filter(
       (t) => now - t < FAUCET_WINDOW_MS,
@@ -894,6 +928,35 @@ export class RpcServer {
     this.faucetStateData.writeRateLimits[ip] = entries;
     this.scheduleFaucetStateSave();
     return true;
+  }
+
+  private async rateLimitStatusFor(path: string, ip: string): Promise<RateLimitStatus> {
+    if (path === "/api/fiat/quote") return this.quoteGuard.rateLimitStatus(ip);
+    const faucet = path === "/api/faucet";
+    const shared = faucet ? this.sharedFaucetLimiter : this.sharedWriteLimiter;
+    const limit = faucet ? FAUCET_RATE_LIMIT : WRITE_RATE_LIMIT;
+    if (shared) {
+      try {
+        const status = await shared.peek(ip, limit, FAUCET_WINDOW_MS);
+        this.sharedLimitWarned = false;
+        return status;
+      } catch (error) {
+        this.warnSharedLimiter(error);
+      }
+    }
+    return this.windowRateLimitStatus(
+      ip,
+      faucet ? this.faucetStateData.rateLimits : this.faucetStateData.writeRateLimits,
+      limit,
+    );
+  }
+
+  private warnSharedLimiter(error: unknown): void {
+    if (this.sharedLimitWarned) return;
+    this.sharedLimitWarned = true;
+    this.log.warn("shared rate limit unavailable; using local write limits", {
+      error: errorMessage(error),
+    });
   }
 
   private windowRateLimitStatus(

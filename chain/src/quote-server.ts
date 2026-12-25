@@ -17,6 +17,7 @@ import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { QuoteGuard } from "./quote-guard.ts";
+import { createSharedRateLimiter } from "./rate-limit-store.ts";
 import { QuoteMetrics } from "./quote-metrics.ts";
 import { quoteHttpResponse } from "./quote-http.ts";
 import { createQuoteService } from "./quote-service.ts";
@@ -99,6 +100,8 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
       requestTimeoutMs: options.fiat.requestTimeoutMs,
       maxUrlLength: options.fiat.maxUrlLength,
       statePath: options.statePath,
+      shared: createSharedRateLimiter("quote", log) ?? undefined,
+      log,
     });
 
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
@@ -171,7 +174,7 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
         const mapped = quoteHttpResponse(outcome);
         metrics.record(outcome.ok ? "http_quote_ok" : "http_quote_failure");
         metrics.observe("http_quote_ms", Date.now() - started);
-        const rateLimit = guard.rateLimitStatus(ip);
+        const rateLimit = await guard.rateLimitStatus(ip);
         response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
         response.setHeader("x-ratelimit-remaining", String(rateLimit.remaining));
         response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
@@ -217,7 +220,7 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
       if (status === 429) {
         response.setHeader("retry-after", "60");
         const ip = clientIp(request);
-        const rateLimit = guard.rateLimitStatus(ip);
+        const rateLimit = await guard.rateLimitStatus(ip);
         response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
         response.setHeader("x-ratelimit-remaining", "0");
         response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
@@ -260,7 +263,7 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
   return {
     port: actualPort,
     async stop(): Promise<void> {
-      guard.flush?.();
+      guard.close();
       // Terminate idle and in-flight sockets before waiting for close; the
       // other order can leave a keep-alive client holding shutdown open.
       server.closeAllConnections();
