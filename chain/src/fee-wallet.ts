@@ -4,7 +4,9 @@
  * A fee wallet is an ordinary key file plus `asset` and `kind` metadata. NIGHTOWL
  * wallets use the chain's ed25519 format; EVM wallets use an ethers key. The
  * monthly burn sends the whole balance to the configured burn address and,
- * after the transfer confirms, deletes the local key file.
+ * after the transfer confirms, deletes the local key file. NIGHTOWL burns remove
+ * coins from supply only before the fee fork: from block 172,800 a split block
+ * credits every transfer, including the burn address.
  *
  * BTC and AUD are deliberately not signable here: this project has no Bitcoin
  * transaction signer and no custody of fiat. Their fee addresses can still be
@@ -16,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { ChainConfig } from "./config.ts";
+import { isValidAddress } from "./crypto.ts";
 import { ChainError, errorMessage } from "./errors.ts";
 import { burnAddressFor } from "./fees.ts";
 import {
@@ -59,6 +62,7 @@ export interface CreateFeeWalletOptions {
 
 export interface BurnOptions {
   rpcUrl: string;
+  /** Burn destination override; a blank value falls back to `fees.burnAddresses`. */
   burnAddress?: string;
   /**
    * NIGHTOWL network fee; omitted, it follows `sendFeeAt` for the target height
@@ -104,6 +108,15 @@ function walletPath(config: ChainConfig, asset: string): string {
 
 export function feeWalletPath(config: ChainConfig, asset: string): string {
   return walletPath(config, asset);
+}
+
+/**
+ * The burn destination for `asset`: a non-blank override wins, then the
+ * configured address. A blank override falls back to config, and a blank
+ * configured entry means no burn destination.
+ */
+function resolvedBurnAddress(config: ChainConfig, asset: string, override?: string): string | null {
+  return override?.trim() || burnAddressFor(config.fees, asset);
 }
 
 function feeWalletSummary(record: FeeWalletRecord, path: string): FeeWalletSummary {
@@ -323,11 +336,17 @@ export async function burnFeeWallet(
   options: BurnOptions,
 ): Promise<BurnResult> {
   const wallet = await readFeeWallet(config, asset);
-  const burnAddress = options.burnAddress ?? config.fees.burnAddresses[wallet.asset];
+  const burnAddress = resolvedBurnAddress(config, wallet.asset, options.burnAddress);
   if (!burnAddress) {
     throw new ChainError(
       `no burn address for ${wallet.asset}; set fees.burnAddresses.${wallet.asset} or pass --burn-address`,
       "missing_burn_address",
+    );
+  }
+  if (wallet.kind === "nightowl" && !isValidAddress(burnAddress)) {
+    throw new ChainError(
+      `burn address ${JSON.stringify(burnAddress)} is not a valid NIGHTOWL address`,
+      "bad_address",
     );
   }
 
@@ -377,9 +396,10 @@ export async function burnAllFeeWallets(
       });
       continue;
     }
-    // A missing burn address is a deployment choice, not a failure: the timer
-    // skips the asset and stays green until an address is configured.
-    const burnAddress = options.burnAddress ?? burnAddressFor(config.fees, wallet.asset);
+    // An absent or blank burn address is a deployment choice, not a failure:
+    // the timer skips the asset, keeps its key, and stays green until an
+    // address is configured.
+    const burnAddress = resolvedBurnAddress(config, wallet.asset, options.burnAddress);
     if (!burnAddress) {
       out.push({
         asset: wallet.asset,
@@ -424,6 +444,10 @@ async function burnNightowl(
   // fork rule as `wallet send`: from the fork the fee is the whole protocol fee
   // and 0.001 NIGHTOWL would be refused by the minimum, so the default becomes that
   // minimum instead. An explicit --fee below it is named back to the operator.
+  // Before the fork the burn address is not credited, so burning removes coins
+  // from supply. From the fork a split block credits every transfer, including
+  // the burn address: the burn moves coins there and the fee goes to the
+  // NIGHTOWL fee wallet.
   const nextHeight = status.height + 1;
   const forkActive = nextHeight >= nightowlForkHeight();
   const fee = options.fee === undefined ? sendFeeAt(nextHeight) : parseAmount(options.fee);

@@ -32,3 +32,31 @@ jobs:
         run: cd tatum && bun test server/reconcile.test.mjs --timeout 30000
       - name: Run chain tests
         run: cd chain && node --test --test-concurrency=1 test/*.test.ts
+
+  fused-stack:
+    name: Publish the fused stack bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PHP CLI
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends php-cli
+      - name: Install chain dependencies
+        run: cd chain && npm ci --no-audit --no-fund
+      - name: Build and check the fused stack
+        run: python3 build/check_fused_stack.py --require-php
+      - name: Write the tarball checksum
+        run: sha256sum build/loveriver-fused-stack.tar.gz > build/loveriver-fused-stack.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loveriver-fused-stack
+          path: |
+            build/loveriver-fused-stack.tar.gz
+            build/loveriver-fused-stack.tar.gz.sha256
+          if-no-files-found: error

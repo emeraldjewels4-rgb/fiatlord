@@ -36,10 +36,15 @@ export function feeUnits(decimals: number): bigint {
   return parseAssetAmount(NIGHTOWL_FEE_PER_ASSET, decimals);
 }
 
-/** Case-insensitive fee-wallet lookup. */
+/** Case-insensitive configured fee-wallet lookup, regardless of `enabled`. */
+export function configuredFeeWalletFor(config: FeesConfig, asset: string): string | null {
+  return config.wallets[asset.toLowerCase()] ?? config.wallets[asset.toUpperCase()] ?? null;
+}
+
+/** Case-insensitive fee-wallet lookup for an active fee switch. */
 export function feeWalletFor(config: FeesConfig, asset: string): string | null {
   if (!config.enabled) return null;
-  return config.wallets[asset.toLowerCase()] ?? config.wallets[asset.toUpperCase()] ?? null;
+  return configuredFeeWalletFor(config, asset);
 }
 
 /** The compiled EVM desk-fee rate; every asset uses the same basis points. */
@@ -84,7 +89,13 @@ export function assetFee(
   };
 }
 
-/** A burn destination, if the operator configured one for this asset. */
+/**
+ * A burn destination, if the operator configured one for this asset. An empty
+ * or whitespace value is the same as no burn destination, so a blank config or
+ * environment entry is safe.
+ */
 export function burnAddressFor(config: FeesConfig, asset: string): string | null {
-  return config.burnAddresses[asset.toLowerCase()] ?? config.burnAddresses[asset.toUpperCase()] ?? null;
+  const value = config.burnAddresses[asset.toLowerCase()] ?? config.burnAddresses[asset.toUpperCase()];
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
 }

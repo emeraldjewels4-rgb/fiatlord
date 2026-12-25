@@ -6,6 +6,8 @@ on:
     paths:
       - "chain/deploy/windows/**"
       - "chain/scripts/backup.mjs"
+      - "chain/scripts/rehearse-fee-switch.ts"
+      - "chain/src/**"
       - "chain/chain.config.json"
       - "chain/package.json"
       - "chain/package-lock.json"
@@ -14,6 +16,8 @@ on:
     paths:
       - "chain/deploy/windows/**"
       - "chain/scripts/backup.mjs"
+      - "chain/scripts/rehearse-fee-switch.ts"
+      - "chain/src/**"
       - "chain/chain.config.json"
       - "chain/package.json"
       - "chain/package-lock.json"
@@ -97,7 +101,7 @@ jobs:
             throw "The zip and raw configs differ: $zipHash vs $rawHash"
           }
 
-          $expectedConfigSha256 = "8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4"
+          $expectedConfigSha256 = "c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474"
           $expectedGenesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
           if ($rawHash.ToLowerInvariant() -ne $expectedConfigSha256) {
             throw "Unexpected chain.config.json SHA-256: $rawHash (expected $expectedConfigSha256)"
@@ -169,6 +173,31 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\chain\deploy\windows\backup.tests.ps1
 
+  fee-rehearsal:
+    name: Fee switch rehearsal on Windows
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install chain dependencies
+        shell: powershell
+        run: |
+          cd chain
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Rehearse the fee switch
+        shell: powershell
+        run: |
+          cd chain
+          node scripts/rehearse-fee-switch.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   fee-burn-smoke:
     name: Installer fee-burn and backup smoke
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -215,7 +244,7 @@ jobs:
             }
             # Write-Host $installOut.Result
 
-            $expectedConfigSha256 = "8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4"
+            $expectedConfigSha256 = "c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474"
             $expectedGenesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
             $installedConfig = Join-Path $installDir "chain\chain.config.json"
             $installedHash = (Get-FileHash -Path $installedConfig -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -56,6 +56,31 @@ async function shippedGenesisHash(): Promise<string> {
   }
 }
 
+function feeObjectBody(text: string, field: string): string {
+  const match = new RegExp(`"${field}"\\s*:\\s*\\{`).exec(text);
+  assert.ok(match, `chain.config.json is missing fees.${field}`);
+  const open = text.indexOf("{", match.index);
+  let depth = 0;
+  for (let index = open; index < text.length; index += 1) {
+    if (text[index] === "{") depth += 1;
+    else if (text[index] === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(open + 1, index);
+    }
+  }
+  throw new Error(`fees.${field} is not closed`);
+}
+
+test("shipped chain config has no duplicate fee wallet or burn-address keys", () => {
+  const text = readFileSync(CONFIG_PATH, "utf8");
+  for (const field of ["wallets", "burnAddresses"]) {
+    const body = feeObjectBody(text, field);
+    const keys = [...body.matchAll(/"([^"]+)"\s*:/g)].map((match) => match[1]!.toLowerCase());
+    const duplicates = keys.filter((key, index) => keys.indexOf(key) !== index);
+    assert.deepEqual(duplicates, [], `chain.config.json has duplicate fees.${field} key(s): ${duplicates.join(", ")}`);
+  }
+});
+
 test("deploy files pin the shipped config SHA-256 and genesis hash", async (t) => {
   const configSha = createHash("sha256").update(readFileSync(CONFIG_PATH)).digest("hex");
   const genesisHash = await shippedGenesisHash();

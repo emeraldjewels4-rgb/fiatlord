@@ -233,6 +233,8 @@ const CHAIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const PEER_PATTERN = /^[A-Za-z0-9._-]+:\d{1,5}$/;
 /** Fee assets that are disclosure-only and use no chain or EVM address here. */
 const DISCLOSURE_ONLY_FEE_ASSETS = new Set(["btc", "aud"]);
+/** Valid fixed NIGHTOWL fee wallet for `defaultConfig()`. Production configs set their own. */
+export const DEFAULT_NIGHTOWL_FEE_WALLET = "flVVWPQaYvxTRgp1YhyAderiTHSN5RVZxpW8";
 
 export function defaultConfig(): ChainConfig {
   return {
@@ -262,7 +264,7 @@ export function defaultConfig(): ChainConfig {
     fees: {
       enabled: false,
       activationHeight: NIGHTOWL_FEE_ACTIVATION_HEIGHT,
-      wallets: {},
+      wallets: { nightowl: DEFAULT_NIGHTOWL_FEE_WALLET },
       burnAddresses: {},
       dir: "./fee-wallets",
     },
@@ -340,6 +342,27 @@ function normalizeConfigFeeWalletKeys(config: ChainConfig): void {
   fees.wallets = normalizeFeeWalletKeys(fees.wallets, "fees.wallets");
 }
 
+/** Trim burn addresses and drop blank entries so they load as unset. */
+function normalizeConfigBurnAddresses(config: ChainConfig): void {
+  if (!isPlainObject(config.fees)) return;
+  const fees = config.fees as { burnAddresses?: unknown };
+  if (!isPlainObject(fees.burnAddresses)) return;
+  const normalized: Record<string, unknown> = {};
+  for (const [asset, address] of Object.entries(fees.burnAddresses)) {
+    if (typeof address === "string") {
+      const trimmed = address.trim();
+      if (trimmed.length > 0) normalized[asset] = trimmed;
+    } else {
+      normalized[asset] = address;
+    }
+  }
+  fees.burnAddresses = normalized;
+}
+
+function hasFeeWalletsField(raw: unknown): boolean {
+  return isPlainObject(raw) && isPlainObject(raw.fees) && Object.hasOwn(raw.fees, "wallets");
+}
+
 /**
  * Read chain.config.json (or the path given), layer environment overrides on
  * top, validate, and resolve the data directory. Throws ChainError on any
@@ -375,13 +398,20 @@ export function loadConfig(
   }
 
   rejectFeePolicyOverrides(raw);
-  const merged = mergeConfig(defaultConfig(), raw) as ChainConfig;
+  const defaults = defaultConfig();
+  // An explicit fees.wallets map replaces the default wallet set, so a config
+  // that asks for no wallets fails validation instead of inheriting the default.
+  if (env.CHAIN_FEES_WALLETS !== undefined || hasFeeWalletsField(raw)) {
+    defaults.fees.wallets = {};
+  }
+  const merged = mergeConfig(defaults, raw) as ChainConfig;
   // The default config carries a cap. A null in the file removes it instead of
   // letting the default put it back.
   if (hasUnlimitedSupply(raw)) delete merged.genesis.maxSupply;
   normalizeGenesisTimestamp(merged);
   normalizeConfigFeeWalletKeys(merged);
   applyEnvOverrides(merged, env);
+  normalizeConfigBurnAddresses(merged);
   // Validate the user's list before filling the legacy fallback so an explicit
   // venue list does not have to carry the old, now-unused URL fields. The
   // fallback is built from the same fields validation just checked.
@@ -504,14 +534,19 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
     }
   }
   if (env.CHAIN_FEES_BURN_ADDRESSES !== undefined) {
+    const rawBurn = env.CHAIN_FEES_BURN_ADDRESSES.trim();
     let parsed: unknown;
-    try {
-      parsed = JSON.parse(env.CHAIN_FEES_BURN_ADDRESSES);
-    } catch (error) {
-      throw new ChainError(
-        `CHAIN_FEES_BURN_ADDRESSES is not valid JSON: ${(error as Error).message}`,
-        "config_invalid",
-      );
+    if (rawBurn === "") {
+      parsed = {};
+    } else {
+      try {
+        parsed = JSON.parse(rawBurn);
+      } catch (error) {
+        throw new ChainError(
+          `CHAIN_FEES_BURN_ADDRESSES is not valid JSON: ${(error as Error).message}`,
+          "config_invalid",
+        );
+      }
     }
     (config.fees as { burnAddresses?: unknown }).burnAddresses = parsed;
   }

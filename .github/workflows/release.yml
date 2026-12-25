@@ -103,6 +103,17 @@ jobs:
       - name: Run the fused stack check
         run: python3 build/check_fused_stack.py --require-php
 
+      - name: Write the tarball checksum
+        run: sha256sum build/loveriver-fused-stack.tar.gz > build/loveriver-fused-stack.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loveriver-fused-stack
+          path: |
+            build/loveriver-fused-stack.tar.gz
+            build/loveriver-fused-stack.tar.gz.sha256
+          if-no-files-found: error
+
   build-release:
     needs: [desktop, mobile, fused-stack]
     name: Build and attach Fusion packages
@@ -190,6 +201,11 @@ jobs:
           pattern: desktop-*
           path: dist
           merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: loveriver-fused-stack
+          path: dist
 
       - name: Attach distributions to the GitHub release
         if: github.event_name == 'release'

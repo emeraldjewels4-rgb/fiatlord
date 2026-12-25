@@ -3,8 +3,8 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Chain } from "../src/chain.ts";
-import { configuredFiatVenues, loadConfig } from "../src/config.ts";
-import { generateKeyPair } from "../src/crypto.ts";
+import { configuredFiatVenues, defaultConfig, loadConfig, validateConfig } from "../src/config.ts";
+import { generateKeyPair, isValidAddress } from "../src/crypto.ts";
 import { fiatPriceSource } from "../src/prices.ts";
 import { tempDir } from "./helpers.ts";
 
@@ -141,6 +141,14 @@ test("the shipped config has fees on with the fee wallets, and the fork uses the
   }
 });
 
+test("defaultConfig is valid and carries a valid default NIGHTOWL fee wallet", () => {
+  const config = defaultConfig();
+  assert.doesNotThrow(() => validateConfig(config));
+  assert.equal(config.fees.enabled, false);
+  assert.equal(isValidAddress(config.fees.wallets.nightowl), true);
+  assert.equal(config.fees.burnAddresses.nightowl, undefined);
+});
+
 test("requires fees.wallets.nightowl even when legacy fees are off", async () => {
   const path = await writeRawConfig({
     chainId: "loveriver-entangle-test-1",
@@ -226,6 +234,55 @@ test("rejects an invalid NIGHTOWL burn address", async () => {
     () => loadConfig(path, {}),
     /fees\.burnAddresses\.nightowl must be a valid NIGHTOWL address/,
   );
+});
+
+test("blank burn addresses load as unset and valid ones are trimmed", async () => {
+  const wallet = generateKeyPair().address;
+  const burn = generateKeyPair().address;
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: {
+      enabled: true,
+      wallets: { nightowl: wallet },
+      burnAddresses: { nightowl: "", usdc: "   " },
+    },
+  });
+
+  const config = loadConfig(path, {});
+  assert.deepEqual(config.fees.burnAddresses, {});
+
+  const fromEnv = loadConfig(path, {
+    CHAIN_FEES_BURN_ADDRESSES: JSON.stringify({ nightowl: "", usdc: "  " }),
+  });
+  assert.deepEqual(fromEnv.fees.burnAddresses, {});
+
+  for (const blank of ["", "   "]) {
+    assert.deepEqual(loadConfig(path, { CHAIN_FEES_BURN_ADDRESSES: blank }).fees.burnAddresses, {});
+  }
+
+  const configured = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: {
+      enabled: true,
+      wallets: { nightowl: wallet },
+      burnAddresses: { nightowl: burn },
+    },
+  });
+  assert.deepEqual(loadConfig(configured, { CHAIN_FEES_BURN_ADDRESSES: "" }).fees.burnAddresses, {});
+
+  const spaced = loadConfig(
+    await writeConfig({
+      chainId: "loveriver-entangle-test-1",
+      fees: {
+        enabled: true,
+        wallets: { nightowl: wallet },
+        burnAddresses: { nightowl: `  ${burn}  `, NIGHTOWL: `  ${burn}  ` },
+      },
+    }),
+    {},
+  );
+  assert.equal(spaced.fees.burnAddresses.nightowl, burn);
+  assert.equal(spaced.fees.burnAddresses.NIGHTOWL, burn);
 });
 
 test("accepts valid EVM fee and burn addresses", async () => {

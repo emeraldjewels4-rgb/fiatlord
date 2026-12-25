@@ -50,7 +50,7 @@ $testStatePath = Join-Path $testData "watchdog-state.json"
 $testChainDir = Join-Path $testRoot "chain"
 $testConfigPath = Join-Path $testChainDir "chain.config.json"
 $repoConfigPath = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "chain.config.json"
-$expectedConfigSha256 = "8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4"
+$expectedConfigSha256 = "c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474"
 $expectedGenesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
 New-Item -ItemType Directory -Path $testLogs -Force | Out-Null
 New-Item -ItemType Directory -Path $testChainDir -Force | Out-Null

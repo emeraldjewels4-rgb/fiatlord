@@ -25,7 +25,7 @@ It checks:
 - Node.js 24. It does not install it.
 - At least 1 GB free on the install drive and the system drive.
 - TCP `20100` and `8545` are not in use. The installer itself stops with an error when either port is busy.
-- `chain.config.json`: fixed SHA-256 `8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4`, chain id, 9,999 unique wallets at 9,999,999,990 NIGHTOWL each, total 99,989,999,900,010 NIGHTOWL, no supply cap (`maxSupply` is null), fees on and a NIGHTOWL fee wallet.
+- `chain.config.json`: fixed SHA-256 `c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474`, chain id, 9,999 unique wallets at 9,999,999,990 NIGHTOWL each, total 99,989,999,900,010 NIGHTOWL, no supply cap (`maxSupply` is null), fees on and a NIGHTOWL fee wallet.
 - `tar.exe` when you also pass `-BackupTask`; Windows Server 2019 and newer ships it.
 
 It reads `InstallDir\chain\chain.config.json` if that file exists. Otherwise it reads the config from the branch. The SHA-256 must match the fixed value before the installer copies the chain.
@@ -307,7 +307,7 @@ node.
 
 - **Chain config.** The installed `C:\loveriver-entangle\chain\chain.config.json`
   must have SHA-256
-  `8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4`. That hash
+  `c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474`. That hash
   pins the file and its genesis hash, including the 9,999 starting wallets at
   9,999,999,990 NIGHTOWL each and `genesis.maxSupply: null`. A missing file logs
   `ALERT chain config check failed`; a different hash logs
@@ -559,7 +559,7 @@ The task `LoveriverEntangleFeeBurn` runs as `SYSTEM` on day 1 at 03:00 server lo
 
 The burn sends the whole fee-wallet balance to the configured burn address. **After the transfer confirms, it deletes the fee-wallet key file.** Back up the key before the first run. If there is no burn address, or the configured value is blank or whitespace, the run skips that asset and keeps the key.
 
-NIGHTOWL fee rules around block 172,800: the shipped config has `fees.enabled: true` and keeps `fees.wallets.nightowl` set (`flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`) - the fork refuses blocks without it (`missing_fee_treasury`). Before block 172,800 every transfer pays the network fee (0.001 NIGHTOWL by default) plus a 0.66 NIGHTOWL surcharge to the NIGHTOWL fee wallet. From block 172,800 every transfer pays its fee in its own coin: the coin minimum (0.66 NIGHTOWL, or 1 ZPC) goes to the NIGHTOWL fee wallet and the excess goes to that coin's own fee wallet. Native NIGHTOWL and EVM fees go in full to the NIGHTOWL fee wallet, the miner gets the block reward only, and no address is exempt. `fees.burnAddresses.nightowl` is not set in the shipped config; set it, with approval and updated pins, if the monthly burn must reduce supply. If it is set, a pre-fork transfer to that address is not credited and pays no surcharge, so a NIGHTOWL burn lowers supply before the fork. From block 172,800 every transfer, including one to the burn address, is credited: the monthly burn pays the fee, moves the rest to the burn address, keeps working and deletes the key, but total supply then changes only by block rewards. Upgrade every node to a fork-capable release before block 172,800. Rehearse the fee rules from `C:\loveriver-entangle\chain` (or the repo `chain` folder) with `node --test --test-concurrency=1 test/config.test.ts test/fees.test.ts test/nightowl-fork.test.ts test/cli-burn-fee.test.ts test/zpc.test.ts`; the tests use temporary test chains and fee wallets and do not change `chain.config.json`.
+NIGHTOWL fee rules around block 172,800: the shipped config has `fees.enabled: true` and keeps `fees.wallets.nightowl` set (`flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`) - the fork refuses blocks without it (`missing_fee_treasury`). Before block 172,800 every transfer pays the network fee (0.001 NIGHTOWL by default) plus a 0.66 NIGHTOWL surcharge to the NIGHTOWL fee wallet. From block 172,800 every transfer pays its fee in its own coin: the coin minimum (0.66 NIGHTOWL, or 1 ZPC) goes to the NIGHTOWL fee wallet and the excess goes to that coin's own fee wallet. Native NIGHTOWL and EVM fees go in full to the NIGHTOWL fee wallet, the miner gets the block reward only, and no address is exempt. `fees.burnAddresses.nightowl` is not set in the shipped config; set it, with approval and updated pins, if the monthly burn must reduce supply. If it is set, a pre-fork transfer to that address is not credited and pays no surcharge, so a NIGHTOWL burn lowers supply before the fork. From block 172,800 every transfer, including one to the burn address, is credited: the monthly burn pays the fee, moves the rest to the burn address, keeps working and deletes the key, but total supply then changes only by block rewards. Upgrade every node to a fork-capable release before block 172,800. Rehearse the fee rules from `C:\loveriver-entangle\chain` (or the repo `chain` folder) with `node scripts/rehearse-fee-switch.ts`; it uses temporary test chains and fee wallets and does not change `chain.config.json`. The fee tests are in `test/config.test.ts`, `test/fees.test.ts`, `test/nightowl-fork.test.ts`, `test/cli-burn-fee.test.ts` and `test/zpc.test.ts`.
 
 The task writes to `C:\ProgramData\loveriver-entangle\logs\fee-burn.log`.
 
@@ -603,7 +603,7 @@ after you back up the keys.
 | Peers cannot connect | TCP `20100` in Windows Firewall and the provider firewall |
 | `wallet_unreadable` | The miner key ACL or path in `start-node.cmd` |
 | Wrong chain | `logs\watchdog.log` shows `ALERT chain mismatch`; the `genesis` hash must be `00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a` |
-| `ALERT chain config` | The installed `C:\loveriver-entangle\chain\chain.config.json` is missing or has the wrong SHA-256; it must be `8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4`; reinstall the shipped config |
+| `ALERT chain config` | The installed `C:\loveriver-entangle\chain\chain.config.json` is missing or has the wrong SHA-256; it must be `c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474`; reinstall the shipped config |
 | Fee burn fails | `logs\fee-burn.log`; the fee key must be in `fee-wallets`; the API must answer on `8545` |
 | Backup task fails | `logs\backup.log` shows `ERROR backup failed`; check `Get-ScheduledTaskInfo -TaskName LoveriverEntangleBackup`; `tar.exe` and `miner.json` must exist; run `backup.ps1` by hand for the full message |
 | Backup passphrase missing or wrong | Run `backup.ps1 -SetPassphrase` (masked prompt), or reinstall with `-Force -BackupTask`; old backups still need the old passphrase |
