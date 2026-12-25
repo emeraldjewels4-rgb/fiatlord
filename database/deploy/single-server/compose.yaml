@@ -15,6 +15,7 @@ services:
     build: ../../../chain
     restart: unless-stopped
     ports:
+      - "20100:20100"
       - "127.0.0.1:8545:8545"
       - "127.0.0.1:8546:8546"
     environment:
@@ -27,6 +28,22 @@ services:
       CHAIN_TRUSTED_PROXIES: ${CHAIN_TRUSTED_PROXIES:-172.18.0.1}
     volumes:
       - loveriver-data:/data
+  loveriver-follower:
+    build: ../../../chain
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8547:8545"
+      - "127.0.0.1:8548:8546"
+    environment:
+      CHAIN_MINE: "0"
+      CHAIN_MINER_KEY: ""
+      FAUCET_PRIVATE_KEY: ""
+      CHAIN_EVM_RPC_ENABLED: ${CHAIN_EVM_RPC_ENABLED:-1}
+      CHAIN_EVM_RPC_HOST: ${CHAIN_EVM_RPC_HOST:-0.0.0.0}
+      CHAIN_TRUSTED_PROXIES: ${CHAIN_TRUSTED_PROXIES:-172.18.0.1}
+      CHAIN_P2P_PEERS: loveriver:20100
+    volumes:
+      - loveriver-follower-data:/data
   importer:
     profiles: ["tools"]
     build:
@@ -79,5 +96,6 @@ services:
 volumes:
   bitcoin-data:
   loveriver-data:
+  loveriver-follower-data:
   postgres-data:
   kafka-data:
