@@ -702,6 +702,11 @@ async function main() {
   config.p2p = { ...config.p2p, host: "127.0.0.1", port: 0, peers: [] };
   config.rpc = { ...config.rpc, host: "127.0.0.1", port: 0, mineEnabled: false };
   config.mining = { ...config.mining, enabled: false, minerKey: null };
+  // Config validation always requires the fork fee wallet, even with fees off.
+  config.fees = {
+    ...config.fees,
+    wallets: { ...config.fees.wallets, nightowl: faucet.nightowl.address },
+  };
 
   const faucetWallet = readWallet(faucetNightowlFile);
   const operatorWallets = operatorEntries.map((entry) => ({

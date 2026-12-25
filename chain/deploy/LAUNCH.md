@@ -13,7 +13,7 @@
 - ZPC details: 0 decimals (one unit is one ZPC), max supply `1000000000` ZPC, no mining reward
 - NIGHTOWL fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
 - ZPC fee wallet: `flVDRxtnQBehp3CtM4rewwfaUna317fZjDSX`
-- Protocol fee: none before block 172,800; from block 172,800 each transfer pays in its own coin. The coin minimum (`0.66 NIGHTOWL` or `ceil(0.66 * 10^decimals)` of the coin) goes to the NIGHTOWL fee wallet, and the excess goes to that coin's fee wallet.
+- Protocol fee: on. Before block 172,800 each transfer pays the network fee (0.001 NIGHTOWL by default) plus a 0.66 NIGHTOWL surcharge to the NIGHTOWL fee wallet. From block 172,800 each transfer pays in its own coin: the coin minimum (`0.66 NIGHTOWL` or `ceil(0.66 * 10^decimals)` of the coin) goes to the NIGHTOWL fee wallet, and the excess goes to that coin's fee wallet.
 - Genesis time: 2026-12-12 12:00:00 UTC
 
 ## CI status
@@ -151,9 +151,9 @@ and the API result in this file only after these commands answer.
 
 ## Fee wallet
 
-Config load always requires `fees.wallets.nightowl` and a fee wallet for every genesis coin, including `fees.wallets.zpc`, even when the legacy fee switch is off. Fee-wallet keys are lowercased, and duplicate keys that differ only by case are rejected. `CHAIN_FEES_WALLETS` merges its JSON entries into the wallets from `chain.config.json` by lowercase asset code: matching entries are overridden and the other file wallets stay in place.
+The shipped `chain.config.json` turns the protocol fee on (`fees.enabled: true`) and sets the NIGHTOWL and ZPC fee wallets. Before block 172,800 each transfer pays the network fee (0.001 NIGHTOWL by default) to the miner plus a 0.66 NIGHTOWL surcharge to the NIGHTOWL fee wallet. A transfer in another genesis coin pays the network fee and surcharge in NIGHTOWL, and the amount in that coin.
 
-With the shipped config (`fees.enabled: true`), before block 172,800 a transfer pays the legacy 0.66 NIGHTOWL surcharge to `fees.wallets.nightowl` on top of the network fee, which is 0.001 NIGHTOWL by default. Setting `fees.enabled` to false or `CHAIN_FEES_ENABLED=0` turns that legacy surcharge off before the fork, but the required wallets must still be present.
+Config load always requires `fees.wallets.nightowl` and a fee wallet for every genesis coin, including `fees.wallets.zpc`, even when the legacy fee switch is off. Fee-wallet keys are lowercased, and duplicate keys that differ only by case are rejected. `CHAIN_FEES_WALLETS` merges its JSON entries into the wallets from `chain.config.json` by lowercase asset code: matching entries are overridden and the other file wallets stay in place. Setting `fees.enabled` to false or `CHAIN_FEES_ENABLED=0` turns the legacy surcharge off before the fork, but the required wallets must still be present.
 
 From block 172,800 each transfer pays its fee in the coin it transfers. Native NIGHTOWL has a 0.66 NIGHTOWL minimum; ZPC has a 1 ZPC minimum (ZPC has 0 decimals); every other genesis coin uses `ceil(0.66 * 10^decimals)` of that coin. The minimum goes to the NIGHTOWL fee wallet in that coin. The excess above the minimum goes to the coin's own fee wallet in that coin. For example, a 3 ZPC fee sends 1 ZPC to the NIGHTOWL fee wallet and 2 ZPC to the ZPC fee wallet. Native and EVM fees go in full to the NIGHTOWL fee wallet. No address is exempt, and the miner gets the block reward only.
 

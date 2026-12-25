@@ -8,7 +8,8 @@ machine with MetaMask or ethers, then send the signed transfer to the node RPC.
 ## What you need
 
 - Your 0x account key, in MetaMask or as a 0x hex private key for ethers.
-- Enough ZPC for the amount plus the fee after block 172,800.
+- Enough ZPC for the amount plus the fee at and after block 172,800, and enough
+  NIGHTOWL for the 0.66 NIGHTOWL surcharge before it.
 - The node RPC URL. Ask your node operator. If the node runs on your own
   computer, the default is `http://127.0.0.1:8545`. Send the transfer to the
   node RPC itself. The read-only dashboard URL refuses POST requests.
@@ -59,9 +60,9 @@ is `"1"`. No account is exempt.
 - Your ZPC balance must cover the amount plus the fee.
 - A fee below 1 ZPC is refused by `/api/tx` with HTTP 400 and
   `fee_below_minimum`.
-- Before block 172,800, `"fee": "0"` is valid. If your node operator turned on
-  the old fee option (`CHAIN_FEES_ENABLED`), the block also charges a 0.66
-  NIGHTOWL surcharge before the fork, and the account needs that NIGHTOWL.
+- Before block 172,800, `"fee": "0"` is valid. The shipped config has fees on
+  (`fees.enabled: true`), so the block also charges a 0.66 NIGHTOWL surcharge on
+  top of the fee before the fork, and the account needs that NIGHTOWL.
 
 ### Top-up plan
 

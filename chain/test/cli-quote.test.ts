@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { generateKeyPair } from "../src/crypto.ts";
 import type { QuoteSuccess } from "../src/quote-service.ts";
 
 const execFileAsync = promisify(execFile);
@@ -25,6 +26,7 @@ const FROM_TOKEN = "0x1111111111111111111111111111111111111111";
 const TO_TOKEN = "0x2222222222222222222222222222222222222222";
 const FROM_ADDRESS = "0x3333333333333333333333333333333333333333";
 const TO_ADDRESS = "0x4444444444444444444444444444444444444444";
+const FEE_WALLET = generateKeyPair().address;
 
 /**
  * A local stand-in for every upstream the CLI can call: a generic AUD venue
@@ -122,6 +124,10 @@ async function writeQuoteConfig(directory: string, upstream: string): Promise<st
     path,
     `${JSON.stringify(
       {
+        fees: {
+          enabled: false,
+          wallets: { nightowl: FEE_WALLET },
+        },
         fiat: {
           enabled: false,
           venues: [

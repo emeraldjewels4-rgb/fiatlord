@@ -323,14 +323,14 @@ test("wallet send --coin ZPC sends an above-minimum fee to the NIGHTOWL wallet a
   }
 });
 
-test("wallet send --eth-key with a raw key sends ZPC with a zero default fee and a signed secp256k1 transaction", async () => {
+test("wallet send --eth-key with a raw key sends ZPC with a zero network fee and the 0.66 NIGHTOWL pre-fork surcharge", async () => {
   const broadcast: Broadcast[] = [];
   const ethKey = `0x${"11".repeat(32)}`;
   const sender = secp256k1AddressFromPrivate(ethKey);
   const recipient = generateKeyPair().address;
-  // Before the fork, with an account that holds ZPC but no NIGHTOWL at all.
+  // Before the fork, with ZPC and enough NIGHTOWL for the shipped 0.66 NIGHTOWL surcharge.
   const node = await stubNode(NIGHTOWL_FORK_HEIGHT - 100, broadcast, {
-    balance: "0",
+    balance: "100000000",
     nonce: 7,
     coins: { ZPC: "100" },
   });
@@ -357,11 +357,13 @@ test("wallet send --eth-key with a raw key sends ZPC with a zero default fee and
 
     assert.match(stdout, /^from {9}fl/m);
     assert.match(stdout, /network fee {2}0 NIGHTOWL/);
-    assert.match(stdout, /total debit {2}0 NIGHTOWL plus the ZPC amount/);
+    assert.match(stdout, /protocol fee 0\.66 NIGHTOWL/);
+    assert.match(stdout, /fee wallet {3}fl/);
+    assert.match(stdout, /total debit {2}0\.66 NIGHTOWL plus the ZPC amount/);
     assert.equal(broadcast.length, 1, "the CLI broadcasts one signed transaction");
 
     const tx = broadcast[0]!;
-    // Before the fork, an imported ZPC account with no NIGHTOWL pays a zero fee.
+    // The transaction keeps a zero network fee; the block also charges the 0.66 NIGHTOWL surcharge.
     assert.equal(tx.fee, "0");
     assert.equal(tx.amount, "25");
     assert.equal(tx.coin, "ZPC");
@@ -379,7 +381,7 @@ test("wallet send --eth-key with a raw key sends ZPC with a zero default fee and
   }
 });
 
-test("wallet send --eth-key with a key file sends ZPC with a zero default fee and a signed secp256k1 transaction", async () => {
+test("wallet send --eth-key with a key file sends ZPC with a zero network fee and the 0.66 NIGHTOWL pre-fork surcharge", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loveriver-cli-eth-key-file-"));
   const broadcast: Broadcast[] = [];
   const ethKey = `0x${"22".repeat(32)}`;
@@ -389,8 +391,9 @@ test("wallet send --eth-key with a key file sends ZPC with a zero default fee an
   const keyPath = join(directory, "operator.json");
   await writeFile(keyPath, JSON.stringify({ privateKey: ethKey }));
 
+  // Before the fork, with ZPC and enough NIGHTOWL for the shipped 0.66 NIGHTOWL surcharge.
   const node = await stubNode(NIGHTOWL_FORK_HEIGHT - 100, broadcast, {
-    balance: "0",
+    balance: "100000000",
     nonce: 3,
     coins: { ZPC: "100" },
   });
@@ -416,11 +419,13 @@ test("wallet send --eth-key with a key file sends ZPC with a zero default fee an
     );
 
     assert.match(stdout, /network fee {2}0 NIGHTOWL/);
-    assert.match(stdout, /total debit {2}0 NIGHTOWL plus the ZPC amount/);
+    assert.match(stdout, /protocol fee 0\.66 NIGHTOWL/);
+    assert.match(stdout, /fee wallet {3}fl/);
+    assert.match(stdout, /total debit {2}0\.66 NIGHTOWL plus the ZPC amount/);
     assert.equal(broadcast.length, 1, "the CLI broadcasts one signed transaction");
 
     const tx = broadcast[0]!;
-    // Before the fork, an imported ZPC account with no NIGHTOWL pays a zero fee.
+    // The transaction keeps a zero network fee; the block also charges the 0.66 NIGHTOWL surcharge.
     assert.equal(tx.fee, "0");
     assert.equal(tx.amount, "25");
     assert.equal(tx.coin, "ZPC");
