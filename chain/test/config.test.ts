@@ -8,11 +8,31 @@ import { generateKeyPair } from "../src/crypto.ts";
 import { fiatPriceSource } from "../src/prices.ts";
 import { tempDir } from "./helpers.ts";
 
-async function writeConfig(body: unknown): Promise<string> {
+async function writeRawConfig(body: unknown): Promise<string> {
   const directory = await tempDir();
   const path = join(directory, "chain.config.json");
   await writeFile(path, JSON.stringify(body), "utf8");
   return path;
+}
+
+async function writeConfig(body: Record<string, unknown>): Promise<string> {
+  const next = structuredClone(body);
+  const fees = next.fees;
+  if (fees === undefined) {
+    next.fees = { wallets: { nightowl: generateKeyPair().address } };
+  } else if (fees !== null && typeof fees === "object" && !Array.isArray(fees)) {
+    const feesRecord = fees as Record<string, unknown>;
+    const wallets = feesRecord.wallets;
+    if (wallets === undefined) {
+      feesRecord.wallets = { nightowl: generateKeyPair().address };
+    } else if (wallets !== null && typeof wallets === "object" && !Array.isArray(wallets)) {
+      const hasNightowl = Object.keys(wallets).some((key) => key.toLowerCase() === "nightowl");
+      if (!hasNightowl) {
+        (wallets as Record<string, unknown>).nightowl = generateKeyPair().address;
+      }
+    }
+  }
+  return writeRawConfig(next);
 }
 
 test("reads an ISO-8601 genesis timestamp as epoch milliseconds", async () => {
@@ -119,6 +139,18 @@ test("the shipped config has fees on with the fee wallets, and the fork uses the
   } finally {
     await chain.close();
   }
+});
+
+test("requires fees.wallets.nightowl even when legacy fees are off", async () => {
+  const path = await writeRawConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: { enabled: false, wallets: {} },
+  });
+
+  assert.throws(
+    () => loadConfig(path, {}),
+    /fees\.wallets\.nightowl is required for the NIGHTOWL fee fork/,
+  );
 });
 
 test("accepts valid NIGHTOWL fee and burn addresses", async () => {
@@ -242,16 +274,92 @@ test("rejects an EVM fee address with a bad checksum", async () => {
   );
 });
 
-test("rejects mixed-case fee asset keys", async () => {
+test("normalizes fee-wallet keys to lowercase", async () => {
+  const nightowl = generateKeyPair().address;
+  const usdc = "0x00000000000000000000000000000000000000bb";
   const path = await writeConfig({
     chainId: "loveriver-entangle-test-1",
-    fees: { wallets: { NiGhToWl: generateKeyPair().address } },
+    fees: { wallets: { NiGhToWl: nightowl, UsDc: usdc } },
+  });
+
+  const config = loadConfig(path, {});
+  assert.deepEqual(Object.keys(config.fees.wallets).sort(), ["nightowl", "usdc"]);
+  assert.equal(config.fees.wallets.nightowl, nightowl);
+  assert.equal(config.fees.wallets.usdc, usdc);
+});
+
+test("rejects fee-wallet keys that collide after lowercasing", async () => {
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fees: {
+      wallets: {
+        nightowl: generateKeyPair().address,
+        NIGHTOWL: generateKeyPair().address,
+      },
+    },
   });
 
   assert.throws(
     () => loadConfig(path, {}),
-    /fees\.wallets keys must be lowercase or uppercase asset codes/,
+    /fees\.wallets has duplicate asset code nightowl after lowercasing/,
   );
+});
+
+test("requires a fee wallet for every genesis coin", async () => {
+  const holder = generateKeyPair().address;
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    genesis: {
+      coins: [
+        {
+          symbol: "ZPC",
+          name: "ZipCoin",
+          decimals: 0,
+          allocations: [{ address: holder, amount: "1" }],
+        },
+      ],
+    },
+    fees: { wallets: { nightowl: generateKeyPair().address } },
+  });
+
+  assert.throws(
+    () => loadConfig(path, {}),
+    /fees\.wallets\.zpc is required for genesis coin ZPC/,
+  );
+});
+
+test("CHAIN_FEES_WALLETS merges overrides into file fee wallets", async () => {
+  const holder = generateKeyPair().address;
+  const nightowl = generateKeyPair().address;
+  const zpc = generateKeyPair().address;
+  const replacement = generateKeyPair().address;
+  const path = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    genesis: {
+      coins: [
+        {
+          symbol: "ZPC",
+          name: "ZipCoin",
+          decimals: 0,
+          allocations: [{ address: holder, amount: "1" }],
+        },
+      ],
+    },
+    fees: { wallets: { nightowl } },
+  });
+
+  const merged = loadConfig(path, {
+    CHAIN_FEES_WALLETS: JSON.stringify({ ZPC: zpc }),
+  });
+  assert.equal(merged.fees.wallets.nightowl, nightowl, "the file wallet stays");
+  assert.equal(merged.fees.wallets.zpc, zpc, "the env override adds the missing coin wallet");
+
+  const replaced = loadConfig(path, {
+    CHAIN_FEES_WALLETS: JSON.stringify({ NIGHTOWL: replacement, ZPC: zpc }),
+  });
+  assert.equal(replaced.fees.wallets.nightowl, replacement, "an uppercase env key overrides the lowercase file key");
+  assert.equal(replaced.fees.wallets.zpc, zpc);
+  assert.deepEqual(Object.keys(replaced.fees.wallets).sort(), ["nightowl", "zpc"]);
 });
 
 test("rejects an invalid EVM fee wallet", async () => {
