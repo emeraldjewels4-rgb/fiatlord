@@ -359,10 +359,6 @@ function normalizeConfigBurnAddresses(config: ChainConfig): void {
   fees.burnAddresses = normalized;
 }
 
-function hasFeeWalletsField(raw: unknown): boolean {
-  return isPlainObject(raw) && isPlainObject(raw.fees) && Object.hasOwn(raw.fees, "wallets");
-}
-
 /**
  * Read chain.config.json (or the path given), layer environment overrides on
  * top, validate, and resolve the data directory. Throws ChainError on any
@@ -399,11 +395,9 @@ export function loadConfig(
 
   rejectFeePolicyOverrides(raw);
   const defaults = defaultConfig();
-  // An explicit fees.wallets map replaces the default wallet set, so a config
-  // that asks for no wallets fails validation instead of inheriting the default.
-  if (env.CHAIN_FEES_WALLETS !== undefined || hasFeeWalletsField(raw)) {
-    defaults.fees.wallets = {};
-  }
+  // A loaded config must provide its own fees.wallets. Do not inherit the
+  // default wallet, so a config that omits it fails validation.
+  defaults.fees.wallets = {};
   const merged = mergeConfig(defaults, raw) as ChainConfig;
   // The default config carries a cap. A null in the file removes it instead of
   // letting the default put it back.

@@ -161,6 +161,19 @@ test("requires fees.wallets.nightowl even when legacy fees are off", async () =>
   );
 });
 
+test("a config file that omits fees.wallets fails validation", async () => {
+  for (const body of [
+    { chainId: "loveriver-entangle-test-1" },
+    { chainId: "loveriver-entangle-test-1", fees: { enabled: false } },
+  ]) {
+    const path = await writeRawConfig(body);
+    assert.throws(
+      () => loadConfig(path, {}),
+      /fees\.wallets\.nightowl is required for the NIGHTOWL fee fork/,
+    );
+  }
+});
+
 test("accepts valid NIGHTOWL fee and burn addresses", async () => {
   const address = generateKeyPair().address;
   const path = await writeConfig({
