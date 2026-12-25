@@ -88,7 +88,7 @@
   powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -Check
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -NoMine -Peers 93.127.143.110:20100
+  powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -NoMine -Peers 93.127.143.110:8443
 #>
 [CmdletBinding()]
 param(
@@ -121,8 +121,8 @@ $BurnTaskName = "LoveriverEntangleFeeBurn"
 $BackupTaskName = "LoveriverEntangleBackup"
 $Repo = "https://github.com/emeraldjewels4-rgb/fiatlord.git"
 $ExpectedChainId = "loveriver-entangle-1"
-$ExpectedConfigSha256 = "45416bff3f50896019991ac260b656a4644dfc97054ee35dd6133106a0404117"
-$ExpectedGenesisHash = "0000011237b8472ff38448c6a3527f18f6aa2a2d16ccd005a1c274a109eed491"
+$ExpectedConfigSha256 = "8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4"
+$ExpectedGenesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator
 )

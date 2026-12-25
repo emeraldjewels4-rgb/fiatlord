@@ -30,6 +30,7 @@ const PINNED: Array<{ path: string; needs: { configSha?: boolean; genesisHash?: 
   { path: "chain/deploy/windows/build-installer.sh", needs: { configSha: true, genesisHash: true } },
   { path: "chain/deploy/LAUNCH.md", needs: { genesisHash: true } },
   { path: "chain/deploy/seed-preflight.sh", needs: { genesisHash: true } },
+  { path: "chain/deploy/check-node-version.mjs", needs: { genesisHash: true } },
 ];
 
 function readPinned(root: string, path: string): string | null {

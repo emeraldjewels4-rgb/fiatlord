@@ -3,7 +3,7 @@ services:
   bitcoin:
     image: bitcoin/bitcoin:29.2
     restart: unless-stopped
-    command: ["bitcoind", "-datadir=/home/bitcoin/.bitcoin", "-printtoconsole", "-disablewallet"]
+    command: ["bitcoind", "-datadir=/home/bitcoin/.bitcoin", "-printtoconsole", "-disablewallet", "-prune=550"]
     volumes:
       - bitcoin-data:/home/bitcoin/.bitcoin
     healthcheck:
@@ -15,9 +15,56 @@ services:
     build: ../../../chain
     restart: unless-stopped
     ports:
+      - "20100:20100"
+      # Alternate public peer port for networks that do not pass 20100.
+      - "8443:20100"
       - "127.0.0.1:8545:8545"
+      - "127.0.0.1:8546:8546"
+    environment:
+      CHAIN_MINE: ${CHAIN_MINE:-0}
+      CHAIN_MINER_KEY: ${CHAIN_MINER_KEY:-}
+      FAUCET_PRIVATE_KEY: ${FAUCET_PRIVATE_KEY:-}
+      CHAIN_EVM_RPC_ENABLED: ${CHAIN_EVM_RPC_ENABLED:-1}
+      CHAIN_EVM_RPC_HOST: ${CHAIN_EVM_RPC_HOST:-0.0.0.0}
+      # Host-published ports (nginx) reach the container from the Docker gateway.
+      CHAIN_TRUSTED_PROXIES: ${CHAIN_TRUSTED_PROXIES:-172.18.0.1}
+      # Shared rate-limit counters so extra chain nodes enforce one total limit.
+      CHAIN_RATE_LIMIT_REDIS_URL: ${CHAIN_RATE_LIMIT_REDIS_URL:-redis://redis:6379/0}
+    depends_on:
+      redis:
+        condition: service_healthy
     volumes:
       - loveriver-data:/data
+  loveriver-follower:
+    build: ../../../chain
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8547:8545"
+      - "127.0.0.1:8548:8546"
+    environment:
+      CHAIN_MINE: "0"
+      CHAIN_MINER_KEY: ""
+      FAUCET_PRIVATE_KEY: ""
+      CHAIN_EVM_RPC_ENABLED: ${CHAIN_EVM_RPC_ENABLED:-1}
+      CHAIN_EVM_RPC_HOST: ${CHAIN_EVM_RPC_HOST:-0.0.0.0}
+      CHAIN_TRUSTED_PROXIES: ${CHAIN_TRUSTED_PROXIES:-172.18.0.1}
+      CHAIN_P2P_PEERS: loveriver:20100
+      CHAIN_RATE_LIMIT_REDIS_URL: ${CHAIN_RATE_LIMIT_REDIS_URL:-redis://redis:6379/0}
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - loveriver-follower-data:/data
+  redis:
+    image: redis:7-bookworm
+    restart: unless-stopped
+    # Rate-limit counters are fixed windows; they do not need disk persistence.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
   importer:
     profiles: ["tools"]
     build:
@@ -70,5 +117,6 @@ services:
 volumes:
   bitcoin-data:
   loveriver-data:
+  loveriver-follower-data:
   postgres-data:
   kafka-data:

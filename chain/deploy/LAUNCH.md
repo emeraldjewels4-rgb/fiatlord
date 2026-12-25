@@ -1,16 +1,19 @@
 # NIGHTOWL launch notes
 
 - Chain id: `loveriver-entangle-1`
-- Genesis hash: `0000011237b8472ff38448c6a3527f18f6aa2a2d16ccd005a1c274a109eed491`
-- Seed peer: **Pending.** The bootstrap has not run. Do not join a closed port.
-- Miner address: **Pending.** The bootstrap prints it. Do not copy a placeholder.
+- Genesis hash: `00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a`
+- Seed peer: `93.127.143.110:8443` (alternate `93.127.143.110:20100`). Both ports reach the same seed node.
+- Miner address: `flVKtZaNsNpP6KYb2p1t5gd8brAwocRguTzY` (from `/api/mining`).
 - Block time: 15 seconds
 - Genesis difficulty: 4,000,000
 - Block reward: 1 NIGHTOWL, no halving
-- Max supply: unlimited, no cap
-- Starting supply: 99,989,999,900,010 NIGHTOWL: 9,999 wallets hold 9,999,999,990 NIGHTOWL each
-- Fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
-- Protocol fee: 0.66 NIGHTOWL surcharge before block 172,800 when enabled; from block 172,800, at least 0.66 NIGHTOWL split 20% miner / 80% fee wallet
+- NIGHTOWL max supply: unlimited, no cap
+- Starting supply: 9,998,999,990,001 NIGHTOWL: 9,999 wallets hold 999,999,999 NIGHTOWL each
+- ZPC supply: 705,005,658 ZPC: 733 wallets hold the ZipCoin (ZPC) genesis allocations
+- ZPC details: 0 decimals (one unit is one ZPC), max supply `1000000000` ZPC, no mining reward
+- NIGHTOWL fee wallet: `flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo`
+- ZPC fee wallet: `flVDRxtnQBehp3CtM4rewwfaUna317fZjDSX`
+- Protocol fee: none before block 172,800; from block 172,800 each transfer pays in its own coin. The coin minimum (`0.66 NIGHTOWL` or `ceil(0.66 * 10^decimals)` of the coin) goes to the NIGHTOWL fee wallet, and the excess goes to that coin's fee wallet.
 - Genesis time: 2026-12-12 12:00:00 UTC
 
 ## CI status
@@ -20,9 +23,11 @@ The chain tests and Windows installer checks pass when run directly.
 
 ## Starting balances
 
-The first block credits 9,999 addresses with 9,999,999,990 NIGHTOWL each. The total is 99,989,999,900,010 NIGHTOWL.
+The first block credits 9,999 addresses with 999,999,999 NIGHTOWL each. The total is 9,998,999,990,001 NIGHTOWL.
 
-The addresses are in `chain.config.json`. The private keys are in `chain/keys/generated/users/` on the deploy machine. They are not in git.
+The first block also credits 733 addresses with ZPC (ZipCoin). The total is 705,005,658 ZPC. ZPC has 0 decimals, so one unit is one whole ZPC. Its `maxSupply` is `1000000000` ZPC. Mining pays NIGHTOWL only; no ZPC is minted after genesis.
+
+The NIGHTOWL addresses are in `chain.config.json`. The private keys are in `chain/keys/generated/users/` on the deploy machine. They are not in git. The ZPC allocations are in the same file under `genesis.coins`. Imported ZPC owners hold their own 0x keys; see `chain/docs/imported-zpc-transfer.md` and `chain/docs/zpc-supply.md`.
 
 Back up the keys. Anyone with a key controls that balance.
 
@@ -36,14 +41,21 @@ Every node must use this `chain.config.json`.
 
 | Port | Use | Access |
 | --- | --- | --- |
-| 20100/tcp | Peer connections | Public |
+| 20100/tcp | Peer connections (default node port) | Public |
+| 8443/tcp | Peer connections (host port mapped to node 20100) | Public |
 | 8545/tcp | API and explorer | Loopback only |
 | 8546/tcp | EVM JSON-RPC | Off |
 
-## Seed host commands (current main)
+The live seed accepts peers on both TCP `8443` and TCP `20100`. Use `8443`
+on networks that allow only common web ports. The node still listens on TCP
+`20100` inside the container.
+
+## Seed host commands (release v0.3.0)
 
 Do not run the start command until the preflight passes. Do not start a public
-node on a host without an inbound TCP `20100` route.
+node on a host without an inbound TCP `20100` route. The live Docker seed maps
+public TCP `8443` and TCP `20100` to node TCP `20100`. The bare-host steps below
+listen directly on `20100`.
 
 ### 1. Clean checkout
 
@@ -93,10 +105,10 @@ sudo MINER_KEY=/etc/loveriver-entangle/miner.json \
   bash /opt/loveriver-entangle/chain/deploy/seed-preflight.sh
 ```
 
-It checks that the checkout is on `main`, the 12:00 genesis hash, Node.js 24,
-the miner key, free ports and firewall visibility. Run it from this checkout;
-do not copy it into an older checkout. It does not check a running API. It
-fails if TCP `20100` or `8545` is in use, so stop any old node first. A
+It checks that the chain files report version `0.3.0`, the 12:00 genesis hash,
+Node.js 24, the miner key, free ports and firewall visibility. Run it from this
+checkout; do not copy it into an older checkout. It does not check a running
+API. It fails if TCP `20100` or `8545` is in use, so stop any old node first. A
 pass covers the host only; the node is not started or checked. Fix every `FAIL`
 line. The cloud firewall must be checked separately.
 
@@ -125,7 +137,7 @@ sudo MINER_KEY=/etc/loveriver-entangle/miner.json \
   bash /opt/loveriver-entangle/chain/deploy/seed-preflight.sh --post-start
 ```
 
-Expected: chain id `loveriver-entangle-1`, genesis hash `000002b0…`, a rising
+Expected: chain id `loveriver-entangle-1`, genesis hash `00000068…`, a rising
 height and `miner.running: true`. You can also inspect the raw responses:
 
 ```bash
@@ -133,14 +145,19 @@ curl -fsS http://127.0.0.1:8545/api/status | jq '{chainId,height,genesisHash,pee
 curl -fsS http://127.0.0.1:8545/api/mining | jq '{miner,chain}'
 ```
 
-Fill the seed peer as `<public-ip>:20100`, the miner address from `/api/mining`,
+Fill the seed peer as `<public-ip>:8443` (or `<public-ip>:20100` if that port is
+open), the miner address from `/api/mining`,
 and the API result in this file only after these commands answer.
 
 ## Fee wallet
 
-The fee wallet address is set in `chain.config.json` and fees are on. Before block 172,800 a transfer pays the network fee, 0.001 NIGHTOWL by default, plus the 0.66 NIGHTOWL protocol surcharge to this wallet.
+The fee wallet address is set in `chain.config.json`, but the protocol fee is off until block 172,800. Before that height a transfer pays only the network fee, 0.001 NIGHTOWL by default.
 
-From block 172,800 the transaction fee must be at least 0.66 NIGHTOWL. It splits 20% to the miner and 80% to this wallet, with the treasury share floored and the miner taking the remainder. The address must stay set, because the fork needs it.
+From block 172,800 each transfer pays its fee in the coin it transfers. Native NIGHTOWL has a 0.66 NIGHTOWL minimum; ZPC has a 1 ZPC minimum (ZPC has 0 decimals); every other genesis coin uses `ceil(0.66 * 10^decimals)` of that coin. The minimum goes to the NIGHTOWL fee wallet in that coin. The excess above the minimum goes to the coin's own fee wallet in that coin. For example, a 3 ZPC fee sends 1 ZPC to the NIGHTOWL fee wallet and 2 ZPC to the ZPC fee wallet. Native and EVM fees go in full to the NIGHTOWL fee wallet. No address is exempt, and the miner gets the block reward only.
+
+Both `fees.wallets.nightowl` and `fees.wallets.zpc` must stay set, because the fork policy commits to them.
+
+Every miner and RPC node must run release `0.3.0` before block 172,800. See `chain/docs/zpc-fee-fork-upgrade.md` for the upgrade steps and the per-node version check.
 
 The private key is at `chain/fee-wallets/nightowl.json` on the deploy machine. A copy is outside the repo at `~/nightowl-backups/2026-12-12/nightowl-fee-wallet.json`. Copy it to the server if the monthly burn should run.
 
@@ -171,27 +188,27 @@ The script installs Node.js 24, creates the miner wallet, opens TCP `20100` in
 Windows Firewall, and starts the node as the task `LoveriverEntangle`. The API
 stays on `127.0.0.1:8545`.
 
-Pass `-Peers <seed-host>:20100` after the seed peer is live. Full steps are in
+Pass `-Peers <seed-host>:8443` after the seed peer is live. Full steps are in
 `chain/deploy/windows/README.md`.
 
 ## Join
 
-**Pending.** Wait until the seed peer line above gives a live address. Replace `<seed-host>` with that address.
+The seed peer is `93.127.143.110:8443` (alternate `93.127.143.110:20100`). Both ports reach the seed node. Replace `<seed-host>` with the seed address.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/main/chain/deploy/bootstrap-vps.sh | REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git BRANCH=main MINER=0 PEERS=<seed-host>:20100 bash
+curl -fsSL https://raw.githubusercontent.com/emeraldjewels4-rgb/fiatlord/main/chain/deploy/bootstrap-vps.sh | REPO_URL=https://github.com/emeraldjewels4-rgb/fiatlord.git BRANCH=main MINER=0 PEERS=<seed-host>:8443 bash
 ```
 
 From source:
 
 ```bash
 cd chain
-CHAIN_P2P_PEERS=<seed-host>:20100 CHAIN_MINE=0 npx tsx src/cli.ts node
+CHAIN_P2P_PEERS=<seed-host>:8443 CHAIN_MINE=0 npx tsx src/cli.ts node
 ```
 
 ## Check a node
 
-**Pending.** The API answers after the bootstrap runs.
+The API stays on loopback. Run this on the seed host, or use an SSH tunnel to loopback port 8545.
 
 ```bash
 curl -s http://127.0.0.1:8545/api/status

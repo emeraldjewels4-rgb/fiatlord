@@ -50,8 +50,8 @@ $testStatePath = Join-Path $testData "watchdog-state.json"
 $testChainDir = Join-Path $testRoot "chain"
 $testConfigPath = Join-Path $testChainDir "chain.config.json"
 $repoConfigPath = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "chain.config.json"
-$expectedConfigSha256 = "45416bff3f50896019991ac260b656a4644dfc97054ee35dd6133106a0404117"
-$expectedGenesisHash = "0000011237b8472ff38448c6a3527f18f6aa2a2d16ccd005a1c274a109eed491"
+$expectedConfigSha256 = "8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4"
+$expectedGenesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
 New-Item -ItemType Directory -Path $testLogs -Force | Out-Null
 New-Item -ItemType Directory -Path $testChainDir -Force | Out-Null
 
@@ -76,7 +76,7 @@ function New-ApiStatus {
     [int]$Height = 42,
     [int]$Peers = 0,
     [string]$ChainId = "loveriver-entangle-1",
-    [string]$Genesis = "0000011237b8472ff38448c6a3527f18f6aa2a2d16ccd005a1c274a109eed491"
+    [string]$Genesis = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
   )
   return New-ApiAnswer ([pscustomobject]@{
     chainId = $ChainId
@@ -503,7 +503,7 @@ Invoke-Test "wrong chain id or genesis is not restarted" {
 Invoke-Test "API status without a valid height triggers a restart" {
   $script:Mock.Api["/api/status"] = New-ApiAnswer ([pscustomobject]@{
     chainId = "loveriver-entangle-1"
-    genesisHash = "0000011237b8472ff38448c6a3527f18f6aa2a2d16ccd005a1c274a109eed491"
+    genesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
     peers = 0
   })
   $script:Mock.StatusAfterStart = New-ApiStatus -Height 42 -Peers 0

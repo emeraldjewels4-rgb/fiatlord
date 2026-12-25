@@ -159,6 +159,8 @@ when the operator allows it, one mining round.
 | GET | `/api/block/:heightOrHash` | One block with its transactions |
 | GET | `/api/tx/:hash` | A confirmed or pending transaction |
 | GET | `/api/transactions?limit=20` | Latest transactions |
+| GET | `/api/search?q=...` | Find a height, block/tx hash or address (`fl…`/`0x…`) |
+| GET | `/api/address/:address/transactions?limit=20&before=<ms>` | Indexed transaction history for an address |
 | GET | `/api/account/:address` | Balance and nonce |
 | GET | `/api/accounts?limit=50` | Richest accounts |
 | GET | `/api/fiat/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8` | AUD/on-chain quote (requires `fiat.enabled`, on in the shipped config) |
@@ -206,7 +208,7 @@ CHAIN_EVM_RPC_ENABLED=1 CHAIN_EVM_RPC_PORT=8546 node src/cli.ts node
 | Wallet field | Value |
 | --- | --- |
 | Network name | Lover River Entangle |
-| RPC URL | `http://127.0.0.1:8546` |
+| RPC URL | `http://127.0.0.1:8546` (or `http://<host>/evm-rpc` behind the nginx proxy) |
 | Chain ID | `7712` (`evm.chainId`; pick an unused id before you publish it) |
 | Symbol | NIGHTOWL |
 | Decimals | 18 (wallet display; the chain stores 8) |
@@ -235,8 +237,16 @@ The numeric chain id is a wallet label and an EIP-155 value only. It never
 enters a block header, so `loveriver-entangle-1` and the genesis hash do not
 change. Do not change the numeric id after wallets have added the network.
 
-The endpoint is unauthenticated. Publish it only through a TLS reverse proxy
-that adds authentication or a rate limit.
+The endpoint is unauthenticated and has per-IP rate limits: reads default to
+300 requests/minute (`CHAIN_EVM_RPC_RATE_LIMIT`) and `eth_sendRawTransaction`
+to 20/minute (`CHAIN_EVM_RPC_SEND_RATE_LIMIT`). A limited call gets HTTP 429,
+`Retry-After` and JSON-RPC error `-32005`. Behind nginx the limiter keys on the
+last `X-Forwarded-For` entry, which nginx appends, so clients do not share one
+loopback bucket. The proxy is trusted when it connects from loopback or from an
+address in `CHAIN_TRUSTED_PROXIES` (comma-separated; use the Docker bridge
+gateway such as `172.18.0.1` when nginx reaches a container through a published
+port). Publish it through a reverse proxy such as nginx at
+`/evm-rpc -> http://127.0.0.1:8546` (see [`deploy/MULTI-NODE.md`](deploy/MULTI-NODE.md)).
 
 ### Mining status
 
@@ -963,6 +973,30 @@ Environment overrides are
 `CHAIN_FIAT_VELORA_URL`, `CHAIN_FIAT_VELORA_PARTNER`, and
 `CHAIN_FIAT_CHAIN_KEYS` (JSON).
 
+### Rate limits and trusted proxies
+
+Write, faucet and quote endpoints key on the real client IP. Behind a reverse
+proxy, the limiter uses the last `X-Forwarded-For` entry, which nginx appends,
+so a client-supplied prefix cannot choose another bucket. The proxy is trusted
+when it connects from loopback or from an address in `CHAIN_TRUSTED_PROXIES`
+(comma-separated; use the Docker bridge gateway such as `172.18.0.1` when nginx
+reaches a container through a published port). `clientIp` reads this variable on
+every request, so changing it needs no rebuild. A limited response carries
+`Retry-After: 60`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+`X-RateLimit-Reset`, and records a `rate_limited` counter in the quote metrics.
+Quote-guard buckets are persisted to `quote-guard-state.json` under the data
+directory, and a 429 can trigger `ALERT_WEBHOOK_URL` with a five-minute
+cooldown.
+
+When more than one node serves the API, set `CHAIN_RATE_LIMIT_REDIS_URL` to
+one shared Redis on every node (for example `redis://:password@host:6379/0`, or
+`rediss://...` for TLS). Quote, write and faucet limits then use atomic Redis
+fixed-window counters, so one total bucket covers all nodes. `CHAIN_RATE_LIMIT_REDIS_PREFIX`
+changes the key prefix (`loveriver:ratelimit` by default). If Redis is
+unreachable, each node logs a warning and enforces its local limits instead.
+The multi-node Compose example includes a Redis service and sets this variable
+on every node.
+
 ### Quote metrics
 
 Both quote surfaces keep process-lifetime counters and expose them as JSON:
@@ -974,7 +1008,7 @@ the standalone server at `GET /metrics`, and a `fiat.enabled` node at
 `lifi_cache_hit`, `lifi_cache_miss`, `lifi_single_flight`, `lifi_success`,
 `lifi_failure`, `velora_request`, `velora_success`, `velora_failure`,
 `price_failure`, `aggregator_failure`, `lifi_integrator_missing`,
-`http_quote_ok` and `http_quote_failure`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
+`http_quote_ok`, `http_quote_failure` and `rate_limited`) and `timings` for HTTP quote latency (`http_quote_ms`: count,
 total, average and max). Counters are event names only, never symbols, routes or
 request ids, so cardinality stays bounded. They reset when the process restarts;
 they are not a persistent metrics store.
@@ -1364,3 +1398,80 @@ needs configured destinations and a settlement implementation; AUD allocations
 are not BTC transfers. Protocol fees remain governed by the existing chain policy.
 Invalid spreads are rejected explicitly instead of silently clamped. Balance,
 fresh-price, slippage and public request-budget checks remain enforced.
+
+## Faucet setup
+
+The `POST /api/faucet` endpoint sends a small NIGHTOWL amount to any address.
+It signs the transfer from a faucet wallet whose private key comes from
+`rpc.faucetPrivateKey` in the chain config (a base58 private key, or a path to
+a wallet JSON file), which defaults to unset and can also be set via the
+`FAUCET_PRIVATE_KEY` environment variable. The faucet wallet must hold funds before it can dispense.
+
+On a VPS the easiest way to fund it is to make the faucet wallet also the
+miner wallet: set `CHAIN_MINE=1` and `CHAIN_MINER_KEY` to the same key, then
+the mining rewards fund the faucet. In `database/deploy/single-server/compose.yaml`
+these are passed through from `secrets.env`:
+
+```
+CHAIN_MINE=1
+CHAIN_MINER_KEY=<faucet private key>
+FAUCET_PRIVATE_KEY=<faucet private key>
+```
+
+Generate a key with `node --experimental-strip-types -e "import('./src/crypto.ts').then(m=>console.log(m.generateKeyPair().privateKey))"`.
+If `FAUCET_PRIVATE_KEY` is unset, `/api/faucet` returns `faucet_disabled`.
+
+The faucet refills itself with at most ONE mined block per request. When its
+balance is short it mines one reward block, so a funded miner/faucet wallet can
+serve requests. Abuse protection:
+
+- 60 requests per minute per IP and a 60 second cooldown per recipient address.
+- Refill limits: 5 refills per hour per IP, 20 per hour globally, a 30 second
+  per-IP refill cooldown and a 10 second global refill cooldown.
+- Daily dispense limits: 3 per recipient address (`FAUCET_RECIPIENT_DAILY_MAX`)
+  and 5000 globally (`FAUCET_GLOBAL_DAILY_MAX`).
+- `POST /api/faucet` accepts `idempotencyKey` in the body or an
+  `Idempotency-Key` header. A retry with the same key and recipient/amount
+  returns the original hash and does not dispense again; a different payload
+  with the same key returns 409 `idempotency_conflict`.
+- Cooldowns, refill windows and idempotency records persist in
+  `<dataDir>/faucet-state.json`, so a restart does not reset them.
+- Every dispense is appended to `<dataDir>/faucet-audit.log` as one JSON line.
+
+Other faucet settings: `FAUCET_COOLDOWN_MS` and `FAUCET_IDEMPOTENCY_TTL_MS`.
+
+## Config hot-reload
+
+The node reloads local-only settings while running: `rpc.faucetPrivateKey`,
+`mining.enabled` and `mining.minerKey`. Consensus and network fields (chain id,
+genesis, ports, peers) are refused and logged as ignored; they still need a
+restart. Send `SIGHUP` to reload at once, for example
+`docker kill -s HUP loveriver-local-loveriver-1` or `systemctl reload` when
+running under systemd. The config file is also polled for changes.
+
+## Monitoring and backup
+
+- Health check: `node chain/scripts/monitor.mjs` (exits 0 when healthy). It can
+  also check block age, peers, faucet balance, data-dir free space and EVM RPC,
+  and POST a JSON alert to `ALERT_WEBHOOK_URL` on failure. See
+  `chain/scripts/systemd/loveriver-monitor.timer`.
+- Chain snapshot: `node chain/scripts/snapshot.mjs create <dataDir> <outDir>`,
+  then `verify` or `restore <snapshotDir> <dataDir>`. Restore refuses non-empty
+  data unless `--force` is given.
+- Backup: `chain/scripts/backup.sh` archives a verified snapshot, the faucet
+  audit log and faucet state with a `.sha256` file, keeps the newest 7 by
+  default (`--keep N`), and is scheduled in `chain/scripts/crontab.example`.
+- Wallet recovery: `node chain/scripts/wallet-recovery.mjs --help`. Supports
+  BIP39 `new`/`import` and password-protected keystore `encrypt`/`decrypt`. A
+  mnemonic recovers only keys derived from that mnemonic, not arbitrary
+  existing keys.
+- Multi-node setup and the nginx `/evm-rpc` proxy: [`deploy/MULTI-NODE.md`](deploy/MULTI-NODE.md).
+- Daily distribution: `chain/scripts/distribute-daily.sh` (self-generates wallets).
+- Load test: `node chain/scripts/load-test.mjs --rpc <url> --count 100 --key <privateKey>`.
+
+## Secrets rotation
+
+1. Generate a new faucet/miner key.
+2. Update `FAUCET_PRIVATE_KEY` and `CHAIN_MINER_KEY` in `secrets.env`.
+3. Reload the node (`SIGHUP`) or restart the container; the old key stops dispensing.
+4. Keep the old key until all in-flight transactions confirm.

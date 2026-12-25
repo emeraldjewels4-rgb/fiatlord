@@ -21,8 +21,8 @@ $ConfigPath = "__CONFIG_PATH__"
 # chain, config or genesis is never restarted automatically: a restart cannot
 # fix a wrong chain or config.
 $ExpectedChainId = "loveriver-entangle-1"
-$ExpectedConfigSha256 = "45416bff3f50896019991ac260b656a4644dfc97054ee35dd6133106a0404117"
-$ExpectedGenesisHash = "0000011237b8472ff38448c6a3527f18f6aa2a2d16ccd005a1c274a109eed491"
+$ExpectedConfigSha256 = "8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4"
+$ExpectedGenesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
 
 # Thresholds and limits. Keep chain/deploy/windows/README.md in step with these.
 $StallMinutes = 15

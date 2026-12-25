@@ -231,8 +231,8 @@ export interface ChainConfig {
 
 const CHAIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const PEER_PATTERN = /^[A-Za-z0-9._-]+:\d{1,5}$/;
-/** Fee assets that do not use an EVM address. BTC and AUD are disclosure-only. */
-const NON_EVM_FEE_ASSETS = new Set(["nightowl", "btc", "aud"]);
+/** Fee assets that are disclosure-only and use no chain or EVM address here. */
+const DISCLOSURE_ONLY_FEE_ASSETS = new Set(["btc", "aud"]);
 
 export function defaultConfig(): ChainConfig {
   return {
@@ -319,11 +319,19 @@ function mergeConfig(base: unknown, override: unknown): unknown {
  * top, validate, and resolve the data directory. Throws ChainError on any
  * disagreement so a misconfigured server never starts on the wrong chain.
  */
+/** The config file in effect: the explicit path, CHAIN_CONFIG, or ./chain.config.json. */
+export function resolveConfigPath(
+  configPath?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  return configPath ?? env.CHAIN_CONFIG ?? (existsSync("chain.config.json") ? "chain.config.json" : undefined);
+}
+
 export function loadConfig(
   configPath?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): ChainConfig {
-  const path = configPath ?? env.CHAIN_CONFIG ?? (existsSync("chain.config.json") ? "chain.config.json" : undefined);
+  const path = resolveConfigPath(configPath, env);
 
   let raw: unknown = {};
   if (path) {
@@ -759,6 +767,12 @@ export function validateConfig(config: ChainConfig): void {
   if (typeof config.fees.dir !== "string" || config.fees.dir.trim().length === 0) {
     fail("fees.dir must be a non-empty path");
   }
+  // Chain coins use the chain's own address format for fee wallets, not an EVM
+  // address. Include every genesis coin so a ZPC fee wallet is a valid fl... address.
+  const chainFeeAssets = new Set([
+    "nightowl",
+    ...(genesis.coins ?? []).map((coin) => coin.symbol.toLowerCase()),
+  ]);
   for (const [field, value] of [
     ["wallets", config.fees.wallets],
     ["burnAddresses", config.fees.burnAddresses],
@@ -766,17 +780,22 @@ export function validateConfig(config: ChainConfig): void {
     if (!isPlainObject(value)) fail(`fees.${field} must be an object`);
     for (const [asset, address] of Object.entries(value)) {
       // Runtime lookup accepts an all-lowercase or all-uppercase key. Reject
-      // mixed case here so a key like `NiGhToWl` cannot skip the NIGHTOWL address check.
+      // mixed case here so a key like `NiGhToWl` cannot skip the address check.
       if (!/^(?:[a-z0-9]{1,16}|[A-Z0-9]{1,16})$/.test(asset)) {
         fail(`fees.${field} keys must be lowercase or uppercase asset codes`);
       }
       if (typeof address !== "string" || address.trim().length === 0) {
         fail(`fees.${field}.${asset} must be a non-empty address`);
       }
-      // NIGHTOWL uses the chain's own address format; BTC and AUD are disclosure-only
-      // here. Every other configured fee asset is an EVM asset, so an EVM typo
-      // must fail at load time rather than when a swap tries to use it.
-      if (!NON_EVM_FEE_ASSETS.has(asset.toLowerCase()) && !isAddress(address)) {
+      const lower = asset.toLowerCase();
+      if (chainFeeAssets.has(lower)) {
+        if (!isValidAddress(address)) {
+          const label = lower === "nightowl" ? "NIGHTOWL" : asset.toUpperCase();
+          fail(`fees.${field}.${asset} must be a valid ${label} address`);
+        }
+      } else if (!DISCLOSURE_ONLY_FEE_ASSETS.has(lower) && !isAddress(address)) {
+        // Every other configured fee asset is an EVM asset, so an EVM typo must
+        // fail at load time rather than when a swap tries to use it.
         fail(`fees.${field}.${asset} must be a valid EVM address`);
       }
     }

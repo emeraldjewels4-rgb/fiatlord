@@ -41,23 +41,21 @@ async function postJson(url: string, body: unknown): Promise<{ status: number; b
   return { status: response.status, body: (await response.json()) as unknown };
 }
 
-test("the shipped genesis creates the documented ZPC supply without a cap", async () => {
+test("the shipped genesis creates the documented ZPC supply with its 1,000,000,000 ZPC cap", async () => {
   const config = loadConfig("chain.config.json", {});
   const zpc = config.genesis.coins?.find((coin) => coin.symbol === "ZPC");
   assert.ok(zpc, "the shipped config has a ZPC genesis coin");
-  assert.equal(zpc.maxSupply, null, "ZPC has no supply cap");
+  assert.equal(zpc.maxSupply, "1000000000", "ZPC has a 1,000,000,000 ZPC cap");
   assert.equal(zpc.decimals, 0);
 
-  assert.equal(zpc.allocations.length, 10732);
+  assert.equal(zpc.allocations.length, 733);
   const expectedCoin = zpc.allocations.reduce((sum, allocation) => sum + BigInt(allocation.amount), 0n);
   const expectedNative = config.genesis.allocations.reduce(
     (sum, allocation) => sum + BigInt(allocation.amount),
     0n,
   );
-  assert.equal(expectedCoin, 9_999_705_005_658n);
-  // The 733 existing holders stay first; the 9999 new wallets follow them.
+  assert.equal(expectedCoin, 705_005_658n);
   assert.equal(zpc.allocations[0]!.amount, "1");
-  assert.equal(zpc.allocations[733]!.amount, "1000000000");
 
   config.dataDir = await tempDir();
   config.p2p.port = 0;
@@ -97,7 +95,7 @@ test("ZPC genesis allocations set coin balances and coin supply apart from NIGHT
   assert.equal(state.totalSupply(), 100_000_000n);
 });
 
-test("a signed ZPC transfer moves ZPC, refills the sender, and takes its fee in NIGHTOWL", () => {
+test("a signed ZPC transfer moves ZPC and takes its fee in NIGHTOWL", () => {
   const sender = generateKeyPair();
   const recipient = generateKeyPair();
   const miner = generateKeyPair();
@@ -128,9 +126,9 @@ test("a signed ZPC transfer moves ZPC, refills the sender, and takes its fee in 
   );
 
   assert.equal(applied.fees, 10_000n);
-  assert.equal(applied.state.coinBalance("ZPC", sender.address), 1_000n, "the spent ZPC is minted back");
+  assert.equal(applied.state.coinBalance("ZPC", sender.address), 750n, "the amount leaves the sender's ZPC balance");
   assert.equal(applied.state.coinBalance("ZPC", recipient.address), 250n);
-  assert.equal(applied.state.coinSupply("ZPC"), 1_250n);
+  assert.equal(applied.state.coinSupply("ZPC"), 1_000n, "a ZPC transfer does not mint new ZPC");
   assert.equal(applied.state.balance(sender.address), 100_000_000n - 10_000n, "only the fee leaves NIGHTOWL");
   assert.equal(applied.state.balance(miner.address), 5_000_010_000n);
   assert.equal(applied.state.nonce(sender.address), 1);
@@ -222,7 +220,7 @@ test("a ZPC transfer pays the NIGHTOWL fee and the NIGHTOWL protocol surcharge",
   assert.equal(applied.state.balance(feeWallet.address), surcharge);
   assert.equal(applied.state.balance(miner.address), reward + fee);
   assert.equal(applied.state.coinBalance("ZPC", recipient.address), 250n);
-  assert.equal(applied.state.coinBalance("ZPC", sender.address), 1_000n);
+  assert.equal(applied.state.coinBalance("ZPC", sender.address), 750n);
 });
 
 test("mempool selection orders nonces and tracks each sender's coin budget", () => {
@@ -265,7 +263,7 @@ test("mempool selection orders nonces and tracks each sender's coin budget", () 
   assert.equal(mempool.has(txHash(aliceSecond)), true, "the unaffordable later nonce stays pending");
 });
 
-test("coin API endpoints report ZPC genesis supply and update after a ZPC transfer", async () => {
+test("coin API endpoints report ZPC genesis supply and balances after a ZPC transfer", async () => {
   const holder = newWallet();
   const recipient = newWallet();
   const miner = newWallet();
@@ -349,7 +347,7 @@ test("coin API endpoints report ZPC genesis supply and update after a ZPC transf
     assert.equal(mined.status, 200);
 
     const updatedCoins = await getJson<{ coins: ApiCoin[] }>(`${base}/api/coins`);
-    assert.equal(updatedCoins.coins.find((coin) => coin.symbol === "ZPC")?.supply, "1250");
+    assert.equal(updatedCoins.coins.find((coin) => coin.symbol === "ZPC")?.supply, "1000");
 
     const recipientAccount = await getJson<{ coins: Record<string, string> }>(
       `${base}/api/account/${recipient.address}`,
@@ -361,7 +359,7 @@ test("coin API endpoints report ZPC genesis supply and update after a ZPC transf
       coins: Record<string, string>;
     }>(`${base}/api/account/${holder.address}`);
     assert.equal(holderAfter.balance, "99990000");
-    assert.deepEqual(holderAfter.coins, { ZPC: "1000" });
+    assert.deepEqual(holderAfter.coins, { ZPC: "750" });
   } finally {
     await node.stop();
   }

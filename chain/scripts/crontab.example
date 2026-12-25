@@ -1,0 +1,8 @@
+# Example crontab entries for the single-server stack.
+# Daily distribution at 02:00 UTC.
+0 2 * * * /home/administrator/fiatlord/chain/scripts/distribute-daily.sh >> /var/log/fiatlord-distribute.log 2>&1
+# Health check every 5 minutes.
+*/5 * * * * node /home/administrator/fiatlord/chain/scripts/monitor.mjs >> /var/log/fiatlord-monitor.log 2>&1
+# Nightly backup at 03:15 UTC: chain snapshot + faucet audit/state, keep 7 days.
+# Set CHAIN_DATA_DIR and BACKUP_DIR if they differ from the defaults.
+15 3 * * * /home/administrator/fiatlord/chain/scripts/backup.sh >> /var/log/fiatlord-backup.log 2>&1

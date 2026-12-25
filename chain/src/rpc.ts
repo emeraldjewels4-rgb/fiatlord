@@ -14,20 +14,29 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Chain, BlockSummary } from "./chain.ts";
 import type { ChainConfig } from "./config.ts";
 import { addressFromPublicKey, isValidAddress, publicKeyFromPrivate } from "./crypto.ts";
+import { clientIp } from "./client-ip.ts";
 import { chainAddressOfEthAddress, isEthAddress } from "./evm-address.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
+import { FAUCET_DAY_MS, FAUCET_REFILL_WINDOW_MS, FAUCET_WINDOW_MS, FaucetStateStore } from "./faucet-state.ts";
+import type { FaucetPruneOptions, FaucetStateData } from "./faucet-state.ts";
+import { TxIndex, normalizeChainAddress } from "./tx-index.ts";
 import { renderExplorer } from "./explorer.ts";
+import { evmForkHeight } from "./evm-tx.ts";
 import { loadLiquidityWallets } from "./liquidity-wallets.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
 import type { P2P } from "./p2p.ts";
 import { QuoteGuard } from "./quote-guard.ts";
+import { createSharedRateLimiter } from "./rate-limit-store.ts";
+import type { RateLimitBackend, RateLimitStatus } from "./rate-limit-store.ts";
 import { quoteHttpResponse } from "./quote-http.ts";
 import { QuoteMetrics } from "./quote-metrics.ts";
 import { createQuoteService } from "./quote-service.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
+import { NIGHTOWL_MINIMUM_FEE } from "./nightowl-fork.ts";
+import { minimumFeeForTransaction } from "./state.ts";
 import { createTransaction, parseSignedTx, txHash } from "./tx.ts";
 import { NATIVE_SYMBOL } from "./types.ts";
 import type { Block, SignedTx } from "./types.ts";
@@ -52,6 +61,9 @@ export interface RpcDeps {
   startedAt?: number;
 }
 
+const FAUCET_RATE_LIMIT = 60;
+const WRITE_RATE_LIMIT = 120;
+
 export class RpcServer {
   private readonly chain: Chain;
   private readonly mempool: Mempool;
@@ -66,17 +78,31 @@ export class RpcServer {
   private listeningPort = 0;
   private quoteService: QuoteService | null;
   private readonly quoteGuard: QuoteGuard;
+  private readonly sharedWriteLimiter: RateLimitBackend | null;
+  private readonly sharedFaucetLimiter: RateLimitBackend | null;
+  private sharedLimitWarned = false;
   private readonly quoteMetrics: QuoteMetrics;
   private readonly liquidityWalletsPath: string | undefined;
-  // Faucet abuse protection state (in-memory, per node process).
-  private readonly faucetCooldowns = new Map<string, number>();
-  private readonly faucetRateLimits = new Map<string, number[]>();
-  private readonly writeRateLimits = new Map<string, number[]>();
-  // Refill tracking (per-IP and global).
-  private readonly refillByIp = new Map<string, number[]>();
-  private readonly refillGlobal: number[] = [];
-  private lastGlobalRefill = 0;
+  // Faucet abuse protection state, persisted to the data directory.
+  private readonly faucetStatePath: string;
+  private readonly faucetStateStore: FaucetStateStore;
+  private readonly faucetStateData: FaucetStateData;
+  private readonly faucetPruneOptions: FaucetPruneOptions;
+  private faucetSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private faucetStateDirty = false;
+  private lastRateLimitAlertAt = 0;
+  /** in-flight faucet requests carrying an idempotency key */
+  private readonly faucetInFlight = new Map<
+    string,
+    { fingerprint: string; promise: Promise<{ status: number; body: unknown }> }
+  >();
+  // Tunables, overridable by env for operators and tests.
+  private readonly faucetCooldownMs: number;
+  private readonly faucetRecipientDailyMax: number;
+  private readonly faucetGlobalDailyMax: number;
+  private readonly faucetIdempotencyTtlMs: number;
   private readonly faucetAuditPath: string;
+  private readonly txIndex: TxIndex;
 
   constructor(chain: Chain, mempool: Mempool, p2p: P2P, config: ChainConfig, deps: RpcDeps = {}) {
     this.chain = chain;
@@ -90,6 +116,19 @@ export class RpcServer {
     this.quoteMetrics = deps.metrics ?? new QuoteMetrics();
     this.liquidityWalletsPath = deps.liquidityWalletsPath;
     this.faucetAuditPath = `${config.dataDir}/faucet-audit.log`;
+    this.faucetCooldownMs = readEnvDuration("FAUCET_COOLDOWN_MS", 60_000);
+    this.faucetRecipientDailyMax = readEnvInt("FAUCET_RECIPIENT_DAILY_MAX", 3);
+    this.faucetGlobalDailyMax = readEnvInt("FAUCET_GLOBAL_DAILY_MAX", 5000);
+    this.faucetIdempotencyTtlMs = readEnvDuration("FAUCET_IDEMPOTENCY_TTL_MS", 86_400_000);
+    this.faucetPruneOptions = {
+      idempotencyTtlMs: this.faucetIdempotencyTtlMs,
+      recipientWindowMs: FAUCET_DAY_MS,
+      globalWindowMs: FAUCET_DAY_MS,
+    };
+    this.faucetStatePath = `${config.dataDir}/faucet-state.json`;
+    this.faucetStateStore = new FaucetStateStore(this.faucetStatePath);
+    this.faucetStateData = this.faucetStateStore.load(Date.now(), this.faucetPruneOptions);
+    this.txIndex = new TxIndex(chain, `${config.dataDir}/tx-index.json`);
     this.quoteService =
       deps.quoteService ??
       (config.fiat.enabled
@@ -99,12 +138,19 @@ export class RpcServer {
             fees: config.fees,
           })
         : null);
-    this.quoteGuard = deps.quoteGuard ?? new QuoteGuard({
-      maxRequestsPerWindow: config.fiat.rateLimitPerMinute,
-      maxConcurrent: config.fiat.maxConcurrentQuotes,
-      requestTimeoutMs: config.fiat.requestTimeoutMs,
-      maxUrlLength: config.fiat.maxUrlLength,
-    });
+    this.quoteGuard =
+      deps.quoteGuard ??
+      new QuoteGuard({
+        maxRequestsPerWindow: config.fiat.rateLimitPerMinute,
+        maxConcurrent: config.fiat.maxConcurrentQuotes,
+        requestTimeoutMs: config.fiat.requestTimeoutMs,
+        maxUrlLength: config.fiat.maxUrlLength,
+        statePath: `${config.dataDir}/quote-guard-state.json`,
+        shared: createSharedRateLimiter("quote", this.log) ?? undefined,
+        log: this.log,
+      });
+    this.sharedWriteLimiter = createSharedRateLimiter("write", this.log);
+    this.sharedFaucetLimiter = createSharedRateLimiter("faucet", this.log);
   }
 
   get port(): number {
@@ -148,6 +194,10 @@ export class RpcServer {
   }
 
   async stop(): Promise<void> {
+    this.flushFaucetState();
+    this.quoteGuard.close();
+    this.sharedWriteLimiter?.close?.();
+    this.sharedFaucetLimiter?.close?.();
     if (!this.server) return;
     const server = this.server;
     this.server = null;
@@ -181,7 +231,7 @@ export class RpcServer {
 
     try {
       if (method === "GET" && (path === "/" || path === "/index.html")) {
-        this.sendHtml(response, renderExplorer({ chainId: this.config.chainId, version: this.version }));
+        this.sendHtml(response, renderExplorer({ chainId: this.config.chainId, version: this.version, evmForkHeight: evmForkHeight() }));
         return;
       }
       if (method === "GET" && path === "/health") {
@@ -265,6 +315,7 @@ export class RpcServer {
           return;
         }
         const started = Date.now();
+        const ip = clientIp(request);
         this.quoteGuard.checkUrlLength(request.url);
         const service =
           this.quoteService ??
@@ -278,7 +329,7 @@ export class RpcServer {
           if (!response.writableEnded) controller.abort();
         });
         const outcome = await this.quoteGuard.run(
-          request.socket.remoteAddress ?? "unknown",
+          ip,
           (signal) =>
             service.quote(parseQuoteQuery(url.searchParams), {
               signal,
@@ -288,6 +339,10 @@ export class RpcServer {
         const mapped = quoteHttpResponse(outcome);
         this.quoteMetrics.record(outcome.ok ? "http_quote_ok" : "http_quote_failure");
         this.quoteMetrics.observe("http_quote_ms", Date.now() - started);
+        const rateLimit = await this.quoteGuard.rateLimitStatus(ip);
+        response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
+        response.setHeader("x-ratelimit-remaining", String(rateLimit.remaining));
+        response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
         this.log.info("quote answered", {
           requestId,
           status: mapped.status,
@@ -319,25 +374,62 @@ export class RpcServer {
         const rawAddress = decodeURIComponent(accountMatch[1]!);
         const address = isEthAddress(rawAddress) ? chainAddressOfEthAddress(rawAddress) : rawAddress;
         if (!isValidAddress(address)) throw new ChainError("invalid address", "bad_address");
-        const coins: Record<string, string> = {};
-        for (const [symbol, amount] of Object.entries(this.chain.stateView.coinsOf(address))) {
-          coins[symbol] = amount.toString();
+        this.sendJson(response, 200, this.accountDetails(address));
+        return;
+      }
+
+      if (method === "GET" && path === "/api/search") {
+        const query = (url.searchParams.get("q") ?? url.searchParams.get("query") ?? "").trim();
+        if (!query) throw new ChainError("q is required", "bad_request");
+        this.sendJson(response, 200, this.search(query));
+        return;
+      }
+
+      const addressTransactionsMatch = /^\/api\/address\/([^/]+)\/transactions$/.exec(path);
+      if (method === "GET" && addressTransactionsMatch) {
+        const rawAddress = decodeURIComponent(addressTransactionsMatch[1]!);
+        const address = normalizeChainAddress(rawAddress);
+        if (!address || !isValidAddress(address)) throw new ChainError("invalid address", "bad_address");
+        const limit = readLimit(url.searchParams.get("limit"), 20);
+        const beforeRaw = url.searchParams.get("before");
+        let before: number | undefined;
+        if (beforeRaw !== null) {
+          const value = Number(beforeRaw);
+          if (!Number.isFinite(value) || value < 0) {
+            throw new ChainError("before must be a non-negative millisecond timestamp", "bad_request");
+          }
+          before = value;
         }
         this.sendJson(response, 200, {
-          ...this.chain.account(address),
           address,
-          coins,
-          chainId: this.config.chainId,
+          transactions: this.txIndex.addressTransactions(address, limit, before),
         });
         return;
       }
 
       if (method === "POST" && path === "/api/tx") {
-        const ip = request.socket.remoteAddress ?? "unknown";
-        if (!this.checkWriteRateLimit(ip)) throw new ChainError("rate limit exceeded", "rate_limited");
+        const ip = clientIp(request);
+        if (!(await this.checkWriteRateLimit(ip))) {
+          throw new ChainError("rate limit exceeded", "rate_limited");
+        }
         const body = await readJson(request);
         const tx = parseSignedTx(body);
-        const entry = this.mempool.add(tx, this.chain.stateView);
+        const policy = this.chain.feePolicyAt(this.chain.height + 1);
+        if (policy?.mode === "split") {
+          const fee = BigInt(tx.fee);
+          const minimum = minimumFeeForTransaction(tx, policy);
+          if (fee < minimum) {
+            const asset = tx.coin ?? NATIVE_SYMBOL;
+            throw new ChainError(
+              `transaction fee ${fee} ${asset} is below the ${minimum} ${asset} minimum; ` +
+                `send at least ${minimum} ${asset}`,
+              "fee_below_minimum",
+            );
+          }
+        }
+        const entry = this.mempool.add(tx, this.chain.stateView, {
+          feeInCoin: policy?.mode === "split",
+        });
         this.deps.onTransaction?.(tx);
         this.sendJson(response, 202, { accepted: true, hash: entry.hash });
         return;
@@ -403,77 +495,178 @@ export class RpcServer {
         if (!faucetKey) throw new ChainError("faucet is not configured (set FAUCET_PRIVATE_KEY)", "faucet_disabled");
         const faucetAddress = addressFromPublicKey(publicKeyFromPrivate(faucetKey));
         const amount = typeof body?.amount === "string" ? BigInt(body.amount) : 1000000n; // 0.01 NIGHTOWL default
-        const fee = 1000000n;
+        const forkActive = this.chain.feePolicyAt(this.chain.height + 1)?.mode === "split";
+        const fee = forkActive ? NIGHTOWL_MINIMUM_FEE : 1000000n;
+        const ip = clientIp(request);
 
-        // Abuse protection: per-IP rate limit (60 requests / minute).
-        const ip = request.socket.remoteAddress ?? "unknown";
-        if (!this.checkFaucetRateLimit(ip)) {
-          throw new ChainError("faucet rate limit exceeded", "rate_limited");
+        // Idempotency: a client-supplied key (body or Idempotency-Key header)
+        // makes a retried request return the original result instead of a
+        // second dispense. The fingerprint covers the recipient and amount.
+        const headerKey = request.headers["idempotency-key"];
+        const rawKey = (Array.isArray(headerKey) ? headerKey[0] : headerKey) ??
+          (typeof body?.idempotencyKey === "string" ? body.idempotencyKey : "");
+        const idempotencyKey = String(rawKey).trim();
+        if (idempotencyKey.length > 200) {
+          throw new ChainError("idempotency key is too long", "bad_request");
         }
-        // Abuse protection: per-recipient cooldown (60 seconds).
-        const cooldownMs = 60_000;
-        const last = this.faucetCooldowns.get(to);
-        if (last !== undefined && Date.now() - last < cooldownMs) {
-          throw new ChainError("faucet cooldown active for this address", "faucet_cooldown");
-        }
-
-        // Refill limits: per-IP and global.
-        const refillPerIpPerHour = 5;
-        const refillGlobalPerHour = 20;
-        const refillIpCooldownMs = 30_000;
-        const refillGlobalCooldownMs = 10_000;
-        const now = Date.now();
-        const hourMs = 3_600_000;
-        const ipEntries = (this.refillByIp.get(ip) ?? []).filter((t) => now - t < hourMs);
-        if (ipEntries.length >= refillPerIpPerHour) {
-          throw new ChainError("faucet refill limit exceeded for this IP", "rate_limited");
-        }
-        if (now - this.lastGlobalRefill < refillGlobalCooldownMs) {
-          throw new ChainError("faucet refill global cooldown active", "rate_limited");
-        }
-        const globalEntries = this.refillGlobal.filter((t) => now - t < hourMs);
-        this.refillGlobal.length = 0;
-        this.refillGlobal.push(...globalEntries);
-        if (this.refillGlobal.length >= refillGlobalPerHour) {
-          throw new ChainError("faucet global refill limit exceeded", "rate_limited");
-        }
-
-        // Unlimited refill, but one request can force at most ONE block.
-        if (this.chain.stateView.balance(faucetAddress) < amount + fee) {
-          const lastIpRefill = ipEntries[ipEntries.length - 1];
-          if (lastIpRefill !== undefined && now - lastIpRefill < refillIpCooldownMs) {
-            throw new ChainError("faucet refill cooldown active for this IP", "rate_limited");
+        const fingerprint = `${to}:${amount.toString()}`;
+        if (idempotencyKey) {
+          const now = Date.now();
+          const existing = this.faucetStateData.idempotency[idempotencyKey];
+          if (existing && now - existing.at < this.faucetIdempotencyTtlMs) {
+            if (existing.fingerprint !== fingerprint) {
+              throw new ChainError(
+                "idempotency key was already used with a different recipient or amount",
+                "idempotency_conflict",
+              );
+            }
+            this.sendJson(response, existing.status, existing.body);
+            return;
           }
-          try {
-            await this.deps.mineOnce?.();
-          } catch {
-            /* no miner */
+          const inFlight = this.faucetInFlight.get(idempotencyKey);
+          if (inFlight) {
+            if (inFlight.fingerprint !== fingerprint) {
+              throw new ChainError(
+                "idempotency key was already used with a different recipient or amount",
+                "idempotency_conflict",
+              );
+            }
+            const replay = await inFlight.promise;
+            this.sendJson(response, replay.status, replay.body);
+            return;
           }
-          ipEntries.push(now);
-          this.refillByIp.set(ip, ipEntries);
-          this.refillGlobal.push(now);
-          this.lastGlobalRefill = now;
         }
-        if (this.chain.stateView.balance(faucetAddress) < amount + fee) {
-          throw new ChainError("faucet wallet is empty", "faucet_empty");
+
+        const dispense = async (): Promise<{ status: number; body: unknown }> => {
+          // Abuse protection: per-IP rate limit (60 requests / minute).
+          if (!(await this.checkFaucetRateLimit(ip))) {
+            throw new ChainError("faucet rate limit exceeded", "rate_limited");
+          }
+          const now = Date.now();
+          // Abuse protection: per-recipient cooldown.
+          const last = this.faucetStateData.cooldowns[to];
+          if (last !== undefined && now - last < this.faucetCooldownMs) {
+            throw new ChainError("faucet cooldown active for this address", "faucet_cooldown");
+          }
+          // Anti-sybil: per-recipient and global daily dispense caps, across IPs.
+          const recipientEntries = (this.faucetStateData.recipientDispenses[to] ?? []).filter(
+            (t) => now - t < FAUCET_DAY_MS,
+          );
+          if (recipientEntries.length >= this.faucetRecipientDailyMax) {
+            throw new ChainError("faucet daily limit reached for this address", "rate_limited");
+          }
+          const globalDispenses = this.faucetStateData.dispenseGlobal.filter(
+            (t) => now - t < FAUCET_DAY_MS,
+          );
+          this.faucetStateData.dispenseGlobal = globalDispenses;
+          if (globalDispenses.length >= this.faucetGlobalDailyMax) {
+            throw new ChainError("faucet global daily limit reached", "rate_limited");
+          }
+
+          // Refill limits: per-IP and global, inside the 1 h window.
+          const refillPerIpPerHour = 5;
+          const refillGlobalPerHour = 20;
+          const refillIpCooldownMs = 30_000;
+          const refillGlobalCooldownMs = 10_000;
+          const ipEntries = (this.faucetStateData.refillByIp[ip] ?? []).filter(
+            (t) => now - t < FAUCET_REFILL_WINDOW_MS,
+          );
+          if (ipEntries.length === 0) delete this.faucetStateData.refillByIp[ip];
+          else this.faucetStateData.refillByIp[ip] = ipEntries;
+          if (ipEntries.length >= refillPerIpPerHour) {
+            throw new ChainError("faucet refill limit exceeded for this IP", "rate_limited");
+          }
+          if (now - this.faucetStateData.lastGlobalRefill < refillGlobalCooldownMs) {
+            throw new ChainError("faucet refill global cooldown active", "rate_limited");
+          }
+          const globalRefills = this.faucetStateData.refillGlobal.filter(
+            (t) => now - t < FAUCET_REFILL_WINDOW_MS,
+          );
+          this.faucetStateData.refillGlobal = globalRefills;
+          if (globalRefills.length >= refillGlobalPerHour) {
+            throw new ChainError("faucet global refill limit exceeded", "rate_limited");
+          }
+
+          // One request can force at most ONE refill block.
+          if (this.chain.stateView.balance(faucetAddress) < amount + fee) {
+            const lastIpRefill = ipEntries[ipEntries.length - 1];
+            if (lastIpRefill !== undefined && now - lastIpRefill < refillIpCooldownMs) {
+              throw new ChainError("faucet refill cooldown active for this IP", "rate_limited");
+            }
+            try {
+              await this.deps.mineOnce?.();
+            } catch {
+              /* no miner */
+            }
+            ipEntries.push(now);
+            this.faucetStateData.refillByIp[ip] = ipEntries;
+            globalRefills.push(now);
+            this.faucetStateData.lastGlobalRefill = now;
+            // Persist the refill before the balance check so a failed refill
+            // still counts against the limits after a restart.
+            this.flushFaucetState();
+          }
+          if (this.chain.stateView.balance(faucetAddress) < amount + fee) {
+            throw new ChainError("faucet wallet is empty", "faucet_empty");
+          }
+          const tx = createTransaction(
+            { to, amount, fee, nonce: this.chain.stateView.nonce(faucetAddress), timestamp: Date.now() },
+            faucetKey,
+          );
+          const entry = this.mempool.add(tx, this.chain.stateView);
+          this.deps.onTransaction?.(tx);
+          // Confirm immediately when a miner is available.
+          try { await this.deps.mineOnce?.(); } catch { /* no miner; tx stays in mempool */ }
+          const at = Date.now();
+          this.faucetStateData.cooldowns[to] = at;
+          recipientEntries.push(at);
+          this.faucetStateData.recipientDispenses[to] = recipientEntries;
+          globalDispenses.push(at);
+          const payload = { accepted: true, hash: entry.hash, from: faucetAddress };
+          if (idempotencyKey) {
+            this.faucetStateData.idempotency[idempotencyKey] = {
+              fingerprint,
+              status: 202,
+              body: payload,
+              at,
+            };
+          }
+          this.flushFaucetState();
+          void this.appendFaucetAuditAsync({
+            to,
+            from: faucetAddress,
+            amount: amount.toString(),
+            hash: entry.hash,
+            ip,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          return { status: 202, body: payload };
+        };
+
+        if (!idempotencyKey) {
+          const result = await dispense();
+          this.sendJson(response, result.status, result.body);
+          return;
         }
-        const tx = createTransaction(
-          { to, amount, fee, nonce: this.chain.stateView.nonce(faucetAddress), timestamp: Date.now() },
-          faucetKey,
-        );
-        const entry = this.mempool.add(tx, this.chain.stateView);
-        this.deps.onTransaction?.(tx);
-        // Confirm immediately when a miner is available.
-        try { await this.deps.mineOnce?.(); } catch { /* no miner; tx stays in mempool */ }
-        this.faucetCooldowns.set(to, Date.now());
-        void this.appendFaucetAuditAsync({ to, from: faucetAddress, amount: amount.toString(), hash: entry.hash, ip });
-        this.sendJson(response, 202, { accepted: true, hash: entry.hash, from: faucetAddress });
+        const promise = dispense();
+        this.faucetInFlight.set(idempotencyKey, { fingerprint, promise });
+        let result: { status: number; body: unknown };
+        try {
+          result = await promise;
+        } finally {
+          if (this.faucetInFlight.get(idempotencyKey)?.promise === promise) {
+            this.faucetInFlight.delete(idempotencyKey);
+          }
+        }
+        this.sendJson(response, result.status, result.body);
         return;
       }
 
       if (method === "POST" && path === "/api/mine") {
-        const ip = request.socket.remoteAddress ?? "unknown";
-        if (!this.checkWriteRateLimit(ip)) throw new ChainError("rate limit exceeded", "rate_limited");
+        const ip = clientIp(request);
+        if (!(await this.checkWriteRateLimit(ip))) {
+          throw new ChainError("rate limit exceeded", "rate_limited");
+        }
         if (!this.config.rpc.mineEnabled) {
           throw new ChainError("mining over RPC is disabled on this node", "mining_disabled");
         }
@@ -493,6 +686,16 @@ export class RpcServer {
     } catch (error) {
       if (response.writableEnded || response.destroyed) return;
       const status = errorStatus(error);
+      if (status === 429) {
+        response.setHeader("retry-after", "60");
+        const ip = clientIp(request);
+        const rateLimit = await this.rateLimitStatusFor(path, ip);
+        response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
+        response.setHeader("x-ratelimit-remaining", "0");
+        response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
+        this.quoteMetrics.record("rate_limited");
+        this.maybeAlertRateLimit(ip, errorMessage(error));
+      }
       this.sendJson(response, status, { error: errorMessage(error), code: errorCode(error) });
     }
   }
@@ -616,35 +819,212 @@ export class RpcServer {
     throw new ChainError(`no transaction ${identifier}`, "not_found");
   }
 
+  private accountDetails(address: string): Record<string, unknown> {
+    const coins: Record<string, string> = {};
+    for (const [symbol, amount] of Object.entries(this.chain.stateView.coinsOf(address))) {
+      coins[symbol] = amount.toString();
+    }
+    return {
+      ...this.chain.account(address),
+      address,
+      coins,
+      chainId: this.config.chainId,
+    };
+  }
+
+  /**
+   * One search entry point for a height, block hash, transaction hash, or
+   * address (fl… or 0x…). Addresses also return their recent indexed history.
+   */
+  private search(raw: string): Record<string, unknown> {
+    const query = raw.trim();
+    if (/^\d+$/.test(query)) {
+      return { query, type: "block", result: this.block(query) };
+    }
+    const address = normalizeChainAddress(query);
+    if (address && isValidAddress(address)) {
+      return {
+        query,
+        type: "address",
+        result: {
+          ...this.accountDetails(address),
+          transactions: this.txIndex.addressTransactions(address, 20),
+        },
+      };
+    }
+    const indexed = this.txIndex.findByHash(query);
+    if (indexed) {
+      return { query, type: "transaction", result: this.txIndex.toHistoryEntry(indexed) };
+    }
+    const isHash = /^0x[0-9a-fA-F]{64}$/.test(query) || /^[0-9a-fA-F]{64}$/.test(query);
+    if (isHash) {
+      const hash = query.startsWith("0x") || query.startsWith("0X") ? query.slice(2).toLowerCase() : query.toLowerCase();
+      if (this.chain.transaction(hash) || this.mempool.get(hash)) {
+        return { query, type: "transaction", result: this.transaction(hash) };
+      }
+      if (this.chain.blockByHash(hash)) {
+        return { query, type: "block", result: this.block(hash) };
+      }
+    }
+    throw new ChainError(`no block, transaction or account matches ${query}`, "not_found");
+  }
+
   // -------------------------------------------------------------------------
   // faucet helpers
 
-  private checkFaucetRateLimit(ip: string): boolean {
+  private async checkFaucetRateLimit(ip: string): Promise<boolean> {
+    if (this.sharedFaucetLimiter) {
+      try {
+        const decision = await this.sharedFaucetLimiter.hit(ip, FAUCET_RATE_LIMIT, FAUCET_WINDOW_MS);
+        this.sharedLimitWarned = false;
+        return decision.allowed;
+      } catch (error) {
+        this.warnSharedLimiter(error);
+      }
+    }
+    return this.checkLocalFaucetRateLimit(ip);
+  }
+
+  private checkLocalFaucetRateLimit(ip: string): boolean {
     const now = Date.now();
-    const windowMs = 60_000;
-    const max = 60;
-    const entries = (this.faucetRateLimits.get(ip) ?? []).filter((t) => now - t < windowMs);
-    if (entries.length >= max) {
-      this.faucetRateLimits.set(ip, entries);
+    const entries = (this.faucetStateData.rateLimits[ip] ?? []).filter(
+      (t) => now - t < FAUCET_WINDOW_MS,
+    );
+    if (entries.length >= FAUCET_RATE_LIMIT) {
+      this.faucetStateData.rateLimits[ip] = entries;
+      this.scheduleFaucetStateSave();
       return false;
     }
     entries.push(now);
-    this.faucetRateLimits.set(ip, entries);
+    this.faucetStateData.rateLimits[ip] = entries;
+    this.scheduleFaucetStateSave();
     return true;
   }
 
-  private checkWriteRateLimit(ip: string): boolean {
+  private async checkWriteRateLimit(ip: string): Promise<boolean> {
+    if (this.sharedWriteLimiter) {
+      try {
+        const decision = await this.sharedWriteLimiter.hit(ip, WRITE_RATE_LIMIT, FAUCET_WINDOW_MS);
+        this.sharedLimitWarned = false;
+        return decision.allowed;
+      } catch (error) {
+        this.warnSharedLimiter(error);
+      }
+    }
+    return this.checkLocalWriteRateLimit(ip);
+  }
+
+  private checkLocalWriteRateLimit(ip: string): boolean {
     const now = Date.now();
-    const windowMs = 60_000;
-    const max = 120;
-    const entries = (this.writeRateLimits.get(ip) ?? []).filter((t) => now - t < windowMs);
-    if (entries.length >= max) {
-      this.writeRateLimits.set(ip, entries);
+    const entries = (this.faucetStateData.writeRateLimits[ip] ?? []).filter(
+      (t) => now - t < FAUCET_WINDOW_MS,
+    );
+    if (entries.length >= WRITE_RATE_LIMIT) {
+      this.faucetStateData.writeRateLimits[ip] = entries;
+      this.scheduleFaucetStateSave();
       return false;
     }
     entries.push(now);
-    this.writeRateLimits.set(ip, entries);
+    this.faucetStateData.writeRateLimits[ip] = entries;
+    this.scheduleFaucetStateSave();
     return true;
+  }
+
+  private async rateLimitStatusFor(path: string, ip: string): Promise<RateLimitStatus> {
+    if (path === "/api/fiat/quote") return this.quoteGuard.rateLimitStatus(ip);
+    const faucet = path === "/api/faucet";
+    const shared = faucet ? this.sharedFaucetLimiter : this.sharedWriteLimiter;
+    const limit = faucet ? FAUCET_RATE_LIMIT : WRITE_RATE_LIMIT;
+    if (shared) {
+      try {
+        const status = await shared.peek(ip, limit, FAUCET_WINDOW_MS);
+        this.sharedLimitWarned = false;
+        return status;
+      } catch (error) {
+        this.warnSharedLimiter(error);
+      }
+    }
+    return this.windowRateLimitStatus(
+      ip,
+      faucet ? this.faucetStateData.rateLimits : this.faucetStateData.writeRateLimits,
+      limit,
+    );
+  }
+
+  private warnSharedLimiter(error: unknown): void {
+    if (this.sharedLimitWarned) return;
+    this.sharedLimitWarned = true;
+    this.log.warn("shared rate limit unavailable; using local write limits", {
+      error: errorMessage(error),
+    });
+  }
+
+  private windowRateLimitStatus(
+    ip: string,
+    entriesByIp: Record<string, number[]>,
+    limit: number,
+  ): { limit: number; remaining: number; reset: number } {
+    const now = Date.now();
+    const entries = (entriesByIp[ip] ?? []).filter((t) => now - t < FAUCET_WINDOW_MS);
+    const oldest = entries[0];
+    return {
+      limit,
+      remaining: Math.max(0, limit - entries.length),
+      reset: Math.ceil(
+        (oldest === undefined ? now + FAUCET_WINDOW_MS : oldest + FAUCET_WINDOW_MS) / 1000,
+      ),
+    };
+  }
+
+  /** Best-effort webhook alert for a rate-limited client, with a cooldown. */
+  private maybeAlertRateLimit(client: string, reason: string): void {
+    const webhook = process.env.ALERT_WEBHOOK_URL;
+    if (!webhook) return;
+    const now = Date.now();
+    if (now - this.lastRateLimitAlertAt < 300_000) return;
+    this.lastRateLimitAlertAt = now;
+    void fetch(webhook, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        text: `Loveriver rate limit: client ${client} was limited (${reason})`,
+        client,
+        reason,
+        at: new Date(now).toISOString(),
+      }),
+      signal: AbortSignal.timeout(5_000),
+    }).catch(() => {
+      /* alerts must never break a request */
+    });
+  }
+
+  /** Debounced write of the faucet state. `stop()` flushes immediately. */
+  private scheduleFaucetStateSave(): void {
+    this.faucetStateDirty = true;
+    if (this.faucetSaveTimer) return;
+    this.faucetSaveTimer = setTimeout(() => {
+      this.faucetSaveTimer = null;
+      this.flushFaucetState();
+    }, 250);
+    this.faucetSaveTimer.unref?.();
+  }
+
+  /** Writes the faucet state now when it has unsaved changes. */
+  private flushFaucetState(): void {
+    if (this.faucetSaveTimer) {
+      clearTimeout(this.faucetSaveTimer);
+      this.faucetSaveTimer = null;
+    }
+    if (!this.faucetStateDirty) return;
+    try {
+      this.faucetStateStore.save(this.faucetStateData, Date.now(), this.faucetPruneOptions);
+      this.faucetStateDirty = false;
+    } catch (error) {
+      this.log.warn("could not persist faucet state", {
+        path: this.faucetStatePath,
+        reason: errorMessage(error),
+      });
+    }
   }
 
   private appendFaucetAuditAsync(record: Record<string, unknown>): void {
@@ -707,6 +1087,7 @@ function errorStatus(error: unknown): number {
   if (code === "not_found" || code === "liquidity_wallets_unavailable") return 404;
   if (code === "mining_disabled" || code === "no_miner") return 403;
   if (code === "rate_limited" || code === "faucet_cooldown") return 429;
+  if (code === "idempotency_conflict") return 409;
   if (code === "timeout") return 504;
   if (code === "internal_error") return 500;
   return 400;
@@ -716,9 +1097,21 @@ function corsHeaders(): Record<string, string> {
   return {
     "access-control-allow-origin": "*",
     "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "content-type",
-    "access-control-expose-headers": "x-request-id",
+    "access-control-allow-headers": "content-type,idempotency-key",
+    "access-control-expose-headers": "x-request-id, retry-after, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset",
   };
+}
+
+function readEnvInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0) return fallback;
+  return value;
+}
+
+function readEnvDuration(name: string, fallback: number): number {
+  return readEnvInt(name, fallback);
 }
 
 async function readJson(request: IncomingMessage): Promise<unknown> {

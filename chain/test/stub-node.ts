@@ -11,13 +11,31 @@
 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { SignedTx } from "../src/types.ts";
 
 export const BALANCE = "1000000000";
 
-export type Broadcast = { fee?: string; amount?: string; to?: string };
+/** The signed transaction as the CLI POSTed it, JSON-decoded. */
+export type Broadcast = SignedTx;
+
+export type StubAccount = {
+  balance?: string;
+  nonce?: number;
+  coins?: Record<string, string>;
+};
+
+export type StubCoin = {
+  symbol: string;
+  decimals: number;
+};
 
 /** A stub node that reports `height` and records every transaction POSTed to it. */
-export async function stubNode(height: number, broadcast: Broadcast[]) {
+export async function stubNode(
+  height: number,
+  broadcast: Broadcast[],
+  account: StubAccount = {},
+  coinList: readonly StubCoin[] = [{ symbol: "ZPC", decimals: 0 }],
+) {
   const server = createServer((request, response) => {
     const send = (status: number, body: unknown) => {
       response.writeHead(status, { "content-type": "application/json" });
@@ -40,7 +58,18 @@ export async function stubNode(height: number, broadcast: Broadcast[]) {
       return;
     }
     if (request.url?.startsWith("/api/account/")) {
-      send(200, { balance: BALANCE, nonce: 0 });
+      send(200, {
+        address: decodeURIComponent(request.url.slice("/api/account/".length)),
+        balance: account.balance ?? BALANCE,
+        nonce: account.nonce ?? 0,
+        ...(account.coins === undefined ? {} : { coins: account.coins }),
+      });
+      return;
+    }
+    if (request.url === "/api/coins") {
+      send(200, {
+        coins: [{ symbol: "NIGHTOWL", decimals: 8 }, ...coinList],
+      });
       return;
     }
     if (request.url === "/api/status") {

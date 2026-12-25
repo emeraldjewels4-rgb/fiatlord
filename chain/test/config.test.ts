@@ -85,11 +85,12 @@ test("null maxSupply removes the cap instead of restoring the default", async ()
   assert.equal(config.genesis.maxSupply, undefined);
 });
 
-test("the shipped config has fees on with the fee wallet, and the fork uses it", async () => {
+test("the shipped config has fees on with the fee wallets, and the fork uses them", async () => {
   const config = loadConfig("chain.config.json", {});
 
   assert.equal(config.fees.enabled, true, "the protocol fee is on in the shipped config");
   assert.equal(config.fees.wallets.nightowl, "flVJQT4j2KRW64QheBs3EqBcvARE6YCnJESo");
+  assert.equal(config.fees.wallets.zpc, "flVDRxtnQBehp3CtM4rewwfaUna317fZjDSX");
 
   config.dataDir = await tempDir();
   config.p2p.port = 0;
@@ -111,6 +112,10 @@ test("the shipped config has fees on with the fee wallet, and the fork uses it",
     }
     assert.equal(policy.treasury, config.fees.wallets.nightowl);
     assert.equal(policy.minimumFee, 66_000_000n);
+    assert.equal(policy.coinMinimumFees.ZPC, 1n);
+    assert.equal(policy.coinFeeWallets.ZPC, config.fees.wallets.zpc);
+    assert.equal(policy.minerBps, 0);
+    assert.equal(policy.treasuryBps, 10_000);
   } finally {
     await chain.close();
   }

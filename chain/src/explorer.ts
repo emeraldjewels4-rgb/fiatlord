@@ -9,9 +9,151 @@
 export interface ExplorerOptions {
   chainId: string;
   version: string;
+  evmForkHeight: number;
 }
 
+/**
+ * Pure browser-side helpers for the wallet flow. Kept as a separate string so
+ * tests can evaluate them without a DOM or browser dependency.
+ */
+export const EXPLORER_HELPERS = `
+  var BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+  function rotr(value, bits) {
+    return ((value >>> bits) | (value << (32 - bits))) >>> 0;
+  }
+
+  function sha256Bytes(bytes) {
+    var K = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ];
+    var H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    var length = bytes.length;
+    var total = ((length + 9 + 63) >> 6) << 6;
+    var data = new Uint8Array(total);
+    data.set(bytes);
+    data[length] = 0x80;
+    var bits = length * 8;
+    var hi = Math.floor(bits / 4294967296);
+    var lo = bits >>> 0;
+    data[total - 8] = (hi >>> 24) & 255;
+    data[total - 7] = (hi >>> 16) & 255;
+    data[total - 6] = (hi >>> 8) & 255;
+    data[total - 5] = hi & 255;
+    data[total - 4] = (lo >>> 24) & 255;
+    data[total - 3] = (lo >>> 16) & 255;
+    data[total - 2] = (lo >>> 8) & 255;
+    data[total - 1] = lo & 255;
+    var w = new Uint32Array(64);
+    for (var offset = 0; offset < total; offset += 64) {
+      for (var i = 0; i < 16; i += 1) {
+        w[i] = ((data[offset + i * 4] << 24) | (data[offset + i * 4 + 1] << 16) | (data[offset + i * 4 + 2] << 8) | data[offset + i * 4 + 3]) >>> 0;
+      }
+      for (i = 16; i < 64; i += 1) {
+        var s0 = (rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3)) >>> 0;
+        var s1 = (rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10)) >>> 0;
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (i = 0; i < 64; i += 1) {
+        var S1 = (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) >>> 0;
+        var ch = ((e & f) ^ ((~e) & g)) >>> 0;
+        var t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+        var S0 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) >>> 0;
+        var maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+        var t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+      H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+    }
+    var out = new Uint8Array(32);
+    for (i = 0; i < 8; i += 1) {
+      out[i * 4] = (H[i] >>> 24) & 255;
+      out[i * 4 + 1] = (H[i] >>> 16) & 255;
+      out[i * 4 + 2] = (H[i] >>> 8) & 255;
+      out[i * 4 + 3] = H[i] & 255;
+    }
+    return out;
+  }
+
+  function flToEthAddress(value) {
+    if (typeof value !== "string" || !/^fl[1-9A-HJ-NP-Za-km-z]+$/.test(value)) return null;
+    var text = value.slice(2);
+    var zeros = 0;
+    while (zeros < text.length && text.charAt(zeros) === "1") zeros += 1;
+    var num = 0n;
+    for (var i = 0; i < text.length; i += 1) {
+      var digit = BASE58.indexOf(text.charAt(i));
+      if (digit < 0) return null;
+      num = num * 58n + BigInt(digit);
+    }
+    var bytes = [];
+    while (num > 0n) { bytes.unshift(Number(num % 256n)); num /= 256n; }
+    var raw = [];
+    for (i = 0; i < zeros; i += 1) raw.push(0);
+    for (i = 0; i < bytes.length; i += 1) raw.push(bytes[i]);
+    if (raw.length !== 25 || raw[0] !== 0x46) return null;
+    var digest = sha256Bytes(new Uint8Array(raw.slice(0, 21)));
+    for (i = 0; i < 4; i += 1) { if (digest[i] !== raw[21 + i]) return null; }
+    var hex = "";
+    for (i = 1; i < 21; i += 1) hex += (raw[i] < 16 ? "0" : "") + raw[i].toString(16);
+    return "0x" + hex;
+  }
+
+  function resolveRecipient(value) {
+    var text = String(value || "").trim();
+    if (/^0x[0-9a-fA-F]{40}$/.test(text)) return text;
+    var converted = flToEthAddress(text);
+    if (converted) return converted;
+    throw new Error("Recipient must be a 0x… EVM address or a valid fl… address.");
+  }
+
+  function parseAmountToWei(value) {
+    var text = String(value || "").trim();
+    if (!/^[0-9]+([.][0-9]{1,18})?$/.test(text)) {
+      throw new Error("Amount must be a positive NIGHTOWL number with at most 18 decimals.");
+    }
+    var parts = text.split(".");
+    var whole = BigInt(parts[0] || "0");
+    var frac = (parts[1] || "").padEnd(18, "0");
+    var wei = whole * 1000000000000000000n + BigInt(frac);
+    if (wei <= 0n) throw new Error("Amount must be greater than zero.");
+    return wei;
+  }
+
+  function toHexQuantity(value) {
+    return "0x" + value.toString(16);
+  }
+
+  function formatWei(wei) {
+    var unit = 1000000000000000000n;
+    var whole = wei / unit;
+    var frac = (wei % unit).toString().padStart(18, "0").replace(/0+$/, "");
+    return frac.length > 0 ? whole.toString() + "." + frac : whole.toString();
+  }
+
+  function evmRpcUrlFor(rpcBase, location) {
+    if (rpcBase) return rpcBase;
+    var host = location.hostname;
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") {
+      return location.protocol + "//" + host + ":8546";
+    }
+    return location.origin + "/evm-rpc";
+  }
+`;
+
 export function renderExplorer(options: ExplorerOptions): string {
+  const forkHeight = Number.isSafeInteger(options.evmForkHeight) && options.evmForkHeight >= 0
+    ? options.evmForkHeight
+    : 0;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -81,6 +223,24 @@ export function renderExplorer(options: ExplorerOptions): string {
   #detail .panel { padding: 18px; }
   #detail pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-family: var(--mono); font-size: 13px; color: var(--text); }
   #detail .error { color: var(--red); }
+  #wallet-panel .body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  #wallet-panel .rpc-line { color: var(--muted); font-family: var(--mono); font-size: 12px; word-break: break-all; }
+  #send-form { display: flex; gap: 10px; flex-wrap: wrap; }
+  #send-form input {
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+    color: var(--text); padding: 10px 12px; font-family: var(--mono); font-size: 13px; outline: none;
+  }
+  #send-form input:focus { border-color: #33415a; }
+  #send-to { flex: 1; min-width: 240px; }
+  #send-amount { width: 170px; }
+  #send-form button {
+    background: var(--accent); color: #16130a; border: 0; border-radius: 10px;
+    padding: 10px 18px; font-weight: 650; cursor: pointer; font-size: 13px;
+  }
+  #send-form button:disabled { opacity: 0.5; cursor: default; }
+  #send-status { font-family: var(--mono); font-size: 12px; color: var(--muted); word-break: break-all; }
+  #send-status.error { color: var(--red); }
+  #send-status.ok { color: var(--green); }
   footer { color: var(--muted); font-size: 12px; margin-top: 30px; font-family: var(--mono); }
 </style>
 </head>
@@ -91,6 +251,7 @@ export function renderExplorer(options: ExplorerOptions): string {
   <span class="pill">v${escapeHtml(options.version)}</span>
   <span class="pill" id="peer-pill">peers 0</span>
   <input id="rpcinput" placeholder="RPC URL" style="background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:6px 10px;font-family:var(--mono);font-size:12px;width:180px;" />
+  <button id="add-network" style="display:none;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:6px 14px;font-weight:650;cursor:pointer;font-size:13px;">Add / Switch Network</button>
   <button id="connect" style="background:var(--accent);color:#16130a;border:0;border-radius:10px;padding:6px 14px;font-weight:650;cursor:pointer;font-size:13px;">Connect Wallet</button>
   <span id="wallet" class="pill" style="display:none;"></span>
 </header>
@@ -104,6 +265,23 @@ export function renderExplorer(options: ExplorerOptions): string {
   </form>
 
   <section id="detail" hidden></section>
+
+  <section id="wallet-panel" class="panel" style="display:none;margin-bottom:24px;">
+    <h2>Send NIGHTOWL</h2>
+    <div class="body">
+      <div class="rpc-line">RPC URL: <span id="wallet-rpc"></span></div>
+      <form id="send-form">
+        <input id="send-to" placeholder="Recipient 0x… or fl… address" autocomplete="off" spellcheck="false" />
+        <input id="send-amount" placeholder="Amount NIGHTOWL" inputmode="decimal" autocomplete="off" />
+        <button type="submit">Send</button>
+      </form>
+      <div id="send-status"></div>
+      <div class="muted" style="font-size:12px;">
+        Click “Add / Switch Network” first. Chain ID 7712 (0x1e20). The wallet uses 18 decimals; the chain stores 8 decimals.
+        Sends are accepted from block ${forkHeight} (version-3 fork).
+      </div>
+    </div>
+  </section>
 
   <section class="grid">
     <div class="panel">
@@ -131,6 +309,7 @@ export function renderExplorer(options: ExplorerOptions): string {
 
   var DECIMALS = 8;
   var UNIT = 100000000n;
+${EXPLORER_HELPERS}
 
   function short(value, head, tail) {
     if (!value) return "";
@@ -183,6 +362,7 @@ export function renderExplorer(options: ExplorerOptions): string {
   }
 
   function renderStats(status) {
+    if (typeof status.height === "number") lastKnownHeight = status.height;
     var host = document.getElementById("stats");
     var items = [
       ["Height", status.height.toLocaleString()],
@@ -225,8 +405,8 @@ export function renderExplorer(options: ExplorerOptions): string {
     }
     blocks.forEach(function (block) {
       var row = document.createElement("tr");
-      linkCell(row, String(block.height), "/?block=" + block.height, "");
-      linkCell(row, short(block.hash, 10, 6), "/?block=" + block.hash, "truncate");
+      linkCell(row, String(block.height), "?block=" + block.height, "");
+      linkCell(row, short(block.hash, 10, 6), "?block=" + block.hash, "truncate");
       cell(row, age(block.timestamp), "muted");
       cell(row, String(block.transactions));
       cell(row, short(block.miner, 6, 4), "muted truncate");
@@ -247,9 +427,9 @@ export function renderExplorer(options: ExplorerOptions): string {
       var row = document.createElement("tr");
       var symbol = entry.tx.coin || "NIGHTOWL";
       var meta = coins[symbol] || { decimals: DECIMALS };
-      linkCell(row, short(entry.hash, 10, 6), "/?tx=" + entry.hash, "truncate");
-      linkCell(row, short(entry.tx.from, 6, 4), "/?address=" + entry.tx.from, "truncate");
-      linkCell(row, short(entry.tx.to, 6, 4), "/?address=" + entry.tx.to, "truncate");
+      linkCell(row, short(entry.hash, 10, 6), "?tx=" + entry.hash, "truncate");
+      linkCell(row, short(entry.tx.from, 6, 4), "?address=" + entry.tx.from, "truncate");
+      linkCell(row, short(entry.tx.to, 6, 4), "?address=" + entry.tx.to, "truncate");
       cell(row, amount(entry.tx.amount, meta.decimals) + " " + symbol, "");
       body.appendChild(row);
     });
@@ -276,23 +456,23 @@ export function renderExplorer(options: ExplorerOptions): string {
     if (!value) return;
 
     if (/^\\d+$/.test(value)) {
-      getJson("/api/block/" + value)
+      getJson("api/block/" + value)
         .then(function (block) { showDetail("Block " + block.height, block); })
         .catch(function () { showDetail("Not found", "No block at height " + value, true); });
       return;
     }
     if (/^[0-9a-f]{64}$/.test(value)) {
-      getJson("/api/block/" + value)
+      getJson("api/block/" + value)
         .then(function (block) { showDetail("Block " + block.height, block); })
         .catch(function () {
-          return getJson("/api/tx/" + value)
+          return getJson("api/tx/" + value)
             .then(function (tx) { showDetail("Transaction", tx); })
             .catch(function () { showDetail("Not found", "No block or transaction " + value, true); });
         });
       return;
     }
     if (/^fl[1-9A-HJ-NP-Za-km-z]+$/.test(value) || /^0x[0-9a-fA-F]{40}$/.test(value)) {
-      getJson("/api/account/" + value)
+      getJson("api/account/" + value)
         .then(function (account) { showDetail("Address " + account.address, account); })
         .catch(function () { showDetail("Not found", "No account " + value, true); });
       return;
@@ -302,10 +482,10 @@ export function renderExplorer(options: ExplorerOptions): string {
 
   function refresh() {
     Promise.all([
-      getJson("/api/status"),
-      getJson("/api/blocks?limit=10"),
-      getJson("/api/transactions?limit=10"),
-      getJson("/api/coins")
+      getJson("api/status"),
+      getJson("api/blocks?limit=10"),
+      getJson("api/transactions?limit=10"),
+      getJson("api/coins")
     ]).then(function (results) {
       var coinMeta = {};
       (results[3].coins || []).forEach(function (coin) {
@@ -334,15 +514,86 @@ export function renderExplorer(options: ExplorerOptions): string {
   var rpcBase = (function () {
     var params = new URLSearchParams(window.location.search);
     var fromQuery = params.get("rpc");
-    if (fromQuery) return fromQuery.replace(/\/$/, "");
+    if (fromQuery) return fromQuery.endsWith("/") ? fromQuery.slice(0, -1) : fromQuery;
     try { var saved = localStorage.getItem("loveriver.rpc"); if (saved) return saved; } catch (e) {}
     return "";
   })();
 
   function evmRpcUrl() {
-    // Default to same host on port 8546 (EVM JSON-RPC).
-    if (rpcBase) return rpcBase;
-    return window.location.protocol + "//" + window.location.hostname + ":8546";
+    return evmRpcUrlFor(rpcBase, window.location);
+  }
+
+  var connectedAddress = "";
+  var reconnectAfterAdd = false;
+  var EVM_FORK_HEIGHT = ${forkHeight};
+  var lastKnownHeight = null;
+
+  function errorCode(error) {
+    if (!error) return undefined;
+    if (error.code !== undefined) return error.code;
+    if (error.data && error.data.originalError && error.data.originalError.code !== undefined) {
+      return error.data.originalError.code;
+    }
+    return undefined;
+  }
+
+  function errorText(error) {
+    if (!error) return "unknown error";
+    var text = error.message || error.reason || String(error);
+    var detail = "";
+    if (error.data) {
+      if (typeof error.data.message === "string") detail = error.data.message;
+      else if (error.data.originalError) detail = error.data.originalError.message || error.data.originalError.reason || "";
+    }
+    if (!detail && error.cause && error.cause.message) detail = error.cause.message;
+    if (detail && text.indexOf(detail) === -1) text += ": " + detail;
+    var code = errorCode(error);
+    if (code !== undefined && text.indexOf("(code " + code + ")") === -1) text += " (code " + code + ")";
+    return text;
+  }
+
+  function setStatus(text, kind) {
+    var node = document.getElementById("send-status");
+    node.textContent = text;
+    node.className = kind === "error" ? "error" : kind === "ok" ? "ok" : "";
+  }
+
+  function chainParams() {
+    return {
+      chainId: "0x1e20",
+      chainName: "Lover River Entangle",
+      // Wallets accept 1-6 characters for the symbol; the chain currency keeps the longer NIGHTOWL name.
+      nativeCurrency: { name: "NIGHTOWL", symbol: "NIGHT", decimals: 18 },
+      rpcUrls: [evmRpcUrl()],
+      blockExplorerUrls: [window.location.origin + "/explorer/"]
+    };
+  }
+
+  async function refreshBalance(address) {
+    var label = document.getElementById("wallet");
+    label.style.display = "";
+    label.textContent = address.slice(0, 6) + "..." + address.slice(-4);
+    try {
+      var res = await fetch(evmRpcUrl(), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [address, "latest"] }),
+      });
+      var data = await res.json();
+      if (data && data.result) {
+        label.textContent = address.slice(0, 6) + "..." + address.slice(-4) + "  " + formatWei(BigInt(data.result)) + " NIGHTOWL";
+      }
+    } catch (error) {
+      label.textContent = address.slice(0, 6) + "..." + address.slice(-4) + "  balance unavailable";
+    }
+  }
+
+  function showWalletPanel(address) {
+    connectedAddress = address;
+    var panel = document.getElementById("wallet-panel");
+    panel.style.display = "";
+    document.getElementById("add-network").style.display = "";
+    document.getElementById("wallet-rpc").textContent = evmRpcUrl();
   }
 
   async function connectWallet() {
@@ -356,23 +607,170 @@ export function renderExplorer(options: ExplorerOptions): string {
       var accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
       var address = accounts && accounts[0];
       if (!address) return;
-      label.style.display = "";
-      label.textContent = address.slice(0, 6) + "..." + address.slice(-4);
+      showWalletPanel(address);
       button.textContent = "Connected";
-      // Fetch balance via EVM RPC.
+      await refreshBalance(address);
+    } catch (error) {
+      alert("Wallet connection failed: " + errorText(error));
+    }
+  }
+
+  async function reconnectWallet() {
+    try {
+      await window.ethereum.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] });
+    } catch (error) {
+      // Older wallets do not support wallet_revokePermissions; the reconnect below still runs.
+    }
+    var accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+    var address = accounts && accounts[0];
+    if (!address) throw new Error("Wallet returned no account after reconnecting.");
+    showWalletPanel(address);
+    document.getElementById("connect").textContent = "Connected";
+    await refreshBalance(address);
+    return address;
+  }
+
+  async function addOrSwitchNetwork() {
+    if (!window.ethereum) {
+      setStatus("No Web3 wallet found. Install MetaMask first.", "error");
+      return;
+    }
+    var params = chainParams();
+    try {
+      await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: params.chainId }] });
+      setStatus("Network selected: " + params.chainName + " (7712).", "ok");
+    } catch (error) {
+      var code = errorCode(error);
+      if (code === 4902) {
+        try {
+          await window.ethereum.request({ method: "wallet_addEthereumChain", params: [params] });
+          // MetaMask can drop this site's account permission after adding a chain (issue #47773).
+          reconnectAfterAdd = true;
+          setStatus("Network added: " + params.chainName + " (7712).", "ok");
+        } catch (addError) {
+          setStatus("Could not add network: " + errorText(addError), "error");
+        }
+      } else {
+        setStatus("Could not switch network: " + errorText(error), "error");
+      }
+    }
+  }
+
+  async function readChainHeight() {
+    try {
       var res = await fetch(evmRpcUrl(), {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [address, "latest"] }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
       });
       var data = await res.json();
-      if (data && data.result) {
-        var wei = BigInt(data.result);
-        var nightowl = (wei / 10000000000n).toString();
-        label.textContent = address.slice(0, 6) + "..." + address.slice(-4) + "  " + nightowl + " NIGHTOWL";
+      if (data && typeof data.result === "string") {
+        var height = parseInt(data.result, 16);
+        if (!isNaN(height)) return height;
       }
+    } catch (error) {}
+    return lastKnownHeight;
+  }
+
+  async function forkGateMessage(error) {
+    var text = errorText(error);
+    var gateStart = text.match(/EVM transfers start at block [0-9]+/);
+    var code = errorCode(error);
+    if (!gateStart && code !== -32603 && code !== -32000) return "";
+    var height = await readChainHeight();
+    if (gateStart) {
+      var nextBlock = text.match(/the next block is [0-9]+/);
+      var detail = gateStart[0];
+      if (nextBlock) detail += "; " + nextBlock[0];
+      else if (height !== null) detail += "; the next block is " + (height + 1);
+      return "Send rejected: " + detail + (height === null ? "." : ". Current chain height: " + height + ".");
+    }
+    if (height !== null && height + 1 < EVM_FORK_HEIGHT) {
+      return "Send rejected: EVM transfers start at block " + EVM_FORK_HEIGHT + "; the next block is " + (height + 1) + ". Current chain height: " + height + ". Transfers are locked until block " + EVM_FORK_HEIGHT + ".";
+    }
+    return "";
+  }
+
+  async function waitForReceipt(hash, timeoutMs) {
+    var deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await new Promise(function (resolve) { setTimeout(resolve, 2000); });
+      try {
+        var res = await fetch(evmRpcUrl(), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [hash] }),
+        });
+        var data = await res.json();
+        if (data && data.result) return data.result;
+      } catch (error) {
+        // Keep polling; the node may be briefly unreachable.
+      }
+    }
+    return null;
+  }
+
+  async function sendTransaction(event) {
+    event.preventDefault();
+    if (!window.ethereum) {
+      setStatus("No Web3 wallet found. Install MetaMask first.", "error");
+      return;
+    }
+    if (!connectedAddress) {
+      setStatus("Connect a wallet first.", "error");
+      return;
+    }
+    var to;
+    var value;
+    try {
+      to = resolveRecipient(document.getElementById("send-to").value);
+      value = parseAmountToWei(document.getElementById("send-amount").value);
     } catch (error) {
-      alert("Wallet connection failed: " + (error && error.message ? error.message : error));
+      setStatus(errorText(error), "error");
+      return;
+    }
+    var submit = document.querySelector("#send-form button");
+    submit.disabled = true;
+    try {
+      if (reconnectAfterAdd) {
+        reconnectAfterAdd = false;
+        setStatus("Reconnecting wallet after adding the network…", "");
+        await reconnectWallet();
+      }
+      setStatus("Waiting for wallet signature…", "");
+      var submitTransaction = function () {
+        return window.ethereum.request({
+          method: "eth_sendTransaction",
+          params: [{ from: connectedAddress, to: to, value: toHexQuantity(value) }],
+        });
+      };
+      var hash;
+      try {
+        hash = await submitTransaction();
+      } catch (error) {
+        if (errorCode(error) !== 4100) throw error;
+        // MetaMask #47773: after adding a network, revoke and reconnect before sending again.
+        setStatus("Reconnecting wallet after the network change…", "");
+        await reconnectWallet();
+        setStatus("Waiting for wallet signature…", "");
+        hash = await submitTransaction();
+      }
+      setStatus("Transaction submitted: " + hash + " (waiting for a block)", "");
+      var receipt = await waitForReceipt(hash, 40000);
+      if (receipt) {
+        var block = parseInt(receipt.blockNumber, 16);
+        if (receipt.status === "0x0") setStatus("Transaction failed in block " + block + ": " + hash, "error");
+        else setStatus("Transaction confirmed in block " + block + ": " + hash, "ok");
+      } else {
+        setStatus("Transaction submitted: " + hash + ". Not confirmed yet; check the explorer.", "");
+      }
+      await refreshBalance(connectedAddress);
+    } catch (error) {
+      var gate = await forkGateMessage(error);
+      if (gate) setStatus(gate, "error");
+      else setStatus("Send failed: " + errorText(error), "error");
+    } finally {
+      submit.disabled = false;
     }
   }
 
@@ -380,9 +778,41 @@ export function renderExplorer(options: ExplorerOptions): string {
     connectWallet();
   });
 
+  document.getElementById("add-network").addEventListener("click", function () {
+    addOrSwitchNetwork();
+  });
+
+  document.getElementById("send-form").addEventListener("submit", function (event) {
+    sendTransaction(event);
+  });
+
+  if (window.ethereum && window.ethereum.on) {
+    window.ethereum.on("accountsChanged", function (accounts) {
+      if (accounts && accounts[0]) {
+        showWalletPanel(accounts[0]);
+        refreshBalance(accounts[0]);
+      } else {
+        connectedAddress = "";
+        reconnectAfterAdd = false;
+        document.getElementById("wallet").style.display = "none";
+        document.getElementById("connect").textContent = "Connect Wallet";
+        document.getElementById("wallet-panel").style.display = "none";
+        document.getElementById("add-network").style.display = "none";
+      }
+    });
+  }
+
   (function () {
     var input = document.getElementById("rpcinput");
-    try { var saved = localStorage.getItem("loveriver.rpc"); if (saved) input.value = saved; } catch (e) {}
+    try {
+      if (rpcBase) {
+        input.value = rpcBase;
+        try { localStorage.setItem("loveriver.rpc", rpcBase); } catch (e) {}
+      } else {
+        var saved = localStorage.getItem("loveriver.rpc");
+        if (saved) input.value = saved;
+      }
+    } catch (e) {}
     input.addEventListener("change", function () {
       var value = input.value.trim();
       try {

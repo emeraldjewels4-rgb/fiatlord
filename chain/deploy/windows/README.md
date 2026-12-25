@@ -25,7 +25,7 @@ It checks:
 - Node.js 24. It does not install it.
 - At least 1 GB free on the install drive and the system drive.
 - TCP `20100` and `8545` are not in use. The installer itself stops with an error when either port is busy.
-- `chain.config.json`: fixed SHA-256 `45416bff3f50896019991ac260b656a4644dfc97054ee35dd6133106a0404117`, chain id, 9,999 unique wallets at 9,999,999,990 NIGHTOWL each, total 99,989,999,900,010 NIGHTOWL, no supply cap (`maxSupply` is null), fees on and a NIGHTOWL fee wallet.
+- `chain.config.json`: fixed SHA-256 `8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4`, chain id, 9,999 unique wallets at 9,999,999,990 NIGHTOWL each, total 99,989,999,900,010 NIGHTOWL, no supply cap (`maxSupply` is null), fees on and a NIGHTOWL fee wallet.
 - `tar.exe` when you also pass `-BackupTask`; Windows Server 2019 and newer ships it.
 
 It reads `InstallDir\chain\chain.config.json` if that file exists. Otherwise it reads the config from the branch. The SHA-256 must match the fixed value before the installer copies the chain.
@@ -125,7 +125,7 @@ also always passes `-OpenFirewall` and uses the packaged local chain source.
 Example with a seed peer:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File $script -OpenFirewall -Peers 93.127.143.110:20100
+powershell -ExecutionPolicy Bypass -File $script -OpenFirewall -Peers 93.127.143.110:8443
 ```
 
 ## Check the node
@@ -307,14 +307,14 @@ node.
 
 - **Chain config.** The installed `C:\loveriver-entangle\chain\chain.config.json`
   must have SHA-256
-  `45416bff3f50896019991ac260b656a4644dfc97054ee35dd6133106a0404117`. That hash
+  `8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4`. That hash
   pins the file and its genesis hash, including the 9,999 starting wallets at
   9,999,999,990 NIGHTOWL each and `genesis.maxSupply: null`. A missing file logs
   `ALERT chain config check failed`; a different hash logs
   `ALERT chain config mismatch`. Both exit 1 and do not restart the node.
 - **Chain identity.** `/api/status` must report chain id
   `loveriver-entangle-1` and genesis hash
-  `0000011237b8472ff38448c6a3527f18f6aa2a2d16ccd005a1c274a109eed491`. A mismatch
+  `00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a`. A mismatch
   logs `ALERT chain mismatch` and exits 1. The watchdog does not restart a node
   on the wrong chain, because a restart cannot fix it.
 - **API.** `http://127.0.0.1:8545/api/status` must answer in 5 seconds with a
@@ -602,8 +602,8 @@ after you back up the keys.
 | `EADDRINUSE` | Another process uses port `20100` or `8545` |
 | Peers cannot connect | TCP `20100` in Windows Firewall and the provider firewall |
 | `wallet_unreadable` | The miner key ACL or path in `start-node.cmd` |
-| Wrong chain | `logs\watchdog.log` shows `ALERT chain mismatch`; the `genesis` hash must be `0000011237b8472ff38448c6a3527f18f6aa2a2d16ccd005a1c274a109eed491` |
-| `ALERT chain config` | The installed `C:\loveriver-entangle\chain\chain.config.json` is missing or has the wrong SHA-256; it must be `45416bff3f50896019991ac260b656a4644dfc97054ee35dd6133106a0404117`; reinstall the shipped config |
+| Wrong chain | `logs\watchdog.log` shows `ALERT chain mismatch`; the `genesis` hash must be `00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a` |
+| `ALERT chain config` | The installed `C:\loveriver-entangle\chain\chain.config.json` is missing or has the wrong SHA-256; it must be `8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4`; reinstall the shipped config |
 | Fee burn fails | `logs\fee-burn.log`; the fee key must be in `fee-wallets`; the API must answer on `8545` |
 | Backup task fails | `logs\backup.log` shows `ERROR backup failed`; check `Get-ScheduledTaskInfo -TaskName LoveriverEntangleBackup`; `tar.exe` and `miner.json` must exist; run `backup.ps1` by hand for the full message |
 | Backup passphrase missing or wrong | Run `backup.ps1 -SetPassphrase` (masked prompt), or reinstall with `-Force -BackupTask`; old backups still need the old passphrase |

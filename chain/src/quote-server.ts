@@ -10,12 +10,14 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { clientIp } from "./client-ip.ts";
 import { configuredFiatVenues } from "./config.ts";
 import type { FiatConfig, FeesConfig } from "./config.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import { QuoteGuard } from "./quote-guard.ts";
+import { createSharedRateLimiter } from "./rate-limit-store.ts";
 import { QuoteMetrics } from "./quote-metrics.ts";
 import { quoteHttpResponse } from "./quote-http.ts";
 import { createQuoteService } from "./quote-service.ts";
@@ -31,6 +33,7 @@ export interface QuoteServerOptions {
   guard?: QuoteGuard;
   metrics?: QuoteMetrics;
   log?: Logger;
+  statePath?: string;
 }
 
 export interface RunningQuoteServer {
@@ -45,7 +48,7 @@ function json(response: ServerResponse, status: number, payload: unknown): void 
     "content-length": String(body.length),
     "cache-control": "no-store",
     "access-control-allow-origin": "*",
-    "access-control-expose-headers": "x-request-id",
+    "access-control-expose-headers": "x-request-id, retry-after, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset",
     "x-content-type-options": "nosniff",
   });
   response.end(body);
@@ -59,8 +62,28 @@ function statusFor(error: unknown): number {
   return 500;
 }
 
-function clientKey(request: IncomingMessage): string {
-  return request.socket.remoteAddress ?? "unknown";
+let lastRateLimitAlertAt = 0;
+
+async function maybeAlertRateLimit(webhook: string | undefined, client: string, reason: string): Promise<void> {
+  if (!webhook) return;
+  const now = Date.now();
+  if (now - lastRateLimitAlertAt < 300_000) return;
+  lastRateLimitAlertAt = now;
+  try {
+    await fetch(webhook, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        text: `Quote server rate limit: client ${client} was limited (${reason})`,
+        client,
+        reason,
+        at: new Date(now).toISOString(),
+      }),
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {
+    /* alerts must never break a request */
+  }
 }
 
 export async function startQuoteServer(options: QuoteServerOptions): Promise<RunningQuoteServer> {
@@ -70,12 +93,16 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
   const metrics = options.metrics ?? new QuoteMetrics();
   const service =
     options.service ?? createQuoteService(options.fiat, { log, metrics, fees: options.fees });
-  const guard = options.guard ?? new QuoteGuard({
-    maxRequestsPerWindow: options.fiat.rateLimitPerMinute,
-    maxConcurrent: options.fiat.maxConcurrentQuotes,
-    requestTimeoutMs: options.fiat.requestTimeoutMs,
-    maxUrlLength: options.fiat.maxUrlLength,
-  });
+  const guard =
+    options.guard ?? new QuoteGuard({
+      maxRequestsPerWindow: options.fiat.rateLimitPerMinute,
+      maxConcurrent: options.fiat.maxConcurrentQuotes,
+      requestTimeoutMs: options.fiat.requestTimeoutMs,
+      maxUrlLength: options.fiat.maxUrlLength,
+      statePath: options.statePath,
+      shared: createSharedRateLimiter("quote", log) ?? undefined,
+      log,
+    });
 
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const requestId = randomUUID();
@@ -138,14 +165,19 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
         });
         // Parse inside the guard so a malformed request still spends a rate
         // slot and cannot bypass the public admission limits.
+        const ip = clientIp(request);
         const outcome = await guard.run(
-          clientKey(request),
+          ip,
           (signal) => service.quote(parseQuoteQuery(url.searchParams), { signal }),
           controller.signal,
         );
         const mapped = quoteHttpResponse(outcome);
         metrics.record(outcome.ok ? "http_quote_ok" : "http_quote_failure");
         metrics.observe("http_quote_ms", Date.now() - started);
+        const rateLimit = await guard.rateLimitStatus(ip);
+        response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
+        response.setHeader("x-ratelimit-remaining", String(rateLimit.remaining));
+        response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
         log.info("quote answered", {
           requestId,
           status: mapped.status,
@@ -184,7 +216,18 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
       if (!(error instanceof ChainError) || error.code !== "bad_request") {
         log.warn("quote request failed", { requestId, reason: errorMessage(error), path });
       }
-      json(response, statusFor(error), { ok: false, error: errorMessage(error), code: errorCode(error) });
+      const status = statusFor(error);
+      if (status === 429) {
+        response.setHeader("retry-after", "60");
+        const ip = clientIp(request);
+        const rateLimit = await guard.rateLimitStatus(ip);
+        response.setHeader("x-ratelimit-limit", String(rateLimit.limit));
+        response.setHeader("x-ratelimit-remaining", "0");
+        response.setHeader("x-ratelimit-reset", String(rateLimit.reset));
+        metrics.record("rate_limited");
+        void maybeAlertRateLimit(process.env.ALERT_WEBHOOK_URL, ip, errorMessage(error));
+      }
+      json(response, status, { ok: false, error: errorMessage(error), code: errorCode(error) });
     }
   };
 
@@ -220,6 +263,7 @@ export async function startQuoteServer(options: QuoteServerOptions): Promise<Run
   return {
     port: actualPort,
     async stop(): Promise<void> {
+      guard.close();
       // Terminate idle and in-flight sockets before waiting for close; the
       // other order can leave a keep-alive client holding shutdown open.
       server.closeAllConnections();

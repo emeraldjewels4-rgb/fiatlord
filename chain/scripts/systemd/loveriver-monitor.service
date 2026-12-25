@@ -1,0 +1,21 @@
+[Unit]
+Description=Loveriver stack health monitor
+After=network.target docker.service
+
+[Service]
+Type=oneshot
+User=administrator
+Group=administrator
+WorkingDirectory=/home/administrator/fiatlord
+Environment=LOVERIVER_URL=http://127.0.0.1:8545
+Environment=ZIPCHAIN_URL=http://127.0.0.1:5000
+Environment=EVM_RPC_URL=http://127.0.0.1:8546
+Environment=DATA_DIR=/var/lib/docker/volumes/loveriver-local_loveriver-data/_data
+# Set these in /etc/default/loveriver-monitor or a drop-in:
+# Environment=FAUCET_ADDRESS=fl...
+# Environment=MIN_FAUCET_BALANCE=1000000
+# Environment=MAX_BLOCK_AGE_MINUTES=10
+# Environment=MIN_FREE_DISK_PERCENT=10
+# Environment=ALERT_WEBHOOK_URL=https://...
+ExecStart=/usr/bin/node chain/scripts/monitor.mjs
+TimeoutStartSec=30

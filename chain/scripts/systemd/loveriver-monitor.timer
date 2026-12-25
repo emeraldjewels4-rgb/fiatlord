@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Loveriver health monitor every 2 minutes
+
+[Timer]
+OnCalendar=*:0/2
+Persistent=true
+Unit=loveriver-monitor.service
+
+[Install]
+WantedBy=timers.target

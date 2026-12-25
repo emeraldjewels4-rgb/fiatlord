@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Preflight for the NIGHTOWL seed host. Run this script from a checkout of the
-# current main branch; do not copy it into an older checkout.
+# Preflight for the NIGHTOWL seed host. The checkout must report release
+# version 0.3.0. Run this script from a release checkout; do not
+# copy it into an older checkout.
 #
 # This script makes no firewall changes and does not start a node. The default
 # preflight checks the checkout, genesis config, dependencies, miner key,
@@ -34,8 +35,9 @@ case "${1:-}" in
     ;;
 esac
 
+EXPECTED_VERSION="0.3.0"
 EXPECTED_CHAIN_ID="loveriver-entangle-1"
-EXPECTED_GENESIS="0000011237b8472ff38448c6a3527f18f6aa2a2d16ccd005a1c274a109eed491"
+EXPECTED_GENESIS="00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
 CHAIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "$CHAIN_DIR/.." && pwd)"
 MINER_KEY="${MINER_KEY:-/etc/loveriver-entangle/miner.json}"
@@ -50,24 +52,11 @@ fail() { printf 'FAIL  %s\n' "$*" >&2; FAILED=1; }
 section() { printf '\n== %s ==\n' "$*"; }
 
 section "checkout"
-commit="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
-branch="$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
-main_commit="$(git -C "$REPO_ROOT" rev-parse --verify refs/heads/main 2>/dev/null || git -C "$REPO_ROOT" rev-parse --verify refs/remotes/origin/main 2>/dev/null || true)"
-if [[ -z "$commit" ]]; then
-  fail "not a git checkout at ${REPO_ROOT}; run from a main checkout"
-elif [[ "$branch" == "main" ]]; then
-  pass "checkout is on main at ${commit:0:7}"
-elif [[ -n "$main_commit" && "$commit" == "$main_commit" ]]; then
-  pass "HEAD is main at ${commit:0:7}"
-elif [[ -n "$main_commit" ]]; then
-  mapfile -t launch_paths < <(git -C "$REPO_ROOT" ls-tree -r --name-only "$main_commit" -- chain | awk '$0 !~ /^chain\/deploy\//')
-  if [[ ${#launch_paths[@]} -gt 0 ]] && git -C "$REPO_ROOT" diff --quiet "$main_commit" "$commit" -- "${launch_paths[@]}"; then
-    pass "chain files match main at ${main_commit:0:7} (HEAD is ${commit:0:7})"
-  else
-    fail "chain files differ from main at ${main_commit:0:7}; HEAD is ${commit:0:7}"
-  fi
+version="$(cd "$CHAIN_DIR" && node src/cli.ts version 2>/dev/null || true)"
+if [[ "$version" == "$EXPECTED_VERSION" ]]; then
+  pass "chain version is ${EXPECTED_VERSION}"
 else
-  fail "checkout is ${branch:-detached} at ${commit:0:7}, and no main branch was found"
+  fail "chain version is '${version:-unknown}', expected ${EXPECTED_VERSION}"
 fi
 if [[ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no)" ]]; then
   warn "tracked files are modified; use a clean checkout for launch"
@@ -117,7 +106,7 @@ hash="$(node -e 'const v=JSON.parse(process.argv[1]); process.stdout.write(v.has
 [[ "$chain_id" == "$EXPECTED_CHAIN_ID" ]] && pass "chain id is ${EXPECTED_CHAIN_ID}" || fail "chain id is ${chain_id}"
 [[ "$timestamp" == "1797076800000" ]] && pass "genesis time is 2026-12-12 12:00:00 UTC" || fail "genesis timestamp is ${timestamp}"
 [[ "$difficulty" == "4000000" ]] && pass "genesis difficulty is 4,000,000" || fail "genesis difficulty is ${difficulty}"
-[[ "$hash" == "$EXPECTED_GENESIS" ]] && pass "genesis hash is 000002b0…" || fail "genesis hash is ${hash}"
+[[ "$hash" == "$EXPECTED_GENESIS" ]] && pass "genesis hash is 00000068…" || fail "genesis hash is ${hash}"
 
 if [[ "$MODE" == "preflight" ]]; then
   section "listeners"
@@ -202,7 +191,7 @@ if [[ "$MODE" == "post-start" ]]; then
     api_genesis="$(node -e 'const v=JSON.parse(process.argv[1]); process.stdout.write(v.genesisHash)' "$status")"
     api_height="$(node -e 'const v=JSON.parse(process.argv[1]); process.stdout.write(String(v.height))' "$status")"
     [[ "$api_chain" == "$EXPECTED_CHAIN_ID" ]] && pass "API chain id is ${EXPECTED_CHAIN_ID}" || fail "API chain id is ${api_chain}"
-    [[ "$api_genesis" == "$EXPECTED_GENESIS" ]] && pass "API genesis hash is 000002b0…" || fail "API genesis hash is ${api_genesis}"
+    [[ "$api_genesis" == "$EXPECTED_GENESIS" ]] && pass "API genesis hash is 00000068…" || fail "API genesis hash is ${api_genesis}"
     pass "API height is ${api_height}"
     if curl -fsS --max-time 3 "$RPC_URL/api/mining" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s);process.exit(v.miner?.running&&v.miner?.address?0:1)})'; then
       pass "API reports mining with a miner address"
