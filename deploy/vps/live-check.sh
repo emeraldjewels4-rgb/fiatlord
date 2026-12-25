@@ -308,6 +308,7 @@ check_out=$(mktemp 2>/dev/null) || check_out="/tmp/live-check.$$"
 # Every exit path removes it: a failed run used to leave one file per 30 minutes.
 trap 'rm -f "$check_out" 2>/dev/null || true' 0
 "$python" "$src/build/check_live.py" \
+  --url "http://${HOST:-127.0.0.1}:${PORT:-8787}" \
   --data-dir "$data_dir" \
   --backup-dir "${LIVE_CHECK_BACKUP_DIR:-$here/backups}" \
   --mirror-dir "${BACKUP_COPY_DIR:-}" \
