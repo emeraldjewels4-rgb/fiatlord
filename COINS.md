@@ -26,8 +26,10 @@ and is the unit shown by the wallet, API and explorer.
 - Protocol fee: `fees.enabled` is on. Before block 172,800 a transfer pays the
   network fee (0.001 NIGHTOWL by default) plus a 0.66 NIGHTOWL protocol
   surcharge to `fees.wallets.nightowl`. From block 172,800 the whole fee is at
-  least 0.66 NIGHTOWL and splits 20% to the miner and 80% to
-  `fees.wallets.nightowl`.
+  least 0.66 NIGHTOWL and goes to the fee wallets: the minimum goes to
+  `fees.wallets.nightowl` and the excess goes to the coin's own fee wallet.
+  Native NIGHTOWL fees go in full to `fees.wallets.nightowl`, and the miner
+  gets the block reward only.
 - The chain is experimental and unaudited. It has no exchange or custody
   integration, and its coins should not be treated as valuable.
 
@@ -72,13 +74,15 @@ default `0.66` means 0.66 NIGHTOWL on a NIGHTOWL transfer, 0.66 USDC on a USDC s
 burn destroys each asset in place.
 
 NIGHTOWL is the only asset whose fee is enforced by this chain's state transition:
-when `fees.enabled` is on, the surcharge is deducted on top of the normal
-network fee and credited to `fees.wallets.nightowl`. Transfers to the configured
-`fees.burnAddresses.nightowl` are not credited, so a monthly NIGHTOWL burn would
-reduce total supply; the shipped config leaves `fees.burnAddresses` empty. EVM
-quotes and swaps carry a separate fee transfer in the source asset. BTC and AUD
-have no signer or custody here, so their fee addresses can be configured for
-disclosure but cannot be burned by this repository.
+when `fees.enabled` is on, before block 172,800 the surcharge is deducted on top
+of the normal network fee and credited to `fees.wallets.nightowl`. Pre-fork
+transfers to the configured `fees.burnAddresses.nightowl` are not credited and
+pay no surcharge, so a monthly NIGHTOWL burn would reduce total supply; the
+shipped config leaves `fees.burnAddresses` empty. From block 172,800 every
+transfer is credited, including one to a burn address, and fees go to the fee
+wallets. EVM quotes and swaps carry a separate fee transfer in the source asset.
+BTC and AUD have no signer or custody here, so their fee addresses can be
+configured for disclosure but cannot be burned by this repository.
 
 ## Short version
 
