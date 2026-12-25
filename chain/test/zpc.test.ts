@@ -91,7 +91,7 @@ test("the shipped fork policy gives ZPC its own minimum and fee wallet", () => {
   assert.equal(minimumFeeForDecimals(8), 66_000_000n);
 });
 
-test("before the fork a secp256k1 owner transfers ZPC, refills the sender, and pays the fee in NIGHTOWL", () => {
+test("before the fork a secp256k1 owner transfers ZPC and pays the fee in NIGHTOWL", () => {
   const senderKey = `0x${sha256Hex("loveriver-zpc-test-sender")}`;
   const sender = secp256k1AddressFromPrivate(senderKey);
   const recipient = generateKeyPair().address;
@@ -120,14 +120,39 @@ test("before the fork a secp256k1 owner transfers ZPC, refills the sender, and p
   );
 
   assert.equal(applied.fees, 1000n);
-  assert.equal(applied.state.coinBalance("ZPC", sender), 100n, "the live pre-fork rule refills the spent ZPC to the sender");
+  assert.equal(applied.state.coinBalance("ZPC", sender), 75n, "the amount leaves the sender's ZPC balance");
   assert.equal(applied.state.coinBalance("ZPC", recipient), 25n);
   assert.equal(applied.state.balance(sender), 9000n);
   assert.equal(applied.state.balance(recipient), 0n);
   assert.equal(applied.state.balance(blockMiner.address), 1000n);
   assert.equal(applied.state.nonce(sender), 1);
-  assert.equal(applied.state.coinSupply("ZPC"), 125n);
+  assert.equal(applied.state.coinSupply("ZPC"), 100n, "a ZPC transfer does not mint new ZPC");
   assert.equal(applied.state.totalSupply(), 10000n);
+});
+
+test("a block cannot take a genesis coin past its maxSupply", async () => {
+  const holder = generateKeyPair();
+  const miner = generateKeyPair();
+  const config = await testConfig();
+  config.genesis.allocations = [];
+  config.genesis.coins = [
+    {
+      symbol: "ZPC",
+      name: "ZipCoin",
+      decimals: 0,
+      maxSupply: "100",
+      allocations: [{ address: holder.address, amount: "101" }],
+    },
+  ];
+  const chain = await openChain(config);
+  try {
+    const block = await minerFor(chain, new Mempool(10), miner.address).mineOnce();
+    assert.equal(block, null, "a block that leaves ZPC above its maxSupply is rejected");
+    assert.equal(chain.height, 0);
+    assert.equal(chain.stateView.coinSupply("ZPC"), 101n);
+  } finally {
+    await chain.close();
+  }
 });
 
 test("a post-fork ZPC transfer pays its fee in ZPC, minimum to NIGHTOWL wallet and excess to ZPC wallet", () => {

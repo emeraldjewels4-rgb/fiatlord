@@ -557,15 +557,23 @@ export class Chain {
     }
   }
 
-  /** Reject a block whose reward would take total supply past the cap. */
+  /** Reject a block whose reward or transfers would take any supply past its cap. */
   private assertSupplyCap(block: Block, state: State): void {
     const maxSupply = this.config.genesis.maxSupply;
-    if (maxSupply === undefined) return;
-    if (state.totalSupply() > BigInt(maxSupply)) {
+    if (maxSupply !== undefined && state.totalSupply() > BigInt(maxSupply)) {
       throw new ChainError(
         `block ${block.header.height} would take supply past genesis.maxSupply`,
         "supply_cap",
       );
+    }
+    for (const coin of this.config.genesis.coins ?? []) {
+      if (coin.maxSupply === undefined || coin.maxSupply === null) continue;
+      if (state.coinSupply(coin.symbol) > BigInt(coin.maxSupply)) {
+        throw new ChainError(
+          `block ${block.header.height} would take ${coin.symbol} supply past its maxSupply`,
+          "supply_cap",
+        );
+      }
     }
   }
 

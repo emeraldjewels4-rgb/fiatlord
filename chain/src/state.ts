@@ -290,8 +290,6 @@ export class State {
     } else {
       this.debitCoin(coin, tx.from, amount);
       this.creditCoin(coin, tx.to, amount);
-      // Preserve the live pre-fork ZPC refill rule so existing blocks validate.
-      this.creditCoin(coin, tx.from, amount);
     }
     return { fee, surcharge };
   }
