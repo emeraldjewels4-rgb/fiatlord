@@ -11,8 +11,10 @@
  */
 
 import { createHash, createHmac } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { encodeSegwitAddress } from "./bitcoin-address.ts";
+import { writeJsonStateFile } from "./btc-desk-state.ts";
 import {
   base58Decode,
   concatBytes,
@@ -73,11 +75,28 @@ export class WatchOnlyAddressGenerator {
 
   /** First external address that is not in usedAddresses. */
   next(usedAddresses: ReadonlySet<string>): string {
-    while (this.nextIndex < HARDENED_OFFSET) {
-      const index = this.nextIndex;
-      this.nextIndex += 1;
+    return this.nextWithIndex(usedAddresses).address;
+  }
+
+  /** First unused external address plus the index it came from. */
+  nextWithIndex(
+    usedAddresses: ReadonlySet<string>,
+    startIndex = this.nextIndex,
+  ): { index: number; address: string } {
+    if (!Number.isSafeInteger(startIndex) || startIndex < 0 || startIndex >= HARDENED_OFFSET) {
+      throw new ChainError(
+        `BIP32 external address index must be 0-${HARDENED_OFFSET - 1}`,
+        "bad_xpub",
+      );
+    }
+    let index = startIndex;
+    while (index < HARDENED_OFFSET) {
       const address = this.addressAt(index);
-      if (!usedAddresses.has(address)) return address;
+      index += 1;
+      if (!usedAddresses.has(address)) {
+        this.nextIndex = index;
+        return { index: index - 1, address };
+      }
     }
     throw new ChainError(
       "watch-only xpub has no unused addresses left in its external chain",
@@ -86,15 +105,141 @@ export class WatchOnlyAddressGenerator {
   }
 }
 
+const ADDRESS_INDEX_VERSION = 1;
+const DEFAULT_GAP_LIMIT = 20;
+
+export interface WatchOnlyAddressProviderOptions {
+  /** Optional JSON file that stores the next external address index. */
+  indexStatePath?: string;
+  /** Reserved for gap-scan callers; the provider never skips an unused gap. */
+  gapLimit?: number;
+}
+
+function readAddressIndex(indexStatePath: string): number {
+  if (!existsSync(indexStatePath)) return 0;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(indexStatePath, "utf8"));
+  } catch {
+    throw new ChainError(
+      `watch-only address index ${JSON.stringify(indexStatePath)} is corrupt`,
+      "state_corrupt",
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new ChainError(
+      `watch-only address index ${JSON.stringify(indexStatePath)} is corrupt`,
+      "state_corrupt",
+    );
+  }
+  const raw = parsed as Record<string, unknown>;
+  if (
+    raw.version !== ADDRESS_INDEX_VERSION ||
+    !Number.isSafeInteger(raw.nextIndex) ||
+    (raw.nextIndex as number) < 0 ||
+    (raw.nextIndex as number) >= HARDENED_OFFSET
+  ) {
+    throw new ChainError(
+      `watch-only address index ${JSON.stringify(indexStatePath)} is corrupt`,
+      "state_corrupt",
+    );
+  }
+  return raw.nextIndex as number;
+}
+
+function validateGapLimit(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_GAP_LIMIT;
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new ChainError("gapLimit must be a positive whole number", "bad_config");
+  }
+  return value;
+}
+
 /**
  * Build a desk address provider. The desk passes every address already in the
  * saved orders, so a restart skips old addresses and keeps each order fresh.
+ * With `indexStatePath`, the next index is also saved outside the order file,
+ * so losing the order file does not start derivation again at index 0.
  */
 export function createWatchOnlyAddressProvider(
   xpub: string,
+  options: WatchOnlyAddressProviderOptions = {},
 ): (usedAddresses: ReadonlySet<string>) => string {
   const generator = new WatchOnlyAddressGenerator(xpub);
-  return (usedAddresses) => generator.next(usedAddresses);
+  validateGapLimit(options.gapLimit);
+  const rawIndexPath = options.indexStatePath;
+  if (rawIndexPath !== undefined && rawIndexPath.trim() === "") {
+    throw new ChainError("indexStatePath must not be empty", "bad_config");
+  }
+  const indexStatePath = rawIndexPath?.trim();
+  let nextIndex = indexStatePath === undefined ? 0 : readAddressIndex(indexStatePath);
+  return (usedAddresses) => {
+    const chosen = generator.nextWithIndex(usedAddresses, nextIndex);
+    nextIndex = chosen.index + 1;
+    if (indexStatePath !== undefined) {
+      writeJsonStateFile(
+        indexStatePath,
+        { version: ADDRESS_INDEX_VERSION, nextIndex },
+        { backup: false },
+      );
+    }
+    return chosen.address;
+  };
+}
+
+export interface WatchOnlyGapScanOptions {
+  isUsed: (address: string) => Promise<boolean> | boolean;
+  gapLimit?: number;
+  maxIndex?: number;
+  fromIndex?: number;
+}
+
+export interface WatchOnlyGapScanResult {
+  highestUsedIndex: number | null;
+  scanned: number;
+  used: number[];
+}
+
+/**
+ * Scan the external chain for used addresses until `gapLimit` addresses in a
+ * row look unused. This is a read-only helper: the caller decides how to test
+ * one address, so it stays independent of any Electrum endpoint.
+ */
+export async function scanWatchOnlyGap(
+  xpub: string,
+  options: WatchOnlyGapScanOptions,
+): Promise<WatchOnlyGapScanResult> {
+  const generator = new WatchOnlyAddressGenerator(xpub);
+  if (typeof options?.isUsed !== "function") {
+    throw new ChainError("isUsed must be a function", "bad_config");
+  }
+  const gapLimit = validateGapLimit(options.gapLimit);
+  const fromIndex = options.fromIndex ?? 0;
+  if (!Number.isSafeInteger(fromIndex) || fromIndex < 0 || fromIndex >= HARDENED_OFFSET) {
+    throw new ChainError("fromIndex must be an external address index", "bad_config");
+  }
+  const maxIndex = options.maxIndex ?? HARDENED_OFFSET - 1;
+  if (!Number.isSafeInteger(maxIndex) || maxIndex < fromIndex || maxIndex >= HARDENED_OFFSET) {
+    throw new ChainError("maxIndex must be an external address index at or after fromIndex", "bad_config");
+  }
+
+  const used: number[] = [];
+  let highestUsedIndex: number | null = null;
+  let scanned = 0;
+  let consecutiveUnused = 0;
+  for (let index = fromIndex; index <= maxIndex; index += 1) {
+    const address = generator.addressAt(index);
+    scanned += 1;
+    if (await options.isUsed(address)) {
+      used.push(index);
+      highestUsedIndex = index;
+      consecutiveUnused = 0;
+    } else {
+      consecutiveUnused += 1;
+      if (consecutiveUnused >= gapLimit) break;
+    }
+  }
+  return { highestUsedIndex, scanned, used };
 }
 
 function parseWatchOnlyXpub(value: string): { xpub: string; node: PublicNode } {

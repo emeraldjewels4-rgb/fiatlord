@@ -1,0 +1,196 @@
+# BTC desk operator runbook
+
+This runbook covers the hardened NIGHTOWL BTC desk. The desk watches a
+watch-only Bitcoin address, records an order ledger, and sends NIGHTOWL only
+after operator authorization. The payout adapter is mock by default. Real
+payouts need a funded NIGHTOWL wallet file and a running chain node RPC.
+
+## Startup
+
+Required:
+
+- `NIGHTOWL_BTC_DESK_OPERATOR_SECRET`: at least 32 characters.
+- `NIGHTOWL_BTC_DESK_BTC_XPUB`: watch-only native SegWit account xpub or zpub.
+- Or `NIGHTOWL_BTC_DESK_BTC_ADDRESS` for one fixed-address order.
+
+Read-only Bitcoin watcher:
+
+- `BITCOIN_RPC_URL`: one Electrum endpoint.
+- `BITCOIN_RPC_URLS`: comma-separated failover endpoints, tried in order.
+- `BITCOIN_API_KEY` or `TATUM_API_KEY`: sent as `x-api-key` when set.
+
+Runbook defaults in the CLI:
+
+- State: `./data/btc-desk-orders.json` (`--state` overrides).
+- Address index: `<state>.addresses.json` (`--address-index` overrides).
+- Audit log: `<state>.audit.jsonl` (`--audit` overrides).
+- Monitor interval: 30 seconds (`NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS`;
+  set `0` to disable).
+- Pause on reorg: enabled (`NIGHTOWL_BTC_DESK_PAUSE_ON_REORG=0` disables).
+
+Optional real payout:
+
+- `NIGHTOWL_BTC_DESK_PAYOUT_KEY` or `--payout-key`: path to the NIGHTOWL
+  wallet file. Without it the CLI sends a mock receipt and no real NIGHTOWL.
+- `NIGHTOWL_RPC_URL` or `--nightowl-rpc`: chain node RPC, default
+  `http://127.0.0.1:8545`.
+- `NIGHTOWL_TREASURY_ADDRESS` or `--treasury-address`: address checked for the
+  treasury balance before payout.
+
+Security settings:
+
+- `NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH=1`: reject legacy static payout
+  signatures. Operator requests then need `x-operator-timestamp` and
+  `x-operator-nonce` too.
+- `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS`: comma-separated old secrets
+  accepted during rotation.
+- `NIGHTOWL_BTC_DESK_RATE_LIMIT` and `NIGHTOWL_BTC_DESK_RATE_WINDOW_MS`:
+  per-IP route limit, default 240 requests per 60 seconds.
+- `NIGHTOWL_BTC_DESK_AUDIT_PATH`: append-only JSONL audit file.
+- `NIGHTOWL_BTC_DESK_ALERT_WEBHOOK`: POSTs each audit event JSON to this URL.
+
+Start the server on loopback:
+
+```bash
+node src/cli.ts btc-desk-server --host 127.0.0.1 --port 8610 --btc-xpub zpub...
+```
+
+Put TLS and access controls in front before exposing any route beyond
+loopback. Run the read-only smoke check before taking real orders:
+
+```bash
+node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0
+```
+
+## State, lock and backups
+
+- The state file holds public order fields only: amounts, addresses, statuses,
+  transaction ids, payout attempt metadata and review notes. It never holds
+  the operator secret or request signatures.
+- The desk holds `<state>.lock`. A second process with a live owner fails with
+  `state_locked`; a stale lock is removed. The lock is released on server stop.
+- Every write goes to a unique temp file, is fsynced, then renamed. The
+  previous file is copied to `<state>.bak`.
+- On restart, a `paid` order with a `pending` payout attempt becomes
+  `review_required` with `payoutAttemptId` set. Do not edit the file by hand.
+
+## Payout safety
+
+Before sending NIGHTOWL, payout checks:
+
+1. Operator signature, optional fresh timestamp and nonce, and replay cache.
+2. Payout pause state and payout delay.
+3. Watcher refresh of the exact BTC payment; a reorg hold blocks payout.
+4. In-flight payout coalescing for the same order.
+5. Treasury balance and reservation across concurrent payouts.
+
+The pending attempt is saved before the payout call. A normal error marks the
+attempt `failed` and allows retry. A crash leaves it `pending`; recovery puts
+the order in `review_required`. The real wallet-send adapter puts
+`nightowl-btc-desk-payout:<attemptId>` in the transaction memo, so the operator
+can find the transaction by memo and match it to the pending order. Use
+`confirm_payout` with the real NIGHTOWL transaction id if the send happened, or
+`retry_payout` if it did not.
+
+## Routes
+
+- `POST /quote`: `{ nightowlAddress, nightowlUnits }`.
+- `GET /orders/:orderId`: refresh payment status.
+- `POST /orders/:orderId/payout`: operator payout.
+- `POST /orders/:orderId/review`: operator action `{ action, reason, txid? }`.
+  Actions: `approve_payment`, `reject`, `refund`, `confirm_payout`,
+  `retry_payout`.
+- `POST /payouts/pause`: operator `{ reason }`; pauses all payouts.
+- `POST /payouts/resume`: operator; resumes payouts.
+- `GET /payouts/status`: current pause state.
+- `GET /reconciliation`: operator report; optional `from` and `to` query values
+  in milliseconds.
+- `GET /health`: process liveness only.
+
+## Operator signatures
+
+Legacy payout signature:
+
+```text
+x-operator-signature = HMAC-SHA256(secret, "nightowl-btc-desk/payout:<orderId>")
+```
+
+Fresh signature:
+
+```text
+message = "nightowl-btc-desk/operator:<action>:<orderId>:<timestamp>:<nonce>"
+x-operator-signature = HMAC-SHA256(secret, message)
+x-operator-timestamp = unix milliseconds
+x-operator-nonce = unique value, 8-200 characters, no spaces
+```
+
+Actions: `payout`, `review`, `pause`, `resume`, `report`. For pause, resume and
+report the target name is `payout-control` or `reconciliation` as used by the
+server. Fresh requests are valid for 5 minutes; nonces are kept for 10 minutes.
+Legacy signatures work only for payout, and only when strict fresh auth is off.
+
+## Reconciliation and audit
+
+`GET /reconciliation` returns order counts by status, confirmed BTC sats,
+paid-out sats and NIGHTOWL units, pending NIGHTOWL units, payout count, refund
+count, review count, reorg holds and audit event count. Run it daily and keep
+the result with the audit log.
+
+Audit events include order creation, status changes, reorg holds, watcher
+failures, payout start/confirm/fail, review actions, pause/resume and monitor
+changes. Keep the audit file and backups on a separate disk or off-box copy.
+
+## Incidents
+
+### Reorg below confirmations
+
+- The paid order moves to `review_required`, payout stops and, by CLI default,
+  all payouts pause.
+- Wait for reconfirmation or a replacement payment with enough confirmations.
+- If automatic pause is on, resume only after checking the treasury and the
+  affected orders.
+- If the payment never reconfirms, use `refund` or `reject` with a reason.
+
+### Watcher outage
+
+- Status and payout fail with `watcher_unavailable` (HTTP 503). Payout fails
+  before sending NIGHTOWL.
+- Check endpoints, API key, network and rate limits.
+- Do not approve an order while the watcher is down. Fix the watcher first.
+
+### Stuck payout or pending attempt
+
+- Look for `review_required` with a `payoutAttemptId` or a failed payout in the
+  audit log.
+- Check the NIGHTOWL node and wallet for the transfer.
+- If sent, use `confirm_payout` with its transaction id.
+- If not sent, use `retry_payout`, then run payout again.
+- Never create a second manual transfer without checking the chain.
+
+### Low treasury
+
+- `treasury_balance_low` means free balance is less than in-flight reservations
+  plus this order.
+- Fund the treasury or wait for in-flight payouts to finish.
+- Check the treasury address and node RPC. Do not bypass the check.
+
+### Lost state or address index
+
+- Stop the desk before restoring files.
+- Restore the newest good `<state>` and `<state>.bak`; keep the audit file.
+- Restore `<state>.addresses.json`. If both order and index files are lost, do
+  not reuse the same xpub in production without a gap scan.
+- `scanWatchOnlyGap(xpub, { isUsed, gapLimit })` scans external addresses
+  until a run of unused addresses.
+
+## VPS checklist
+
+- Node 24 and the chain node RPC are running and reachable on loopback.
+- The desk binds `127.0.0.1` with TLS and access control in front.
+- Environment secrets are in a root-only env file, never in git or state.
+- `NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH=1` after clients are updated.
+- `NIGHTOWL_BTC_DESK_AUDIT_PATH` and alert webhook are set.
+- A funded wallet file exists at `NIGHTOWL_BTC_DESK_PAYOUT_KEY`, with tight
+  file permissions, only when real payout is enabled.
+- Small caps and a test order are checked before raising limits.
+- A backup timer copies the state, `.bak`, address index and audit log.

@@ -18,8 +18,9 @@ import { createDataHub } from "./data-hub.ts";
 import { startHubServer } from "./hub-server.ts";
 import { readOperatorSecret } from "./btc-desk.ts";
 import { startBtcDeskServer } from "./btc-desk-server.ts";
+import { createResilientBitcoinWatcher } from "./btc-desk-watcher.ts";
+import { createCliNightowlPayout, createRpcTreasuryBalance } from "./btc-desk-payout.ts";
 import { electrumScripthash } from "./bitcoin-address.ts";
-import { createBitcoinPaymentWatcher } from "./bitcoin-payment-watcher.ts";
 import {
   WatchOnlyAddressGenerator,
   WATCH_ONLY_XPUB_ENV,
@@ -148,7 +149,7 @@ Commands:
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
-  btc-desk-server      Run the local NIGHTOWL BTC desk prototype (read-only BTC watcher; mock payout).
+  btc-desk-server      Run the NIGHTOWL BTC desk (read-only BTC watcher; mock payout unless --payout-key is set).
   btc-desk-smoke       Check an xpub-derived address and scripthash with a read-only Electrum lookup.
   help                 Show this help.
 
@@ -221,6 +222,14 @@ Options:
                        listens (requires --btc-xpub).
   --btc-address <addr> Fixed watch-only mainnet Bitcoin address for one btc-desk-server
                        order (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
+  --payout-key <path>  NIGHTOWL wallet file for real btc-desk-server payouts
+                       (or NIGHTOWL_BTC_DESK_PAYOUT_KEY); default is mock.
+  --nightowl-rpc <url> NIGHTOWL node RPC for real payout/balance
+                       (or NIGHTOWL_RPC_URL; default http://127.0.0.1:8545).
+  --treasury-address <a> Treasury address for the payout balance check
+                       (or NIGHTOWL_TREASURY_ADDRESS).
+  --audit <path>       Append-only audit file (or NIGHTOWL_BTC_DESK_AUDIT_PATH).
+  --address-index <p>  Durable xpub address index (or NIGHTOWL_BTC_DESK_BTC_ADDRESS_INDEX).
   --fusion             Emit upgrade plan as Fusion instead of JSON (use --out for a file).
   --help               Show this help.
 
@@ -258,10 +267,17 @@ Environment:
   MONERO_RPC_URL,
   DOGECOIN_RPC_URL,
   BISQ_MARKETS_URL, P2POOL_URL,
-  BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY (read-only Electrum endpoint; default mainnet gateway),
+  BITCOIN_RPC_URL, BITCOIN_RPC_URLS, BITCOIN_API_KEY, TATUM_API_KEY (read-only Electrum endpoint and failover list),
   NIGHTOWL_BTC_DESK_BTC_XPUB (watch-only native SegWit account xpub or zpub for btc-desk-server or btc-desk-smoke),
   NIGHTOWL_BTC_DESK_BTC_ADDRESS (fixed watch-only mainnet Bitcoin address for one btc-desk-server order),
-  NIGHTOWL_BTC_DESK_OPERATOR_SECRET (required by btc-desk-server, at least 32 characters)
+  NIGHTOWL_BTC_DESK_OPERATOR_SECRET (required by btc-desk-server, at least 32 characters),
+  NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS (comma-separated old secrets accepted during rotation),
+  NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH, NIGHTOWL_BTC_DESK_RATE_LIMIT, NIGHTOWL_BTC_DESK_RATE_WINDOW_MS,
+  NIGHTOWL_BTC_DESK_AUDIT_PATH, NIGHTOWL_BTC_DESK_ALERT_WEBHOOK,
+  NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS, NIGHTOWL_BTC_DESK_PAYOUT_DELAY_MS,
+  NIGHTOWL_BTC_DESK_PAUSE_ON_REORG, NIGHTOWL_BTC_DESK_LATE_PAYMENT_REVIEW,
+  NIGHTOWL_BTC_DESK_BTC_ADDRESS_INDEX,
+  NIGHTOWL_BTC_DESK_PAYOUT_KEY, NIGHTOWL_RPC_URL, NIGHTOWL_TREASURY_ADDRESS (optional real payout)
 `;
 
 interface ParsedArgs {
@@ -1315,17 +1331,65 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     electrumScripthash(btcAddress);
     addressConfig.newBtcAddress = () => btcAddress;
   }
+  const rawPayoutKey = optionalFlagValue(flags, "payout-key");
+  const payoutKey = (
+    rawPayoutKey ??
+    process.env.NIGHTOWL_BTC_DESK_PAYOUT_KEY ??
+    ""
+  ).trim();
+  const nightowlRpc = (
+    optionalFlagValue(flags, "nightowl-rpc") ??
+    process.env.NIGHTOWL_RPC_URL ??
+    "http://127.0.0.1:8545"
+  ).trim();
+  const configFlag = flags.get("config");
+  const chainConfigPath =
+    configFlag && configFlag !== "true" ? configFlag : process.env.CHAIN_CONFIG;
+  const payout =
+    payoutKey === ""
+      ? async ({ orderId }: { orderId: string }) => ({ txid: `mock-payout-${orderId}` })
+      : createCliNightowlPayout({
+          keyPath: payoutKey,
+          rpcUrl: nightowlRpc,
+          ...(chainConfigPath ? { configPath: chainConfigPath } : {}),
+        });
+  const treasuryAddress = (
+    optionalFlagValue(flags, "treasury-address") ??
+    process.env.NIGHTOWL_TREASURY_ADDRESS ??
+    ""
+  ).trim();
+  const treasuryBalance =
+    payoutKey !== "" && treasuryAddress !== ""
+      ? createRpcTreasuryBalance({ rpcUrl: nightowlRpc, address: treasuryAddress })
+      : undefined;
+  const auditPath =
+    optionalFlagValue(flags, "audit") ??
+    process.env.NIGHTOWL_BTC_DESK_AUDIT_PATH ??
+    `${statePath}.audit.jsonl`;
+  const addressIndexPath =
+    btcXpub !== ""
+      ? optionalFlagValue(flags, "address-index") ??
+        process.env.NIGHTOWL_BTC_DESK_BTC_ADDRESS_INDEX ??
+        `${statePath}.addresses.json`
+      : undefined;
+  const monitorEnv = process.env.NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS?.trim();
+  const pauseEnv = process.env.NIGHTOWL_BTC_DESK_PAUSE_ON_REORG?.trim();
   const server = await startBtcDeskServer({
     host,
     port,
     env: process.env,
     priceSatsPerNightowl: MOCK_DESK_PRICE_SATS,
     maxSatsPerOrder: MOCK_DESK_MAX_SATS,
-    watcher: createBitcoinPaymentWatcher(process.env),
+    watcher: createResilientBitcoinWatcher(process.env),
     ...addressConfig,
     smokeCheck,
-    payout: async ({ orderId }) => ({ txid: `mock-payout-${orderId}` }),
+    payout,
     statePath,
+    auditPath,
+    ...(addressIndexPath === undefined ? {} : { addressIndexPath }),
+    monitorIntervalMs: monitorEnv === undefined ? 30_000 : undefined,
+    pauseOnReorg: pauseEnv === undefined ? true : pauseEnv === "1",
+    ...(treasuryBalance === undefined ? {} : { treasuryBalance }),
   });
   const log = loggerFor("cli");
   const addressLines =
@@ -1341,9 +1405,12 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
       `btc desk server  http://${host}:${server.port}`,
       "watcher          read-only Electrum (no keys, no broadcasts)",
       ...(smokeCheck ? ["preflight        ok (read-only xpub smoke check, index 0)"] : []),
-      "payout           mock (no real NIGHTOWL)",
+      payoutKey === ""
+        ? "payout           mock (no real NIGHTOWL)"
+        : "payout           real NIGHTOWL via wallet send",
       ...addressLines,
       "endpoints        POST /quote, GET /orders/:orderId, POST /orders/:orderId/payout",
+      "                 POST /orders/:orderId/review, POST /payouts/pause|resume, GET /payouts/status, GET /reconciliation",
       `price            ${MOCK_DESK_PRICE_SATS} sats per NIGHTOWL (mock)`,
       `max order        ${MOCK_DESK_MAX_SATS} sats`,
       `state            ${statePath}`,

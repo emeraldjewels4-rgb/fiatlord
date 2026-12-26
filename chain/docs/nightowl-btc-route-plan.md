@@ -159,44 +159,37 @@ exists, and all limits and keys are assigned. If not, stop.
 
 ### Phase 2: build and test locally
 
-**Prototype:** `chain/src/btc-desk.ts` and `chain/test/btc-desk.test.ts` cover
-the desk core: quote validation, confirmation checks, wrong-amount review,
-duplicate-address and duplicate-txid review, a reorg hold that moves a paid
-order back to `review_required` until it reconfirms, payout that refreshes the
-payment from the watcher before sending NIGHTOWL, expiry, operator HMAC
-authorization and idempotent payout. `chain/src/bitcoin-watch-only.ts` derives a fresh
-native SegWit address per order from a watch-only account xpub or zpub. The
-desk skips addresses already in the order state, so a restart keeps new orders
-fresh, and a fixed address cannot be used for a second order.
-`chain/src/bitcoin-watch-only-smoke.ts` adds the `btc-desk-smoke` command: it
-derives one address and its scripthash, then checks the live Electrum tip and
-scripthash UTXOs before real orders. It uses the same two read-only methods as
-the watcher and never signs or broadcasts.
-`chain/src/bitcoin-payment-watcher.ts` implements the read-only
-watcher over the Electrum client: it looks up the exact address scripthash,
-checks the exact satoshi amount and computes confirmations from the tip height.
-It only calls `blockchain.headers.subscribe` and
+**Prototype and hardening:** `chain/src/btc-desk.ts` and
+`chain/test/btc-desk.test.ts` cover quote validation, confirmation checks,
+wrong-amount review, duplicate-address and duplicate-txid review, reorg holds,
+payout refresh before NIGHTOWL, expiry, operator auth and idempotent payout.
+`chain/test/btc-desk-hardening.test.ts` and
+`chain/test/btc-desk-hardening-server.test.ts` cover the pending payout journal
+and recovery, manual review and refunds, payout delay and pause/resume,
+treasury balance reservation, multi-UTXO and late payments, key rotation and
+replay protection, audit log and reconciliation, watcher outage fail-closed,
+rate limits, background monitor/webhook and durable address index restart.
+Supporting modules: `btc-desk-state.ts` (lock, atomic write, backup),
+`btc-desk-audit.ts` (JSONL audit, webhook, report), `btc-desk-auth.ts` (fresh
+signatures, rotation, rate limiter), `btc-desk-watcher.ts` (timeout, retries,
+failover), `btc-desk-payout.ts` (real CLI wallet send and treasury balance),
+`btc-desk-monitor.ts` (background check loop) and
+`btc-desk-operations.md` (operator runbook).
+`chain/src/bitcoin-watch-only.ts` derives fresh native SegWit addresses per
+order from a watch-only account xpub or zpub, supports a durable address index
+file and a gap scan, and skips addresses in the order state.
+`chain/src/bitcoin-watch-only-smoke.ts` adds the read-only `btc-desk-smoke`
+check. `chain/src/bitcoin-payment-watcher.ts` reads exact UTXOs and their
+confirmations with only `blockchain.headers.subscribe` and
 `blockchain.scripthash.listunspent`; it never signs or broadcasts.
-`chain/src/btc-desk-server.ts` serves a loopback HTTP server with
-`POST /quote`, `GET /orders/:orderId` and `POST /orders/:orderId/payout`. The
-payout route needs `x-operator-signature`, the HMAC for `payoutLine(orderId)`.
-The server reads `NIGHTOWL_BTC_DESK_OPERATOR_SECRET` at startup and refuses to
-start without a strong value. Run it with
-`node src/cli.ts btc-desk-server --host 127.0.0.1 --port 8610 --btc-xpub zpub...`;
-that command uses the read-only Electrum watcher (`BITCOIN_RPC_URL` overrides
-the default mainnet endpoint) and a mock payout, and saves orders to
-`./data/btc-desk-orders.json` by default (`--state <path>` changes it). Before
-real orders, run `node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0`
-to check the derived address and scripthash against the same endpoint, or add
-`--smoke-check` to `btc-desk-server` to run it at index 0 before listening; a
-failed check stops startup. The CLI
-uses a watch-only native SegWit account xpub or zpub to derive a fresh address
-per order on `/0/index`; fixed `--btc-address` mode allows one order only.
-Programmatic callers can pass `watchOnlyXpub` or inject `newBtcAddress`. The
-stored file holds public order fields only, with no operator secret or
-signature. Payout idempotency survives a restart, and the restart tests cover
-both the desk core and the HTTP server. No private key lives in the repo. The
-payout is still mocked, so the prototype sends no real BTC or NIGHTOWL.
+`chain/src/btc-desk-server.ts` serves loopback routes for quote, status,
+payout, review, pause/resume/status, reconciliation and health, with optional
+fresh operator signatures, rate limits, audit/webhook and the monitor. The CLI
+can run a real `wallet send` payout with `NIGHTOWL_BTC_DESK_PAYOUT_KEY` or keep
+the mock payout by default. The stored file holds public order fields only,
+with no operator secret or signature; no private key lives in the repo. A VPS
+deploy still needs working host access, a funded NIGHTOWL wallet, a running
+node RPC and the env settings in `chain/docs/btc-desk-operations.md`.
 
 - Build a separate desk service and order ledger. Keep it out of the public
   node RPC.

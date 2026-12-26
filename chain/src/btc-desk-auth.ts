@@ -1,0 +1,255 @@
+/**
+ * Operator request signing and rate limiting for the NIGHTOWL BTC desk.
+ *
+ * Fresh requests sign an action, order ID, timestamp and nonce. Legacy payout
+ * signatures are accepted only for payouts when requireFresh is false.
+ */
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { ChainError } from "./errors.ts";
+
+export type OperatorAction = "payout" | "review" | "pause" | "resume" | "report";
+
+const OPERATOR_DOMAIN = "nightowl-btc-desk/operator";
+const PAYOUT_DOMAIN = "nightowl-btc-desk/payout";
+const MIN_SECRET_LENGTH = 32;
+const HEX64_PATTERN = /^[0-9a-f]{64}$/i;
+const TIMESTAMP_PATTERN = /^\d+$/;
+const DEFAULT_MAX_SKEW_MS = 5 * 60 * 1000;
+const DEFAULT_REPLAY_WINDOW_MS = 10 * 60 * 1000;
+const NONCE_MIN_LENGTH = 8;
+const NONCE_MAX_LENGTH = 200;
+
+const OPERATOR_ACTIONS = new Set<OperatorAction>([
+  "payout",
+  "review",
+  "pause",
+  "resume",
+  "report",
+]);
+
+export interface OperatorAuthOptions {
+  secret: string;
+  previousSecrets?: string[];
+  now?: () => number;
+  maxSkewMs?: number;
+  requireFresh?: boolean;
+  replayWindowMs?: number;
+}
+
+export interface OperatorAuthInput {
+  signature?: string;
+  timestamp?: string;
+  nonce?: string;
+}
+
+export interface RateLimiterOptions {
+  limit: number;
+  windowMs: number;
+  now?: () => number;
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  retryAfterMs: number;
+  remaining: number;
+}
+
+function validateSecret(secret: unknown, label: string): string {
+  if (typeof secret !== "string" || secret.trim() === "") {
+    throw new ChainError(`${label} is required`, "missing_operator_secret");
+  }
+  const value = secret.trim();
+  if (value.length < MIN_SECRET_LENGTH) {
+    throw new ChainError(
+      `${label} must be at least ${MIN_SECRET_LENGTH} characters`,
+      "weak_operator_secret",
+    );
+  }
+  return value;
+}
+
+function hmacLine(secret: string, line: string): string {
+  return createHmac("sha256", secret).update(line).digest("hex");
+}
+
+function safeHexEqual(expected: string, actual: string): boolean {
+  const left = Buffer.from(expected, "hex");
+  const right = Buffer.from(actual, "hex");
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+/** The message signed by a fresh operator request. */
+export function operatorRequestLine(
+  action: OperatorAction,
+  orderId: string,
+  timestamp: number,
+  nonce: string,
+): string {
+  return `${OPERATOR_DOMAIN}:${action}:${orderId}:${timestamp}:${nonce}`;
+}
+
+/** HMAC-SHA256 hex of a fresh operator request line. */
+export function signOperatorRequest(
+  secret: string,
+  action: OperatorAction,
+  orderId: string,
+  timestamp: number,
+  nonce: string,
+): string {
+  return hmacLine(secret, operatorRequestLine(action, orderId, timestamp, nonce));
+}
+
+/** The legacy static payout message. Kept identical to the desk payout format. */
+export function payoutAuthorizationLine(orderId: string): string {
+  return `${PAYOUT_DOMAIN}:${orderId}`;
+}
+
+/** Legacy static payout signature. Only payouts use it. */
+export function signPayoutAuthorization(secret: string, orderId: string): string {
+  return hmacLine(secret, payoutAuthorizationLine(orderId));
+}
+
+export class OperatorAuth {
+  private readonly secrets: string[];
+  private readonly clock: () => number;
+  private readonly maxSkewMs: number;
+  private readonly requireFresh: boolean;
+  private readonly replayWindowMs: number;
+  private readonly seenNonces = new Map<string, number>();
+
+  constructor(options: OperatorAuthOptions) {
+    const current = validateSecret(options?.secret, "operator secret");
+    const previous = (options.previousSecrets ?? []).map((secret) =>
+      validateSecret(secret, "previous operator secret"),
+    );
+    this.secrets = [current, ...previous];
+
+    this.clock = options.now ?? (() => Date.now());
+    if (typeof this.clock !== "function") {
+      throw new ChainError("operator auth clock must be a function", "bad_config");
+    }
+
+    const maxSkewMs = options.maxSkewMs ?? DEFAULT_MAX_SKEW_MS;
+    if (!Number.isSafeInteger(maxSkewMs) || maxSkewMs < 0) {
+      throw new ChainError("maxSkewMs must be a non-negative whole number", "bad_config");
+    }
+    this.maxSkewMs = maxSkewMs;
+
+    const replayWindowMs = options.replayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
+    if (!Number.isSafeInteger(replayWindowMs) || replayWindowMs <= 0) {
+      throw new ChainError("replayWindowMs must be a positive whole number", "bad_config");
+    }
+    this.replayWindowMs = replayWindowMs;
+    this.requireFresh = options.requireFresh === true;
+  }
+
+  verify(action: OperatorAction, orderId: string, input: OperatorAuthInput): boolean {
+    if (!OPERATOR_ACTIONS.has(action)) return false;
+    if (typeof orderId !== "string" || orderId === "") return false;
+    if (typeof input !== "object" || input === null) return false;
+
+    const rawSignature = input.signature;
+    if (typeof rawSignature !== "string") return false;
+    const signature = rawSignature.trim();
+    if (!HEX64_PATTERN.test(signature)) return false;
+
+    const rawTimestamp = input.timestamp;
+    const rawNonce = input.nonce;
+    if (
+      (rawTimestamp !== undefined && typeof rawTimestamp !== "string") ||
+      (rawNonce !== undefined && typeof rawNonce !== "string")
+    ) {
+      return false;
+    }
+    const timestampText = (rawTimestamp ?? "").trim();
+    const nonce = (rawNonce ?? "").trim();
+    const hasTimestamp = timestampText !== "";
+    const hasNonce = nonce !== "";
+
+    if (!hasTimestamp && !hasNonce) {
+      return this.verifyLegacy(action, orderId, signature);
+    }
+    if (!hasTimestamp || !hasNonce) return false;
+    if (!TIMESTAMP_PATTERN.test(timestampText)) return false;
+    const timestamp = Number(timestampText);
+    if (!Number.isSafeInteger(timestamp)) return false;
+    if (nonce.length < NONCE_MIN_LENGTH || nonce.length > NONCE_MAX_LENGTH) return false;
+    if (/\s/.test(nonce)) return false;
+
+    const now = this.clock();
+    if (Math.abs(now - timestamp) > this.maxSkewMs) return false;
+
+    const matches = this.secrets.some((secret) =>
+      safeHexEqual(signOperatorRequest(secret, action, orderId, timestamp, nonce), signature),
+    );
+    if (!matches) return false;
+
+    this.pruneReplayCache(now);
+    if (this.seenNonces.has(nonce)) return false;
+    this.seenNonces.set(nonce, now + this.replayWindowMs);
+    return true;
+  }
+
+  /** Drop replay-cache entries. Mainly useful for tests and long-running desks. */
+  clearReplayCache(): void {
+    this.seenNonces.clear();
+  }
+
+  private verifyLegacy(action: OperatorAction, orderId: string, signature: string): boolean {
+    if (this.requireFresh || action !== "payout") return false;
+    return this.secrets.some((secret) =>
+      safeHexEqual(signPayoutAuthorization(secret, orderId), signature),
+    );
+  }
+
+  private pruneReplayCache(now: number): void {
+    for (const [nonce, expiresAt] of this.seenNonces) {
+      if (expiresAt <= now) this.seenNonces.delete(nonce);
+    }
+  }
+}
+
+export class RateLimiter {
+  private readonly limit: number;
+  private readonly windowMs: number;
+  private readonly clock: () => number;
+  private readonly buckets = new Map<string, { windowStart: number; count: number }>();
+
+  constructor(options: RateLimiterOptions) {
+    if (!Number.isSafeInteger(options?.limit) || options.limit <= 0) {
+      throw new ChainError("rate limit must be a positive whole number", "bad_config");
+    }
+    if (!Number.isSafeInteger(options.windowMs) || options.windowMs <= 0) {
+      throw new ChainError("rate limit window must be a positive whole number", "bad_config");
+    }
+    this.limit = options.limit;
+    this.windowMs = options.windowMs;
+    this.clock = options.now ?? (() => Date.now());
+    if (typeof this.clock !== "function") {
+      throw new ChainError("rate limit clock must be a function", "bad_config");
+    }
+  }
+
+  check(key: string): RateLimitResult {
+    const now = this.clock();
+    let bucket = this.buckets.get(key);
+    if (!bucket || now - bucket.windowStart >= this.windowMs) {
+      bucket = { windowStart: now, count: 0 };
+      this.buckets.set(key, bucket);
+    }
+    if (bucket.count >= this.limit) {
+      return {
+        allowed: false,
+        retryAfterMs: Math.max(1, bucket.windowStart + this.windowMs - now),
+        remaining: 0,
+      };
+    }
+    bucket.count += 1;
+    return {
+      allowed: true,
+      retryAfterMs: 0,
+      remaining: this.limit - bucket.count,
+    };
+  }
+}

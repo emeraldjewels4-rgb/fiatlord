@@ -42,19 +42,30 @@ export class BitcoinPaymentWatcher implements BtcWatcher {
   }
 
   async observe(address: string, expectedSats?: number): Promise<BtcPaymentObservation | null> {
-    const subject = address.trim();
-    if (subject === "") {
-      throw new ChainError("a Bitcoin address is required", "bad_address");
-    }
-    if (HEX32_PATTERN.test(subject)) {
-      throw new ChainError("a Bitcoin address is required, not a raw scripthash", "bad_address");
-    }
     if (expectedSats !== undefined && (!Number.isSafeInteger(expectedSats) || expectedSats <= 0)) {
       throw new ChainError(
         "expected amount must be a positive whole number of satoshis",
         "bad_config",
       );
     }
+    const subject = validateAddress(address);
+    const utxos = await this.loadUtxos(subject);
+    if (utxos.length === 0) return null;
+
+    const exact =
+      expectedSats === undefined ? [] : utxos.filter((utxo) => utxo.value === expectedSats);
+    const chosen = bestUtxo(exact.length > 0 ? exact : utxos);
+    return toObservation(subject, chosen);
+  }
+
+  /** Every unspent output for the exact address, best output first. */
+  async observeAll(address: string): Promise<BtcPaymentObservation[]> {
+    const subject = validateAddress(address);
+    const utxos = await this.loadUtxos(subject);
+    return [...utxos].sort(compareUtxos).map((utxo) => toObservation(subject, utxo));
+  }
+
+  private async loadUtxos(subject: string): Promise<ParsedUtxo[]> {
     const scripthash = electrumScripthash(subject);
 
     const tip = await this.client.tip();
@@ -67,18 +78,7 @@ export class BitcoinPaymentWatcher implements BtcWatcher {
     if (!Array.isArray(raw)) {
       throw new ChainError("Electrum returned an invalid Bitcoin UTXO list", "bitcoin_bad_response");
     }
-    const utxos = raw.map((entry, index) => parseUtxo(entry, index, tipHeight));
-    if (utxos.length === 0) return null;
-
-    const exact =
-      expectedSats === undefined ? [] : utxos.filter((utxo) => utxo.value === expectedSats);
-    const chosen = bestUtxo(exact.length > 0 ? exact : utxos);
-    return {
-      txid: chosen.txid,
-      address: subject,
-      sats: chosen.value,
-      confirmations: chosen.confirmations,
-    };
+    return raw.map((entry, index) => parseUtxo(entry, index, tipHeight));
   }
 }
 
@@ -121,13 +121,33 @@ function parseUtxo(entry: unknown, index: number, tipHeight: number): ParsedUtxo
   return { txid: txid.toLowerCase(), txPos, height, value, confirmations };
 }
 
+function validateAddress(address: string): string {
+  const subject = address.trim();
+  if (subject === "") {
+    throw new ChainError("a Bitcoin address is required", "bad_address");
+  }
+  if (HEX32_PATTERN.test(subject)) {
+    throw new ChainError("a Bitcoin address is required, not a raw scripthash", "bad_address");
+  }
+  return subject;
+}
+
+function toObservation(subject: string, utxo: ParsedUtxo): BtcPaymentObservation {
+  return {
+    txid: utxo.txid,
+    address: subject,
+    sats: utxo.value,
+    confirmations: utxo.confirmations,
+  };
+}
+
+function compareUtxos(a: ParsedUtxo, b: ParsedUtxo): number {
+  if (a.confirmations !== b.confirmations) return b.confirmations - a.confirmations;
+  if (a.height !== b.height) return b.height - a.height;
+  if (a.txPos !== b.txPos) return a.txPos - b.txPos;
+  return a.txid < b.txid ? -1 : a.txid > b.txid ? 1 : 0;
+}
+
 function bestUtxo(utxos: ParsedUtxo[]): ParsedUtxo {
-  return utxos.reduce((best, utxo) => {
-    if (utxo.confirmations !== best.confirmations) {
-      return utxo.confirmations > best.confirmations ? utxo : best;
-    }
-    if (utxo.height !== best.height) return utxo.height > best.height ? utxo : best;
-    if (utxo.txPos !== best.txPos) return utxo.txPos < best.txPos ? utxo : best;
-    return utxo.txid < best.txid ? utxo : best;
-  });
+  return utxos.reduce((best, utxo) => (compareUtxos(utxo, best) < 0 ? utxo : best));
 }
