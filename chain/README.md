@@ -887,8 +887,13 @@ never signs or broadcasts. An order becomes `paid` only when the observation
 has the exact order address, the exact satoshi amount and at least the required
 confirmations. A wrong-amount payment goes to `review_required`. The same BTC
 transaction cannot mark two orders paid; the second order goes to
-`review_required`. Programmatic callers can pass `watchOnlyXpub` or a custom
-`newBtcAddress` provider to `startBtcDeskServer`.
+`review_required`. A paid order is checked again on each status read. If a
+Bitcoin reorg drops it below the required confirmations, it moves to
+`review_required`, payout is blocked, and it returns to `paid` only after it
+reconfirms. This reorg hold survives a restart. Payout also refreshes the
+payment from the watcher before it sends NIGHTOWL, so a reorg after the last
+status check still blocks payout. Programmatic callers can pass
+`watchOnlyXpub` or a custom `newBtcAddress` provider to `startBtcDeskServer`.
 
 `BITCOIN_RPC_URL` points the watcher at another Electrum endpoint (default
 `https://bitcoin-mainnet.gateway.tatum.io`); `TATUM_API_KEY` or

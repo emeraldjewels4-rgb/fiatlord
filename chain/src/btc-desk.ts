@@ -116,6 +116,8 @@ interface InternalOrder {
   btcTxid: string | null;
   confirmations: number;
   payoutTxid: string | null;
+  /** True when a reorg dropped a paid order below its confirmations. */
+  reorgHold: boolean;
 }
 
 const ORDER_STATUSES = new Set<DeskOrderStatus>([
@@ -153,6 +155,7 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
   const btcTxid = raw.btcTxid;
   const confirmations = raw.confirmations;
   const payoutTxid = raw.payoutTxid;
+  const reorgHoldRaw = raw.reorgHold;
 
   if (typeof orderId !== "string" || orderId.trim() === "") throw corruptState(statePath);
   if (typeof statusRaw !== "string" || !ORDER_STATUSES.has(statusRaw as DeskOrderStatus)) {
@@ -192,6 +195,12 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
   if (status !== "paid_out" && payoutTxid !== null) {
     throw corruptState(statePath);
   }
+  let reorgHold = false;
+  if (reorgHoldRaw !== undefined) {
+    if (typeof reorgHoldRaw !== "boolean") throw corruptState(statePath);
+    reorgHold = reorgHoldRaw;
+  }
+  if (reorgHold && status !== "review_required") throw corruptState(statePath);
 
   return {
     orderId,
@@ -208,6 +217,7 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
     btcTxid: btcTxid as string | null,
     confirmations: confirmations as number,
     payoutTxid: payoutTxid as string | null,
+    reorgHold,
   };
 }
 
@@ -413,6 +423,7 @@ export class BtcDesk {
       btcTxid: null,
       confirmations: 0,
       payoutTxid: null,
+      reorgHold: false,
     };
     this.orders.set(orderId, order);
     this.saveState();
@@ -426,10 +437,9 @@ export class BtcDesk {
   async checkPayment(orderId: string): Promise<DeskOrderView> {
     const order = this.requireOrder(orderId);
     if (
-      order.status === "paid" ||
       order.status === "paid_out" ||
-      order.status === "review_required" ||
-      order.status === "expired"
+      order.status === "expired" ||
+      (order.status === "review_required" && !order.reorgHold)
     ) {
       return this.view(order);
     }
@@ -439,8 +449,16 @@ export class BtcDesk {
       return this.view(order);
     }
 
+    // A paid order is rechecked so a reorg can move it back to review_required.
+    const reorgCheck = order.status === "paid" || order.reorgHold;
     const observation = await this.watcher.observe(order.btcAddress, order.sats);
     if (!observation || observation.address !== order.btcAddress) {
+      if (reorgCheck) {
+        order.status = "review_required";
+        order.reorgHold = true;
+        order.confirmations = 0;
+        this.saveState();
+      }
       return this.view(order);
     }
     if (
@@ -450,6 +468,8 @@ export class BtcDesk {
       observation.txid.trim() === ""
     ) {
       order.status = "review_required";
+      order.reorgHold = reorgCheck;
+      if (reorgCheck) order.confirmations = 0;
       this.saveState();
       return this.view(order);
     }
@@ -464,6 +484,7 @@ export class BtcDesk {
     );
     if (reusedTxid) {
       order.status = "review_required";
+      order.reorgHold = reorgCheck;
       this.saveState();
       return this.view(order);
     }
@@ -475,6 +496,10 @@ export class BtcDesk {
     order.confirmations = confirmations;
     if (confirmations >= order.requiredConfirmations) {
       order.status = "paid";
+      order.reorgHold = false;
+    } else if (reorgCheck) {
+      order.status = "review_required";
+      order.reorgHold = true;
     } else if (confirmations > 0) {
       order.status = "confirming";
     } else {
@@ -500,7 +525,20 @@ export class BtcDesk {
         alreadyPaid: true,
       };
     }
-    if (order.status !== "paid") {
+    if (order.status === "paid" || order.reorgHold) {
+      // Refresh before sending NIGHTOWL so a reorg after the last status check blocks payout.
+      await this.checkPayment(orderId);
+    }
+    const current = this.requireOrder(orderId);
+    if (current.status === "paid_out" && current.payoutTxid) {
+      return {
+        orderId,
+        status: "paid_out",
+        txid: current.payoutTxid,
+        alreadyPaid: true,
+      };
+    }
+    if (current.status !== "paid") {
       throw new ChainError(`order ${orderId} is not paid`, "order_not_paid");
     }
 
@@ -509,7 +547,7 @@ export class BtcDesk {
       return inFlight.then((result) => ({ ...result, alreadyPaid: true }));
     }
 
-    const run = this.performPayout(order);
+    const run = this.performPayout(current);
     this.inFlightPayouts.set(orderId, run);
     try {
       return await run;
@@ -587,6 +625,7 @@ export class BtcDesk {
       orders: [...this.orders.values()].map((order) => ({
         orderId: order.orderId,
         status: order.status,
+        reorgHold: order.reorgHold,
         nightowlAddress: order.nightowlAddress,
         nightowlUnits: order.nightowlUnits.toString(),
         sats: order.sats,

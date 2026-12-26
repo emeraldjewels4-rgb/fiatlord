@@ -161,8 +161,10 @@ exists, and all limits and keys are assigned. If not, stop.
 
 **Prototype:** `chain/src/btc-desk.ts` and `chain/test/btc-desk.test.ts` cover
 the desk core: quote validation, confirmation checks, wrong-amount review,
-duplicate-address and duplicate-txid review, expiry, operator HMAC authorization
-and idempotent payout. `chain/src/bitcoin-watch-only.ts` derives a fresh
+duplicate-address and duplicate-txid review, a reorg hold that moves a paid
+order back to `review_required` until it reconfirms, payout that refreshes the
+payment from the watcher before sending NIGHTOWL, expiry, operator HMAC
+authorization and idempotent payout. `chain/src/bitcoin-watch-only.ts` derives a fresh
 native SegWit address per order from a watch-only account xpub or zpub. The
 desk skips addresses already in the order state, so a restart keeps new orders
 fresh, and a fixed address cannot be used for a second order.

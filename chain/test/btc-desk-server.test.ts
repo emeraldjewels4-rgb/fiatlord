@@ -304,6 +304,72 @@ test("maps bad input, missing orders, wrong methods and payout failures to HTTP 
   }
 });
 
+test("moves a paid order to review_required on a reorg and blocks payout until reconfirmed", async () => {
+  const env = await startTestServer();
+  try {
+    const quoteResponse = await postJson(`${env.base}/quote`, {
+      nightowlAddress: env.address,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(quoteResponse.status, 200);
+    const quote = (await quoteResponse.json()) as {
+      orderId: string;
+      btcAddress: string;
+      sats: number;
+    };
+    env.watcher.record({
+      txid: "btc-reorg-1",
+      address: quote.btcAddress,
+      sats: quote.sats,
+      confirmations: 3,
+    });
+    const paidResponse = await fetch(`${env.base}/orders/${quote.orderId}`);
+    assert.equal(((await paidResponse.json()) as { status: string }).status, "paid");
+
+    env.watcher.setConfirmations("btc-reorg-1", 1);
+    const auth = signPayoutAuthorization(env.secret, quote.orderId);
+    const blockedBeforeStatus = await fetch(`${env.base}/orders/${quote.orderId}/payout`, {
+      method: "POST",
+      headers: { "x-operator-signature": auth },
+    });
+    assert.equal(blockedBeforeStatus.status, 409);
+    assert.deepEqual(await blockedBeforeStatus.json(), {
+      error: `order ${quote.orderId} is not paid`,
+      code: "order_not_paid",
+    });
+    assert.equal(env.payouts.length, 0);
+
+    const reorgResponse = await fetch(`${env.base}/orders/${quote.orderId}`);
+    const reorg = (await reorgResponse.json()) as { status: string; confirmations: number };
+    assert.equal(reorg.status, "review_required");
+    assert.equal(reorg.confirmations, 1);
+
+    const blocked = await fetch(`${env.base}/orders/${quote.orderId}/payout`, {
+      method: "POST",
+      headers: { "x-operator-signature": auth },
+    });
+    assert.equal(blocked.status, 409);
+    assert.deepEqual(await blocked.json(), {
+      error: `order ${quote.orderId} is not paid`,
+      code: "order_not_paid",
+    });
+    assert.equal(env.payouts.length, 0);
+
+    env.watcher.setConfirmations("btc-reorg-1", 3);
+    const reconfirmedResponse = await fetch(`${env.base}/orders/${quote.orderId}`);
+    assert.equal(((await reconfirmedResponse.json()) as { status: string }).status, "paid");
+    const payoutResponse = await fetch(`${env.base}/orders/${quote.orderId}/payout`, {
+      method: "POST",
+      headers: { "x-operator-signature": auth },
+    });
+    assert.equal(payoutResponse.status, 200);
+    assert.equal(((await payoutResponse.json()) as { status: string }).status, "paid_out");
+    assert.equal(env.payouts.length, 1);
+  } finally {
+    await env.server.stop();
+  }
+});
+
 test("creates a fresh watch-only address per order and keeps it fresh across restarts", async () => {
   const directory = await tempDir();
   const statePath = join(directory, "orders.json");

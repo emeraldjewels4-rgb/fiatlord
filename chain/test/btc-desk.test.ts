@@ -217,6 +217,85 @@ test("does not credit two orders from the same BTC transaction", async () => {
   assert.equal(secondCheck.btcTxid, null);
 });
 
+test("moves a paid order to review_required on a reorg and waits for reconfirmation", async () => {
+  const env = setup();
+  const paid = await markPaid(env);
+  const txid = `btc-${paid.orderId}`;
+  const auth = signPayoutAuthorization(env.operatorSecret, paid.orderId);
+
+  env.watcher.setConfirmations(txid, paid.requiredConfirmations - 1);
+  const dropped = await env.desk.checkPayment(paid.orderId);
+  assert.equal(dropped.status, "review_required");
+  assert.equal(dropped.confirmations, paid.requiredConfirmations - 1);
+  assert.equal(dropped.btcTxid, txid);
+  await expectRejectedChainError(env.desk.payout(paid.orderId, auth), "order_not_paid", /not paid/);
+  assert.equal(env.calls.length, 0);
+
+  env.watcher.setConfirmations(txid, 0);
+  const unconfirmed = await env.desk.checkPayment(paid.orderId);
+  assert.equal(unconfirmed.status, "review_required");
+  assert.equal(unconfirmed.confirmations, 0);
+  await expectRejectedChainError(env.desk.payout(paid.orderId, auth), "order_not_paid", /not paid/);
+  assert.equal(env.calls.length, 0);
+
+  env.watcher.setConfirmations(txid, paid.requiredConfirmations);
+  const reconfirmed = await env.desk.checkPayment(paid.orderId);
+  assert.equal(reconfirmed.status, "paid");
+  assert.equal(reconfirmed.confirmations, paid.requiredConfirmations);
+  const payout = await env.desk.payout(paid.orderId, auth);
+  assert.equal(payout.status, "paid_out");
+  assert.equal(env.calls.length, 1);
+});
+
+test("payout refreshes the payment so a reorg after the last status check blocks payout", async () => {
+  const env = setup();
+  const paid = await markPaid(env);
+  const txid = `btc-${paid.orderId}`;
+  const auth = signPayoutAuthorization(env.operatorSecret, paid.orderId);
+
+  env.watcher.setConfirmations(txid, paid.requiredConfirmations - 1);
+  await expectRejectedChainError(env.desk.payout(paid.orderId, auth), "order_not_paid", /not paid/);
+  assert.equal(env.calls.length, 0);
+  const refreshed = env.desk.getOrder(paid.orderId);
+  assert.equal(refreshed.status, "review_required");
+  assert.equal(refreshed.confirmations, paid.requiredConfirmations - 1);
+
+  env.watcher.setConfirmations(txid, paid.requiredConfirmations);
+  const payout = await env.desk.payout(paid.orderId, auth);
+  assert.equal(payout.status, "paid_out");
+  assert.equal(env.calls.length, 1);
+});
+
+test("keeps a reorg hold across a restart until the payment reconfirms", async () => {
+  const directory = await tempDir();
+  const statePath = join(directory, "reorg-orders.json");
+  const secret = randomBytes(32).toString("hex");
+  const first = setup({ operatorSecret: secret, statePath });
+  const paid = await markPaid(first);
+  const txid = `btc-${paid.orderId}`;
+
+  first.watcher.setConfirmations(txid, 1);
+  assert.equal((await first.desk.checkPayment(paid.orderId)).status, "review_required");
+
+  const second = setup({ operatorSecret: secret, statePath });
+  assert.equal(second.desk.getOrder(paid.orderId).status, "review_required");
+  const auth = signPayoutAuthorization(secret, paid.orderId);
+  await expectRejectedChainError(second.desk.payout(paid.orderId, auth), "order_not_paid", /not paid/);
+  assert.equal(second.calls.length, 0);
+
+  second.watcher.record({
+    txid,
+    address: paid.btcAddress,
+    sats: paid.sats,
+    confirmations: paid.requiredConfirmations,
+  });
+  const reconfirmed = await second.desk.checkPayment(paid.orderId);
+  assert.equal(reconfirmed.status, "paid");
+  const payout = await second.desk.payout(paid.orderId, auth);
+  assert.equal(payout.status, "paid_out");
+  assert.equal(second.calls.length, 1);
+});
+
 test("sends a wrong-amount payment to manual review and does not pay out", async () => {
   const env = setup();
   const order = env.desk.createOrder({ nightowlAddress: env.address, nightowlUnits: UNIT });
@@ -419,6 +498,12 @@ test("persists orders across a restart without keys so payout idempotency surviv
 
   const restoredWaiting = second.desk.getOrder(waitingOrder.orderId);
   assert.equal(restoredWaiting.status, "paid");
+  second.watcher.record({
+    txid: `btc-${waitingOrder.orderId}`,
+    address: waitingOrder.btcAddress,
+    sats: waitingOrder.sats,
+    confirmations: waitingOrder.requiredConfirmations,
+  });
   const waitingAuth = signPayoutAuthorization(secret, waitingOrder.orderId);
   const resumed = await second.desk.payout(waitingOrder.orderId, waitingAuth);
   assert.equal(resumed.alreadyPaid, false);
