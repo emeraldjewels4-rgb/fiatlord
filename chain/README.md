@@ -563,7 +563,9 @@ endpoints do not answer these methods.
 
 The separate Electrum client in `src/electrs.ts` speaks Electrum methods, not
 Bitcoin JSON-RPC. Its default endpoint is
-`https://bitcoin-mainnet.gateway.tatum.io`.
+`https://bitcoin-mainnet-electrs.gateway.tatum.io`. The
+`https://bitcoin-mainnet.gateway.tatum.io` endpoint is for the Bitcoin Core
+JSON-RPC client only.
 
 `BITCOIN_RPC_URL` is shared by both Bitcoin clients: the Bitcoin JSON-RPC client
 and the Electrum client in `src/electrs.ts`. Point it to an endpoint that matches
@@ -1583,7 +1585,10 @@ running under systemd. The config file is also polled for changes.
 - Health check: `node chain/scripts/monitor.mjs` (exits 0 when healthy). It can
   also check block age, peers, faucet balance, data-dir free space and EVM RPC,
   and POST a JSON alert to `ALERT_WEBHOOK_URL` on failure. See
-  `chain/scripts/systemd/loveriver-monitor.timer`.
+  `chain/scripts/systemd/loveriver-monitor.timer`. The systemd unit sets
+  `STARTUP_WAIT_SECONDS=300`, so a run that starts during the roughly
+  three-minute chain replay waits up to five minutes for `/health` instead of
+  failing.
 - Chain snapshot: `node chain/scripts/snapshot.mjs create <dataDir> <outDir>`,
   then `verify` or `restore <snapshotDir> <dataDir>`. Restore refuses non-empty
   data unless `--force` is given.

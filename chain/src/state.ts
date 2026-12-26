@@ -8,7 +8,8 @@
  * a block that claims a different one is rejected.
  */
 
-import { sha256Hex } from "./crypto.ts";
+import { createHash } from "node:crypto";
+import { canonicalInteger } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
 import type { EvmTransfer } from "./evm-tx.ts";
 import { validateTransaction } from "./tx.ts";
@@ -16,13 +17,6 @@ import { NATIVE_SYMBOL } from "./types.ts";
 import type { Account, Block, SignedTx } from "./types.ts";
 
 const EMPTY_ACCOUNT: Account = { balance: 0n, nonce: 0 };
-
-/** Match canonicalJson's number checks for the nonce embedded in a root entry. */
-function rootNonce(nonce: number): string {
-  if (!Number.isFinite(nonce)) throw new TypeError("canonicalJson: numbers must be finite");
-  if (!Number.isSafeInteger(nonce)) throw new TypeError("canonicalJson: numbers must be safe integers");
-  return String(nonce);
-}
 
 /** The pre-fork NIGHTOWL surcharge: an extra amount on top of the transaction fee. */
 export interface LegacyFeePolicy {
@@ -75,6 +69,160 @@ export interface CoinSupplyGenesis {
   allocations: readonly { address: string; amount: string }[];
 }
 
+type AddressMutation = (address: string) => void;
+
+class TrackedAccounts extends Map<string, Account> {
+  private readonly onAddress: AddressMutation;
+  private readonly onReset: () => void;
+  /** Running sum of every account balance, kept in sync with map writes. */
+  balanceTotal: bigint;
+
+  constructor(onAddress: AddressMutation, onReset: () => void, entries?: Map<string, Account>) {
+    super();
+    this.onAddress = onAddress;
+    this.onReset = onReset;
+    this.balanceTotal = 0n;
+    if (entries) {
+      for (const [address, account] of entries) {
+        super.set(address, account);
+        this.balanceTotal += account.balance;
+      }
+    }
+  }
+
+  override set(address: string, account: Account): this {
+    const previous = super.get(address);
+    super.set(address, account);
+    if (previous !== undefined) this.balanceTotal -= previous.balance;
+    this.balanceTotal += account.balance;
+    this.onAddress(address);
+    return this;
+  }
+
+  override delete(address: string): boolean {
+    const previous = super.get(address);
+    const removed = super.delete(address);
+    if (removed) {
+      if (previous !== undefined) this.balanceTotal -= previous.balance;
+      this.onAddress(address);
+    }
+    return removed;
+  }
+
+  override clear(): void {
+    const hadEntries = this.size > 0;
+    super.clear();
+    this.balanceTotal = 0n;
+    if (hadEntries) this.onReset();
+  }
+}
+
+class TrackedCoinBalances extends Map<string, bigint> {
+  private readonly onAddress: AddressMutation;
+  private readonly onReset: () => void;
+
+  constructor(onAddress: AddressMutation, onReset: () => void, entries?: Map<string, bigint>) {
+    super();
+    this.onAddress = onAddress;
+    this.onReset = onReset;
+    if (entries) {
+      for (const [address, amount] of entries) super.set(address, amount);
+    }
+  }
+
+  override set(address: string, amount: bigint): this {
+    super.set(address, amount);
+    this.onAddress(address);
+    return this;
+  }
+
+  override delete(address: string): boolean {
+    const removed = super.delete(address);
+    if (removed) this.onAddress(address);
+    return removed;
+  }
+
+  override clear(): void {
+    const hadEntries = this.size > 0;
+    super.clear();
+    if (hadEntries) this.onReset();
+  }
+}
+
+class TrackedCoinBalanceMap extends Map<string, Map<string, bigint>> {
+  private readonly wrapBalances: (balances?: Map<string, bigint>) => Map<string, bigint>;
+  private readonly onReset: () => void;
+
+  constructor(
+    wrapBalances: (balances?: Map<string, bigint>) => Map<string, bigint>,
+    onReset: () => void,
+    entries?: Map<string, Map<string, bigint>>,
+  ) {
+    super();
+    this.wrapBalances = wrapBalances;
+    this.onReset = onReset;
+    if (entries) {
+      for (const [symbol, balances] of entries) super.set(symbol, this.wrapBalances(balances));
+    }
+  }
+
+  override set(symbol: string, balances: Map<string, bigint>): this {
+    super.set(symbol, this.wrapBalances(balances));
+    this.onReset();
+    return this;
+  }
+
+  override delete(symbol: string): boolean {
+    const removed = super.delete(symbol);
+    if (removed) this.onReset();
+    return removed;
+  }
+
+  override clear(): void {
+    const hadEntries = this.size > 0;
+    super.clear();
+    if (hadEntries) this.onReset();
+  }
+}
+
+interface RootEntry {
+  balance: bigint;
+  nonce: number;
+  coinText: string;
+}
+
+interface RootCoinSymbol {
+  symbol: string;
+  quoted: string;
+}
+
+interface RootCache {
+  entries: Map<string, RootEntry>;
+  ordered: string[];
+  strings: string[];
+  chunks: string[];
+  index: Map<string, number>;
+  coinSymbols: RootCoinSymbol[];
+}
+
+const ROOT_CHUNK_ENTRIES = 128;
+
+function rootEntry(address: string, account: Account, coinText: string): string {
+  return `[${JSON.stringify(address)},"${account.balance.toString()}",${canonicalInteger(account.nonce)}${coinText}]`;
+}
+
+/** Hashes the same bytes as `sha256Hex("[" + entries.join(",") + "]")` without one large join. */
+function rootHash(chunks: readonly string[]): string {
+  const hash = createHash("sha256");
+  hash.update("[");
+  for (let index = 0; index < chunks.length; index += 1) {
+    if (index > 0) hash.update(",");
+    hash.update(chunks[index]!);
+  }
+  hash.update("]");
+  return hash.digest("hex");
+}
+
 export class State {
   /**
    * Balances and nonces by address. Read through `get`, write through `credit`
@@ -88,17 +236,32 @@ export class State {
    */
   readonly coinBalances: Map<string, Map<string, bigint>>;
 
+  private rootCache: RootCache | undefined;
+  private readonly rootDirty: Set<string>;
+  private readonly trackedAccounts: TrackedAccounts;
+
   constructor(
     accounts?: Map<string, Account>,
     coinBalances?: Map<string, Map<string, bigint>>,
   ) {
-    this.accounts = accounts ? new Map(accounts) : new Map();
-    this.coinBalances = new Map();
-    if (coinBalances) {
-      for (const [symbol, balances] of coinBalances) {
-        this.coinBalances.set(symbol, new Map(balances));
-      }
-    }
+    this.rootDirty = new Set();
+    this.trackedAccounts = new TrackedAccounts(
+      (address) => this.markRootAddress(address),
+      () => this.resetRootCache(),
+      accounts,
+    );
+    this.accounts = this.trackedAccounts;
+    const wrapBalances = (balances?: Map<string, bigint>): Map<string, bigint> =>
+      new TrackedCoinBalances(
+        (address) => this.markRootAddress(address),
+        () => this.resetRootCache(),
+        balances,
+      );
+    this.coinBalances = new TrackedCoinBalanceMap(
+      wrapBalances,
+      () => this.resetRootCache(),
+      coinBalances,
+    );
   }
 
   static fromAllocations(
@@ -363,15 +526,18 @@ export class State {
    * Applies every transaction in a block to a copy of this state, then credits
    * the miner with the subsidy plus all fees. EVM transfers run after the
    * native transactions. Throws if any transaction is invalid against the
-   * state produced by the ones before it.
+   * state produced by the ones before it. With `options.inPlace`, the update is
+   * written directly to this state; the caller must not keep using the prior
+   * state (chain replay uses this to avoid copying every account each block).
    */
   applyBlock(
     block: Block,
     reward: bigint,
     feePolicy?: FeePolicy | null,
     evmTransfers: readonly EvmTransfer[] = [],
+    options: { inPlace?: boolean } = {},
   ): { state: State; fees: bigint; surcharge: bigint; treasury: bigint } {
-    const next = this.clone();
+    const next = options.inPlace ? this : this.clone();
     let fees = 0n;
     let surcharge = 0n;
 
@@ -428,14 +594,29 @@ export class State {
    * so chains without coins keep the original root layout.
    */
   root(): string {
-    // Build the exact same canonical JSON bytes as canonicalJson(entries), but
-    // directly. This avoids allocating a nested JsonValue tree and re-sorting
-    // coin symbols for every account on every block; the hashed string is bit
-    // for bit identical to the old root.
-    const coinSymbols = [...this.coinBalances.keys()].sort();
+    const cache = this.rootCache ?? this.rebuildRootCache();
+    this.rootCache = cache;
+    for (const address of this.rootDirty) this.updateRootEntry(cache, address);
+    this.rootDirty.clear();
+    return rootHash(cache.chunks);
+  }
+
+  private markRootAddress(address: string): void {
+    if (this.rootCache !== undefined) this.rootDirty.add(address);
+  }
+
+  private resetRootCache(): void {
+    this.rootCache = undefined;
+    this.rootDirty.clear();
+  }
+
+  /** Full root build, used on the first `root()` call and after structural map resets. */
+  private rebuildRootCache(): RootCache {
+    const coinSymbols: RootCoinSymbol[] = [...this.coinBalances.keys()]
+      .sort()
+      .map((symbol) => ({ symbol, quoted: JSON.stringify(symbol) }));
     const coinEntries = new Map<string, string[]>();
-    for (const symbol of coinSymbols) {
-      const quotedSymbol = JSON.stringify(symbol);
+    for (const { symbol, quoted } of coinSymbols) {
       for (const [address, amount] of this.coinBalances.get(symbol)!) {
         if (amount <= 0n) continue;
         let coins = coinEntries.get(address);
@@ -443,7 +624,7 @@ export class State {
           coins = [];
           coinEntries.set(address, coins);
         }
-        coins.push(`[${quotedSymbol},"${amount.toString()}"]`);
+        coins.push(`[${quoted},"${amount.toString()}"]`);
       }
     }
 
@@ -454,18 +635,100 @@ export class State {
     for (const address of coinEntries.keys()) addresses.push(address);
     addresses.sort();
 
-    const entries: string[] = [];
+    const cache: RootCache = {
+      entries: new Map(),
+      ordered: [],
+      strings: [],
+      chunks: [],
+      index: new Map(),
+      coinSymbols,
+    };
     let previous: string | undefined;
     for (const address of addresses) {
       if (address === previous) continue;
       previous = address;
       const account = this.accounts.get(address) ?? EMPTY_ACCOUNT;
-      let entry = `[${JSON.stringify(address)},"${account.balance.toString()}",${rootNonce(account.nonce)}`;
       const coins = coinEntries.get(address);
-      if (coins !== undefined) entry += `,[${coins.join(",")}]`;
-      entries.push(`${entry}]`);
+      const coinText = coins === undefined ? "" : `,[${coins.join(",")}]`;
+      cache.entries.set(address, { balance: account.balance, nonce: account.nonce, coinText });
+      cache.index.set(address, cache.ordered.length);
+      cache.ordered.push(address);
+      cache.strings.push(rootEntry(address, account, coinText));
     }
-    return sha256Hex(`[${entries.join(",")}]`);
+    this.rebuildRootChunks(cache);
+    return cache;
+  }
+
+  private rebuildRootChunks(cache: RootCache): void {
+    const chunks: string[] = [];
+    for (let start = 0; start < cache.strings.length; start += ROOT_CHUNK_ENTRIES) {
+      chunks.push(cache.strings.slice(start, start + ROOT_CHUNK_ENTRIES).join(","));
+    }
+    cache.chunks = chunks;
+  }
+
+  /** Updates one dirty address in place so unchanged entries keep their strings and order. */
+  private updateRootEntry(cache: RootCache, address: string): void {
+    const account = this.accounts.get(address) ?? EMPTY_ACCOUNT;
+    const coinParts: string[] = [];
+    for (const { symbol, quoted } of cache.coinSymbols) {
+      const amount = this.coinBalances.get(symbol)?.get(address) ?? 0n;
+      if (amount > 0n) coinParts.push(`[${quoted},"${amount.toString()}"]`);
+    }
+    const coinText = coinParts.length === 0 ? "" : `,[${coinParts.join(",")}]`;
+    const included = account.balance !== 0n || account.nonce !== 0 || coinText !== "";
+    const hit = cache.entries.get(address);
+
+    if (!included) {
+      if (hit === undefined) return;
+      const position = cache.index.get(address);
+      if (position === undefined) return;
+      cache.ordered.splice(position, 1);
+      cache.strings.splice(position, 1);
+      cache.entries.delete(address);
+      cache.index.delete(address);
+      for (let index = position; index < cache.ordered.length; index += 1) {
+        cache.index.set(cache.ordered[index]!, index);
+      }
+      this.rebuildRootChunks(cache);
+      return;
+    }
+
+    if (
+      hit !== undefined &&
+      hit.balance === account.balance &&
+      hit.nonce === account.nonce &&
+      hit.coinText === coinText
+    ) {
+      return;
+    }
+    const entry = rootEntry(address, account, coinText);
+    const existingPosition = cache.index.get(address);
+    if (existingPosition !== undefined) {
+      cache.strings[existingPosition] = entry;
+      const chunkIndex = Math.floor(existingPosition / ROOT_CHUNK_ENTRIES);
+      const chunkStart = chunkIndex * ROOT_CHUNK_ENTRIES;
+      cache.chunks[chunkIndex] = cache.strings.slice(chunkStart, chunkStart + ROOT_CHUNK_ENTRIES).join(",");
+      cache.entries.set(address, { balance: account.balance, nonce: account.nonce, coinText });
+      return;
+    }
+
+    // New address: keep the cached order sorted, as the old full sort did.
+    let low = 0;
+    let high = cache.ordered.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (cache.ordered[middle]! < address) low = middle + 1;
+      else high = middle;
+    }
+    const position = low;
+    cache.ordered.splice(position, 0, address);
+    cache.strings.splice(position, 0, entry);
+    cache.entries.set(address, { balance: account.balance, nonce: account.nonce, coinText });
+    for (let index = position; index < cache.ordered.length; index += 1) {
+      cache.index.set(cache.ordered[index]!, index);
+    }
+    this.rebuildRootChunks(cache);
   }
 
   /** Sorted by address, which is also the order the root hashes them. */
@@ -505,9 +768,7 @@ export class State {
   }
 
   totalSupply(): bigint {
-    let total = 0n;
-    for (const account of this.accounts.values()) total += account.balance;
-    return total;
+    return this.trackedAccounts.balanceTotal;
   }
 
   isEmpty(): boolean {

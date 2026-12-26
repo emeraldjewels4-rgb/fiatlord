@@ -10,10 +10,12 @@ From the repository root on the server, create or edit
 loveriver_app), PGPASSWORD (application password), and POSTGRES_PASSWORD
 (a separate bootstrap administrator password). The names are case-sensitive.
 The workspace has generated these values in its private ignored file.
-If transferring settings, copy **only those three entries** into a private
-file over SSH/SFTP. Keep the SSH private key on your computer. Use quoted,
-shell-compatible values if sourcing the file. PostgreSQL initializes the
-roles on the first start with an empty postgres-data volume.
+If transferring database settings, copy **only those three entries** into a
+private file over SSH/SFTP. Keep the SSH private key on your computer. Use
+quoted, shell-compatible values if sourcing the file. PostgreSQL initializes
+the roles on the first start with an empty postgres-data volume. Add
+`LIFI_INTEGRATOR` later when the verified LI.FI integrator id is ready; see
+[LI.FI integrator](#lifi-integrator).
 
 From database/deploy/single-server run:
 
@@ -26,6 +28,26 @@ the topic, and tests the PHP importer's database login and both nodes.
 PostgreSQL listens on the host at 127.0.0.1:5432, database fiatgodx_scan.
 Containers connect to db:5432. The old MariaDB volume stays separate.
 Allow disk space for Bitcoin mainnet sync and leave each service's port free.
+
+## LI.FI integrator
+
+`./stack` passes `database/deploy/secrets.env` to Compose with `--env-file`.
+Both `loveriver` and `loveriver-follower` read `LIFI_INTEGRATOR` from that
+file. Leave `LIFI_INTEGRATOR` blank until the verified LI.FI integrator id is
+ready. Fee-bearing LI.FI quotes fail closed while it is blank, before the
+provider call.
+
+To apply the value later, add it to `database/deploy/secrets.env` and recreate
+both Loveriver containers:
+
+```sh
+LIFI_INTEGRATOR=<verified-integrator-id>
+./stack up -d --force-recreate loveriver loveriver-follower
+```
+
+The integrator id is public, not a secret. Keep the file mode 600 because it
+also holds the database passwords. `LIFI_API_KEY` is optional and only raises
+LI.FI's rate limit; leave it blank unless you have a key.
 
 To run the Bitcoin tip capture from this directory:
 
@@ -46,7 +68,11 @@ The server runs two systemd timers every 5 minutes:
 - `loveriver-node-snapshot.timer` runs `run-loveriver-snapshot.sh`
   (`loveriver_snapshot.py`, Loveriver node tip).
 
-The unit files are in `systemd/`. To reinstall the scripts and units from the
+The unit files are in `systemd/`. `loveriver-node-snapshot.service` sets
+`STARTUP_WAIT_SECONDS=300` and waits up to five minutes for the Loveriver
+`/health` endpoint before it reads the tip. This covers the roughly three-minute
+chain replay window after a restart, so a timer run during startup does not
+record a failed service. To reinstall the scripts and units from the
 repository checkout on the server:
 
 ```sh

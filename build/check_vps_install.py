@@ -27,8 +27,8 @@ A prefixed install has no service to restart, so it skips the post-restart
 health check. The last phase runs it anyway with `FORCE_HEALTH=1`, against a
 host booted from the bundle on a port written into `etc/loveriver-entangle.env`. It
 passes only when `install.sh` uses that port and refuses a release whose
-`worker` stamp the answering process does not report. The refusal must also
-put `current` back on the release that ran before the upgrade. Two later phases
+`worker` or `assets` stamp the answering process does not report. The refusal
+must also put `current` back on the release that ran before the upgrade. Two later phases
 hide the `sqlite3` CLI from `PATH`: an install over live data, and
 `install.sh --rollback`, must both exit non-zero without moving `current` or
 writing a backup. A final rollback phase makes a release report a schema change,
@@ -1357,7 +1357,7 @@ def health_phase(
     sqlite3_dir: str,
     _install: callable,
 ) -> None:
-    """The post-restart check must read PORT from the env file and match the worker.
+    """The post-restart check must read PORT from the env file and match both stamps.
 
     The upgrade phases cannot test this: a prefixed ROOT install has no service
     to restart, so `install.sh` skips the check. With FORCE_HEALTH=1 it runs
@@ -1366,8 +1366,10 @@ def health_phase(
 
       1. `BUILD.json` names a worker no process reports, while `/api/version`
          answers 200 with the bundle's worker: `install.sh` must refuse it.
-      2. A new bundle with the real worker passes, which is only possible if the
-         check used the port from the env file.
+      2. `BUILD.json` names an assets stamp no process reports, while the worker
+         matches: `install.sh` must refuse that too.
+      3. A new bundle with the real worker and assets stamps passes, which is
+         only possible if the check used the port from the env file.
 
     The check polls with Node's own fetch, so it runs wherever the bundle can
     boot; there is no curl to be missing.
@@ -1403,6 +1405,7 @@ def health_phase(
     stamp_path = bundle / "BUILD.json"
     original_stamp = stamp_path.read_bytes()
     stamp = json.loads(original_stamp)
+    expected_assets = stamp.get("assets", "")
     try:
         # 1. A release whose worker stamp no process reports must not pass.
         stamp["worker"] = "deliberately-stale-health"
@@ -1453,10 +1456,35 @@ def health_phase(
             else:
                 fail("health: the failed upgrade moved current without a backup")
 
-        # 2. A bundle with the real worker passes, which is only possible if the
-        # check used the port from the env file. The stamp also gains a key, so
-        # this is a new release and not the "already installed" early exit.
+        # 2. A release whose worker matches but whose assets stamp does not
+        # must also fail: a 200 from the worker is not proof that the release
+        # can serve its page.
         stamp["worker"] = expected_worker
+        stamp["assets"] = "deliberately-stale-assets"
+        stamp["healthDrillAssets"] = True
+        stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
+        stale_assets = _install(bundle, root, True)
+        combined_assets = stale_assets.stdout + stale_assets.stderr
+        if stale_assets.returncode == 0:
+            fail("health: install.sh accepted a release with the wrong assets stamp")
+            print(tail(combined_assets))
+        elif "deliberately-stale-assets" not in combined_assets or expected_assets not in combined_assets:
+            fail("health: the asset refusal does not name the release's assets and the one that answered")
+            print(tail(combined_assets))
+        else:
+            ok("health: install.sh refused a release with the wrong assets stamp")
+        if stale_assets.returncode != 0:
+            if current.is_symlink() and current.resolve() == good_release:
+                ok("health: the asset-stamp refusal put current back on the earlier release")
+            else:
+                fail("health: the asset-stamp refusal left current on the failed release")
+
+        # 3. A bundle with the real worker and assets stamps passes, which is
+        # only possible if the check used the port from the env file. The stamp
+        # also gains a key, so this is a new release and not the "already
+        # installed" early exit.
+        stamp["worker"] = expected_worker
+        stamp["assets"] = expected_assets
         stamp["healthDrill"] = True
         stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
         good = _install(bundle, root, True)

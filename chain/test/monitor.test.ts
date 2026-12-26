@@ -133,6 +133,85 @@ test("monitor reports healthy chain, faucet, disk, peers and EVM RPC", async () 
   }
 });
 
+test("monitor waits for chain health during startup before running checks", async () => {
+  let healthRequests = 0;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://stub.local");
+    res.setHeader("content-type", "application/json");
+    if (url.pathname === "/health") {
+      healthRequests += 1;
+      if (healthRequests === 1) {
+        res.writeHead(503);
+        res.end(JSON.stringify({ status: "starting" }));
+      } else {
+        res.end(JSON.stringify({ status: "ok" }));
+      }
+    } else if (url.pathname === "/info") {
+      res.end(JSON.stringify({ service: "ZipChain node" }));
+    } else if (url.pathname === "/api/status") {
+      res.end(JSON.stringify({ height: 42, timestamp: Date.now(), peers: 1 }));
+    } else {
+      res.writeHead(404);
+      res.end("{}");
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const started = Date.now();
+    const healthy = await runMonitorCli([
+      "--loveriver", base,
+      "--zipchain", base,
+      "--startup-wait", "5",
+    ]);
+    assert.equal(healthy.code, 0);
+    assert.equal(healthy.json.ok, true);
+    assert.ok(healthRequests >= 2, `expected health polling, got ${healthRequests} request(s)`);
+    assert.ok(Date.now() - started >= 1_000, "monitor did not wait for startup health");
+  } finally {
+    server.close();
+  }
+});
+
+test("monitor fails after startup wait expires if the chain stays unready", async () => {
+  let healthRequests = 0;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://stub.local");
+    res.setHeader("content-type", "application/json");
+    if (url.pathname === "/health") {
+      healthRequests += 1;
+      res.writeHead(503);
+      res.end(JSON.stringify({ status: "starting" }));
+    } else if (url.pathname === "/info") {
+      res.end(JSON.stringify({ service: "ZipChain node" }));
+    } else if (url.pathname === "/api/status") {
+      res.end(JSON.stringify({ height: 42, timestamp: Date.now(), peers: 1 }));
+    } else {
+      res.writeHead(404);
+      res.end("{}");
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const started = Date.now();
+    const result = await runMonitorCli([
+      "--loveriver", base,
+      "--zipchain", base,
+      "--startup-wait", "1",
+    ]);
+    assert.equal(result.code, 1);
+    assert.equal(result.json.ok, false);
+    assert.ok(healthRequests >= 2, `expected health polling, got ${healthRequests} request(s)`);
+    assert.ok(Date.now() - started >= 900, "monitor returned before startup wait expired");
+    assert.ok(result.json.results.some((r) => r.label === "loveriver-health" && !r.ok));
+  } finally {
+    server.close();
+  }
+});
+
 test("monitor accepts ZipChain /info when /health is absent", async () => {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://stub.local");

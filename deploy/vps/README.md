@@ -163,7 +163,7 @@ the first. It passes only when the row and `/etc/loveriver-entangle.env` survive
 the installer with `FORCE_HEALTH=1` (a test-only override that runs the
 post-restart check for a prefixed install) against a host booted on the port
 from the env file, and requires a refusal when `/api/version` reports another
-worker.
+worker or asset stamp.
 
 ### Why `install.sh` takes no expected build flag
 
@@ -361,11 +361,12 @@ releases and are not touched. Only the last two releases are kept; older ones
 are pruned after a successful restart and health check.
 
 After the restart, `install.sh` reads `PORT` from `/etc/loveriver-entangle.env` and asks
-that port for `/api/version`. It passes only when the answer's `worker` stamp
-is the one in the new release's `BUILD.json`, so a restart that did not happen
-cannot read as success. The rollback uses the same check on the release it
-returns to. The check polls with Node's own `fetch`, so the host needs no curl,
-and a real install never skips it.
+that port for `/api/version`. It passes only when the answer's `worker` and
+`assets` stamps are the ones in the new release's `BUILD.json`, so a restart
+that did not happen or a release that cannot serve its public files cannot read
+as success. The rollback uses the same check on the release it returns to. The
+check polls with Node's own `fetch`, so the host needs no curl, and a real
+install never skips it.
 
 When that check does not pass, the upgrade does not stay live. `install.sh`
 puts `current` back on the release that ran before it, restarts, and checks

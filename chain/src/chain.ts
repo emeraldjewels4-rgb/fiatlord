@@ -191,6 +191,7 @@ export class Chain {
           blockRewardAt(this.config, height, state.totalSupply()),
           this.feePolicyAt(height),
           this.evmTransfersOf(block),
+          { inPlace: true },
         );
         if (applied.state.root() !== block.header.stateRoot) {
           throw new ChainError(`block store: state root mismatch at height ${height}`, "corrupt_store");
