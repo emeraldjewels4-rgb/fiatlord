@@ -30,6 +30,7 @@ import {
 } from "./evm-tx.ts";
 import type { DecodedEvmTransaction, EvmTransfer } from "./evm-tx.ts";
 import { errorMessage } from "./errors.ts";
+import { minimumFeeForProfile } from "./fee-policy.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { EvmPendingEntry, Mempool } from "./mempool.ts";
@@ -449,6 +450,8 @@ export class EvmRpcServer {
       transfer = validateEvmTransfer(raw, {
         chainId: BigInt(this.config.evm.chainId),
         nextHeight: this.chain.height + 1,
+        nativeSymbol: this.chain.profile.nativeCoin.symbol,
+        minimumFee: minimumFeeForProfile(this.chain.profile),
       });
     } catch (error) {
       throw new JsonRpcError(-32000, errorMessage(error));
@@ -514,7 +517,7 @@ export class EvmRpcServer {
     if (tx.data !== undefined && tx.data !== "0x" && tx.data !== "") {
       throw new JsonRpcError(
         -32000,
-        "contract calls are not supported: this chain only moves NIGHTOWL",
+        `contract calls are not supported: this chain only moves ${this.chain.profile.nativeCoin.symbol}`,
       );
     }
     return hexQuantity(TRANSFER_GAS);

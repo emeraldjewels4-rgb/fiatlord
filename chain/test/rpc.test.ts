@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { clientIp } from "../src/client-ip.ts";
 import { defaultConfig } from "../src/config.ts";
 import { ethAddressOfChainAddress } from "../src/evm-address.ts";
+import { loadLiquidityWallets } from "../src/liquidity-wallets.ts";
 import { startNode } from "../src/node.ts";
 import { startQuoteServer } from "../src/quote-server.ts";
 import type { QuoteService } from "../src/quote-service.ts";
@@ -253,6 +254,16 @@ test("serves the liquidity wallet sample and returns 404 when the file is missin
     assert.match(body.error, /missing-liquidity-wallets\.json/);
   } finally {
     await missingNode.stop();
+  }
+});
+
+test("liquidity wallets fail closed for Ember and Tide", async () => {
+  const samplePath = fileURLToPath(new URL("../config/liquidity-wallets.sample.json", import.meta.url));
+  for (const profile of ["ember", "tide"] as const) {
+    await assert.rejects(
+      loadLiquidityWallets(samplePath, { profile }),
+      new RegExp(`not supported for profile ${profile}`),
+    );
   }
 });
 

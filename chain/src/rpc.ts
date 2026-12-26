@@ -35,12 +35,10 @@ import { QuoteMetrics } from "./quote-metrics.ts";
 import { createQuoteService } from "./quote-service.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { parseQuoteQuery } from "./quote-request.ts";
-import { NIGHTOWL_MINIMUM_FEE } from "./nightowl-fork.ts";
+import { sendFeeForProfile } from "./fee-policy.ts";
 import { minimumFeeForTransaction } from "./state.ts";
 import { createTransaction, parseSignedTx, txHash } from "./tx.ts";
-import { NATIVE_SYMBOL } from "./types.ts";
 import type { Block, SignedTx } from "./types.ts";
-import { DECIMALS } from "./units.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -230,8 +228,24 @@ export class RpcServer {
     }
 
     try {
-      if (method === "GET" && (path === "/" || path === "/index.html")) {
-        this.sendHtml(response, renderExplorer({ chainId: this.config.chainId, version: this.version, evmForkHeight: evmForkHeight() }));
+      const explorerPath = this.chain.profile.explorerBasePath.replace(/\/+$/, "") || "/";
+      if (
+        method === "GET" &&
+        (path === "/" ||
+          path === "/index.html" ||
+          path === explorerPath ||
+          path === `${explorerPath}/index.html`)
+      ) {
+        this.sendHtml(
+          response,
+          renderExplorer({
+            chainId: this.config.chainId,
+            version: this.version,
+            evmForkHeight: evmForkHeight(),
+            profile: this.chain.profile,
+            nativeCoin: this.chain.profile.nativeCoin,
+          }),
+        );
         return;
       }
       if (method === "GET" && path === "/health") {
@@ -292,7 +306,11 @@ export class RpcServer {
         return;
       }
       if (method === "GET" && path === "/api/liquidity/wallets") {
-        this.sendJson(response, 200, await loadLiquidityWallets(this.liquidityWalletsPath));
+        this.sendJson(
+          response,
+          200,
+          await loadLiquidityWallets(this.liquidityWalletsPath, { profile: this.chain.profile }),
+        );
         return;
       }
       if (method === "GET" && path === "/api/fiat/metrics") {
@@ -413,13 +431,14 @@ export class RpcServer {
           throw new ChainError("rate limit exceeded", "rate_limited");
         }
         const body = await readJson(request);
-        const tx = parseSignedTx(body);
+        const nativeSymbol = this.chain.profile.nativeCoin.symbol;
+        const tx = parseSignedTx(body, { nativeSymbol });
         const policy = this.chain.feePolicyAt(this.chain.height + 1);
         if (policy?.mode === "split") {
           const fee = BigInt(tx.fee);
           const minimum = minimumFeeForTransaction(tx, policy);
           if (fee < minimum) {
-            const asset = tx.coin ?? NATIVE_SYMBOL;
+            const asset = tx.coin ?? nativeSymbol;
             throw new ChainError(
               `transaction fee ${fee} ${asset} is below the ${minimum} ${asset} minimum; ` +
                 `send at least ${minimum} ${asset}`,
@@ -494,9 +513,12 @@ export class RpcServer {
         const faucetKey = this.config.rpc.faucetPrivateKey;
         if (!faucetKey) throw new ChainError("faucet is not configured (set FAUCET_PRIVATE_KEY)", "faucet_disabled");
         const faucetAddress = addressFromPublicKey(publicKeyFromPrivate(faucetKey));
-        const amount = typeof body?.amount === "string" ? BigInt(body.amount) : 1000000n; // 0.01 NIGHTOWL default
-        const forkActive = this.chain.feePolicyAt(this.chain.height + 1)?.mode === "split";
-        const fee = forkActive ? NIGHTOWL_MINIMUM_FEE : 1000000n;
+        const nativeCoin = this.chain.profile.nativeCoin;
+        const amount =
+          typeof body?.amount === "string"
+            ? BigInt(body.amount)
+            : 10n ** BigInt(Math.max(0, nativeCoin.decimals - 2));
+        const fee = sendFeeForProfile(this.chain.profile, this.chain.height + 1);
         const ip = clientIp(request);
 
         // Idempotency: a client-supplied key (body or Idempotency-Key header)
@@ -612,6 +634,7 @@ export class RpcServer {
           const tx = createTransaction(
             { to, amount, fee, nonce: this.chain.stateView.nonce(faucetAddress), timestamp: Date.now() },
             faucetKey,
+            nativeCoin.symbol,
           );
           const entry = this.mempool.add(tx, this.chain.stateView);
           this.deps.onTransaction?.(tx);
@@ -717,12 +740,13 @@ export class RpcServer {
   }
 
   private coins(): { coins: Record<string, unknown>[] } {
+    const nativeCoin = this.chain.profile.nativeCoin;
     return {
       coins: [
         {
-          symbol: NATIVE_SYMBOL,
-          name: "NightOwl",
-          decimals: DECIMALS,
+          symbol: nativeCoin.symbol,
+          name: nativeCoin.name,
+          decimals: nativeCoin.decimals,
           native: true,
           supply: this.chain.stateView.totalSupply().toString(),
         },
@@ -824,11 +848,15 @@ export class RpcServer {
     for (const [symbol, amount] of Object.entries(this.chain.stateView.coinsOf(address))) {
       coins[symbol] = amount.toString();
     }
+    const native = this.chain.profile.nativeCoin;
     return {
       ...this.chain.account(address),
       address,
       coins,
       chainId: this.config.chainId,
+      nativeSymbol: native.symbol,
+      nativeName: native.name,
+      nativeDecimals: native.decimals,
     };
   }
 

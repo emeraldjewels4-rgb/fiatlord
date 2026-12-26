@@ -31,8 +31,9 @@ import type { Logger } from "./log.ts";
 import { State } from "./state.ts";
 import type { FeePolicy } from "./state.ts";
 import { burnAddressFor, configuredFeeWalletFor, feeUnits } from "./fees.ts";
-import { nightowlFeePolicy, nightowlForkHeight } from "./nightowl-fork.ts";
-import { DECIMALS } from "./units.ts";
+import { resolveChainProfile } from "./chain-profiles.ts";
+import type { ChainProfile } from "./chain-profiles.ts";
+import { feePolicyForProfile, minimumFeeForProfile, splitStartHeight } from "./fee-policy.ts";
 import { BlockStore } from "./store.ts";
 import { txHash } from "./tx.ts";
 import type { Block, SignedTx, TxLocation } from "./types.ts";
@@ -68,6 +69,7 @@ export interface BlockSummary {
 
 export class Chain {
   readonly config: ChainConfig;
+  readonly profile: ChainProfile;
   private readonly store: BlockStore;
   private readonly log: Logger;
   private readonly historySize: number;
@@ -83,6 +85,7 @@ export class Chain {
 
   private constructor(config: ChainConfig, store: BlockStore, log: Logger) {
     this.config = config;
+    this.profile = resolveChainProfile(config);
     this.store = store;
     this.log = log;
     this.historySize = Math.max(32, config.genesis.retargetInterval + 2, MEDIAN_TIME_BLOCKS + 1);
@@ -246,24 +249,29 @@ export class Chain {
    */
   feePolicyAt(height: number): FeePolicy | null {
     const fees = this.config.fees;
-    if (height >= nightowlForkHeight()) {
-      const treasury = configuredFeeWalletFor(fees, "nightowl");
+    const profile = this.profile;
+    const nativeSymbol = profile.nativeCoin.symbol;
+    if (height >= splitStartHeight(profile)) {
+      const treasury = configuredFeeWalletFor(fees, nativeSymbol);
       if (!treasury) {
         throw new ChainError(
-          `block ${height} is at or after the NIGHTOWL fork, but fees.wallets.nightowl is not configured`,
+          `block ${height} is at or after the ${nativeSymbol} fee start, but fees.wallets.${nativeSymbol.toLowerCase()} is not configured`,
           "missing_fee_treasury",
         );
       }
-      return nightowlFeePolicy(treasury, this.config.genesis.coins ?? [], fees.wallets);
+      return feePolicyForProfile(profile, treasury, this.config.genesis.coins ?? [], fees.wallets);
     }
+    // Only the live Entangle profile has a legacy phase before its split fork.
+    if (profile.key !== "entangle") return null;
     if (!fees.enabled || height < fees.activationHeight) return null;
-    const wallet = configuredFeeWalletFor(fees, "nightowl");
+    const wallet = configuredFeeWalletFor(fees, nativeSymbol);
     if (!wallet) return null;
     return {
       wallet,
-      surcharge: feeUnits(DECIMALS),
+      nativeSymbol,
+      surcharge: feeUnits(profile.nativeCoin.decimals),
       activationHeight: fees.activationHeight,
-      burnAddress: burnAddressFor(fees, "nightowl") ?? undefined,
+      burnAddress: burnAddressFor(fees, nativeSymbol) ?? undefined,
     };
   }
 
@@ -403,6 +411,7 @@ export class Chain {
     const tip = this.tip;
     return {
       chainId: this.config.chainId,
+      nativeCoin: this.profile.nativeCoin,
       height: this.height,
       bestHash: this.bestHash,
       genesisHash: this.genesisHashValue,
@@ -634,6 +643,8 @@ export class Chain {
       validateEvmTransfer(raw, {
         chainId: BigInt(this.config.evm.chainId),
         nextHeight: block.header.height,
+        nativeSymbol: this.profile.nativeCoin.symbol,
+        minimumFee: minimumFeeForProfile(this.profile),
       }),
     );
   }

@@ -10,11 +10,13 @@
 // supply cap as well.
 //
 // Run: node scripts/fill-wallets.mjs --per-wallet 0.1 --batch 50
+// Ember and Tide: add --profile ember|tide and pass an explicit --dir, so the
+// Entangle keys/generated directory is never read by accident.
+import { fillProfile } from "../src/fill-wallets.ts";
 import {
   fillWallets,
   formatUnits,
   REFILL_TIMER_MS,
-  UNIT,
 } from "../src/fill-wallets.ts";
 
 function flag(name, fallback) {
@@ -22,10 +24,21 @@ function flag(name, fallback) {
   return index === -1 ? fallback : process.argv[index + 1];
 }
 
+let profile;
+try {
+  profile = fillProfile(flag("profile", "entangle"));
+} catch (error) {
+  console.error(`error: ${error.message}`);
+  process.exit(2);
+}
+const symbol = profile.nativeCoin.symbol;
+const decimals = profile.nativeCoin.decimals;
+const unit = 10n ** BigInt(decimals);
+
 function units(value) {
   const [whole, fraction = ""] = String(value).split(".");
-  if (fraction.length > 8) throw new Error(`${value} has more than 8 decimals`);
-  return BigInt(whole) * UNIT + BigInt(fraction.padEnd(8, "0"));
+  if (fraction.length > decimals) throw new Error(`${value} has more than ${decimals} decimals`);
+  return BigInt(whole) * unit + BigInt(fraction.padEnd(decimals, "0"));
 }
 
 const capValue = flag("cap", undefined);
@@ -34,13 +47,19 @@ const perWallet = units(flag("per-wallet", "0.1"));
 const batchSize = Number(flag("batch", "50"));
 const userCount = Number(flag("users", "999"));
 const adminCount = Number(flag("admins", "9"));
-const walletDir = flag("dir", "keys/generated");
+const requestedDir = flag("dir", undefined);
+if (requestedDir === undefined && profile.key !== "entangle") {
+  console.error(`error: --profile ${profile.key} needs an explicit --dir with that chain's wallets; refusing to read Entangle keys`);
+  process.exit(2);
+}
+const walletDir = requestedDir ?? "keys/generated";
 const dataDir = flag("data", undefined);
 
-console.log(`cap       ${cap === undefined ? "unlimited" : `${formatUnits(cap)} NIGHTOWL`}`);
-console.log(`reward    1 NIGHTOWL per block, no halving`);
+console.log(`profile   ${profile.key} (${profile.chainId})`);
+console.log(`cap       ${cap === undefined ? "unlimited" : `${formatUnits(cap, decimals)} ${symbol}`}`);
+console.log(`reward    1 ${symbol} per block, no halving`);
 console.log(`refill    empty wallets wait ${REFILL_TIMER_MS / 1000} seconds (Node timer floor), then top up to maximum`);
-console.log(`users     ${userCount}, ${formatUnits(perWallet)} NIGHTOWL each`);
+console.log(`users     ${userCount}, ${formatUnits(perWallet, decimals)} ${symbol} each`);
 console.log(`batch     ${batchSize} user wallets per block\n`);
 
 let result;
@@ -52,6 +71,7 @@ try {
     userCount,
     adminCount,
     walletDir,
+    profile: profile.key,
     ...(dataDir === undefined ? {} : { dataDir }),
     log: (line) => console.log(line),
   });
@@ -65,10 +85,10 @@ console.log(`refills   ${result.refills}`);
 console.log(`blocks    ${result.blocks} mined`);
 console.log(
   cap === undefined
-    ? `supply    ${formatUnits(result.supply)} NIGHTOWL (no cap)`
-    : `supply    ${formatUnits(result.supply)} of ${formatUnits(cap)} NIGHTOWL`,
+    ? `supply    ${formatUnits(result.supply, decimals)} ${symbol} (no cap)`
+    : `supply    ${formatUnits(result.supply, decimals)} of ${formatUnits(cap, decimals)} ${symbol}`,
 );
-console.log(`cap wallet ${formatUnits(result.capWalletBalance)} NIGHTOWL`);
+console.log(`cap wallet ${formatUnits(result.capWalletBalance, decimals)} ${symbol}`);
 for (const [index, admin] of result.admins.entries()) {
-  console.log(`admin     ${admin.label} ${formatUnits(result.adminBalances[index] ?? 0n)} NIGHTOWL`);
+  console.log(`admin     ${admin.label} ${formatUnits(result.adminBalances[index] ?? 0n, decimals)} ${symbol}`);
 }

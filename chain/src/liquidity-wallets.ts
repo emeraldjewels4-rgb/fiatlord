@@ -9,6 +9,8 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chainProfile } from "./chain-profiles.ts";
+import type { ChainProfile, ChainProfileKey } from "./chain-profiles.ts";
 import { ChainError, errorMessage } from "./errors.ts";
 
 const CHAIN_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -56,9 +58,29 @@ function readString(record: Record<string, unknown>, field: string, where: strin
   return value;
 }
 
+export interface LiquidityWalletOptions {
+  /** Profile of the node serving the list. Non-Entangle profiles fail closed. */
+  profile?: ChainProfile | ChainProfileKey;
+}
+
+function profileKey(profile: ChainProfile | ChainProfileKey | undefined): ChainProfileKey | undefined {
+  if (profile === undefined) return undefined;
+  return typeof profile === "string" ? profile : profile.key;
+}
+
 export async function loadLiquidityWallets(
   path: string = DEFAULT_LIQUIDITY_WALLETS_PATH,
+  options: LiquidityWalletOptions = {},
 ): Promise<LiquidityWalletsSummary> {
+  const selected = profileKey(options.profile);
+  if (selected !== undefined && selected !== "entangle") {
+    throw new ChainError(
+      `liquidity wallet list is Entangle/NIGHTOWL data and is not supported for profile ${selected}; ` +
+        "this node will not read or expose those keys for another chain",
+      "liquidity_wallets_unavailable",
+    );
+  }
+
   let text: string;
   try {
     text = await readFile(path, "utf8");
@@ -82,6 +104,16 @@ export async function loadLiquidityWallets(
     invalid("must set publicAddressesOnly to true");
   }
   if (!Array.isArray(raw.wallets)) invalid("wallets must be an array");
+  const listChainId = readString(raw, "chainId", "list");
+  const listAsset = readString(raw, "asset", "list");
+  const listProfile = chainProfile(listChainId);
+  if (listProfile?.key !== "entangle" || listAsset !== "NIGHTOWL") {
+    throw new ChainError(
+      `liquidity wallet list at ${path} is for ${listProfile?.key ?? "an unknown chain"} (${listChainId}, ${listAsset}); ` +
+        "only the Entangle/NIGHTOWL list is supported",
+      "liquidity_wallets_unavailable",
+    );
+  }
 
   const wallets = raw.wallets.map((entry, index) => {
     const where = `wallets[${index}]`;
@@ -99,8 +131,8 @@ export async function loadLiquidityWallets(
   return {
     ok: true,
     kind: readString(raw, "kind", "list"),
-    chainId: readString(raw, "chainId", "list"),
-    asset: readString(raw, "asset", "list"),
+    chainId: listChainId,
+    asset: listAsset,
     publicAddressesOnly: true,
     source: readString(raw, "source", "list"),
     selection: readString(raw, "selection", "list"),

@@ -18,6 +18,7 @@ import { randomId } from "./crypto.ts";
 import { errorMessage } from "./errors.ts";
 import { isJsonObject } from "./encoding.ts";
 import { validateEvmTransfer } from "./evm-tx.ts";
+import { minimumFeeForProfile } from "./fee-policy.ts";
 import { loggerFor } from "./log.ts";
 import type { Logger } from "./log.ts";
 import type { Mempool } from "./mempool.ts";
@@ -690,6 +691,8 @@ export class P2P {
       const transfer = validateEvmTransfer(raw, {
         chainId: BigInt(this.config.evm.chainId),
         nextHeight: this.chain.height + 1,
+        nativeSymbol: this.chain.profile.nativeCoin.symbol,
+        minimumFee: minimumFeeForProfile(this.chain.profile),
       });
       this.mempool.addEvm(transfer, this.chain.stateView);
     } catch (error) {

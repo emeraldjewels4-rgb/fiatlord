@@ -18,6 +18,7 @@
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { ChainError } from "./errors.ts";
+import { NATIVE_SYMBOL } from "./types.ts";
 import {
   chainAddressOfEthAddress,
   isEthAddress,
@@ -41,7 +42,7 @@ export const EVM_GAS_PRICE = 32_000_000_000_000n;
  * execution step and is not built.
  */
 export const EVM_FORK_HEIGHT = 345_600;
-/** The smallest transfer fee the protocol accepts: 0.66 NIGHTOWL, in chain units. */
+/** The smallest transfer fee the protocol accepts: 0.66 native coin, in chain units. */
 export const MIN_TRANSFER_FEE_UNITS = 66_000_000n;
 
 /** A height a test has pinned in place of the approved fork height, or null. */
@@ -557,7 +558,7 @@ export interface EvmTransfer {
  */
 export function validateEvmTransfer(
   raw: string,
-  options: { chainId: bigint; nextHeight: number },
+  options: { chainId: bigint; nextHeight: number; nativeSymbol?: string; minimumFee?: bigint },
 ): EvmTransfer {
   const forkHeight = evmForkHeight();
   if (options.nextHeight < forkHeight) {
@@ -579,9 +580,10 @@ export function validateEvmTransfer(
   }
 
   const feeWei = tx.gasPrice * TRANSFER_GAS;
-  if (feeWei < unitsToWei(MIN_TRANSFER_FEE_UNITS)) {
+  const minimumUnits = options.minimumFee ?? MIN_TRANSFER_FEE_UNITS;
+  if (feeWei < unitsToWei(minimumUnits)) {
     throw new ChainError(
-      `fee ${feeWei} wei is below the 0.66 NIGHTOWL minimum (${unitsToWei(MIN_TRANSFER_FEE_UNITS)} wei)`,
+      `fee ${feeWei} wei is below the 0.66 ${options.nativeSymbol ?? NATIVE_SYMBOL} minimum (${unitsToWei(minimumUnits)} wei)`,
       "fee_too_low",
     );
   }

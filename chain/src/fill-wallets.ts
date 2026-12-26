@@ -14,8 +14,11 @@ import { mkdtemp, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Chain } from "./chain.ts";
-import { defaultConfig } from "./config.ts";
+import { CHAIN_PROFILES } from "./chain-profiles.ts";
+import type { ChainProfile, ChainProfileKey } from "./chain-profiles.ts";
+import { defaultConfig, DEFAULT_NIGHTOWL_FEE_WALLET } from "./config.ts";
 import { generateKeyPair } from "./crypto.ts";
+import { minimumFeeForProfile } from "./fee-policy.ts";
 import { silentLogger } from "./log.ts";
 import { Mempool } from "./mempool.ts";
 import { Miner } from "./miner.ts";
@@ -23,8 +26,26 @@ import { createTransaction } from "./tx.ts";
 import type { WalletFile } from "./wallet.ts";
 import { readWallet } from "./wallet.ts";
 
-export const UNIT = 100_000_000n; // 8 decimals: 1 NIGHTOWL
-export const FEE = 1_000_000n; // 0.01 NIGHTOWL
+export const UNIT = 100_000_000n; // 8 decimals: 1 native coin
+export const FEE = 1_000_000n; // 0.01 NIGHTOWL on the legacy Entangle local chain
+
+const FILL_PROFILES: Readonly<Record<ChainProfileKey, ChainProfile>> = {
+  entangle: CHAIN_PROFILES["loveriver-entangle-1"]!,
+  ember: CHAIN_PROFILES["loveriver-ember-1"]!,
+  tide: CHAIN_PROFILES["loveriver-tide-1"]!,
+};
+
+export function fillProfile(name: string | undefined): ChainProfile {
+  const key = String(name ?? "entangle").toLowerCase();
+  if (!Object.hasOwn(FILL_PROFILES, key)) {
+    throw new Error(`fill-wallets needs profile entangle, ember or tide; got ${JSON.stringify(name)}`);
+  }
+  return FILL_PROFILES[key as ChainProfileKey];
+}
+
+export function fillFeeForProfile(profile: ChainProfile): bigint {
+  return profile.key === "entangle" ? FEE : minimumFeeForProfile(profile);
+}
 /** Requested delay before an empty wallet is refilled: 0.00001 seconds. */
 export const REFILL_DELAY_SECONDS = 0.00001;
 export const REFILL_DELAY_MS = REFILL_DELAY_SECONDS * 1000; // 0.01 ms requested
@@ -73,6 +94,8 @@ export interface FillOptions {
   walletDir: string;
   /** Chain data directory. A temp directory is used when omitted. */
   dataDir?: string;
+  /** Compiled chain profile; defaults to entangle. */
+  profile?: ChainProfileKey;
   /** Called once per filled batch. */
   log?: (line: string) => void;
 }
@@ -91,15 +114,21 @@ export interface FillResult {
   capWalletBalance: bigint;
 }
 
-export function formatUnits(amount: bigint): string {
-  const whole = amount / UNIT;
-  const fraction = (amount % UNIT).toString().padStart(8, "0").replace(/0+$/, "");
+export function formatUnits(amount: bigint, decimals = 8): string {
+  const unit = 10n ** BigInt(decimals);
+  const whole = amount / unit;
+  const fraction = (amount % unit).toString().padStart(decimals, "0").replace(/0+$/, "");
   return fraction ? `${whole}.${fraction}` : `${whole}`;
 }
 
 export async function fillWallets(options: FillOptions): Promise<FillResult> {
   const { cap, perWallet, batchSize, userCount, adminCount, walletDir } = options;
-  const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), "nightowl-fill-")));
+  const profile = fillProfile(options.profile);
+  const symbol = profile.nativeCoin.symbol;
+  const decimals = profile.nativeCoin.decimals;
+  const unit = 10n ** BigInt(decimals);
+  const fee = fillFeeForProfile(profile);
+  const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), "loveriver-fill-")));
   const log = options.log ?? (() => {});
   const wait = options.wait ?? waitForRefillDelay;
 
@@ -107,10 +136,19 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
   for (const amount of Object.values(options.initialBalances ?? {})) {
     if (amount < 0n) throw new Error("initialBalances must be non-negative");
   }
-  const refillTarget = options.refillTarget ?? BigInt(batchSize) * (perWallet + FEE);
+  const refillTarget = options.refillTarget ?? BigInt(batchSize) * (perWallet + fee);
   if (refillTarget <= 0n) throw new Error("refillTarget must be positive");
 
   const config = defaultConfig();
+  config.chainId = profile.chainId;
+  config.nativeCoin = { ...profile.nativeCoin };
+  config.evm = { ...config.evm, enabled: false, chainId: profile.evmChainId };
+  config.fees = {
+    ...config.fees,
+    enabled: false,
+    wallets: { [symbol.toLowerCase()]: DEFAULT_NIGHTOWL_FEE_WALLET },
+    burnAddresses: {},
+  };
   config.dataDir = dataDir;
   config.genesis = {
     ...config.genesis,
@@ -121,7 +159,7 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
     // Keep the opening difficulty for the whole run, so a block is instant. The
     // retarget would otherwise slow the chain to one block per second.
     retargetInterval: 1_000_000,
-    blockReward: UNIT.toString(), // 1 NIGHTOWL per block
+    blockReward: unit.toString(), // 1 native coin per block
     halvingInterval: 0, // continuous refills: rewards never halve
     ...(cap === undefined ? {} : { maxSupply: cap.toString() }),
     allocations: Object.entries(options.initialBalances ?? {})
@@ -165,8 +203,9 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
 
   function send(from: { address: string; privateKey: string }, to: string, amount: bigint): void {
     const tx = createTransaction(
-      { to, amount, fee: FEE, nonce: nonceFor(from.address), timestamp: Date.now() },
+      { to, amount, fee, nonce: nonceFor(from.address), timestamp: Date.now() },
       from.privateKey,
+      symbol,
     );
     mempool.add(tx, chain.stateView);
   }
@@ -174,9 +213,11 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
   /** Send `amount` from the mining wallet, mining first if it is short. */
   async function payFromMiningWallet(to: string, amount: bigint): Promise<number> {
     let mined = 0;
-    while (chain.stateView.balance(capWallet.address) < amount + FEE) {
+    while (chain.stateView.balance(capWallet.address) < amount + fee) {
       if (cap !== undefined && chain.stateView.totalSupply() >= cap) {
-        throw new Error(`supply is at the cap of ${formatUnits(cap)} NIGHTOWL; the mining wallet cannot pay`);
+        throw new Error(
+          `supply is at the cap of ${formatUnits(cap, decimals)} ${symbol}; the mining wallet cannot pay`,
+        );
       }
       await mineBlock();
       mined += 1;
@@ -220,7 +261,7 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
       // refill block carries a batch send.
       let mined = 0;
       for (const [admin, group] of groups) {
-        const need = BigInt(group.length) * (perWallet + FEE);
+        const need = BigInt(group.length) * (perWallet + fee);
         if (chain.stateView.balance(admin.address) < need) {
           const target = refillTarget > need ? refillTarget : need;
           mined += await refill(admin, target);
@@ -238,11 +279,11 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
       const last = String(start + batch.length).padStart(3, "0");
       log(
         `#${first}-${last} ${batch.length} wallets in block ${chain.height}` +
-          ` (${formatUnits(perWallet)} NIGHTOWL each)` +
+          ` (${formatUnits(perWallet, decimals)} ${symbol} each)` +
           (mined > 0 ? ` (refilled admins with ${mined} blocks)` : "") +
           (cap === undefined
-            ? ` | supply ${formatUnits(chain.stateView.totalSupply())} NIGHTOWL (no cap)`
-            : ` | supply ${formatUnits(chain.stateView.totalSupply())} of ${formatUnits(cap)}`),
+            ? ` | supply ${formatUnits(chain.stateView.totalSupply(), decimals)} ${symbol} (no cap)`
+            : ` | supply ${formatUnits(chain.stateView.totalSupply(), decimals)} of ${formatUnits(cap, decimals)} ${symbol}`),
       );
     }
 
