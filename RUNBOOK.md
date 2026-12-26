@@ -1654,7 +1654,7 @@ now also carries Arbitrum One, Gnosis, Polygon zkEVM, zkSync Era, Linea, Scroll,
 explorer domain. A third patch lets the shell's network-API form feed extra chains in: `Me` now
 merges `localStorage["loveriver-entangle.customNetworks"]` ahead of the built-in list, so a
 saved feed appears in the selector without a rebuild. The
-patched file is `assets/index-b77a18eb5fa9.js`, named by the first 12 hex of the sha256 of its
+patched file is `assets/index-a2639255b3a4.js`, named by the first 12 hex of the sha256 of its
 own bytes rather than by Vite's hash -- the file is not a build output, so the
 name says what it is and still matches the bytes. `.github/check_shell_bytes.py`
 and `build/check_site_worker.mjs` name the current bundle: an intended change to
@@ -1663,7 +1663,7 @@ both checks.
 
 | file | bytes | sha256 |
 | --- | --- | --- |
-| `assets/index-b77a18eb5fa9.js` | 978,620 | `b77a18eb5fa9a681367ff29b0205314153306856a3651f7427a10236a29b3557` |
+| `assets/index-a2639255b3a4.js` | 978,619 | `a2639255b3a4de3e0c304bc505f43a2fa142e48896e191d85fad913a9ce5611a` |
 | `assets/index-6o21nwvo.css` | 77,158 | `7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0` |
 
 Do not do those edits by hand. `build/patch_shell.py` applies the patch, renames
