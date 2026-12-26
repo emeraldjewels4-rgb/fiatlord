@@ -8,9 +8,11 @@
 // an RPC endpoint and does not send a transaction.
 //
 // Broadcast requires CONFIRM_MAINNET=1, DEPLOYER_PRIVATE_KEY and a chain RPC
-// URL through MAINNET_RPC_URLS or POLYGON_RPC_URL/BASE_RPC_URL. Before every
-// transaction stage it runs preflight-mainnet.cjs: chain id, gas estimate and
-// deployer balance must pass. No key or RPC URL is written to the record.
+// URL through MAINNET_RPC_URLS or POLYGON_RPC_URL/BASE_RPC_URL. When the RPC
+// URL uses a Tatum host, TATUM_API_KEY is required and sent as x-api-key.
+// Before every transaction stage it runs preflight-mainnet.cjs: chain id, gas
+// estimate and deployer balance must pass. No key or RPC URL is written to the
+// record.
 //
 // The launch is a separate 18-decimal ERC-20 NIGHTOWL token with no reserve,
 // backing or redemption for native NIGHTOWL. It is not a bridge. QuickSwap
@@ -27,7 +29,6 @@ const path = require('node:path');
 const {
   Contract,
   ContractFactory,
-  JsonRpcProvider,
   Wallet,
   ZeroAddress,
   getAddress,
@@ -39,6 +40,8 @@ const { compileVerified } = require('./build-asset-token.cjs');
 const {
   ASSET_SPECS,
   constructorArgs,
+  isTatumRpcUrl,
+  makeProvider,
   nonZeroAddress,
   readDeployer,
   safeErrorMessage,
@@ -130,6 +133,7 @@ Options:
                               The first wallet deploys and funds token shares; every wallet adds liquidity.
   --slippage-bps <n>          Minimum amount slippage in bps (default: 500)
   --rpc-url <url>             Chain RPC; env: MAINNET_RPC_URLS or POLYGON_RPC_URL/BASE_RPC_URL
+                              A Tatum host requires TATUM_API_KEY.
   --confirmations <n>         Blocks to wait per transaction (default: 1)
   --out <path>                Write the dry-run manifest JSON (--dry-run only)
   --record <path>             New record path for --broadcast
@@ -140,6 +144,8 @@ Required project secrets for --broadcast:
   DEPLOYER_PRIVATE_KEY        Funded deployer key for a single-wallet launch, or
   QUICKSWAP_LIQUIDITY_WALLET_DIR  ignored folder of funded liquidity wallet JSON files.
   MAINNET_RPC_URLS            JSON keyed by chain id, or POLYGON_RPC_URL / BASE_RPC_URL.
+  TATUM_API_KEY               Required when a Tatum RPC host is used; sent as
+                              x-api-key (HTTP 402 without it).
   Never pass a private key on the command line.
 `;
 
@@ -299,16 +305,32 @@ function parseConfig(argv = process.argv.slice(2), env = process.env) {
 }
 
 function resolveRpc(config, env, chain) {
-  if (config.rpcUrl) return { url: config.rpcUrl, blockers: [] };
   const chainKey = chain.chainId.toString();
   const blockers = [];
+  const finish = (url) => {
+    if (url === null) return { url: null, tatumApiKey: null, blockers };
+    let tatumApiKey = null;
+    if (isTatumRpcUrl(url)) {
+      const rawKey = typeof env.TATUM_API_KEY === 'string' ? env.TATUM_API_KEY.trim() : '';
+      if (rawKey === '') {
+        blockers.push(
+          `TATUM_API_KEY is not set for the Tatum RPC URL on chain ${chainKey} ` +
+            `(HTTP 402 without a key); set TATUM_API_KEY or use another RPC URL`,
+        );
+      } else {
+        tatumApiKey = rawKey;
+      }
+    }
+    return { url, tatumApiKey, blockers };
+  };
+  if (config.rpcUrl) return finish(validateRpcUrl(config.rpcUrl, blockers));
   if (typeof env.MAINNET_RPC_URLS === 'string' && env.MAINNET_RPC_URLS.trim() !== '') {
     try {
       const parsed = JSON.parse(env.MAINNET_RPC_URLS);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         blockers.push('MAINNET_RPC_URLS must be a JSON object keyed by chain id');
       } else if (typeof parsed[chainKey] === 'string' && parsed[chainKey].trim() !== '') {
-        return { url: validateRpcUrl(parsed[chainKey], blockers), blockers };
+        return finish(validateRpcUrl(parsed[chainKey], blockers));
       } else {
         blockers.push(`MAINNET_RPC_URLS is missing chain ${chainKey}`);
       }
@@ -318,12 +340,12 @@ function resolveRpc(config, env, chain) {
   }
   const direct = env[chain.rpcEnv];
   if (typeof direct === 'string' && direct.trim() !== '') {
-    return { url: validateRpcUrl(direct, blockers), blockers };
+    return finish(validateRpcUrl(direct, blockers));
   }
   if (blockers.length === 0) {
     blockers.push(`${chain.rpcEnv} or MAINNET_RPC_URLS[${chainKey}] is not set`);
   }
-  return { url: null, blockers };
+  return { url: null, tatumApiKey: null, blockers };
 }
 
 function validateRpcUrl(raw, blockers) {
@@ -650,15 +672,18 @@ function buildManifest({
     },
   ];
 
+  const requiredSecrets = multiWallet
+    ? ['CONFIRM_MAINNET=1', 'QUICKSWAP_LIQUIDITY_WALLET_DIR', 'MAINNET_RPC_URLS', chain.rpcEnv]
+    : ['DEPLOYER_PRIVATE_KEY', 'MAINNET_RPC_URLS', chain.rpcEnv];
+  if (rpc.url && isTatumRpcUrl(rpc.url)) requiredSecrets.push('TATUM_API_KEY');
+
   return {
     schema: 'fiatlord.quickswap-launch.dry-run.v1',
     mode: 'dry-run',
     broadcasted: false,
     readyToBroadcast: ready,
     notice: NOTICE,
-    requiredSecrets: multiWallet
-      ? ['CONFIRM_MAINNET=1', 'QUICKSWAP_LIQUIDITY_WALLET_DIR', 'MAINNET_RPC_URLS', chain.rpcEnv]
-      : ['DEPLOYER_PRIVATE_KEY', 'MAINNET_RPC_URLS', chain.rpcEnv],
+    requiredSecrets,
     requiredAddresses: tokenSource === 'deploy' && !multiWallet
       ? ['ASSET_TOKEN_OWNER', 'ASSET_TOKEN_FEE_WALLET']
       : [],
@@ -1435,7 +1460,7 @@ async function main(argv = process.argv.slice(2), env = process.env, runtime = {
     throw new Error(`cannot broadcast: ${rpc.blockers.join('; ')}`);
   }
 
-  const provider = runtime.provider ?? new JsonRpcProvider(rpc.url, undefined, { cacheTimeout: -1 });
+  const provider = runtime.provider ?? makeProvider(rpc.url, rpc.tatumApiKey);
   try {
     let record;
     if (walletMode) {
@@ -1485,7 +1510,9 @@ module.exports = {
   QUICKSWAP_V2,
   USAGE,
   buildManifest,
+  isTatumRpcUrl,
   main,
+  makeProvider,
   parseConfig,
   priceChangeBpsForOneToken,
   readAssetRecord,

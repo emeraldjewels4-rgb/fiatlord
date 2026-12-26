@@ -6,9 +6,10 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { Wallet } = require('ethers');
+const { FetchRequest, Wallet } = require('ethers');
 
 const deploy = require('../deploy-metakakoon.cjs');
 
@@ -194,6 +195,112 @@ async function testMissingSecrets() {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+async function testKeylessTatumDefault() {
+  const ephemeral = Wallet.createRandom();
+  const keylessEnv = goodEnv({ DEPLOYER_PRIVATE_KEY: ephemeral.privateKey });
+  delete keylessEnv.ARBITRUM_ONE_RPC_URL;
+
+  const manifest = manifestFor(['--dry-run'], keylessEnv);
+  assert.equal(manifest.rpc.source, 'default Tatum Arbitrum gateway');
+  assert.equal(manifest.readyToBroadcast, false);
+  assert.ok(
+    manifest.blockers.some((line) => line.includes('TATUM_API_KEY') && line.includes('HTTP 402')),
+    manifest.blockers.join('; '),
+  );
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'metakakoon-keyless-'));
+  try {
+    const recordPath = path.join(tmp, 'record.json');
+    await assert.rejects(
+      deploy.main(['--broadcast', '--record', recordPath], keylessEnv),
+      (error) => {
+        assert.match(error.message, /cannot broadcast/);
+        assert.match(error.message, /TATUM_API_KEY/);
+        assert.match(error.message, /HTTP 402/);
+        assert.equal(error.message.includes('arbitrum-one-mainnet'), false);
+        return true;
+      },
+    );
+    assert.equal(fs.existsSync(recordPath), false, 'a keyless broadcast must not write a record');
+
+    const keyedEnv = { ...keylessEnv, TATUM_API_KEY: 'test-gateway-key' };
+    const ready = manifestFor(['--dry-run'], keyedEnv);
+    assert.equal(ready.readyToBroadcast, true, ready.blockers.join('; '));
+    assert.equal(JSON.stringify(ready).includes('test-gateway-key'), false);
+
+    const resolved = deploy.readRpc(deploy.parseConfig([], keyedEnv), keyedEnv);
+    assert.equal(resolved.tatumApiKey, 'test-gateway-key');
+    assert.deepEqual(resolved.blockers, []);
+
+    const custom = deploy.readRpc(deploy.parseConfig([], goodEnv()), goodEnv());
+    assert.equal(custom.url, RPC_URL);
+    assert.equal(custom.tatumApiKey, null);
+    assert.deepEqual(custom.blockers, []);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function testProviderSendsTatumKeyForDefault() {
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', (chunk) => {
+      body += chunk;
+    });
+    request.on('end', () => {
+      seen.push(request.headers);
+      const parsed = JSON.parse(body);
+      const reply = (item) => ({ jsonrpc: '2.0', id: item.id, result: '0xa4b1' });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(Array.isArray(parsed) ? parsed.map(reply) : reply(parsed)));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const localUrl = `http://127.0.0.1:${address.port}`;
+  const originalGetUrl = FetchRequest.createGetUrlFunc();
+
+  try {
+    // Send requests for the real Tatum default URL to the local test server,
+    // keeping the provider's path, headers and body unchanged.
+    FetchRequest.registerGetUrl((request, signal) => {
+      if (request.url.startsWith(deploy.TATUM_ARBITRUM_URL)) {
+        const rewritten = new FetchRequest(localUrl);
+        if (request.body !== null) rewritten.body = request.body;
+        rewritten.method = request.method;
+        for (const [key, value] of request) rewritten.setHeader(key, value);
+        return originalGetUrl(rewritten, signal);
+      }
+      return originalGetUrl(request, signal);
+    });
+
+    const env = goodEnv({
+      DEPLOYER_PRIVATE_KEY: Wallet.createRandom().privateKey,
+      TATUM_API_KEY: 'test-gateway-key',
+    });
+    delete env.ARBITRUM_ONE_RPC_URL;
+    const rpc = deploy.readRpc(deploy.parseConfig(['--dry-run'], env), env);
+    assert.equal(rpc.url, deploy.TATUM_ARBITRUM_URL);
+    assert.equal(rpc.tatumApiKey, 'test-gateway-key');
+    assert.deepEqual(rpc.blockers, []);
+
+    const provider = deploy.makeProvider(rpc.url, rpc.tatumApiKey);
+    try {
+      const network = await provider.getNetwork();
+      assert.equal(network.chainId, 42161n);
+    } finally {
+      provider.destroy();
+    }
+    assert.ok(seen.length > 0, 'the provider must send an RPC request');
+    assert.ok(seen.every((headers) => headers['x-api-key'] === 'test-gateway-key'));
+  } finally {
+    FetchRequest.registerGetUrl(originalGetUrl);
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
+}
+
 async function main() {
   await testPinnedBuildHashes();
   console.log('ok 1 - pinned build hashes are verified and a changed build fails');
@@ -203,7 +310,11 @@ async function main() {
   console.log('ok 3 - bad constructor values are reported as blockers');
   await testMissingSecrets();
   console.log('ok 4 - missing secrets block broadcast and dry-run writes no secret');
-  console.log('\n4 passed');
+  await testKeylessTatumDefault();
+  console.log('ok 5 - keyless Tatum default is blocked and a set key stays out of the manifest');
+  await testProviderSendsTatumKeyForDefault();
+  console.log('ok 6 - provider sends TATUM_API_KEY as x-api-key for the Tatum Arbitrum default');
+  console.log('\n6 passed');
 }
 
 main().then(

@@ -47,8 +47,10 @@ Every value also has a flag: `--name`, `--symbol`, `--fee-wallet`,
 deployment, add `--broadcast --record <new-path>` and set `CONFIRM_MAINNET=1`.
 `DEPLOYER_PRIVATE_KEY` is read from the environment only. The Arbitrum RPC
 defaults to `https://arbitrum-one-mainnet.gateway.tatum.io`; `ARBITRUM_ONE_RPC_URL`
-or `--rpc-url` can override it. `TATUM_API_KEY` is optional and is sent as
-`x-api-key` when set. The record never holds a key or an RPC URL.
+or `--rpc-url` can override it. `TATUM_API_KEY` is required for the Tatum
+gateway and is sent as `x-api-key`; without it the deploy stops with a clear
+blocker because the gateway returns HTTP 402. Use another RPC URL to avoid the
+key. The record never holds a key or an RPC URL.
 
 ## Mainnet preflight
 
@@ -68,7 +70,9 @@ node preflight-mainnet.cjs --chain-id 42161 --gas-units 2000000
 ```
 
 For chain `42161`, `preflight-mainnet.cjs` also uses
-`https://arbitrum-one-mainnet.gateway.tatum.io` when no RPC URL is set.
+`https://arbitrum-one-mainnet.gateway.tatum.io` when no RPC URL is set. That
+gateway needs `TATUM_API_KEY`, sent as `x-api-key`; without it the check stops
+with a clear blocker before any RPC call because the gateway returns HTTP 402.
 
 A failed check stops the run with a clear message. Errors never print the key
 or the RPC URL. Both `deploy-metakakoon.cjs --broadcast` and
@@ -96,8 +100,12 @@ owner, fee wallet, LP recipient and RPC URL also have environment variables;
 see `node launch-quickswap.cjs --help` and `--dry-run` blockers.
 
 Broadcast needs `CONFIRM_MAINNET=1`, `DEPLOYER_PRIVATE_KEY`, an RPC URL through
-`MAINNET_RPC_URLS` or `POLYGON_RPC_URL`/`BASE_RPC_URL`, and a new `--record`
-path. Before every transaction stage it runs `preflight-mainnet.cjs`. It:
+`MAINNET_RPC_URLS`, `POLYGON_RPC_URL`/`BASE_RPC_URL`, or `--rpc-url`, and a new
+`--record` path. When the selected RPC URL uses a Tatum host (ending in
+`.gateway.tatum.io`), set `TATUM_API_KEY`; the script sends it as `x-api-key`.
+A keyless Tatum URL is blocked with a clear error. The key is never written to
+the manifest or record. Before every transaction stage it runs
+`preflight-mainnet.cjs`. It:
 
 1. deploys NIGHTOWL only when the manifest says `source: deploy`;
 2. checks symbol, decimals, supply and the pinned runtime hash;
@@ -150,9 +158,11 @@ to set the pool size and starting price.
 ### Multichain status
 
 `deploy-mainnet-asset-tokens.cjs` already prepares separate ERC-20 asset tokens
-on Ethereum, Polygon, Base and Arbitrum One. For that script, put the Tatum
-Arbitrum gateway in `MAINNET_RPC_URLS` under key `"42161"`; it still needs RPC
-URLs for the other three chains. Those tokens are not bridges for native
+on Ethereum, Polygon, Base and Arbitrum One. For that script, put RPC URLs for
+all four chains in `MAINNET_RPC_URLS`. When any URL uses a Tatum RPC host
+(ending in `.gateway.tatum.io`), set `TATUM_API_KEY`; the deploy sends it as
+`x-api-key`, and a keyless Tatum URL is blocked with a clear error. The key is
+never written to the manifest or record. Those tokens are not bridges for native
 NIGHTOWL. QuickSwap V2 quoting in `chain/` covers Polygon and Base; LI.FI
 remains the cross-chain route provider for bridgeable EVM assets. The Loveriver
 Entangle chain has no smart-contract VM, so attaching native NIGHTOWL to other

@@ -22,7 +22,8 @@
 // --record path and CONFIRM_MAINNET=1. Before any transaction, the broadcast
 // path runs preflight-mainnet.cjs: it checks CONFIRM_MAINNET, the RPC chain id,
 // the deployer balance and the gas estimate. The default RPC is the Tatum
-// Arbitrum One gateway. TATUM_API_KEY is sent as the x-api-key header when set.
+// Arbitrum One gateway. TATUM_API_KEY is required for that gateway and is sent
+// as the x-api-key header; without it the deploy stops with a clear blocker.
 // No key is ever read from or written to a file by this script, and the record
 // never contains a key or an RPC URL.
 
@@ -78,7 +79,8 @@ Options:
 Required project secrets for --broadcast:
   CONFIRM_MAINNET=1           Confirms this is a real mainnet deployment.
   DEPLOYER_PRIVATE_KEY        Funded deployer key. Never pass it on the command line.
-  TATUM_API_KEY               Optional; sent as x-api-key to the default Tatum gateway.
+  TATUM_API_KEY               Required for the Tatum Arbitrum gateway; sent as
+                              x-api-key (the gateway returns HTTP 402 without it).
 
 Before any transaction, --broadcast checks CONFIRM_MAINNET, the RPC chain id,
 the deployer balance and the gas estimate. A failed check stops the deploy.
@@ -368,13 +370,25 @@ function readRpc(config, env = process.env) {
     parsedUrl = new URL(url);
   } catch {
     blockers.push(`${source} is not a valid URL`);
-    return { url: null, source, blockers };
+    return { url: null, source, tatumApiKey: null, blockers };
   }
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
     blockers.push(`${source} must use http or https`);
-    return { url: null, source, blockers };
+    return { url: null, source, tatumApiKey: null, blockers };
   }
-  return { url, source, blockers };
+
+  let tatumApiKey = null;
+  if (url.replace(/\/+$/, '') === TATUM_ARBITRUM_URL) {
+    const rawKey = env.TATUM_API_KEY ?? config.tatumApiKey;
+    if (typeof rawKey === 'string' && rawKey.trim() !== '') {
+      tatumApiKey = rawKey.trim();
+    } else {
+      blockers.push(
+        'TATUM_API_KEY is not set for the Tatum Arbitrum gateway (HTTP 402 without a key); set TATUM_API_KEY or use another RPC URL',
+      );
+    }
+  }
+  return { url, source, tatumApiKey, blockers };
 }
 
 function resolveConstructor(config, env = process.env) {
@@ -508,8 +522,9 @@ function writeJsonFile(filePath, value) {
 
 function makeProvider(rpcUrl, tatumApiKey) {
   const request = new FetchRequest(rpcUrl);
-  if (typeof tatumApiKey === 'string' && tatumApiKey.trim() !== '') {
-    request.setHeader('x-api-key', tatumApiKey.trim());
+  const key = typeof tatumApiKey === 'string' ? tatumApiKey.trim() : '';
+  if (key !== '') {
+    request.setHeader('x-api-key', key);
   }
   return new JsonRpcProvider(request, undefined, { cacheTimeout: -1 });
 }
@@ -666,7 +681,7 @@ async function main(argv = process.argv.slice(2), env = process.env, runtime = {
   if (!rpc.url) throw new Error(`cannot broadcast: ${rpc.blockers.join('; ')}`);
 
   const provider =
-    runtime.provider ?? makeProvider(rpc.url, env.TATUM_API_KEY);
+    runtime.provider ?? makeProvider(rpc.url, rpc.tatumApiKey);
   try {
     const wallet = runtime.wallet ?? deployer.wallet.connect(provider);
     return await deploy({

@@ -1,10 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const ganache = require("ganache");
-const { JsonRpcProvider, Wallet, getAddress, keccak256 } = require("ethers");
+const { FetchRequest, JsonRpcProvider, Wallet, getAddress, keccak256 } = require("ethers");
 const { compileVerified } = require("../build-asset-token.cjs");
 const {
   ASSET_SPECS,
@@ -12,7 +13,9 @@ const {
   INITIAL_SUPPLY,
   buildManifest,
   deployChain,
+  isTatumRpcUrl,
   main,
+  makeProvider,
   parseConfig,
   readDeployer,
   readRpcUrls,
@@ -254,6 +257,130 @@ test("readRpcUrls validates the secret JSON without exposing URLs", () => {
   assert.deepEqual(good.blockers, []);
   assert.equal(good.urls.size, 4);
   assert.equal(good.urls.get(1n), "https://eth.example.test");
+  assert.equal(good.tatumApiKeys.size, 0);
+});
+
+test("Tatum RPC URLs require TATUM_API_KEY and carry it per chain", () => {
+  const tatumUrls = JSON.stringify({
+    "1": "https://ethereum-mainnet.gateway.tatum.io",
+    "137": "https://polygon.example.test",
+    "8453": "https://base.example.test",
+    "42161": "https://arbitrum-one-mainnet.gateway.tatum.io/",
+  });
+
+  const missing = readRpcUrls({ MAINNET_RPC_URLS: tatumUrls });
+  assert.equal(missing.urls.size, 4);
+  assert.equal(missing.tatumApiKeys.size, 0);
+  assert.equal(missing.blockers.length, 2);
+  assert.ok(
+    missing.blockers.some(
+      (line) => line.includes("chain 1") && line.includes("TATUM_API_KEY") && line.includes("HTTP 402"),
+    ),
+    missing.blockers.join("; "),
+  );
+  assert.ok(
+    missing.blockers.some(
+      (line) => line.includes("chain 42161") && line.includes("TATUM_API_KEY") && line.includes("HTTP 402"),
+    ),
+    missing.blockers.join("; "),
+  );
+  assert.equal(missing.blockers.some((line) => line.includes("gateway.tatum.io")), false);
+
+  const blankKey = readRpcUrls({ MAINNET_RPC_URLS: tatumUrls, TATUM_API_KEY: "   " });
+  assert.equal(blankKey.blockers.length, 2);
+
+  const keyed = readRpcUrls({
+    MAINNET_RPC_URLS: tatumUrls,
+    TATUM_API_KEY: "  test-gateway-key  ",
+  });
+  assert.deepEqual(keyed.blockers, []);
+  assert.equal(keyed.tatumApiKeys.get(1n), "test-gateway-key");
+  assert.equal(keyed.tatumApiKeys.get(42161n), "test-gateway-key");
+  assert.equal(keyed.tatumApiKeys.has(137n), false);
+  assert.equal(isTatumRpcUrl("https://ethereum-mainnet.gateway.tatum.io/"), true);
+  assert.equal(isTatumRpcUrl("https://eth.example.test"), false);
+  assert.equal(isTatumRpcUrl("https://notgateway.tatum.io"), false);
+});
+
+test("the manifest blocks keyless Tatum RPC URLs and never includes the key", () => {
+  const tatumEnv = {
+    ...FULL_ENV,
+    MAINNET_RPC_URLS: JSON.stringify({
+      "1": "https://ethereum-mainnet.gateway.tatum.io",
+      "137": "https://polygon.example.test",
+      "8453": "https://base.example.test",
+      "42161": "https://arbitrum.example.test",
+    }),
+  };
+
+  const blocked = buildManifest({ env: tatumEnv, record: build.record });
+  assert.equal(blocked.readyToBroadcast, false);
+  assert.ok(
+    blocked.blockers.some(
+      (line) => line.includes("chain 1") && line.includes("TATUM_API_KEY") && line.includes("HTTP 402"),
+    ),
+    blocked.blockers.join("; "),
+  );
+  assert.equal(JSON.stringify(blocked).includes("gateway.tatum.io"), false);
+
+  const ready = buildManifest({
+    env: { ...tatumEnv, TATUM_API_KEY: "test-gateway-key" },
+    record: build.record,
+  });
+  assert.equal(ready.readyToBroadcast, true, ready.blockers.join("; "));
+  assert.deepEqual(ready.blockers, []);
+  const serialized = JSON.stringify(ready);
+  assert.equal(serialized.includes("test-gateway-key"), false);
+  assert.equal(serialized.includes("gateway.tatum.io"), false);
+});
+
+test("makeProvider sends TATUM_API_KEY as x-api-key for a Tatum RPC URL", async () => {
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      seen.push(request.headers);
+      const parsed = JSON.parse(body);
+      const reply = (item) => ({ jsonrpc: "2.0", id: item.id, result: "0xa4b1" });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(Array.isArray(parsed) ? parsed.map(reply) : reply(parsed)));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const localUrl = `http://127.0.0.1:${address.port}`;
+  const tatumUrl = "https://arbitrum-one-mainnet.gateway.tatum.io";
+  const originalGetUrl = FetchRequest.createGetUrlFunc();
+
+  try {
+    FetchRequest.registerGetUrl((request, signal) => {
+      if (request.url.startsWith(tatumUrl)) {
+        const rewritten = new FetchRequest(localUrl);
+        if (request.body !== null) rewritten.body = request.body;
+        rewritten.method = request.method;
+        for (const [key, value] of request) rewritten.setHeader(key, value);
+        return originalGetUrl(rewritten, signal);
+      }
+      return originalGetUrl(request, signal);
+    });
+
+    const provider = makeProvider(tatumUrl, "  test-gateway-key  ");
+    try {
+      const network = await provider.getNetwork();
+      assert.equal(network.chainId, 42161n);
+    } finally {
+      provider.destroy();
+    }
+    assert.ok(seen.length > 0, "the provider must send an RPC request");
+    assert.ok(seen.every((headers) => headers["x-api-key"] === "test-gateway-key"));
+  } finally {
+    FetchRequest.registerGetUrl(originalGetUrl);
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
 });
 
 test("readDeployer validates the key without echoing it", () => {

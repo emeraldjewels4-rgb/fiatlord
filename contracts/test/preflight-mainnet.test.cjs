@@ -5,10 +5,13 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const http = require("node:http");
 const ganache = require("ganache");
 const { JsonRpcProvider, Wallet } = require("ethers");
 const {
+  TATUM_ARBITRUM_URL,
   main,
+  makeProvider,
   parseConfig,
   readDeployer,
   requireConfirmMainnet,
@@ -90,20 +93,94 @@ test("resolveRpc reads the secret JSON keyed by chain id without echoing URLs", 
   assert.ok(badProtocol.blockers.some((line) => line.includes("http or https")));
 });
 
-test("Arbitrum falls back to the Tatum gateway and keeps the optional API key", () => {
-  const defaultRpc = resolveRpc(
+test("Arbitrum Tatum gateway requires TATUM_API_KEY and carries it when set", () => {
+  const keyless = resolveRpc(
     { chainId: 42161n, rpcUrl: null },
     { MAINNET_RPC_URLS: JSON.stringify({ "1": "https://eth.example" }) },
   );
-  assert.equal(defaultRpc.url, "https://arbitrum-one-mainnet.gateway.tatum.io");
-  assert.equal(defaultRpc.source, "default Tatum Arbitrum gateway");
-  assert.equal(defaultRpc.tatumApiKey, null);
-  assert.deepEqual(defaultRpc.blockers, []);
+  assert.equal(keyless.url, TATUM_ARBITRUM_URL);
+  assert.equal(keyless.source, "default Tatum Arbitrum gateway");
+  assert.equal(keyless.tatumApiKey, null);
+  assert.ok(
+    keyless.blockers.some((line) => line.includes("TATUM_API_KEY") && line.includes("HTTP 402")),
+    keyless.blockers.join("; "),
+  );
 
-  const keyed = resolveRpc({ chainId: 42161n, rpcUrl: null }, { TATUM_API_KEY: "test-gateway-key" });
-  assert.equal(keyed.url, "https://arbitrum-one-mainnet.gateway.tatum.io");
+  const keyed = resolveRpc({ chainId: 42161n, rpcUrl: null }, { TATUM_API_KEY: " test-gateway-key " });
+  assert.equal(keyed.url, TATUM_ARBITRUM_URL);
   assert.equal(keyed.tatumApiKey, "test-gateway-key");
   assert.deepEqual(keyed.blockers, []);
+
+  const explicitTatum = resolveRpc({ chainId: 42161n, rpcUrl: `${TATUM_ARBITRUM_URL}/` }, {});
+  assert.ok(explicitTatum.blockers.some((line) => line.includes("TATUM_API_KEY")));
+
+  const custom = resolveRpc({ chainId: 42161n, rpcUrl: "https://arb.example" }, {});
+  assert.equal(custom.tatumApiKey, null);
+  assert.deepEqual(custom.blockers, []);
+});
+
+test("keyless Tatum default blocks preflight before any RPC call", async () => {
+  let called = false;
+  const provider = {
+    getNetwork: async () => {
+      called = true;
+      return { chainId: 42161n };
+    },
+  };
+  await assert.rejects(
+    () =>
+      main(
+        ["--chain-id", "42161", "--gas-units", "21000"],
+        { CONFIRM_MAINNET: "1", DEPLOYER_PRIVATE_KEY: PRIVATE_KEY },
+        { provider },
+      ),
+    (error) => {
+      assert.match(error.message, /TATUM_API_KEY/);
+      assert.match(error.message, /HTTP 402/);
+      assert.equal(error.message.includes("arbitrum-one-mainnet"), false);
+      return true;
+    },
+  );
+  assert.equal(called, false, "no RPC call may happen without the gateway key");
+});
+
+test("makeProvider sends TATUM_API_KEY as x-api-key and omits it when unset", async (t) => {
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      seen.push(request.headers);
+      const parsed = JSON.parse(body);
+      const reply = (item) => ({ jsonrpc: "2.0", id: item.id, result: "0xa4b1" });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(Array.isArray(parsed) ? parsed.map(reply) : reply(parsed)));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const url = `http://127.0.0.1:${address.port}`;
+  t.after(async () => {
+    await new Promise((resolve) => server.close(() => resolve()));
+  });
+
+  const keyed = makeProvider(url, "test-gateway-key");
+  t.after(() => keyed.destroy());
+  const network = await keyed.getNetwork();
+  assert.equal(network.chainId, 42161n);
+  assert.ok(seen.length > 0);
+  assert.ok(seen.every((headers) => headers["x-api-key"] === "test-gateway-key"));
+
+  const before = seen.length;
+  const keyless = makeProvider(url, null);
+  t.after(() => keyless.destroy());
+  await keyless.getNetwork();
+  const keylessRequests = seen.slice(before);
+  assert.ok(keylessRequests.length > 0);
+  assert.ok(keylessRequests.every((headers) => headers["x-api-key"] === undefined));
 });
 
 test("readDeployer validates the key without echoing it", () => {

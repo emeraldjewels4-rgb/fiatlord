@@ -1,16 +1,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const ganache = require('ganache');
 const solc = require('solc');
-const { ContractFactory, JsonRpcProvider, Wallet, getAddress } = require('ethers');
+const { ContractFactory, FetchRequest, JsonRpcProvider, Wallet, getAddress } = require('ethers');
 const { compileVerified } = require('../build-asset-token.cjs');
 const {
   QUICKSWAP_V2,
   buildManifest,
+  isTatumRpcUrl,
   main,
+  makeProvider,
   parseConfig,
   priceChangeBpsForOneToken,
   readAssetRecord,
@@ -247,6 +250,153 @@ test('QuickSwap launch can use a NIGHTOWL address from an asset deployment recor
   assert.equal(manifest.token.address, getAddress(TOKEN));
   assert.deepEqual(manifest.requiredAddresses, []);
   assert.equal(resolveRpc({}, env, QUICKSWAP_V2[137]).url, RPC_URL);
+});
+
+test('QuickSwap RPC resolution requires TATUM_API_KEY for a Tatum URL', () => {
+  const chain = QUICKSWAP_V2[137];
+  const tatumUrl = 'https://polygon-mainnet.gateway.tatum.io';
+  const baseTatumUrl = 'https://base-mainnet.gateway.tatum.io';
+
+  const keyless = resolveRpc(
+    {},
+    { MAINNET_RPC_URLS: JSON.stringify({ 137: tatumUrl }) },
+    chain,
+  );
+  assert.equal(keyless.url, tatumUrl);
+  assert.equal(keyless.tatumApiKey, null);
+  assert.equal(keyless.blockers.length, 1);
+  assert.ok(keyless.blockers[0].includes('chain 137'), keyless.blockers[0]);
+  assert.ok(keyless.blockers[0].includes('TATUM_API_KEY'));
+  assert.ok(keyless.blockers[0].includes('HTTP 402'));
+  assert.equal(keyless.blockers[0].includes('gateway.tatum.io'), false);
+
+  const blank = resolveRpc(
+    {},
+    { MAINNET_RPC_URLS: JSON.stringify({ 137: tatumUrl }), TATUM_API_KEY: '   ' },
+    chain,
+  );
+  assert.equal(blank.tatumApiKey, null);
+  assert.ok(blank.blockers.some((line) => line.includes('TATUM_API_KEY')));
+
+  const keyed = resolveRpc(
+    {},
+    { MAINNET_RPC_URLS: JSON.stringify({ 137: tatumUrl }), TATUM_API_KEY: '  test-gateway-key  ' },
+    chain,
+  );
+  assert.deepEqual(keyed.blockers, []);
+  assert.equal(keyed.tatumApiKey, 'test-gateway-key');
+
+  const direct = resolveRpc(
+    {},
+    { POLYGON_RPC_URL: `${tatumUrl}/`, TATUM_API_KEY: 'test-gateway-key' },
+    chain,
+  );
+  assert.deepEqual(direct.blockers, []);
+  assert.equal(direct.tatumApiKey, 'test-gateway-key');
+
+  const flag = resolveRpc({ rpcUrl: tatumUrl }, {}, chain);
+  assert.equal(flag.tatumApiKey, null);
+  assert.ok(flag.blockers.some((line) => line.includes('chain 137') && line.includes('TATUM_API_KEY')));
+
+  const custom = resolveRpc(
+    {},
+    { POLYGON_RPC_URL: RPC_URL, TATUM_API_KEY: 'unused-key' },
+    chain,
+  );
+  assert.deepEqual(custom.blockers, []);
+  assert.equal(custom.tatumApiKey, null);
+
+  const base = resolveRpc(
+    {},
+    { BASE_RPC_URL: baseTatumUrl, TATUM_API_KEY: 'test-gateway-key' },
+    QUICKSWAP_V2[8453],
+  );
+  assert.deepEqual(base.blockers, []);
+  assert.equal(base.tatumApiKey, 'test-gateway-key');
+  assert.equal(isTatumRpcUrl(tatumUrl), true);
+  assert.equal(isTatumRpcUrl(RPC_URL), false);
+  assert.equal(isTatumRpcUrl('https://notgateway.tatum.io'), false);
+});
+
+test('QuickSwap manifest blocks a keyless Tatum RPC URL and never leaks the key', () => {
+  const chain = QUICKSWAP_V2[137];
+  const tatumUrl = 'https://polygon-mainnet.gateway.tatum.io';
+  const tatumEnv = {
+    ...FULL_ENV,
+    MAINNET_RPC_URLS: JSON.stringify({ 137: tatumUrl, 8453: 'https://base.example.test' }),
+  };
+
+  const blocked = buildManifest({ chain, config: {}, env: tatumEnv, build });
+  assert.equal(blocked.readyToBroadcast, false);
+  assert.ok(
+    blocked.blockers.some(
+      (line) => line.includes('chain 137') && line.includes('TATUM_API_KEY') && line.includes('HTTP 402'),
+    ),
+    blocked.blockers.join('; '),
+  );
+  assert.ok(blocked.requiredSecrets.includes('TATUM_API_KEY'));
+  assert.equal(JSON.stringify(blocked).includes('gateway.tatum.io'), false);
+
+  const ready = buildManifest({
+    chain,
+    config: {},
+    env: { ...tatumEnv, TATUM_API_KEY: 'test-gateway-key' },
+    build,
+  });
+  assert.equal(ready.readyToBroadcast, true, ready.blockers.join('; '));
+  assert.deepEqual(ready.blockers, []);
+  const serialized = JSON.stringify(ready);
+  assert.equal(serialized.includes('test-gateway-key'), false);
+  assert.equal(serialized.includes('gateway.tatum.io'), false);
+});
+
+test('makeProvider sends TATUM_API_KEY as x-api-key for a Tatum RPC URL', async () => {
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', (chunk) => {
+      body += chunk;
+    });
+    request.on('end', () => {
+      seen.push(request.headers);
+      const parsed = JSON.parse(body);
+      const reply = (item) => ({ jsonrpc: '2.0', id: item.id, result: '0x89' });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(Array.isArray(parsed) ? parsed.map(reply) : reply(parsed)));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const localUrl = `http://127.0.0.1:${address.port}`;
+  const tatumUrl = 'https://polygon-mainnet.gateway.tatum.io';
+  const originalGetUrl = FetchRequest.createGetUrlFunc();
+
+  try {
+    FetchRequest.registerGetUrl((request, signal) => {
+      if (request.url.startsWith(tatumUrl)) {
+        const rewritten = new FetchRequest(localUrl);
+        if (request.body !== null) rewritten.body = request.body;
+        rewritten.method = request.method;
+        for (const [key, value] of request) rewritten.setHeader(key, value);
+        return originalGetUrl(rewritten, signal);
+      }
+      return originalGetUrl(request, signal);
+    });
+
+    const provider = makeProvider(tatumUrl, '  test-gateway-key  ');
+    try {
+      const network = await provider.getNetwork();
+      assert.equal(network.chainId, 137n);
+    } finally {
+      provider.destroy();
+    }
+    assert.ok(seen.length > 0, 'the provider must send an RPC request');
+    assert.ok(seen.every((headers) => headers['x-api-key'] === 'test-gateway-key'));
+  } finally {
+    FetchRequest.registerGetUrl(originalGetUrl);
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
 });
 
 test('parseConfig accepts guarded launch options and rejects unsafe input', () => {

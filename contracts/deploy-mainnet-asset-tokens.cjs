@@ -11,6 +11,7 @@
 //   CONFIRM_MAINNET=1          Confirms this is a real mainnet deployment.
 //   DEPLOYER_PRIVATE_KEY       Project secret. Never pass it on the command line.
 //   MAINNET_RPC_URLS           Project secret JSON keyed by chain id.
+//   TATUM_API_KEY              Required when a Tatum RPC host is used; sent as x-api-key.
 //   ASSET_TOKEN_OWNER          Shared owner address, or --owner.
 //   ASSET_TOKEN_FEE_WALLET     Shared fee wallet address, or --fee-wallet.
 //
@@ -31,6 +32,7 @@ const path = require("node:path");
 const {
   Contract,
   ContractFactory,
+  FetchRequest,
   JsonRpcProvider,
   Wallet,
   getAddress,
@@ -88,6 +90,8 @@ Required project secrets for --broadcast:
   CONFIRM_MAINNET=1           Confirms this is a real mainnet deployment.
   DEPLOYER_PRIVATE_KEY        Funded deployer key. Do not pass it on the command line.
   MAINNET_RPC_URLS            JSON keyed by chain id: {"1":"https://...","137":"...","8453":"...","42161":"..."}
+  TATUM_API_KEY               Required when any RPC URL uses a Tatum host; sent as
+                              x-api-key (Tatum returns HTTP 402 without it).
 
 Before any transaction on each chain, --broadcast checks CONFIRM_MAINNET, the
 RPC chain id, the deployer balance and the gas estimate. A failed check stops
@@ -226,20 +230,34 @@ function readDeployer(env) {
   }
 }
 
+function isTatumRpcUrl(raw) {
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === "gateway.tatum.io" || host.endsWith(".gateway.tatum.io");
+  } catch {
+    return false;
+  }
+}
+
 function readRpcUrls(env) {
   const raw = env.MAINNET_RPC_URLS;
   const urls = new Map();
+  const tatumApiKeys = new Map();
   if (typeof raw !== "string" || raw.trim() === "") {
-    return { urls, blockers: ["MAINNET_RPC_URLS is not set"] };
+    return { urls, tatumApiKeys, blockers: ["MAINNET_RPC_URLS is not set"] };
   }
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { urls, blockers: ["MAINNET_RPC_URLS is not valid JSON"] };
+    return { urls, tatumApiKeys, blockers: ["MAINNET_RPC_URLS is not valid JSON"] };
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { urls, blockers: ["MAINNET_RPC_URLS must be a JSON object keyed by chain id"] };
+    return {
+      urls,
+      tatumApiKeys,
+      blockers: ["MAINNET_RPC_URLS must be a JSON object keyed by chain id"],
+    };
   }
 
   const blockers = [];
@@ -262,8 +280,18 @@ function readRpcUrls(env) {
       continue;
     }
     urls.set(chain.chainId, value.trim());
+    if (isTatumRpcUrl(value.trim())) {
+      const rawKey = env.TATUM_API_KEY;
+      if (typeof rawKey !== "string" || rawKey.trim() === "") {
+        blockers.push(
+          `TATUM_API_KEY is not set for the Tatum RPC URL on chain ${key} (HTTP 402 without a key); set TATUM_API_KEY or use another RPC URL`,
+        );
+      } else {
+        tatumApiKeys.set(chain.chainId, rawKey.trim());
+      }
+    }
   }
-  return { urls, blockers };
+  return { urls, tatumApiKeys, blockers };
 }
 
 function resolveAddressInput(raw, envName, flagName, blockers) {
@@ -401,6 +429,15 @@ function safeErrorMessage(error) {
       ? String(error.message)
       : String(error);
   return text.replace(/https?:\/\/[^\s)"']+/g, "<rpc>");
+}
+
+function makeProvider(rpcUrl, tatumApiKey = null) {
+  const request = new FetchRequest(rpcUrl);
+  const key = typeof tatumApiKey === "string" ? tatumApiKey.trim() : "";
+  if (key !== "") {
+    request.setHeader("x-api-key", key);
+  }
+  return new JsonRpcProvider(request, undefined, { cacheTimeout: -1 });
 }
 
 async function deployChain({
@@ -602,9 +639,10 @@ async function main(argv = process.argv.slice(2), env = process.env, runtime = {
   };
 
   for (const chain of CHAIN_SPECS) {
-    const provider = new JsonRpcProvider(rpc.urls.get(chain.chainId), undefined, {
-      cacheTimeout: -1,
-    });
+    const provider = makeProvider(
+      rpc.urls.get(chain.chainId),
+      rpc.tatumApiKeys.get(chain.chainId) ?? null,
+    );
     try {
       console.log(`chain ${chain.chainId} (${chain.name}) deployment starting`);
       await deployChain({
@@ -656,7 +694,9 @@ module.exports = {
   constructorArgs,
   deployChain,
   expectedTotalSupply,
+  isTatumRpcUrl,
   main,
+  makeProvider,
   nonZeroAddress,
   parseConfig,
   readDeployer,

@@ -48,7 +48,8 @@ Options:
 Required environment:
   CONFIRM_MAINNET=1           Must be exactly 1 or the check refuses to run
   DEPLOYER_PRIVATE_KEY        Funded deployer key; read from env only
-  TATUM_API_KEY               Optional; sent as x-api-key with the Tatum gateway
+  TATUM_API_KEY               Required for the Tatum Arbitrum gateway; sent as
+                              x-api-key (the gateway returns HTTP 402 without it)
 `;
 
 function requireConfirmMainnet(env = process.env) {
@@ -178,9 +179,6 @@ function resolveRpc(config, env = process.env) {
   if (url === null && chainKey === "42161") {
     url = TATUM_ARBITRUM_URL;
     source = "default Tatum Arbitrum gateway";
-    if (typeof env.TATUM_API_KEY === "string" && env.TATUM_API_KEY.trim() !== "") {
-      tatumApiKey = env.TATUM_API_KEY.trim();
-    }
   }
 
   if (url === null) {
@@ -205,13 +203,26 @@ function resolveRpc(config, env = process.env) {
     blockers.push(`${source} must use http or https`);
     return { url: null, source, tatumApiKey: null, blockers };
   }
+
+  const isTatumArbitrumGateway =
+    chainKey === "42161" && url.replace(/\/+$/, "") === TATUM_ARBITRUM_URL;
+  if (isTatumArbitrumGateway) {
+    if (typeof env.TATUM_API_KEY === "string" && env.TATUM_API_KEY.trim() !== "") {
+      tatumApiKey = env.TATUM_API_KEY.trim();
+    } else {
+      blockers.push(
+        "TATUM_API_KEY is not set for the Tatum Arbitrum gateway (HTTP 402 without a key); set TATUM_API_KEY or use another RPC URL",
+      );
+    }
+  }
   return { url, source, tatumApiKey, blockers };
 }
 
 function makeProvider(rpcUrl, tatumApiKey = null) {
   const request = new FetchRequest(rpcUrl);
-  if (typeof tatumApiKey === "string" && tatumApiKey !== "") {
-    request.setHeader("x-api-key", tatumApiKey);
+  const key = typeof tatumApiKey === "string" ? tatumApiKey.trim() : "";
+  if (key !== "") {
+    request.setHeader("x-api-key", key);
   }
   return new JsonRpcProvider(request, undefined, { cacheTimeout: -1 });
 }
