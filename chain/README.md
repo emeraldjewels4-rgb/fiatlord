@@ -60,6 +60,7 @@ repositories. Treat every external response as untrusted data.
 - `monero.ts` — `MoneroDaemonClient`, `createMoneroDaemonClient` (read-only Monero daemon RPC, CLI only)
 - `dogecoin.ts` — `DogecoinClient`, `createDogecoinClient` (read-only Dogecoin JSON-RPC, CLI only)
 - `bitcoin.ts` — `BitcoinClient`, `createBitcoinClient` (read-only Bitcoin JSON-RPC, CLI only)
+- `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin Electrum protocol over the Electrs gateway; module only)
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bisq, p2pool, Monero and Blink; CLI only)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
 - `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
@@ -195,6 +196,48 @@ answers HTTP 404 with code `liquidity_wallets_unavailable` and names the path.
 
 The Polygon QuickSwap launch script can add liquidity from these wallets with
 `--liquidity-wallet-dir`; see [`contracts/README.md`](../contracts/README.md).
+
+### Fund the native liquidity addresses
+
+`scripts/fund-liquidity-wallets.mjs` sends 999,999,999 NIGHTOWL from each of
+the five genesis wallets (`wallet-00001.json` through `wallet-00005.json`) to
+one of the five `nightowlAddress` entries in the liquidity wallet list. Each
+source pays its own network fee, so it must hold the amount plus fees. The
+public explorer API is read-only; point `--node` at a writable node API for a
+broadcast, and use the public API only with `--verify`.
+
+Dry run is the default. It checks the files and prints the plan without
+contacting a node or writing a record:
+
+```bash
+node scripts/fund-liquidity-wallets.mjs
+```
+
+Check the five live balances without sending anything (works against the
+public read-only explorer):
+
+```bash
+node scripts/fund-liquidity-wallets.mjs --verify \
+  --node https://loveriver.93-127-143-110.sslip.io/explorer
+```
+
+Broadcast through a writable node. This needs `CONFIRM_FUNDING=1` in the
+environment and a **new** `--record` path. Keep secrets out of shell history
+and files; the record contains public addresses, hashes and balances only.
+
+```bash
+CONFIRM_FUNDING=1 node scripts/fund-liquidity-wallets.mjs \
+  --broadcast --record /tmp/nightowl-liquidity-funding.json \
+  --node http://127.0.0.1:8545
+```
+
+The script refuses to broadcast when the node chain id differs from the
+config, when any target already has a nonzero NIGHTOWL balance, when a source
+cannot cover the amount plus fees, when a source wallet is not a genesis
+allocation or is readable by group/others, when the record already exists, or
+when the node rejects writes (such as the public explorer's HTML 404). It signs
+one transfer per source wallet, waits for confirmation (default 120 seconds),
+then checks every target balance and source debit before it reports success.
 
 ### EVM JSON-RPC (wallets)
 
@@ -512,8 +555,17 @@ node src/cli.ts bitcoin height
 | `mempool` | `getmempoolinfo` |
 
 `--bitcoin-url` overrides the root for one command. The client sends only the
-methods in the table. It uses the JSON-RPC root; the REST and Electrs endpoints
-are not used.
+methods in the table. It uses the Bitcoin JSON-RPC root; the REST and Electrs
+endpoints do not answer these methods.
+
+The separate Electrum client in `src/electrs.ts` speaks Electrum methods, not
+Bitcoin JSON-RPC. Its default endpoint is
+`https://bitcoin-mainnet.gateway.tatum.io`.
+
+`BITCOIN_RPC_URL` is shared by both Bitcoin clients: the Bitcoin JSON-RPC client
+and the Electrum client in `src/electrs.ts`. Point it to an endpoint that matches
+the client in use. The clients use different request formats, so an endpoint for
+one client can fail for the other.
 
 ## Unified data hub (read-only)
 
@@ -923,8 +975,11 @@ sudo -u loveriver-entangle env \
   node /opt/loveriver-entangle/chain/src/cli.ts fee-wallet new --asset NIGHTOWL
 ```
 
-Set `CHAIN_FEE_BURN_EVM_RPC` in `/etc/loveriver-entangle.env` when EVM fee
-wallets exist; NIGHTOWL-only installs can leave it blank.
+Set `CHAIN_FEE_BURN_EVM_RPC` in `/etc/loveriver-entangle.env` to an EVM JSON-RPC
+endpoint when EVM fee wallets exist. The bootstrap and env example default to
+the Robinhood EVM gateway, `https://robinhood-mainnet.gateway.tatum.io`.
+NIGHTOWL-only installs can leave it blank. Do not use the Bitcoin JSON-RPC
+gateway here: it does not accept EVM calls.
 
 NIGHTOWL and EVM wallets can be created and burned by this project. BTC and AUD
 cannot: there is no Bitcoin transaction signer and no fiat custody here. Their

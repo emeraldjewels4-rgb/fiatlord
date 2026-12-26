@@ -114,7 +114,7 @@ also always passes `-OpenFirewall` and uses the packaged local chain source.
 | `-Peers` | empty | Comma-separated `host:port` seed peers |
 | `-FeeWalletKey` | empty | Path to `nightowl.json` for the fee wallet |
 | `-FeeBurnTask` | off | Add the monthly fee-wallet burn task |
-| `-FeeBurnEvmRpc` | Tatum endpoint | EVM endpoint for EVM fee-wallet burns |
+| `-FeeBurnEvmRpc` | `https://robinhood-mainnet.gateway.tatum.io` | EVM JSON-RPC endpoint for EVM fee-wallet burns |
 | `-BackupTask` | off | Add the daily encrypted backup task and restore check |
 | `-BackupDir` | `C:\ProgramData\loveriver-entangle-backups` | Folder for encrypted backups; must be outside `-DataDir` |
 | `-BackupKeep` | `14` | Number of daily backups to keep (1-3650) |

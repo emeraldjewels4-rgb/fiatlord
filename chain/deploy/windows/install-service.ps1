@@ -57,8 +57,9 @@
   The burn deletes each fee-wallet key after a confirmed transfer.
 
 .PARAMETER FeeBurnEvmRpc
-  EVM JSON-RPC endpoint for EVM fee-wallet burns. The default matches the Linux
-  timer. It is used only with -FeeBurnTask.
+  EVM JSON-RPC endpoint for EVM fee-wallet burns. Defaults to the Robinhood EVM
+  gateway (https://robinhood-mainnet.gateway.tatum.io). The Bitcoin JSON-RPC
+  gateway does not accept EVM calls. It is used only with -FeeBurnTask.
 
 .PARAMETER BackupTask
   Add a daily task that writes an encrypted backup of the data folder to
