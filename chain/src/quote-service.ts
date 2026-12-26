@@ -27,9 +27,9 @@ import {
 import type { FiatRules } from "./fiat.ts";
 import type { FetchLike } from "./fetch.ts";
 import type { Logger } from "./log.ts";
-import { FallbackAggregator } from "./aggregators.ts";
+import { FanoutAggregator } from "./aggregators.ts";
 import { isSendableTransaction, LifiClient } from "./lifi.ts";
-import type { Aggregator, AggregatorQuote } from "./lifi.ts";
+import type { Aggregator, AggregatorFanout, AggregatorQuote, AggregatorRequest } from "./lifi.ts";
 import { fiatPriceSource } from "./prices.ts";
 import type { PriceSource } from "./prices.ts";
 import type { QuoteMetrics } from "./quote-metrics.ts";
@@ -135,7 +135,7 @@ export interface QuoteServiceOptions {
 
 export interface CreateQuoteServiceOptions {
   aggregator?: Aggregator | null;
-  /** Ordered route providers; used only when `aggregator` is not supplied. */
+  /** Route providers; all are queried for each quote when `aggregator` is not supplied. */
   aggregators?: readonly Aggregator[];
   prices?: PriceSource;
   fetchImpl?: FetchLike;
@@ -311,38 +311,47 @@ export class QuoteService {
         error: errorMessage(error),
       }));
 
-    const aggregatorPromise =
-      wantsAggregator && request.fromAddress && this.aggregator
-        ? this.aggregator
-            .quote({
-              fromChain: request.from.chain,
-              toChain: request.to.chain,
-              fromChainId: chainIdOf(request.from.chain, this.chainKeys) ?? undefined,
-              toChainId: chainIdOf(request.to.chain, this.chainKeys) ?? undefined,
-              fromToken: request.from.token,
-              toToken: request.to.token,
-              fromSymbol: request.from.symbol,
-              toSymbol: request.to.symbol,
-              fromDecimals: request.from.decimals,
-              toDecimals: request.to.decimals,
-              fromAmount: request.amount,
-              fromAddress: request.fromAddress,
-              toAddress: request.toAddress,
-              slippage: request.slippage,
-              ...(serviceFee
-                ? {
-                    fee: {
-                      asset: serviceFee.asset,
-                      amount: BigInt(serviceFee.amount),
-                      wallet: serviceFee.wallet,
-                      bps: serviceFee.bps,
-                    },
-                  }
-                : {}),
-            }, options)
-            .then((quote) => ({ quote, error: null as string | null }))
-            .catch((error: unknown) => ({ quote: null, error: errorMessage(error) }))
-        : Promise.resolve({ quote: null, error: null as string | null });
+    const aggregator = wantsAggregator ? this.aggregator : null;
+    let aggregatorPromise: Promise<AggregatorFanout>;
+    if (aggregator && request.fromAddress) {
+      const aggregatorRequest: AggregatorRequest = {
+        fromChain: request.from.chain,
+        toChain: request.to.chain,
+        fromChainId: chainIdOf(request.from.chain, this.chainKeys) ?? undefined,
+        toChainId: chainIdOf(request.to.chain, this.chainKeys) ?? undefined,
+        fromToken: request.from.token,
+        toToken: request.to.token,
+        fromSymbol: request.from.symbol,
+        toSymbol: request.to.symbol,
+        fromDecimals: request.from.decimals,
+        toDecimals: request.to.decimals,
+        fromAmount: request.amount,
+        fromAddress: request.fromAddress,
+        toAddress: request.toAddress,
+        slippage: request.slippage,
+        ...(serviceFee
+          ? {
+              fee: {
+                asset: serviceFee.asset,
+                amount: BigInt(serviceFee.amount),
+                wallet: serviceFee.wallet,
+                bps: serviceFee.bps,
+              },
+            }
+          : {}),
+      };
+      aggregatorPromise = (aggregator.quoteAll
+        ? aggregator.quoteAll(aggregatorRequest, options)
+        : aggregator.quote(aggregatorRequest, options).then(
+            (quote) => ({ quotes: [quote], failures: [] as string[] }),
+          )
+      ).catch((error: unknown): AggregatorFanout => ({
+        quotes: [],
+        failures: [`${aggregator.source}: ${errorMessage(error)}`],
+      }));
+    } else {
+      aggregatorPromise = Promise.resolve({ quotes: [], failures: [] });
+    }
 
     const priceResult = await pricePromise;
     const aggregatorResult = await aggregatorPromise;
@@ -357,9 +366,11 @@ export class QuoteService {
       this.metrics?.record("price_failure");
       reasons.push(`prices: ${priceResult.error}`);
     }
-    if (aggregatorResult.error) {
+    if (aggregatorResult.failures.length > 0) {
       this.metrics?.record("aggregator_failure");
-      reasons.push(`aggregator: ${aggregatorResult.error}`);
+      for (const failure of aggregatorResult.failures) {
+        reasons.push(`aggregator: ${failure}`);
+      }
     }
     // A success still has to disclose what failed: an aggregator outage or a
     // dead price feed changes how much of the answer could be checked.
@@ -372,13 +383,14 @@ export class QuoteService {
       }
     }
     if (priceResult.error) warnings.push(`prices: ${priceResult.error}`);
-    if (aggregatorResult.error) warnings.push(`aggregator: ${aggregatorResult.error}`);
+    for (const failure of aggregatorResult.failures) {
+      warnings.push(`aggregator: ${failure}`);
+    }
     if (wantsAggregator && !request.fromAddress) {
       warnings.push("fromAddress is required for an aggregator quote");
     }
 
-    if (aggregatorResult.quote) {
-      const quote = aggregatorResult.quote;
+    for (const quote of aggregatorResult.quotes) {
       const problems = routeMismatch(request, quote, this.chainKeys);
       if (problems.length > 0) {
         throw new ChainError(`request does not match the route: ${problems.join("; ")}`, "bad_request");
@@ -643,7 +655,7 @@ function defaultAggregator(
         ]
       : []),
   ];
-  return providers.length === 1 ? providers[0]! : new FallbackAggregator(providers);
+  return providers.length === 1 ? providers[0]! : new FanoutAggregator(providers);
 }
 
 /**
@@ -674,7 +686,7 @@ export function createQuoteService(
   if (options.aggregator !== undefined) {
     aggregator = options.aggregator;
   } else if (options.aggregators && options.aggregators.length > 0) {
-    aggregator = new FallbackAggregator(options.aggregators);
+    aggregator = new FanoutAggregator(options.aggregators);
   } else {
     aggregator = defaultAggregator(fiat, options);
     warnLifiIntegratorMissing(fiat, options);

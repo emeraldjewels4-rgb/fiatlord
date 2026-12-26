@@ -395,3 +395,61 @@ test("a disabled Velora fallback does not make a second provider call", async ()
   assert.equal(outcome.ok, false);
   assert.deepEqual(calls, ["/v1/quote"]);
 });
+
+
+test("the default desk queries LI.FI and Velora together and returns both routes", async () => {
+  const calls: string[] = [];
+  const fiat = { ...defaultConfig().fiat, enabled: true };
+  const request: QuoteRequest = {
+    from: { symbol: "USDC", chain: 1, token: USDC, decimals: 6 },
+    to: { symbol: "ETH", chain: 1, token: ETH, decimals: 18 },
+    amount: 10_000_000n,
+    fromAddress: SENDER,
+    toAddress: RECIPIENT,
+  };
+  const service = createQuoteService(fiat, {
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      calls.push(url.pathname);
+      if (url.pathname === "/v1/quote") {
+        return new Response(
+          JSON.stringify({
+            type: "lifi",
+            id: "lifi-1",
+            tool: "uniswap",
+            action: {
+              fromToken: { address: USDC, chainId: 1, symbol: "USDC", decimals: 6 },
+              toToken: { address: ETH, chainId: 1, symbol: "ETH", decimals: 18 },
+              toAddress: RECIPIENT,
+            },
+            estimate: {
+              toAmount: "2000000000000000",
+              toAmountMin: "1990000000000000",
+              executionDuration: 30,
+              approvalAddress: PROXY,
+              feeCosts: [{ amountUSD: "0.5" }],
+              gasCosts: [{ amountUSD: "0.25" }],
+            },
+            transactionRequest: { to: ROUTER, data: "0xdeadbeef" },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/swap") {
+        return new Response(JSON.stringify(swapResponse()), { status: 200 });
+      }
+      throw new Error(`unexpected ${url}`);
+    },
+    prices: async () => new Map(),
+    now: () => 1_000,
+  });
+
+  const outcome = await service.quote(request);
+
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.deepEqual([...calls].sort(), ["/swap", "/v1/quote"]);
+  assert.deepEqual(outcome.quotes.map((quote) => quote.source), ["velora", "lifi"]);
+  assert.equal(outcome.best.source, "velora");
+  assert.equal(outcome.bestExecutable?.source, "velora");
+});

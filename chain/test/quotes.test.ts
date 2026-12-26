@@ -5,7 +5,7 @@ import type { FiatPriceBook, FiatRules } from "../src/fiat.ts";
 import type { Aggregator, AggregatorQuote } from "../src/lifi.ts";
 import { fiatPriceSource } from "../src/prices.ts";
 import { parseQuoteQuery } from "../src/quote-request.ts";
-import { QuoteService } from "../src/quote-service.ts";
+import { QuoteService, createQuoteService } from "../src/quote-service.ts";
 import type { QuoteRequest } from "../src/quote-service.ts";
 
 const NOW = 1_000_000;
@@ -1275,4 +1275,38 @@ test("a failed venue is reported as a warning, not hidden", async () => {
   if (!outcome.ok) return;
   assert.deepEqual(outcome.warnings, ["coinspot: price feed returned HTTP 503"]);
   assert.deepEqual(outcome.priceSources, ["kraken"]);
+});
+
+
+test("every configured swap provider is queried and every route is ranked", async () => {
+  const asked: string[] = [];
+  const provider = (source: string, amountOut: bigint): Aggregator => ({
+    source,
+    async quote(): Promise<AggregatorQuote> {
+      asked.push(source);
+      return lifiQuote({
+        source,
+        id: `${source}-1`,
+        tool: `${source}-tool`,
+        toAmount: amountOut,
+        toAmountMin: (amountOut * 99n) / 100n,
+      });
+    },
+  });
+  const service = createQuoteService(
+    { ...defaultConfig().fiat, enabled: true, veloraUrl: null },
+    {
+      aggregators: [provider("lifi", 10n ** 18n), provider("velora", 2n * 10n ** 18n)],
+      prices: async () => new Map(),
+      now: () => NOW,
+    },
+  );
+  const outcome = await service.quote(USDC_TO_ETH);
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.deepEqual(asked, ["lifi", "velora"]);
+  assert.deepEqual(outcome.quotes.map((quote) => quote.source), ["velora", "lifi"]);
+  assert.equal(outcome.best.source, "velora");
+  assert.equal(outcome.bestExecutable?.source, "velora");
+  assert.equal(outcome.quotes.length, 2);
 });

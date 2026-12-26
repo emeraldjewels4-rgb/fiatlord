@@ -139,6 +139,7 @@ async function writeQuoteConfig(directory: string, upstream: string): Promise<st
             },
           ],
           aggregatorUrl: upstream,
+          veloraUrl: null,
         },
       },
       null,

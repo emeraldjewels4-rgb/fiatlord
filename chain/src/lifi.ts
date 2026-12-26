@@ -82,12 +82,22 @@ export interface AggregatorQuote {
   serviceFee?: AggregatorFee;
 }
 
+export interface AggregatorFanout {
+  quotes: AggregatorQuote[];
+  failures: string[];
+}
+
 export interface Aggregator {
   readonly source: string;
   quote(
     request: AggregatorRequest,
     options?: { signal?: AbortSignal },
   ): Promise<AggregatorQuote>;
+  /** Query every upstream and return all routes; used by fan-out providers. */
+  quoteAll?(
+    request: AggregatorRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<AggregatorFanout>;
 }
 
 export interface LifiOptions {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FallbackAggregator } from "../src/aggregators.ts";
+import { FanoutAggregator } from "../src/aggregators.ts";
 import { ChainError } from "../src/errors.ts";
 import type { Aggregator, AggregatorQuote, AggregatorRequest } from "../src/lifi.ts";
 
@@ -46,8 +46,29 @@ function quote(source: string): AggregatorQuote {
   };
 }
 
-test("the first aggregator that answers wins", async () => {
-  const fallback = new FallbackAggregator([
+test("every aggregator is queried and every route is returned", async () => {
+  const asked: string[] = [];
+  const provider = (source: string, outcome: AggregatorQuote | Error): Aggregator => ({
+    source,
+    async quote(): Promise<AggregatorQuote> {
+      asked.push(source);
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    },
+  });
+  const fanout = new FanoutAggregator([
+    provider("down", new Error("HTTP 503")),
+    provider("backup", quote("backup")),
+    provider("velora", quote("velora")),
+  ]);
+  const result = await fanout.quoteAll(REQUEST);
+  assert.deepEqual(asked, ["down", "backup", "velora"]);
+  assert.deepEqual(result.quotes.map((item) => item.source), ["backup", "velora"]);
+  assert.deepEqual(result.failures, ["down: HTTP 503"]);
+});
+
+test("single-quote callers still get an executable route first", async () => {
+  const fallback = new FanoutAggregator([
     fake("down", new Error("HTTP 503")),
     fake("backup", quote("backup")),
     fake("never", quote("never")),
@@ -56,7 +77,7 @@ test("the first aggregator that answers wins", async () => {
 });
 
 test("an indicative quote does not stop a later executable route", async () => {
-  const fallback = new FallbackAggregator([
+  const fallback = new FanoutAggregator([
     fake("indicative", { ...quote("indicative"), transactionRequest: null }),
     fake("executable", quote("executable")),
   ]);
@@ -80,7 +101,7 @@ test("a fee-unaware provider is retried without the fee as a non-sendable refere
     bps: 10,
   };
 
-  const result = await new FallbackAggregator([provider]).quote({ ...REQUEST, fee });
+  const result = await new FanoutAggregator([provider]).quote({ ...REQUEST, fee });
 
   assert.deepEqual(seen, [fee.amount, undefined]);
   assert.equal(result.source, "velora");
@@ -105,7 +126,7 @@ test("a fee-compliant executable route outranks a fee-less reference", async () 
     },
   };
 
-  const result = await new FallbackAggregator([provider, fake("lifi", compliant)]).quote({
+  const result = await new FanoutAggregator([provider, fake("lifi", compliant)]).quote({
     ...REQUEST,
     fee: compliant.serviceFee,
   });
@@ -115,7 +136,7 @@ test("a fee-compliant executable route outranks a fee-less reference", async () 
 });
 
 test("a total aggregator outage names every provider", async () => {
-  const fallback = new FallbackAggregator([
+  const fallback = new FanoutAggregator([
     fake("one", new Error("timeout")),
     fake("two", new Error("bad route")),
   ]);
@@ -125,6 +146,6 @@ test("a total aggregator outage names every provider", async () => {
   );
 });
 
-test("a fallback aggregator needs at least one provider", () => {
-  assert.throws(() => new FallbackAggregator([]), /at least one aggregator/);
+test("a fan-out aggregator needs at least one provider", () => {
+  assert.throws(() => new FanoutAggregator([]), /at least one aggregator/);
 });

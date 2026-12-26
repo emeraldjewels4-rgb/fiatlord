@@ -72,8 +72,8 @@ repositories. Treat every external response as untrusted data.
 - `btcmarkets.ts` — `fetchBtcMarketsPrices` (BTC Markets AUD market list and bulk tickers)
 - `independentreserve.ts` — `fetchIndependentReservePrices` (targeted Independent Reserve AUD summaries)
 - `lifi.ts` — `LifiClient`, aggregator request/quote types, single-flight and short quote cache
-- `velora.ts` — `VeloraClient` (formerly ParaSwap Market API), independent same-chain route fallback
-- `aggregators.ts` — `FallbackAggregator` for an ordered route-provider list
+- `velora.ts` — `VeloraClient` (formerly ParaSwap Market API), independent same-chain route provider
+- `aggregators.ts` — `FanoutAggregator` that queries every configured route provider in parallel
 - `quote-service.ts` — `QuoteService`, `createQuoteService` and quote outcome types
 - `quote-request.ts` — `AssetRef`, `QuoteRequest`, `parseQuoteQuery`, `validateQuoteRequest`, `assetIdentity`, `chainIdOf` and `NATIVE_TOKEN_ADDRESS`
 - `quote-guard.ts` — `QuoteGuard` (per-client rate, concurrency, deadline and URL caps)
@@ -642,12 +642,13 @@ human.
 ## Fiat quotes (AUD)
 
 The node can quote a trade instead of only serving chain data. One request is
-priced against every venue it has: LI.FI for an executable on-chain route,
-Velora as an independent same-chain executable fallback, and a live AUD book
-merged from the venues in `fiat.venues` for a fiat reference, including
-BTC. LI.FI is the only cross-chain provider; if it is unavailable, a
-cross-chain request returns no executable route rather than pretending the
-same-chain fallback can bridge. The rules are fixed and visible in the answer:
+priced against every venue it has: every configured swap provider (LI.FI, its
+configured mirrors, and Velora) for an executable on-chain route, and a live
+AUD book merged from the venues in `fiat.venues` for a fiat reference,
+including BTC. Each provider is queried together and every route is returned.
+LI.FI is the only cross-chain provider; if it is unavailable, a cross-chain
+request returns no executable route rather than pretending the same-chain
+providers can bridge. The rules are fixed and visible in the answer:
 
 - **Base AUD.** Every price is AUD per unit; no FX lookup is hidden in a quote.
 - **Sell at the bid, buy at the ask.** The side you could actually trade.
@@ -704,15 +705,16 @@ same-chain fallback can bridge. The rules are fixed and visible in the answer:
   a non-numeric route cannot be checked and is refused. A route with a missing
   recipient or a guaranteed minimum above its expected output is refused.
 - **One answer, one contract.** Fiat-only requests use the fiat book; on-chain
-  requests use the aggregator chain (LI.FI first, then Velora by default).
-  LI.FI is the only cross-chain provider: Velora is same-chain only, so a LI.FI
-  outage leaves a cross-chain request with no executable route.
-  `fiat.aggregatorUrls` adds up to five additional LI.FI-compatible quote
-  endpoints; `FallbackAggregator` tries LI.FI, its configured mirrors, then
-  Velora, preferring a later provider that returns a sendable transaction over
-  a non-executable reference. Embedders can pass arbitrary `Aggregator`
-  implementations instead. A provider outage is a warning if a fiat reference
-  still answers, and a no-quote otherwise.
+  requests query every configured swap provider together (LI.FI, its configured
+  mirrors, and Velora by default), return every route, and rank them. LI.FI is
+  the only cross-chain provider: Velora is same-chain only, so a LI.FI outage
+  leaves a cross-chain request with no executable route. `fiat.aggregatorUrls`
+  adds up to five additional LI.FI-compatible quote endpoints;
+  `FanoutAggregator` asks LI.FI, its configured mirrors, and Velora in parallel
+  and keeps every route, with executable routes ranked ahead of references on
+  equal output. Embedders can pass arbitrary `Aggregator` implementations
+  instead. A provider outage is a warning if another route still answers, and
+  a no-quote otherwise.
 - **Disconnects stop the work.** Both HTTP surfaces listen for a closed
   response, abort the request signal, and pass it through the quote service,
   aggregator and price feeds; a caller that goes away does not leave an
@@ -915,10 +917,10 @@ leaves its key in place.
 LI.FI is the primary provider. Velora (formerly ParaSwap) is a real second
 provider with its own price and transaction-building API, not another LI.FI
 endpoint. It is enabled by default at `https://api.velora.xyz`, needs no API
-key, and is used for same-chain requests when LI.FI fails or returns an
-indicative route. Velora's Market API is same-chain only, so a LI.FI outage
-removes cross-chain executable quotes; the independent fallback preserves the
-common same-chain case only.
+key, and is queried alongside LI.FI and its configured mirrors for same-chain
+requests. Every route that answers is returned and ranked. Velora's Market API
+is same-chain only, so a LI.FI outage removes cross-chain executable quotes;
+the independent second provider preserves the common same-chain case only.
 
 Velora uses its own mixed-case native-asset sentinel,
 `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`. The adapter translates the
@@ -942,10 +944,10 @@ safety-checked, so the desk must not present it as executable.
 Another aggregator is supported through the `Aggregator` interface: write an
 adapter that translates its request and response into `AggregatorRequest` and
 `AggregatorQuote`, preserve the route fields above, then pass it to
-`createQuoteService` (or wrap it in `FallbackAggregator`). Do not point
-`fiat.aggregatorUrls` at a non-LI.FI API; those URLs must return the LI.FI
-quote shape. Set `fiat.veloraUrl` to `null` (or `CHAIN_FIAT_VELORA_URL=off`) to
-disable the independent fallback.
+`createQuoteService` (it is queried alongside the others; `FanoutAggregator`
+queries a provider list in parallel). Do not point `fiat.aggregatorUrls` at a
+non-LI.FI API; those URLs must return the LI.FI quote shape. Set `fiat.veloraUrl`
+to `null` (or `CHAIN_FIAT_VELORA_URL=off`) to disable the independent provider.
 
 The node's RPC serves the same request at `GET /api/fiat/quote?...` when
 `fiat.enabled` is on (or `CHAIN_FIAT_ENABLED=1`). The shipped
@@ -977,8 +979,8 @@ environment variables are `CHAIN_FIAT_RATE_LIMIT`, `CHAIN_FIAT_MAX_CONCURRENT`,
 Additional quote settings: `fiat.fetchTimeoutMs` (4000),
 `fiat.maxSourceDeviationBps` (1000), `fiat.assetDecimals` (optional fiat symbol
 to decimals; empty by default), `fiat.aggregatorUrls` (an array of additional
-LI.FI-shaped endpoints), `fiat.veloraUrl` (the independent fallback root, or
-`null` to disable it), `fiat.veloraPartner` (optional Velora project label),
+LI.FI-shaped endpoints), `fiat.veloraUrl` (the independent Velora provider
+root, or `null` to disable it), `fiat.veloraPartner` (optional Velora project label),
 and `fiat.chainKeys` (operator aliases to numeric chain ids; empty by default).
 Environment overrides are
 `CHAIN_FIAT_FETCH_TIMEOUT_MS`, `CHAIN_FIAT_MAX_DEVIATION_BPS`,
