@@ -166,6 +166,10 @@ and idempotent payout. `chain/src/bitcoin-watch-only.ts` derives a fresh
 native SegWit address per order from a watch-only account xpub or zpub. The
 desk skips addresses already in the order state, so a restart keeps new orders
 fresh, and a fixed address cannot be used for a second order.
+`chain/src/bitcoin-watch-only-smoke.ts` adds the `btc-desk-smoke` command: it
+derives one address and its scripthash, then checks the live Electrum tip and
+scripthash UTXOs before real orders. It uses the same two read-only methods as
+the watcher and never signs or broadcasts.
 `chain/src/bitcoin-payment-watcher.ts` implements the read-only
 watcher over the Electrum client: it looks up the exact address scripthash,
 checks the exact satoshi amount and computes confirmations from the tip height.
@@ -179,7 +183,9 @@ start without a strong value. Run it with
 `node src/cli.ts btc-desk-server --host 127.0.0.1 --port 8610 --btc-xpub zpub...`;
 that command uses the read-only Electrum watcher (`BITCOIN_RPC_URL` overrides
 the default mainnet endpoint) and a mock payout, and saves orders to
-`./data/btc-desk-orders.json` by default (`--state <path>` changes it). The CLI
+`./data/btc-desk-orders.json` by default (`--state <path>` changes it). Before
+real orders, run `node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0`
+to check the derived address and scripthash against the same endpoint. The CLI
 uses a watch-only native SegWit account xpub or zpub to derive a fresh address
 per order on `/0/index`; fixed `--btc-address` mode allows one order only.
 Programmatic callers can pass `watchOnlyXpub` or inject `newBtcAddress`. The

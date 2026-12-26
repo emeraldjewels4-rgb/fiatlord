@@ -24,6 +24,11 @@ import {
   WatchOnlyAddressGenerator,
   WATCH_ONLY_XPUB_ENV,
 } from "./bitcoin-watch-only.ts";
+import {
+  checkWatchOnlyAddress,
+  createWatchOnlySmokeClient,
+} from "./bitcoin-watch-only-smoke.ts";
+import { DEFAULT_BITCOIN_RPC_URL } from "./electrs.ts";
 import { scanLoveriverEntangle } from "./loveriver-scan.ts";
 import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
 import { MemoryStore } from "./hub-store.ts";
@@ -144,6 +149,7 @@ Commands:
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
   btc-desk-server      Run the local NIGHTOWL BTC desk prototype (read-only BTC watcher; mock payout).
+  btc-desk-smoke       Check an xpub-derived address and scripthash with a read-only Electrum lookup.
   help                 Show this help.
 
 Options:
@@ -207,8 +213,10 @@ Options:
   --host <host>        Bind address for quote-server, hub-server or btc-desk-server (default: 127.0.0.1).
   --port <n>           Port for quote-server (8600), hub-server (8700) or btc-desk-server (8610).
   --state <path>       Order file for btc-desk-server (default: ./data/btc-desk-orders.json).
-  --btc-xpub <xpub>    Watch-only native SegWit account xpub or zpub for a fresh
-                       address per btc-desk-server order (or NIGHTOWL_BTC_DESK_BTC_XPUB).
+  --btc-xpub <xpub>    Watch-only native SegWit account xpub or zpub for fresh
+                       btc-desk-server addresses or the btc-desk-smoke check
+                       (or NIGHTOWL_BTC_DESK_BTC_XPUB).
+  --index <n>          External address index for btc-desk-smoke (default: 0).
   --btc-address <addr> Fixed watch-only mainnet Bitcoin address for one btc-desk-server
                        order (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
   --fusion             Emit upgrade plan as Fusion instead of JSON (use --out for a file).
@@ -230,6 +238,9 @@ BTC desk usage:
   btc-desk-server --host 127.0.0.1 --port 8610 --state ./data/btc-desk-orders.json \\
     --btc-xpub zpub...
 
+BTC desk smoke check (read-only, before real orders):
+  btc-desk-smoke --btc-xpub zpub... --index 0
+
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
   CHAIN_P2P_DENY, CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_LOG_LEVEL,
@@ -246,7 +257,7 @@ Environment:
   DOGECOIN_RPC_URL,
   BISQ_MARKETS_URL, P2POOL_URL,
   BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY (read-only Electrum endpoint; default mainnet gateway),
-  NIGHTOWL_BTC_DESK_BTC_XPUB (watch-only native SegWit account xpub or zpub for btc-desk-server),
+  NIGHTOWL_BTC_DESK_BTC_XPUB (watch-only native SegWit account xpub or zpub for btc-desk-server or btc-desk-smoke),
   NIGHTOWL_BTC_DESK_BTC_ADDRESS (fixed watch-only mainnet Bitcoin address for one btc-desk-server order),
   NIGHTOWL_BTC_DESK_OPERATOR_SECRET (required by btc-desk-server, at least 32 characters)
 `;
@@ -1346,6 +1357,50 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
   });
 }
 
+async function runBtcDeskSmoke(flags: Map<string, string>): Promise<void> {
+  const rawXpub = optionalFlagValue(flags, "btc-xpub");
+  const xpub = (rawXpub ?? process.env[WATCH_ONLY_XPUB_ENV] ?? "").trim();
+  if (xpub === "") {
+    throw new ChainError(
+      "--btc-xpub or NIGHTOWL_BTC_DESK_BTC_XPUB is required for btc-desk-smoke",
+      "missing_flag",
+    );
+  }
+  const rawIndex = optionalFlagValue(flags, "index");
+  let index = 0;
+  if (rawIndex !== undefined) {
+    const value = rawIndex.trim();
+    if (!/^\d+$/.test(value)) {
+      throw new ChainError("--index must be a non-negative integer", "bad_flag");
+    }
+    index = Number(value);
+    if (!Number.isSafeInteger(index)) {
+      throw new ChainError("--index must be a non-negative integer", "bad_flag");
+    }
+  }
+
+  const endpoint = process.env.BITCOIN_RPC_URL ?? DEFAULT_BITCOIN_RPC_URL;
+  const result = await checkWatchOnlyAddress({
+    xpub,
+    index,
+    client: createWatchOnlySmokeClient(process.env),
+  });
+  process.stdout.write(
+    [
+      "btc desk smoke   ok (read-only; no keys, no broadcasts)",
+      `endpoint         ${endpoint}`,
+      `xpub index       ${result.index}`,
+      `address          ${result.address}`,
+      `scripthash       ${result.scripthash}`,
+      `tip height       ${result.tipHeight}`,
+      `utxos            ${result.utxoCount}`,
+      `confirmed sats   ${result.confirmedSats}`,
+      `unconfirmed sats ${result.unconfirmedSats}`,
+      "",
+    ].join("\n"),
+  );
+}
+
 async function writeTextOutput(text: string, flags: Map<string, string>): Promise<void> {
   const out = flags.get("out");
   if (out && out !== "true") {
@@ -1537,6 +1592,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "btc-desk-server":
       await runBtcDeskServer(args.flags);
+      return;
+    case "btc-desk-smoke":
+      await runBtcDeskSmoke(args.flags);
       return;
     case "fee-wallet":
       await feeWallet(args.flags, args.positional);

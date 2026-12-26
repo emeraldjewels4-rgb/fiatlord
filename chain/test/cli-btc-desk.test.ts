@@ -12,6 +12,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { OPERATOR_SECRET_ENV, signPayoutAuthorization } from "../src/btc-desk.ts";
+import { electrumScripthash } from "../src/bitcoin-address.ts";
 import { generateKeyPair } from "../src/crypto.ts";
 import { UNIT } from "../src/units.ts";
 
@@ -142,7 +143,9 @@ test("btc-desk-server appears in help with the required environment variable", a
     env: CHILD_ENV,
   });
   assert.match(help.stdout, /^  btc-desk-server\s/m);
+  assert.match(help.stdout, /^  btc-desk-smoke\s/m);
   assert.match(help.stdout, /--state <path>/);
+  assert.match(help.stdout, /--index <n>/);
   assert.match(help.stdout, /data\/btc-desk-orders\.json/);
   assert.match(help.stdout, /--btc-address <addr>/);
   assert.match(help.stdout, /--btc-xpub <xpub>/);
@@ -242,6 +245,58 @@ test("btc-desk-server refuses to mix xpub and fixed address modes", async () => 
     (error: unknown) => {
       const rejected = error as { stderr?: string };
       assert.match(rejected.stderr ?? "", /either --btc-xpub or --btc-address/);
+      return true;
+    },
+  );
+});
+
+test("btc-desk-smoke checks a derived address and scripthash with a read-only lookup", async () => {
+  const electrum = await startFakeElectrum();
+  try {
+    const result = await execFileAsync(
+      process.execPath,
+      ["src/cli.ts", "btc-desk-smoke", "--btc-xpub", BTC_ZPUB, "--index", "1"],
+      { cwd: CHAIN_DIR, env: { ...CHILD_ENV, BITCOIN_RPC_URL: electrum.url } },
+    );
+    const expectedScripthash = electrumScripthash(XPUB_ADDRESS_1);
+    assert.match(result.stdout, /^btc desk smoke\s+ok \(read-only/m);
+    assert.equal(result.stdout.includes(`endpoint         ${electrum.url}`), true);
+    assert.match(result.stdout, /^xpub index\s+1$/m);
+    assert.match(result.stdout, new RegExp(`^address\\s+${XPUB_ADDRESS_1}$`, "m"));
+    assert.match(result.stdout, new RegExp(`^scripthash\\s+${expectedScripthash}$`, "m"));
+    assert.match(result.stdout, /^tip height\s+100$/m);
+    assert.match(result.stdout, /^utxos\s+1$/m);
+    assert.match(result.stdout, /^confirmed sats\s+100000$/m);
+    assert.match(result.stdout, /^unconfirmed sats\s+0$/m);
+    assert.ok(
+      electrum.calls.some(
+        (call) =>
+          call.method === "blockchain.scripthash.listunspent" &&
+          call.params[0] === expectedScripthash,
+      ),
+      "the smoke check must query the derived address scripthash",
+    );
+    assert.equal(
+      electrum.calls.every((call) =>
+        ["blockchain.headers.subscribe", "blockchain.scripthash.listunspent"].includes(call.method),
+      ),
+      true,
+      "the smoke check must not call write methods",
+    );
+  } finally {
+    await electrum.close();
+  }
+});
+
+test("btc-desk-smoke requires an xpub", async () => {
+  await assert.rejects(
+    execFileAsync(process.execPath, ["src/cli.ts", "btc-desk-smoke"], {
+      cwd: CHAIN_DIR,
+      env: CHILD_ENV,
+    }),
+    (error: unknown) => {
+      const rejected = error as { stderr?: string };
+      assert.match(rejected.stderr ?? "", /--btc-xpub or NIGHTOWL_BTC_DESK_BTC_XPUB/);
       return true;
     },
   );

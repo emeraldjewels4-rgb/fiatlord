@@ -65,6 +65,7 @@ repositories. Treat every external response as untrusted data.
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
 - `btc-desk.ts` — `BtcDesk`, `MockBtcWatcher`, `readOperatorSecret`, `signPayoutAuthorization` (NIGHTOWL BTC desk prototype)
 - `bitcoin-watch-only.ts` — `WatchOnlyAddressGenerator`, `createWatchOnlyAddressProvider` (fresh native SegWit addresses from a watch-only xpub or zpub)
+- `bitcoin-watch-only-smoke.ts` — `checkWatchOnlyAddress`, `createWatchOnlySmokeClient` (read-only xpub address and scripthash smoke check)
 - `bitcoin-payment-watcher.ts` — `BitcoinPaymentWatcher`, `createBitcoinPaymentWatcher` (read-only Electrum payment watcher)
 - `btc-desk-server.ts` — `startBtcDeskServer` (loopback HTTP routes for quote, order status and operator HMAC payout)
 - `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
@@ -850,6 +851,23 @@ keys are accepted: `xprv`/`yprv`/`zprv`, testnet keys and script-wrapped `ypub`
 keys are rejected. The legacy `--btc-address <addr>` or
 `NIGHTOWL_BTC_DESK_BTC_ADDRESS` mode fixes one address and allows one order;
 a second order is refused with `duplicate_btc_address`.
+
+Before taking real orders, run the read-only smoke check:
+
+```bash
+node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0
+```
+
+The smoke check derives the address at the external index (default 0), computes
+its Electrum scripthash, and queries the live endpoint in `BITCOIN_RPC_URL`
+for the tip height and the unspent outputs of that exact scripthash. It calls
+only `blockchain.headers.subscribe` and
+`blockchain.scripthash.listunspent`, never signs or broadcasts, and exits
+non-zero on a bad key, a bad index or a malformed response. Success prints the
+address, scripthash, tip height, UTXO count and confirmed/unconfirmed sats. The
+check confirms that the endpoint is reachable and answers the same lookup the
+watcher uses; it does not prove ownership or funds. `--btc-xpub` can be replaced
+by `NIGHTOWL_BTC_DESK_BTC_XPUB`.
 
 The watcher uses the Electrum client in `src/electrs.ts`. It reads only the
 tip height and the unspent outputs for the exact order address scripthash. It
