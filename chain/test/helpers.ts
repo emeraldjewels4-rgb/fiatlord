@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Chain } from "../src/chain.ts";
-import type { ChainConfig, EvmRpcConfig } from "../src/config.ts";
+import type { ChainConfig, EvmRpcConfig, GenesisConfig } from "../src/config.ts";
 import { defaultConfig } from "../src/config.ts";
 import { generateKeyPair } from "../src/crypto.ts";
 import type { KeyPair } from "../src/crypto.ts";
@@ -19,7 +19,10 @@ export async function tempDir(): Promise<string> {
  * one-second target spacing, ephemeral ports.
  */
 export async function testConfig(
-  overrides: Partial<Omit<ChainConfig, "evm">> & { evm?: Partial<EvmRpcConfig> } = {},
+  overrides: Partial<Omit<ChainConfig, "evm" | "genesis">> & {
+    evm?: Partial<EvmRpcConfig>;
+    genesis?: Partial<GenesisConfig>;
+  } = {},
 ): Promise<ChainConfig> {
   const base = defaultConfig();
   const dataDir = overrides.dataDir ?? (await tempDir());
