@@ -203,8 +203,8 @@ test("rejects a JSON-RPC response without a result", async () => {
   await assert.rejects(() => client.transaction(TXID), /returned no result for blockchain\.transaction\.get/);
 });
 
-test("defaults to the Tatum Bitcoin mainnet JSON-RPC gateway", () => {
-  assert.equal(DEFAULT_BITCOIN_RPC_URL, "https://bitcoin-mainnet.gateway.tatum.io");
+test("defaults to the Tatum Bitcoin mainnet Electrs gateway", () => {
+  assert.equal(DEFAULT_BITCOIN_RPC_URL, "https://bitcoin-mainnet-electrs.gateway.tatum.io");
 });
 
 test("reads the endpoint and key from the environment", async () => {

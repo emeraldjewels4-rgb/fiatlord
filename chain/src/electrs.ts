@@ -13,7 +13,8 @@
  * The gateway allows five requests a minute without a key, so a command makes
  * one request and a 429 is reported, never retried. Set TATUM_API_KEY (sent as
  * x-api-key) or BITCOIN_API_KEY to raise the limit. BITCOIN_RPC_URL points the
- * client at another Electrum server, including a local electrs.
+ * client at another Electrum server, including a local electrs. The default is
+ * https://bitcoin-mainnet-electrs.gateway.tatum.io.
  *
  * Electrum indexes by scripthash - sha256(scriptPubKey), byte-reversed, hex.
  * The lookup methods take that raw scripthash; address decoding is a separate
@@ -26,7 +27,7 @@ import { ChainError } from "./errors.ts";
 import { ReadOnlyJsonClient } from "./read-only-json.ts";
 import type { ReadOnlyJsonProfile } from "./read-only-json.ts";
 
-export const DEFAULT_BITCOIN_RPC_URL = "https://bitcoin-mainnet.gateway.tatum.io";
+export const DEFAULT_BITCOIN_RPC_URL = "https://bitcoin-mainnet-electrs.gateway.tatum.io";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const HEX32_PATTERN = /^[0-9a-f]{64}$/i;
 const HEADER_HEX_LENGTH = 160;

@@ -560,7 +560,9 @@ endpoints do not answer these methods.
 
 The separate Electrum client in `src/electrs.ts` speaks Electrum methods, not
 Bitcoin JSON-RPC. Its default endpoint is
-`https://bitcoin-mainnet.gateway.tatum.io`.
+`https://bitcoin-mainnet-electrs.gateway.tatum.io`. The
+`https://bitcoin-mainnet.gateway.tatum.io` endpoint is for the Bitcoin Core
+JSON-RPC client only.
 
 `BITCOIN_RPC_URL` is shared by both Bitcoin clients: the Bitcoin JSON-RPC client
 and the Electrum client in `src/electrs.ts`. Point it to an endpoint that matches
