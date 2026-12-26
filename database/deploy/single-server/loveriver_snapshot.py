@@ -2,19 +2,63 @@
 """Read the Loveriver node API and save its height and tip to PostgreSQL."""
 import json
 import os
+import time
 import urllib.request
-
-import psycopg
+from urllib.parse import urlsplit, urlunsplit
 
 API = os.environ.get("LOVERIVER_API", "http://127.0.0.1:8545/api/status")
 
 
+def health_url(api_url):
+    """Return the /health URL beside the node API, preserving any base path."""
+    base, sep, _ = api_url.rpartition("/api/")
+    if sep:
+        return f"{base}/health"
+    parts = urlsplit(api_url)
+    return urlunsplit((parts.scheme, parts.netloc, "/health", "", ""))
+
+
+HEALTH = health_url(API)
+
+
+def startup_wait_seconds():
+    try:
+        return max(0.0, float(os.environ.get("STARTUP_WAIT_SECONDS", "0")))
+    except ValueError:
+        return 0.0
+
+
+def wait_for_chain(timeout_seconds, poll_seconds=2.0):
+    """Wait for the chain node to finish startup replay, then return its readiness."""
+    if timeout_seconds <= 0:
+        return False
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        try:
+            with urllib.request.urlopen(HEALTH, timeout=min(2.0, max(0.1, remaining))) as response:
+                body = json.load(response)
+                if response.status == 200 and isinstance(body, dict) and body.get("status") == "ok":
+                    return True
+        except (OSError, ValueError):
+            pass
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(poll_seconds, remaining))
+
+
 def main():
+    wait_for_chain(startup_wait_seconds())
     with urllib.request.urlopen(API, timeout=10) as response:
         status = json.load(response)
     chain = status["chainId"]
     height = int(status["height"])
     tip = status["bestHash"]
+
+    import psycopg
 
     with psycopg.connect(
         host="127.0.0.1",

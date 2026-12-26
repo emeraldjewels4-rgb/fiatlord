@@ -9,8 +9,10 @@ Type=oneshot
 User=root
 Group=root
 WorkingDirectory=/home/administrator/fiatlord
+# Wait up to five minutes for chain startup replay before running checks.
+Environment=STARTUP_WAIT_SECONDS=300
 # LOVERIVER_URL, ZIPCHAIN_URL, EVM_RPC_URL, DATA_DIR, FAUCET_ADDRESS,
 # thresholds and ALERT_WEBHOOK_URL live in /etc/default/loveriver-monitor.
 EnvironmentFile=-/etc/default/loveriver-monitor
 ExecStart=/usr/bin/node chain/scripts/monitor.mjs
-TimeoutStartSec=30
+TimeoutStartSec=420

@@ -7,12 +7,12 @@
 //     [--zipchain http://127.0.0.1:5000] [--evm http://127.0.0.1:8546]
 //     [--faucet <fl-address>] [--min-faucet <base units>]
 //     [--data-dir /path/to/data] [--min-free-disk 10]
-//     [--max-block-age 10] [--min-peers 0]
+//     [--max-block-age 10] [--min-peers 0] [--startup-wait 0]
 //
 // Environment fallbacks:
 //   LOVERIVER_URL, ZIPCHAIN_URL, EVM_RPC_URL, FAUCET_ADDRESS,
 //   MIN_FAUCET_BALANCE, DATA_DIR, MIN_FREE_DISK_PERCENT,
-//   MAX_BLOCK_AGE_MINUTES, MIN_PEERS, ALERT_WEBHOOK_URL
+//   MAX_BLOCK_AGE_MINUTES, MIN_PEERS, STARTUP_WAIT_SECONDS, ALERT_WEBHOOK_URL
 //
 // Zero dependencies: Node builtins only.
 
@@ -32,6 +32,7 @@ function parseArgs(argv) {
     minFreeDisk: process.env.MIN_FREE_DISK_PERCENT ?? "10",
     maxBlockAge: process.env.MAX_BLOCK_AGE_MINUTES ?? "10",
     minPeers: process.env.MIN_PEERS ?? "0",
+    startupWait: process.env.STARTUP_WAIT_SECONDS ?? "0",
     alertWebhook: process.env.ALERT_WEBHOOK_URL || "",
   };
   const names = {
@@ -44,6 +45,7 @@ function parseArgs(argv) {
     "--min-free-disk": "minFreeDisk",
     "--max-block-age": "maxBlockAge",
     "--min-peers": "minPeers",
+    "--startup-wait": "startupWait",
     "--alert-webhook": "alertWebhook",
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -176,7 +178,31 @@ async function sendAlert(webhookUrl, payload) {
   }
 }
 
-export async function runMonitor(options, { now = Date.now() } = {}) {
+/** Poll the chain health endpoint until it reports ok or the wait expires. */
+export async function waitForChainHealth(baseUrl, waitSeconds, { pollMs = 2000 } = {}) {
+  const seconds = Number(waitSeconds);
+  if (!Number.isFinite(seconds) || seconds <= 0) return false;
+  const url = `${String(baseUrl ?? "").replace(/\/+$/, "")}/health`;
+  const deadline = Date.now() + seconds * 1000;
+  for (;;) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}));
+        if (body?.status === "ok") return true;
+      }
+    } catch {
+      // The node is still replaying or restarting; keep polling until the deadline.
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)));
+  }
+}
+
+export async function runMonitor(options, { now } = {}) {
+  await waitForChainHealth(options.loveriver, options.startupWait);
+  const checkedAt = now ?? Date.now();
   const minFaucet = BigInt(options.minFaucet || "0");
   const minFreeDisk = Number(options.minFreeDisk);
   const maxBlockAge = Number(options.maxBlockAge);
@@ -212,7 +238,7 @@ export async function runMonitor(options, { now = Date.now() } = {}) {
   // Derived checks use the status response.
   const status = results.find((r) => r.label === "loveriver-status");
   if (status?.ok && status.body) {
-    const age = blockAgeCheck(status.body.timestamp, maxBlockAge, now);
+    const age = blockAgeCheck(status.body.timestamp, maxBlockAge, checkedAt);
     results.push({
       label: "loveriver-block-age",
       ok: age.ok,
@@ -240,7 +266,7 @@ export async function runMonitor(options, { now = Date.now() } = {}) {
   }
 
   const ok = results.every((r) => r.ok);
-  const output = { ok, checkedAt: new Date(now).toISOString(), results };
+  const output = { ok, checkedAt: new Date(checkedAt).toISOString(), results };
 
   if (!ok && options.alertWebhook) {
     const failed = results.filter((r) => !r.ok);

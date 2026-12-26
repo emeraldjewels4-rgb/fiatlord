@@ -46,7 +46,11 @@ The server runs two systemd timers every 5 minutes:
 - `loveriver-node-snapshot.timer` runs `run-loveriver-snapshot.sh`
   (`loveriver_snapshot.py`, Loveriver node tip).
 
-The unit files are in `systemd/`. To reinstall the scripts and units from the
+The unit files are in `systemd/`. `loveriver-node-snapshot.service` sets
+`STARTUP_WAIT_SECONDS=300` and waits up to five minutes for the Loveriver
+`/health` endpoint before it reads the tip. This covers the roughly three-minute
+chain replay window after a restart, so a timer run during startup does not
+record a failed service. To reinstall the scripts and units from the
 repository checkout on the server:
 
 ```sh

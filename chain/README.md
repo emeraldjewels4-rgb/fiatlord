@@ -1546,7 +1546,10 @@ running under systemd. The config file is also polled for changes.
 - Health check: `node chain/scripts/monitor.mjs` (exits 0 when healthy). It can
   also check block age, peers, faucet balance, data-dir free space and EVM RPC,
   and POST a JSON alert to `ALERT_WEBHOOK_URL` on failure. See
-  `chain/scripts/systemd/loveriver-monitor.timer`.
+  `chain/scripts/systemd/loveriver-monitor.timer`. The systemd unit sets
+  `STARTUP_WAIT_SECONDS=300`, so a run that starts during the roughly
+  three-minute chain replay waits up to five minutes for `/health` instead of
+  failing.
 - Chain snapshot: `node chain/scripts/snapshot.mjs create <dataDir> <outDir>`,
   then `verify` or `restore <snapshotDir> <dataDir>`. Restore refuses non-empty
   data unless `--force` is given.
