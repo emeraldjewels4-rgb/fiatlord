@@ -22,7 +22,7 @@ export type JsonObject = { [key: string]: JsonValue };
 export type Json = JsonValue;
 
 /** Match canonicalJson's number rules for numbers embedded in state-root entries. */
-function canonicalInteger(value: number): string {
+export function canonicalInteger(value: number): string {
   if (!Number.isFinite(value)) {
     throw new TypeError("canonicalJson: numbers must be finite");
   }
