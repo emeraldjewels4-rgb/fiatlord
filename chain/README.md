@@ -869,6 +869,18 @@ check confirms that the endpoint is reachable and answers the same lookup the
 watcher uses; it does not prove ownership or funds. `--btc-xpub` can be replaced
 by `NIGHTOWL_BTC_DESK_BTC_XPUB`.
 
+Add `--smoke-check` to `btc-desk-server` to run the same read-only smoke check
+at index 0 before the server listens:
+
+```bash
+node src/cli.ts btc-desk-server --host 127.0.0.1 --port 8610 \\
+  --btc-xpub zpub... --smoke-check
+```
+
+If the endpoint check fails, the server exits with an error and does not bind
+the port. `--smoke-check` needs xpub mode; it is refused with a fixed
+`--btc-address`.
+
 The watcher uses the Electrum client in `src/electrs.ts`. It reads only the
 tip height and the unspent outputs for the exact order address scripthash. It
 never signs or broadcasts. An order becomes `paid` only when the observation

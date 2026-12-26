@@ -185,7 +185,9 @@ that command uses the read-only Electrum watcher (`BITCOIN_RPC_URL` overrides
 the default mainnet endpoint) and a mock payout, and saves orders to
 `./data/btc-desk-orders.json` by default (`--state <path>` changes it). Before
 real orders, run `node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0`
-to check the derived address and scripthash against the same endpoint. The CLI
+to check the derived address and scripthash against the same endpoint, or add
+`--smoke-check` to `btc-desk-server` to run it at index 0 before listening; a
+failed check stops startup. The CLI
 uses a watch-only native SegWit account xpub or zpub to derive a fresh address
 per order on `/0/index`; fixed `--btc-address` mode allows one order only.
 Programmatic callers can pass `watchOnlyXpub` or inject `newBtcAddress`. The

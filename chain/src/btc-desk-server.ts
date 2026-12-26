@@ -4,7 +4,7 @@
  * Routes:
  *   GET  /health
  *   POST /quote                    { nightowlAddress, nightowlUnits }
- *   GET  /orders/:orderId          order status, refreshing the mock watcher
+ *   GET  /orders/:orderId          order status, refreshing the read-only BTC watcher
  *   POST /orders/:orderId/payout   requires x-operator-signature HMAC
  *
  * The operator secret is read from NIGHTOWL_BTC_DESK_OPERATOR_SECRET at start.
@@ -20,6 +20,11 @@ import {
   createWatchOnlyAddressProvider,
   WATCH_ONLY_XPUB_ENV,
 } from "./bitcoin-watch-only.ts";
+import {
+  checkWatchOnlyAddress,
+  createWatchOnlySmokeClient,
+} from "./bitcoin-watch-only-smoke.ts";
+import type { WatchOnlySmokeClient } from "./bitcoin-watch-only-smoke.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -42,6 +47,10 @@ export interface BtcDeskServerOptions {
   newBtcAddress?: BtcAddressProvider;
   /** Watch-only native SegWit account xpub or zpub for fresh per-order addresses. */
   watchOnlyXpub?: string;
+  /** Run the read-only xpub smoke check before creating the listener. */
+  smokeCheck?: boolean;
+  /** Injectable smoke-check client for tests; defaults to the env Electrum client. */
+  smokeClient?: WatchOnlySmokeClient;
   statePath?: string;
 }
 
@@ -139,6 +148,19 @@ export async function startBtcDeskServer(
       "provide either newBtcAddress or watchOnlyXpub, not both",
       "bad_config",
     );
+  }
+  if (options.smokeCheck === true) {
+    if (watchOnlyXpub === "") {
+      throw new ChainError(
+        "smokeCheck requires watchOnlyXpub or NIGHTOWL_BTC_DESK_BTC_XPUB",
+        "bad_config",
+      );
+    }
+    await checkWatchOnlyAddress({
+      xpub: watchOnlyXpub,
+      index: 0,
+      client: options.smokeClient ?? createWatchOnlySmokeClient(env),
+    });
   }
   const newBtcAddress =
     options.newBtcAddress ??

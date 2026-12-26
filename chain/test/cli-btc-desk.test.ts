@@ -38,7 +38,7 @@ const XPUB_ADDRESS_1 = "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g";
 const BTC_TXID = "a".repeat(64);
 const TIP_HEADER = "00".repeat(80);
 
-async function startFakeElectrum() {
+async function startFakeElectrum(options: { fail?: boolean } = {}) {
   const calls: Array<{ method: string; params: unknown[] }> = [];
   const server = createServer((request, response) => {
     let raw = "";
@@ -51,6 +51,16 @@ async function startFakeElectrum() {
       const method = body.method ?? "";
       calls.push({ method, params: body.params ?? [] });
       response.setHeader("content-type", "application/json");
+      if (options.fail) {
+        response.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            error: { code: -32000, message: "endpoint unavailable" },
+          }),
+        );
+        return;
+      }
       if (method === "blockchain.headers.subscribe") {
         response.end(JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result: { height: 100, hex: TIP_HEADER } }));
         return;
@@ -149,6 +159,7 @@ test("btc-desk-server appears in help with the required environment variable", a
   assert.match(help.stdout, /data\/btc-desk-orders\.json/);
   assert.match(help.stdout, /--btc-address <addr>/);
   assert.match(help.stdout, /--btc-xpub <xpub>/);
+  assert.match(help.stdout, /--smoke-check/);
   assert.match(help.stdout, /NIGHTOWL_BTC_DESK_OPERATOR_SECRET/);
   assert.match(help.stdout, /NIGHTOWL_BTC_DESK_BTC_ADDRESS/);
   assert.match(help.stdout, /NIGHTOWL_BTC_DESK_BTC_XPUB/);
@@ -245,6 +256,107 @@ test("btc-desk-server refuses to mix xpub and fixed address modes", async () => 
     (error: unknown) => {
       const rejected = error as { stderr?: string };
       assert.match(rejected.stderr ?? "", /either --btc-xpub or --btc-address/);
+      return true;
+    },
+  );
+});
+
+test("btc-desk-server runs the smoke preflight before listening when requested", async () => {
+  const secret = randomBytes(32).toString("hex");
+  const directory = await mkdtemp(join(tmpdir(), "btc-desk-cli-preflight-"));
+  const statePath = join(directory, "orders.json");
+  const electrum = await startFakeElectrum();
+  const running = spawnedCli(
+    { ...CHILD_ENV, [OPERATOR_SECRET_ENV]: secret, BITCOIN_RPC_URL: electrum.url },
+    ["--state", statePath, "--btc-xpub", BTC_ZPUB, "--smoke-check"],
+  );
+  let exitCode: number | null = null;
+  let stopError: string | null = null;
+
+  try {
+    const port = await waitForDeskServerPort(running.child, running.output);
+    const base = `http://127.0.0.1:${port}`;
+    const { stdout } = running.output();
+    assert.match(stdout, /^preflight\s+ok \(read-only xpub smoke check, index 0\)$/m);
+    assert.equal(
+      electrum.calls.some(
+        (call) =>
+          call.method === "blockchain.scripthash.listunspent" &&
+          call.params[0] === electrumScripthash(XPUB_ADDRESS_0),
+      ),
+      true,
+      "the preflight must query the derived address scripthash before listening",
+    );
+    assert.equal(
+      electrum.calls.every((call) =>
+        ["blockchain.headers.subscribe", "blockchain.scripthash.listunspent"].includes(call.method),
+      ),
+      true,
+      "the preflight must not call write methods",
+    );
+    const health = await fetch(`${base}/health`);
+    assert.equal(health.status, 200);
+  } finally {
+    if (running.child.exitCode === null) running.child.kill("SIGTERM");
+    exitCode = await waitForExit(running.child, 5_000).catch((error: unknown) => {
+      stopError = error instanceof Error ? error.message : String(error);
+      return null;
+    });
+    await electrum.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+
+  assert.equal(
+    exitCode,
+    0,
+    `btc-desk-server exits cleanly on SIGTERM${stopError === null ? "" : ` (${stopError})`}`,
+  );
+});
+
+test("btc-desk-server refuses to start when the smoke preflight fails", async () => {
+  const secret = randomBytes(32).toString("hex");
+  const directory = await mkdtemp(join(tmpdir(), "btc-desk-cli-preflight-fail-"));
+  const statePath = join(directory, "orders.json");
+  const electrum = await startFakeElectrum({ fail: true });
+  const running = spawnedCli(
+    { ...CHILD_ENV, [OPERATOR_SECRET_ENV]: secret, BITCOIN_RPC_URL: electrum.url },
+    ["--state", statePath, "--btc-xpub", BTC_ZPUB, "--smoke-check"],
+  );
+  let exitCode: number | null = null;
+
+  try {
+    exitCode = await waitForExit(running.child, 10_000);
+    const { stdout, stderr } = running.output();
+    assert.notEqual(exitCode, 0);
+    assert.match(stderr, /error:/);
+    assert.equal(stdout.includes("btc desk server"), false, "it must not listen after a failed preflight");
+    assert.ok(electrum.calls.length >= 1, "it must call the Electrum endpoint");
+  } finally {
+    if (running.child.exitCode === null) running.child.kill("SIGTERM");
+    await electrum.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("btc-desk-server refuses --smoke-check without an xpub", async () => {
+  const secret = randomBytes(32).toString("hex");
+  await assert.rejects(
+    execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "btc-desk-server",
+        "--port",
+        "0",
+        "--btc-address",
+        BTC_ADDRESS,
+        "--smoke-check",
+      ],
+      { cwd: CHAIN_DIR, env: { ...CHILD_ENV, [OPERATOR_SECRET_ENV]: secret } },
+    ),
+    (error: unknown) => {
+      const rejected = error as { stderr?: string };
+      assert.match(rejected.stderr ?? "", /--smoke-check requires --btc-xpub/);
       return true;
     },
   );

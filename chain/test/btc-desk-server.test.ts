@@ -8,7 +8,9 @@ import { MockBtcWatcher } from "../src/btc-desk.ts";
 import type { PayoutInstruction } from "../src/btc-desk.ts";
 import { startBtcDeskServer } from "../src/btc-desk-server.ts";
 import { generateKeyPair } from "../src/crypto.ts";
+import { electrumScripthash } from "../src/bitcoin-address.ts";
 import { WatchOnlyAddressGenerator } from "../src/bitcoin-watch-only.ts";
+import type { WatchOnlySmokeClient } from "../src/bitcoin-watch-only-smoke.ts";
 import { ChainError } from "../src/errors.ts";
 import { UNIT } from "../src/units.ts";
 import { tempDir } from "./helpers.ts";
@@ -28,6 +30,8 @@ interface TestServerOptions {
   watchOnlyXpub?: string;
   newBtcAddress?: () => string;
   newOrderId?: () => string;
+  smokeCheck?: boolean;
+  smokeClient?: WatchOnlySmokeClient;
 }
 
 async function startTestServer(options: TestServerOptions = {}) {
@@ -56,6 +60,8 @@ async function startTestServer(options: TestServerOptions = {}) {
         ? () => `mockbtc1qhttp${++nextAddress}`
         : undefined),
     watchOnlyXpub: options.watchOnlyXpub,
+    smokeCheck: options.smokeCheck,
+    smokeClient: options.smokeClient,
     statePath: options.statePath,
   });
   return {
@@ -341,6 +347,73 @@ test("creates a fresh watch-only address per order and keeps it fresh across res
   } finally {
     await second.server.stop();
   }
+});
+
+test("runs the read-only smoke preflight before listening when enabled", async () => {
+  const calls: string[] = [];
+  const smokeClient: WatchOnlySmokeClient = {
+    tip: async () => {
+      calls.push("tip");
+      return { height: 100 };
+    },
+    scripthashUtxos: async (scripthash) => {
+      calls.push(`utxos:${scripthash}`);
+      return [];
+    },
+  };
+  const env = await startTestServer({
+    watchOnlyXpub: WATCH_ONLY_ZPUB,
+    smokeCheck: true,
+    smokeClient,
+  });
+  try {
+    const health = await fetch(`${env.base}/health`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(calls, ["tip", `utxos:${electrumScripthash(WATCH_ONLY_ADDRESS_0)}`]);
+  } finally {
+    await env.server.stop();
+  }
+});
+
+test("refuses to start when the smoke preflight fails or has no xpub", async () => {
+  const badData: WatchOnlySmokeClient = {
+    tip: async () => ({ height: 100 }),
+    scripthashUtxos: async () => ({}),
+  };
+  await assert.rejects(
+    startTestServer({ watchOnlyXpub: WATCH_ONLY_ZPUB, smokeCheck: true, smokeClient: badData }),
+    (error: unknown) => {
+      assert.ok(error instanceof ChainError);
+      assert.equal(error.code, "bitcoin_bad_response");
+      assert.match(error.message, /invalid UTXO list/);
+      return true;
+    },
+  );
+
+  const unreachable: WatchOnlySmokeClient = {
+    tip: async () => {
+      throw new ChainError("Electrum endpoint is unreachable", "bitcoin_unreachable");
+    },
+    scripthashUtxos: async () => [],
+  };
+  await assert.rejects(
+    startTestServer({ watchOnlyXpub: WATCH_ONLY_ZPUB, smokeCheck: true, smokeClient: unreachable }),
+    (error: unknown) => {
+      assert.ok(error instanceof ChainError);
+      assert.equal(error.code, "bitcoin_unreachable");
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    startTestServer({ smokeCheck: true, smokeClient: badData }),
+    (error: unknown) => {
+      assert.ok(error instanceof ChainError);
+      assert.equal(error.code, "bad_config");
+      assert.match(error.message, /smokeCheck requires watchOnlyXpub/);
+      return true;
+    },
+  );
 });
 
 test("refuses a fixed address that is already used by another order", async () => {

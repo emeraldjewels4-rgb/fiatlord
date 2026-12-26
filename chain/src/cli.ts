@@ -217,6 +217,8 @@ Options:
                        btc-desk-server addresses or the btc-desk-smoke check
                        (or NIGHTOWL_BTC_DESK_BTC_XPUB).
   --index <n>          External address index for btc-desk-smoke (default: 0).
+  --smoke-check        Run the read-only xpub smoke check before btc-desk-server
+                       listens (requires --btc-xpub).
   --btc-address <addr> Fixed watch-only mainnet Bitcoin address for one btc-desk-server
                        order (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
   --fusion             Emit upgrade plan as Fusion instead of JSON (use --out for a file).
@@ -1294,6 +1296,17 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
       "missing_flag",
     );
   }
+  const rawSmokeCheck = flags.get("smoke-check");
+  if (rawSmokeCheck !== undefined && rawSmokeCheck !== "true") {
+    throw new ChainError("--smoke-check takes no value", "bad_flag");
+  }
+  const smokeCheck = rawSmokeCheck === "true";
+  if (smokeCheck && btcXpub === "") {
+    throw new ChainError(
+      "--smoke-check requires --btc-xpub or NIGHTOWL_BTC_DESK_BTC_XPUB",
+      "bad_flag",
+    );
+  }
   const addressConfig: { watchOnlyXpub?: string; newBtcAddress?: () => string } = {};
   if (btcXpub !== "") {
     new WatchOnlyAddressGenerator(btcXpub);
@@ -1310,6 +1323,7 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     maxSatsPerOrder: MOCK_DESK_MAX_SATS,
     watcher: createBitcoinPaymentWatcher(process.env),
     ...addressConfig,
+    smokeCheck,
     payout: async ({ orderId }) => ({ txid: `mock-payout-${orderId}` }),
     statePath,
   });
@@ -1326,6 +1340,7 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     [
       `btc desk server  http://${host}:${server.port}`,
       "watcher          read-only Electrum (no keys, no broadcasts)",
+      ...(smokeCheck ? ["preflight        ok (read-only xpub smoke check, index 0)"] : []),
       "payout           mock (no real NIGHTOWL)",
       ...addressLines,
       "endpoints        POST /quote, GET /orders/:orderId, POST /orders/:orderId/payout",
