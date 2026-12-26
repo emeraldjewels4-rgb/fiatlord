@@ -16,6 +16,10 @@ import { createBisqMarketsClient } from "./bisq-markets.ts";
 import { createBlinkClient } from "./blink.ts";
 import { createDataHub } from "./data-hub.ts";
 import { startHubServer } from "./hub-server.ts";
+import { readOperatorSecret } from "./btc-desk.ts";
+import { startBtcDeskServer } from "./btc-desk-server.ts";
+import { electrumScripthash } from "./bitcoin-address.ts";
+import { createBitcoinPaymentWatcher } from "./bitcoin-payment-watcher.ts";
 import { scanLoveriverEntangle } from "./loveriver-scan.ts";
 import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
 import { MemoryStore } from "./hub-store.ts";
@@ -65,6 +69,8 @@ import {
 import { minimumFeeForTransaction } from "./state.ts";
 
 const VERSION = "0.3.0";
+const MOCK_DESK_PRICE_SATS = 100_000n;
+const MOCK_DESK_MAX_SATS = 1_000_000;
 
 const HELP = `loveriver-entangle ${VERSION}
 
@@ -133,6 +139,7 @@ Commands:
   quote                Quote a swap in AUD across LI.FI and the configured venues.
   swap                 Sign the best executable quote; --broadcast sends it.
   quote-server         Run the standalone quote service (no chain node).
+  btc-desk-server      Run the local NIGHTOWL BTC desk prototype (read-only BTC watcher; mock payout).
   help                 Show this help.
 
 Options:
@@ -193,8 +200,11 @@ Options:
   --no-approve         Refuse an ERC-20 approval instead of preparing it.
   --wait <seconds>     Receipt wait for swap (default: 120).
   --poll <ms>          Receipt poll interval for swap (default: 1500).
-  --host <host>        Bind address for quote-server or hub-server (default: 127.0.0.1).
-  --port <n>           Port for quote-server (8600) or hub-server (8700).
+  --host <host>        Bind address for quote-server, hub-server or btc-desk-server (default: 127.0.0.1).
+  --port <n>           Port for quote-server (8600), hub-server (8700) or btc-desk-server (8610).
+  --state <path>       Order file for btc-desk-server (default: ./data/btc-desk-orders.json).
+  --btc-address <addr> Watch-only mainnet Bitcoin address for btc-desk-server orders
+                       (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
   --fusion             Emit upgrade plan as Fusion instead of JSON (use --out for a file).
   --help               Show this help.
 
@@ -210,6 +220,10 @@ Quote usage:
 Hub usage:
   hub-server --host 127.0.0.1 --port 8700
 
+BTC desk usage:
+  btc-desk-server --host 127.0.0.1 --port 8610 --state ./data/btc-desk-orders.json \\
+    --btc-address bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4
+
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
   CHAIN_P2P_DENY, CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_LOG_LEVEL,
@@ -224,7 +238,10 @@ Environment:
   BLINK_API_KEY, BLINK_API_URL,
   MONERO_RPC_URL,
   DOGECOIN_RPC_URL,
-  BISQ_MARKETS_URL, P2POOL_URL
+  BISQ_MARKETS_URL, P2POOL_URL,
+  BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY (read-only Electrum endpoint; default mainnet gateway),
+  NIGHTOWL_BTC_DESK_BTC_ADDRESS (watch-only mainnet Bitcoin address for btc-desk-server orders),
+  NIGHTOWL_BTC_DESK_OPERATOR_SECRET (required by btc-desk-server, at least 32 characters)
 `;
 
 interface ParsedArgs {
@@ -1234,6 +1251,75 @@ async function runQuoteServer(flags: Map<string, string>): Promise<void> {
   });
 }
 
+async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
+  const port = flags.get("port") ? Number(flags.get("port")) : 8610;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new ChainError("--port must be 0-65535", "bad_flag");
+  }
+  const host = flags.get("host") && flags.get("host") !== "true" ? flags.get("host")! : "127.0.0.1";
+  const rawState = flags.get("state");
+  if (rawState === "true" || rawState === "") {
+    throw new ChainError("--state requires a file path", "missing_flag");
+  }
+  const statePath = resolve(rawState ?? "data/btc-desk-orders.json");
+  readOperatorSecret(process.env);
+  const rawBtcAddress = optionalFlagValue(flags, "btc-address");
+  const btcAddress = (rawBtcAddress ?? process.env.NIGHTOWL_BTC_DESK_BTC_ADDRESS ?? "").trim();
+  if (btcAddress === "") {
+    throw new ChainError(
+      "--btc-address or NIGHTOWL_BTC_DESK_BTC_ADDRESS is required for btc-desk-server",
+      "missing_flag",
+    );
+  }
+  electrumScripthash(btcAddress);
+  const server = await startBtcDeskServer({
+    host,
+    port,
+    env: process.env,
+    priceSatsPerNightowl: MOCK_DESK_PRICE_SATS,
+    maxSatsPerOrder: MOCK_DESK_MAX_SATS,
+    watcher: createBitcoinPaymentWatcher(process.env),
+    newBtcAddress: () => btcAddress,
+    payout: async ({ orderId }) => ({ txid: `mock-payout-${orderId}` }),
+    statePath,
+  });
+  const log = loggerFor("cli");
+
+  process.stdout.write(
+    [
+      `btc desk server  http://${host}:${server.port}`,
+      "watcher          read-only Electrum (no keys, no broadcasts)",
+      "payout           mock (no real NIGHTOWL)",
+      `btc address      ${btcAddress}`,
+      "endpoints        POST /quote, GET /orders/:orderId, POST /orders/:orderId/payout",
+      `price            ${MOCK_DESK_PRICE_SATS} sats per NIGHTOWL (mock)`,
+      `max order        ${MOCK_DESK_MAX_SATS} sats`,
+      `state            ${statePath}`,
+      "",
+    ].join("\n"),
+  );
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info("shutting down", { signal });
+    void server.stop().then(
+      () => process.exit(0),
+      (error: unknown) => {
+        log.error("shutdown failed", { reason: errorMessage(error) });
+        process.exit(1);
+      },
+    );
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+  await new Promise<void>(() => {
+    // the server keeps the process alive until a signal arrives
+  });
+}
+
 async function writeTextOutput(text: string, flags: Map<string, string>): Promise<void> {
   const out = flags.get("out");
   if (out && out !== "true") {
@@ -1422,6 +1508,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "quote-server":
       await runQuoteServer(args.flags);
+      return;
+    case "btc-desk-server":
+      await runBtcDeskServer(args.flags);
       return;
     case "fee-wallet":
       await feeWallet(args.flags, args.positional);

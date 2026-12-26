@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { OPERATOR_SECRET_ENV, signPayoutAuthorization } from "../src/btc-desk.ts";
+import { generateKeyPair } from "../src/crypto.ts";
+import { UNIT } from "../src/units.ts";
+
+const execFileAsync = promisify(execFile);
+const CHAIN_DIR = fileURLToPath(new URL("..", import.meta.url));
+const CHILD_ENV: NodeJS.ProcessEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([key]) =>
+      !key.startsWith("CHAIN_") &&
+      !key.startsWith("BITCOIN_") &&
+      key !== "TATUM_API_KEY" &&
+      key !== "NIGHTOWL_BTC_DESK_BTC_ADDRESS" &&
+      key !== OPERATOR_SECRET_ENV,
+  ),
+);
+const BTC_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+const BTC_SCRIPTHASH = "9623df75239b5daa7f5f03042d325b51498c4bb7059c7748b17049bf96f73888";
+const BTC_TXID = "a".repeat(64);
+const TIP_HEADER = "00".repeat(80);
+
+async function startFakeElectrum() {
+  const calls: Array<{ method: string; params: unknown[] }> = [];
+  const server = createServer((request, response) => {
+    let raw = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => {
+      raw += chunk;
+    });
+    request.on("end", () => {
+      const body = JSON.parse(raw) as { id?: number; method?: string; params?: unknown[] };
+      const method = body.method ?? "";
+      calls.push({ method, params: body.params ?? [] });
+      response.setHeader("content-type", "application/json");
+      if (method === "blockchain.headers.subscribe") {
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result: { height: 100, hex: TIP_HEADER } }));
+        return;
+      }
+      if (method === "blockchain.scripthash.listunspent") {
+        response.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            result: [{ tx_hash: BTC_TXID, tx_pos: 0, height: 98, value: 100_000 }],
+          }),
+        );
+        return;
+      }
+      response.end(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, error: { code: -32601, message: "Method not found" } }),
+      );
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    calls,
+    async close(): Promise<void> {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+function spawnedCli(env: NodeJS.ProcessEnv, extraArgs: string[] = []): {
+  child: ChildProcess;
+  output: () => { stdout: string; stderr: string };
+} {
+  const child = spawn(process.execPath, ["src/cli.ts", "btc-desk-server", "--port", "0", ...extraArgs], {
+    cwd: CHAIN_DIR,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.setEncoding("utf8");
+  child.stderr?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr?.on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  return { child, output: () => ({ stdout, stderr }) };
+}
+
+async function waitForDeskServerPort(
+  child: ChildProcess,
+  output: () => { stdout: string; stderr: string },
+): Promise<number> {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const match = /^btc desk server\s+http:\/\/127\.0\.0\.1:(\d+)$/m.exec(output().stdout);
+    if (match) return Number(match[1]);
+    if (child.exitCode !== null) {
+      throw new Error(`btc-desk-server exited with ${child.exitCode}\n${output().stderr}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(
+    `btc-desk-server did not print a URL\nstdout: ${output().stdout}\nstderr: ${output().stderr}`,
+  );
+}
+
+async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<number | null> {
+  if (child.exitCode !== null) return child.exitCode;
+  return await new Promise<number | null>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`child did not exit within ${timeoutMs} ms`));
+    }, timeoutMs);
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
+}
+
+test("btc-desk-server appears in help with the required environment variable", async () => {
+  const help = await execFileAsync(process.execPath, ["src/cli.ts", "--help"], {
+    cwd: CHAIN_DIR,
+    env: CHILD_ENV,
+  });
+  assert.match(help.stdout, /^  btc-desk-server\s/m);
+  assert.match(help.stdout, /--state <path>/);
+  assert.match(help.stdout, /data\/btc-desk-orders\.json/);
+  assert.match(help.stdout, /--btc-address <addr>/);
+  assert.match(help.stdout, /NIGHTOWL_BTC_DESK_OPERATOR_SECRET/);
+  assert.match(help.stdout, /NIGHTOWL_BTC_DESK_BTC_ADDRESS/);
+});
+
+test("btc-desk-server refuses to start without the operator secret", async () => {
+  await assert.rejects(
+    execFileAsync(process.execPath, ["src/cli.ts", "btc-desk-server", "--port", "0"], {
+      cwd: CHAIN_DIR,
+      env: CHILD_ENV,
+    }),
+    (error: unknown) => {
+      const rejected = error as { stderr?: string };
+      assert.match(rejected.stderr ?? "", /NIGHTOWL_BTC_DESK_OPERATOR_SECRET/);
+      return true;
+    },
+  );
+});
+
+test("btc-desk-server starts with the env secret, read-only watcher and mock payout", async () => {
+  const secret = randomBytes(32).toString("hex");
+  const directory = await mkdtemp(join(tmpdir(), "btc-desk-cli-"));
+  const statePath = join(directory, "orders.json");
+  const electrum = await startFakeElectrum();
+  const running = spawnedCli(
+    { ...CHILD_ENV, [OPERATOR_SECRET_ENV]: secret, BITCOIN_RPC_URL: electrum.url },
+    ["--state", statePath, "--btc-address", BTC_ADDRESS],
+  );
+  let exitCode: number | null = null;
+  let stopError: string | null = null;
+
+  try {
+    const port = await waitForDeskServerPort(running.child, running.output);
+    assert.notEqual(port, 8610, "a port of 0 must let the OS choose a free port");
+    const base = `http://127.0.0.1:${port}`;
+    const { stdout } = running.output();
+    assert.match(stdout, /^watcher\s+read-only Electrum/m);
+    assert.match(stdout, /^payout\s+mock/m);
+    assert.match(stdout, new RegExp(`^btc address\\s+${BTC_ADDRESS}$`, "m"));
+    assert.match(stdout, /^price\s+100000 sats per NIGHTOWL \(mock\)$/m);
+    assert.match(stdout, new RegExp(`^state\\s+${statePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
+    assert.equal(stdout.includes(secret), false, "the operator secret must not be printed");
+    assert.equal(stdout.includes("mock watcher"), false, "the mock watcher must not be used");
+
+    const health = await fetch(`${base}/health`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: "ok" });
+
+    const root = await fetch(`${base}/`);
+    assert.equal(root.status, 200);
+    const rootBody = (await root.json()) as { service: string };
+    assert.equal(rootBody.service, "nightowl-btc-desk");
+
+    const quoteResponse = await fetch(`${base}/quote`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        nightowlAddress: generateKeyPair().address,
+        nightowlUnits: UNIT.toString(),
+      }),
+    });
+    assert.equal(quoteResponse.status, 200);
+    const quote = (await quoteResponse.json()) as {
+      orderId: string;
+      status: string;
+      sats: number;
+      amountBtc: string;
+      btcAddress: string;
+    };
+    assert.equal(quote.status, "awaiting_payment");
+    assert.equal(quote.sats, 100_000);
+    assert.equal(quote.amountBtc, "0.00100000");
+    assert.equal(quote.btcAddress, BTC_ADDRESS);
+    assert.equal(JSON.stringify(quote).includes(secret), false);
+
+    const paidResponse = await fetch(`${base}/orders/${quote.orderId}`);
+    assert.equal(paidResponse.status, 200);
+    const paid = (await paidResponse.json()) as {
+      status: string;
+      confirmations: number;
+      btcTxid: string;
+    };
+    assert.equal(paid.status, "paid");
+    assert.equal(paid.confirmations, 3);
+    assert.equal(paid.btcTxid, BTC_TXID);
+    assert.ok(
+      electrum.calls.some(
+        (call) =>
+          call.method === "blockchain.scripthash.listunspent" &&
+          call.params[0] === BTC_SCRIPTHASH,
+      ),
+      "the CLI must query the configured address scripthash",
+    );
+    assert.equal(
+      electrum.calls.some((call) => call.method === "blockchain.transaction.broadcast"),
+      false,
+      "the watcher must not broadcast",
+    );
+
+    const auth = signPayoutAuthorization(secret, quote.orderId);
+    const payoutResponse = await fetch(`${base}/orders/${quote.orderId}/payout`, {
+      method: "POST",
+      headers: { "x-operator-signature": auth },
+    });
+    assert.equal(payoutResponse.status, 200);
+    assert.deepEqual(await payoutResponse.json(), {
+      orderId: quote.orderId,
+      status: "paid_out",
+      txid: `mock-payout-${quote.orderId}`,
+      alreadyPaid: false,
+    });
+
+    const stored = await readFile(statePath, "utf8");
+    assert.equal(stored.includes(quote.orderId), true, "the CLI must persist the order");
+    assert.equal(stored.includes(secret), false, "the state file must not contain the secret");
+    assert.equal(stored.includes(auth), false, "the state file must not contain the payout signature");
+  } finally {
+    if (running.child.exitCode === null) running.child.kill("SIGTERM");
+    exitCode = await waitForExit(running.child, 5_000).catch((error: unknown) => {
+      stopError = error instanceof Error ? error.message : String(error);
+      return null;
+    });
+    await electrum.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+
+  assert.equal(
+    exitCode,
+    0,
+    `btc-desk-server exits cleanly on SIGTERM${stopError === null ? "" : ` (${stopError})`}`,
+  );
+});
