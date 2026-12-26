@@ -1,8 +1,13 @@
 # Import plan: missing x10 databases
 
-This plan imports the five x10 databases that are not on the VPS yet:
+> **Status (2026-12-26 UTC): completed.** This document keeps the pre-import
+> plan and runbook below. See [Import record (2026-12-26 UTC)](#import-record-2026-12-26-utc)
+> for the completed production state, deviations, and limits.
 
-| x10 database | Tables on x10 (last audit) | VPS now |
+This plan was prepared to import the five x10 databases that were not on the VPS
+before the completed import (the table shows the pre-import baseline):
+
+| x10 database | Tables on x10 (last audit) | VPS before import |
 | --- | ---: | --- |
 | `fiatgodx_fiatlord` | 6 | missing |
 | `fiatgodx_lovewebconnection` | 4 | missing |
