@@ -213,9 +213,9 @@ CHAIN_EVM_RPC_ENABLED=1 CHAIN_EVM_RPC_PORT=8546 node src/cli.ts node
 | Wallet field | Value |
 | --- | --- |
 | Network name | Lover River Entangle |
-| RPC URL | `http://127.0.0.1:8546` (or `http://<host>/evm-rpc` behind the nginx proxy) |
+| RPC URL | `http://127.0.0.1:8546` (or `https://<host>/evm-rpc` behind an HTTPS nginx proxy; MetaMask rejects HTTP RPC URLs) |
 | Chain ID | `7712` (`evm.chainId`; pick an unused id before you publish it) |
-| Symbol | NIGHTOWL |
+| Symbol | `NIGHT` (wallets accept 1-6 characters; the chain currency is NIGHTOWL) |
 | Decimals | 18 (wallet display; the chain stores 8) |
 | Explorer | `http://127.0.0.1:8545/` |
 

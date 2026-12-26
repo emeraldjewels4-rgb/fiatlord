@@ -15,7 +15,7 @@ interface RunResult {
   code: number;
   json: {
     ok: boolean;
-    results: { label: string; ok: boolean; reason?: string }[];
+    results: { label: string; ok: boolean; reason?: string; url?: string }[];
     alert?: { sent: boolean; status?: number };
   };
 }
@@ -63,6 +63,9 @@ test("monitor reports healthy chain, faucet, disk, peers and EVM RPC", async () 
     res.setHeader("content-type", "application/json");
     if (url.pathname === "/health") {
       res.end(JSON.stringify({ status: "ok" }));
+    } else if (url.pathname === "/info") {
+      res.writeHead(404);
+      res.end(JSON.stringify({ error: "not found" }));
     } else if (url.pathname === "/api/status") {
       res.end(JSON.stringify({ height: 42, timestamp, peers: 2 }));
     } else if (url.pathname.startsWith("/api/account/")) {
@@ -125,6 +128,52 @@ test("monitor reports healthy chain, faucet, disk, peers and EVM RPC", async () 
     assert.ok(failedLabels.includes("loveriver-block-age"));
     assert.equal(failing.json.alert?.sent, true);
     assert.equal(alerts.length, 1);
+  } finally {
+    server.close();
+  }
+});
+
+test("monitor accepts ZipChain /info when /health is absent", async () => {
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://stub.local");
+    if (req.method === "POST") {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: "0x1e20" }));
+      });
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    if (url.pathname === "/health") {
+      res.end(JSON.stringify({ status: "ok" }));
+    } else if (url.pathname === "/info") {
+      res.end(JSON.stringify({ service: "ZipChain node", coin_symbol: "ZPC", height: 0 }));
+    } else if (url.pathname === "/api/status") {
+      res.end(JSON.stringify({ height: 42, timestamp: Date.now(), peers: 0 }));
+    } else {
+      res.writeHead(404);
+      res.end("{}");
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const dataDir = await mkdtemp(join(tmpdir(), "monitor-info-"));
+
+  try {
+    const healthy = await runMonitorCli([
+      "--loveriver", base,
+      "--zipchain", base,
+      "--evm", base,
+      "--data-dir", dataDir,
+      "--min-free-disk", "0",
+      "--max-block-age", "10",
+    ]);
+    assert.equal(healthy.code, 0);
+    assert.equal(healthy.json.ok, true);
+    const zipchain = healthy.json.results.find((r) => r.label === "zipchain-health");
+    assert.equal(zipchain?.ok, true);
+    assert.match(zipchain?.url ?? "", /\/info$/);
   } finally {
     server.close();
   }

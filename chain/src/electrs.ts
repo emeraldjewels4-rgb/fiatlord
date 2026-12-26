@@ -26,7 +26,7 @@ import { ChainError } from "./errors.ts";
 import { ReadOnlyJsonClient } from "./read-only-json.ts";
 import type { ReadOnlyJsonProfile } from "./read-only-json.ts";
 
-export const DEFAULT_BITCOIN_RPC_URL = "https://bitcoin-mainnet-electrs.gateway.tatum.io";
+export const DEFAULT_BITCOIN_RPC_URL = "https://bitcoin-mainnet.gateway.tatum.io";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const HEX32_PATTERN = /^[0-9a-f]{64}$/i;
 const HEADER_HEX_LENGTH = 160;

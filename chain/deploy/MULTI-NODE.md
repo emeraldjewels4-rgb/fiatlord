@@ -206,10 +206,14 @@ location = /evm-rpc {
 }
 ```
 
-Use TLS (`https://`) for this host when browsers open the explorer, because a
-page served over HTTPS cannot call an HTTP RPC URL. The explorer's RPC input
-accepts `https://<host>/evm-rpc`. Add `limit_req` on `/evm-rpc` as well; the
-node also rate-limits EVM RPC calls per client IP.
+Serve both the explorer and `/evm-rpc` over trusted TLS (`https://`). MetaMask
+rejects an HTTP RPC URL in `wallet_addEthereumChain`, and an HTTPS page cannot
+call an HTTP RPC URL. Redirect HTTP requests for `/explorer/` and `/evm-rpc` to
+the HTTPS host, and use `https://<host>/evm-rpc` as the wallet RPC URL. For a
+host without a domain, a wildcard DNS name such as
+`loveriver.93-127-143-110.sslip.io` resolves to the IP and can get a Let's
+Encrypt certificate. Add `limit_req` on `/evm-rpc` as well; the node also
+rate-limits EVM RPC calls per client IP.
 
 MetaMask fields:
 
@@ -218,7 +222,7 @@ MetaMask fields:
 | Network name | Lover River Entangle |
 | RPC URL | `https://<host>/evm-rpc` (direct loopback alternative: SSH tunnel to `127.0.0.1:8546`) |
 | Chain ID | `7712` (`0x1e20`) |
-| Symbol | NIGHTOWL |
+| Symbol | `NIGHT` (wallets accept 1-6 characters; the chain currency is NIGHTOWL) |
 | Decimals | 18 (wallet display; the chain stores 8) |
 | Explorer | `https://<host>/explorer/` |
 

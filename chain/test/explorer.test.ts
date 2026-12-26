@@ -24,7 +24,8 @@ function loadHelpers(): HelperExports {
 }
 
 const helpers = loadHelpers();
-const page = renderExplorer({ chainId: "loveriver-entangle-1", version: "0.1.0", evmForkHeight: 0 });
+const FORK_HEIGHT = 345_600;
+const page = renderExplorer({ chainId: "loveriver-entangle-1", version: "0.1.0", evmForkHeight: FORK_HEIGHT });
 
 test("explorer renders the wallet connect and send controls", () => {
   assert.match(page, /id="connect"/);
@@ -51,6 +52,27 @@ test("explorer script wires MetaMask network and send methods", () => {
   assert.match(page, /eth_requestAccounts/);
   assert.match(page, /accountsChanged/);
   assert.ok(page.includes("location.origin + \"/evm-rpc\""), "remote hosts use the /evm-rpc proxy");
+});
+
+test("explorer reconnects after adding a network and explains the fork gate", () => {
+  assert.match(page, /wallet_revokePermissions/);
+  assert.match(page, /reconnectAfterAdd = true/);
+  assert.match(page, /errorCode\(error\) !== 4100/);
+  assert.match(page, /reconnectWallet\(\)/);
+  assert.match(page, /EVM transfers start at block/);
+  assert.match(page, /Send rejected:/);
+  assert.match(page, /Current chain height:/);
+  assert.match(page, /EVM_FORK_HEIGHT = 345600/);
+  assert.match(page, /Sends are accepted from block 345600/);
+  assert.match(page, /lastKnownHeight/);
+  assert.match(page, /return lastKnownHeight/);
+});
+
+test("explorer takes the EVM fork height from its options", () => {
+  const custom = renderExplorer({ chainId: "loveriver-entangle-1", version: "0.1.0", evmForkHeight: 123_456 });
+  assert.match(custom, /EVM_FORK_HEIGHT = 123456/);
+  assert.match(custom, /Sends are accepted from block 123456/);
+  assert.doesNotMatch(custom, /345600/);
 });
 
 test("explorer keeps ?rpc query and localStorage behavior", () => {
@@ -115,7 +137,7 @@ test("NIGHTOWL amounts convert to 18-decimal wei and hex", () => {
 });
 
 test("chainId text is HTML-escaped", () => {
-  const unsafe = renderExplorer({ chainId: "<script>alert(1)</script>", version: "1", evmForkHeight: 0 });
+  const unsafe = renderExplorer({ chainId: "<script>alert(1)</script>", version: "1", evmForkHeight: FORK_HEIGHT });
   assert.ok(!unsafe.includes("<script>alert(1)</script>"));
   assert.ok(unsafe.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
 });

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { generateKeyPair } from "../src/crypto.ts";
+import { generateKeyPair, sha256Hex } from "../src/crypto.ts";
+import { canonicalJson } from "../src/encoding.ts";
+import type { JsonValue } from "../src/encoding.ts";
 import { State } from "../src/state.ts";
 import { createTransaction } from "../src/tx.ts";
 import type { Block } from "../src/types.ts";
@@ -80,6 +82,40 @@ test("state roots are deterministic and order independent", () => {
 
   two.credit(alice.address, 1n);
   assert.notEqual(one.root(), two.root());
+});
+
+test("state root hashes the same canonical bytes as the legacy entry layout", () => {
+  const alice = generateKeyPair();
+  const bob = generateKeyPair();
+  const coinOnly = generateKeyPair();
+
+  const state = State.fromAllocations(
+    [
+      { address: alice.address, amount: "100" },
+      { address: bob.address, amount: "0" },
+    ],
+    [
+      {
+        symbol: "ZPC",
+        allocations: [
+          { address: alice.address, amount: "5" },
+          { address: bob.address, amount: "7" },
+          { address: coinOnly.address, amount: "9" },
+        ],
+      },
+      { symbol: "AAA", allocations: [{ address: bob.address, amount: "3" }] },
+    ],
+  );
+  state.accounts.set(bob.address, { balance: 250n, nonce: 2 });
+
+  const entries: { address: string; entry: JsonValue }[] = [
+    { address: alice.address, entry: [alice.address, "100", 0, [["ZPC", "5"]]] },
+    { address: bob.address, entry: [bob.address, "250", 2, [["AAA", "3"], ["ZPC", "7"]]] },
+    { address: coinOnly.address, entry: [coinOnly.address, "0", 0, [["ZPC", "9"]]] },
+  ];
+  entries.sort((a, b) => (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
+  const expected = sha256Hex(canonicalJson(entries.map(({ entry }) => entry)));
+  assert.equal(state.root(), expected);
 });
 
 test("accounts are ranked by balance and zero balances are not listed as holders", () => {
