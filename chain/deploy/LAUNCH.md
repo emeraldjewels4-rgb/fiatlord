@@ -50,6 +50,10 @@ The live seed accepts peers on both TCP `8443` and TCP `20100`. Use `8443`
 on networks that allow only common web ports. The node still listens on TCP
 `20100` inside the container.
 
+## Live seed check
+
+On 2026-12-25, `node chain/deploy/check-node-version.mjs https://loveriver.93-127-143-110.sslip.io/explorer` passed: version `0.3.0`, chain id `loveriver-entangle-1`, matching genesis hash and a rising height (5636 at the check; 167,164 blocks to the fork). The public read-only status is `https://loveriver.93-127-143-110.sslip.io/explorer/api/status`.
+
 ## Seed host commands (release v0.3.0)
 
 Do not run the start command until the preflight passes. Do not start a public
@@ -160,6 +164,8 @@ From block 172,800 each transfer pays its fee in the coin it transfers. Native N
 Both `fees.wallets.nightowl` and `fees.wallets.zpc` must stay set, because the fork policy commits to them, even when fees are disabled before the fork.
 
 Every miner and RPC node must run release `0.3.0` before block 172,800. See `chain/docs/zpc-fee-fork-upgrade.md` for the upgrade steps and the per-node version check.
+
+Rehearse the fee rules from `chain/` with `node scripts/rehearse-fee-switch.ts`. It uses throwaway test chains and fee wallets and leaves `chain/chain.config.json` unchanged.
 
 The private key is at `chain/fee-wallets/nightowl.json` on the deploy machine. A copy is outside the repo at `~/nightowl-backups/2026-12-12/nightowl-fee-wallet.json`. Copy it to the server if the monthly burn should run.
 

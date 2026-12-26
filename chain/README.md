@@ -198,8 +198,9 @@ A separate port speaks the subset of EVM JSON-RPC that a wallet needs to add
 the network, show balances, nonces, blocks, transactions and receipts, and send
 a plain NIGHTOWL transfer. A send is accepted from the version-3 height
 (`345,600`); the miner writes it into the next version-3 block, applies it to
-state and splits its fee 20/80. The endpoint cannot sign, create an EVM key,
-call a contract or run a filter. Keep it off or on loopback.
+state and sends its fee in full to the NIGHTOWL fee wallet. The miner gets the
+block reward only. The endpoint cannot sign, create an EVM key, call a
+contract or run a filter. Keep it off or on loopback.
 
 ```bash
 CHAIN_EVM_RPC_ENABLED=1 CHAIN_EVM_RPC_PORT=8546 node src/cli.ts node
@@ -1478,8 +1479,7 @@ running under systemd. The config file is also polled for changes.
   mnemonic recovers only keys derived from that mnemonic, not arbitrary
   existing keys.
 - Multi-node setup and the nginx `/evm-rpc` proxy: [`deploy/MULTI-NODE.md`](deploy/MULTI-NODE.md).
-- Daily distribution: `chain/scripts/distribute-daily.sh` (self-generates wallets).
-- Load test: `node chain/scripts/load-test.mjs --rpc <url> --count 100 --key <privateKey>`.
+- Wallet fill: `node chain/scripts/fill-wallets.mjs --per-wallet 0.1 --batch 50`.
 
 ## Secrets rotation
 

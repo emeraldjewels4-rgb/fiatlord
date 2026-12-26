@@ -69,7 +69,7 @@ follows the chain and does not mine. Install.exe passes -OpenFirewall always;
 without --peers the node starts with no seed peers.
 
 The installer checks the fixed SHA-256 of chain/chain.config.json
-(8ab511f8cfd5bbc83cc7d8400a6b4c01d568d80d8ece9eee89955ac5bee1dce4) before it
+(c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474) before it
 copies the chain. The shipped config has 9,999 wallets at 9,999,999,990 NIGHTOWL
 each (99,989,999,900,010 NIGHTOWL) with maxSupply null. The installer registers
 a watchdog task that checks the installed config SHA-256, the chain id and the

@@ -36,6 +36,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="fail when the PHP CLI is missing; the automated release check passes this",
     )
+    parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="pass --allow-dirty to the bundle build and record dirty: true in BUILD.json",
+    )
     return parser.parse_args(argv)
 
 
@@ -99,8 +104,11 @@ def run(label: str, args: list[str], cwd: pathlib.Path, stdin: str | None = None
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     require_php = args.require_php or in_ci()
+    build_args = [sys.executable, str(ROOT / "build" / "make_fused_stack_bundle.py")]
+    if args.allow_dirty:
+        build_args.append("--allow-dirty")
     built = subprocess.run(
-        [sys.executable, str(ROOT / "build" / "make_fused_stack_bundle.py")],
+        build_args,
         cwd=ROOT, capture_output=True, text=True,
     )
     if built.returncode != 0:

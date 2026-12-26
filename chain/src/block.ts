@@ -21,6 +21,7 @@ import {
   nightowlFeePolicyHash,
 } from "./nightowl-fork.ts";
 import { validateEvmTransfer } from "./evm-tx.ts";
+import { configuredFeeWalletFor } from "./fees.ts";
 import type { State } from "./state.ts";
 import { parseSignedTx, txHash } from "./tx.ts";
 import type { Block, BlockHeader, SignedTx } from "./types.ts";
@@ -304,7 +305,7 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
     header.version === NIGHTOWL_BLOCK_VERSION ||
     header.version === NIGHTOWL_EVM_BLOCK_VERSION
   ) {
-    const treasury = config.fees.wallets.nightowl;
+    const treasury = configuredFeeWalletFor(config.fees, "nightowl");
     if (!treasury) {
       throw new ChainError(
         "the NIGHTOWL fee treasury is not configured",

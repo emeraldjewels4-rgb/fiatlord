@@ -61,9 +61,17 @@ Outputs:
 - `build/fused-stack/` — staged tree
 - `build/loveriver-fused-stack.tar.gz` — tarball with `loveriver-fused-stack/` at its root
 
+The bundle build refuses a dirty stack worktree by default (files under
+`fusion`, `chain`, `zipchain`, `zipchain-worker`, `deploy/x10hosting/api/zipchain`
+and `scripts/templates`), so `BUILD.json` names a clean commit. Pass
+`--allow-dirty` (or set `FUSED_STACK_ALLOW_DIRTY=1`) for a local build from
+uncommitted changes; `BUILD.json` then records `"dirty": true`.
+
 `check_fused_stack.py` extracts the tarball and runs the Fusion example, the
 fused status demo, ZipChain Python tests, Worker checks, PHP lint on the shipped
-PHP files, and selected chain tests from the extracted bundle.
+PHP files, and selected chain tests from the extracted bundle. It accepts
+`--allow-dirty` for local checks on a dirty worktree; CI builds from a clean
+checkout.
 
 PHP lint is optional for local checks: when `php` is not on PATH the lint is
 skipped with a note. The automated release check requires PHP: the release

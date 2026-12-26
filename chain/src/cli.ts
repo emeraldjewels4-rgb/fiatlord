@@ -53,7 +53,7 @@ import {
   readFeeWallet,
   setFeeWalletToken,
 } from "./fee-wallet.ts";
-import { feeUnits, feeWalletFor, NIGHTOWL_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
+import { configuredFeeWalletFor, feeUnits, feeWalletFor, NIGHTOWL_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
 import {
   NIGHTOWL_MINIMUM_FEE,
   nightowlFeePolicy,
@@ -637,7 +637,7 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   const forkActive = nextHeight >= nightowlForkHeight();
   let policy = null;
   if (forkActive) {
-    const treasury = config.fees.wallets.nightowl ?? config.fees.wallets.NIGHTOWL;
+    const treasury = configuredFeeWalletFor(config.fees, "nightowl");
     if (!treasury) {
       throw new ChainError(
         "block is at or after the NIGHTOWL fork, but fees.wallets.nightowl is not configured",
