@@ -118,6 +118,63 @@ test("state root hashes the same canonical bytes as the legacy entry layout", ()
   assert.equal(state.root(), expected);
 });
 
+test("state root matches canonical JSON when coin symbols need escaping", () => {
+  const address = "flEscapedCoinAddress";
+  const state = State.fromAllocations(
+    [{ address, amount: "42" }],
+    [
+      { symbol: 'Q"UOTE', allocations: [{ address, amount: "7" }] },
+      { symbol: "BACK\\SLASH\nLINE", allocations: [{ address, amount: "8" }] },
+      { symbol: "PLAIN", allocations: [{ address, amount: "9" }] },
+    ],
+  );
+
+  const entries: JsonValue[] = [
+    [
+      address,
+      "42",
+      0,
+      [
+        ["BACK\\SLASH\nLINE", "8"],
+        ["PLAIN", "9"],
+        ['Q"UOTE', "7"],
+      ],
+    ],
+  ];
+  const canonical = canonicalJson(entries);
+  assert.ok(canonical.includes('Q\\"UOTE'));
+  assert.ok(canonical.includes("BACK\\\\SLASH\\nLINE"));
+  assert.equal(state.root(), sha256Hex(canonical));
+});
+
+test("state root matches canonical JSON for coin-only accounts", () => {
+  const before = "a-coin-only";
+  const holder = "m-native-holder";
+  const after = "z-coin-only";
+  const state = State.fromAllocations(
+    [{ address: holder, amount: "10" }],
+    [
+      {
+        symbol: "ZPC",
+        allocations: [
+          { address: before, amount: "1" },
+          { address: holder, amount: "2" },
+          { address: after, amount: "3" },
+        ],
+      },
+    ],
+  );
+  assert.equal(state.accounts.has(before), false);
+  assert.equal(state.accounts.has(after), false);
+
+  const entries: JsonValue[] = [
+    [before, "0", 0, [["ZPC", "1"]]],
+    [holder, "10", 0, [["ZPC", "2"]]],
+    [after, "0", 0, [["ZPC", "3"]]],
+  ];
+  assert.equal(state.root(), sha256Hex(canonicalJson(entries)));
+});
+
 test("accounts are ranked by balance and zero balances are not listed as holders", () => {
   const alice = generateKeyPair();
   const bob = generateKeyPair();

@@ -9,6 +9,7 @@
  */
 
 import { sha256Hex } from "./crypto.ts";
+import { canonicalStateRootJson } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
 import type { EvmTransfer } from "./evm-tx.ts";
 import { validateTransaction } from "./tx.ts";
@@ -16,13 +17,6 @@ import { NATIVE_SYMBOL } from "./types.ts";
 import type { Account, Block, SignedTx } from "./types.ts";
 
 const EMPTY_ACCOUNT: Account = { balance: 0n, nonce: 0 };
-
-/** Match canonicalJson's number checks for the nonce embedded in a root entry. */
-function rootNonce(nonce: number): string {
-  if (!Number.isFinite(nonce)) throw new TypeError("canonicalJson: numbers must be finite");
-  if (!Number.isSafeInteger(nonce)) throw new TypeError("canonicalJson: numbers must be safe integers");
-  return String(nonce);
-}
 
 /** The pre-fork NIGHTOWL surcharge: an extra amount on top of the transaction fee. */
 export interface LegacyFeePolicy {
@@ -428,44 +422,7 @@ export class State {
    * so chains without coins keep the original root layout.
    */
   root(): string {
-    // Build the exact same canonical JSON bytes as canonicalJson(entries), but
-    // directly. This avoids allocating a nested JsonValue tree and re-sorting
-    // coin symbols for every account on every block; the hashed string is bit
-    // for bit identical to the old root.
-    const coinSymbols = [...this.coinBalances.keys()].sort();
-    const coinEntries = new Map<string, string[]>();
-    for (const symbol of coinSymbols) {
-      const quotedSymbol = JSON.stringify(symbol);
-      for (const [address, amount] of this.coinBalances.get(symbol)!) {
-        if (amount <= 0n) continue;
-        let coins = coinEntries.get(address);
-        if (coins === undefined) {
-          coins = [];
-          coinEntries.set(address, coins);
-        }
-        coins.push(`[${quotedSymbol},"${amount.toString()}"]`);
-      }
-    }
-
-    const addresses: string[] = [];
-    for (const [address, account] of this.accounts) {
-      if (account.balance !== 0n || account.nonce !== 0) addresses.push(address);
-    }
-    for (const address of coinEntries.keys()) addresses.push(address);
-    addresses.sort();
-
-    const entries: string[] = [];
-    let previous: string | undefined;
-    for (const address of addresses) {
-      if (address === previous) continue;
-      previous = address;
-      const account = this.accounts.get(address) ?? EMPTY_ACCOUNT;
-      let entry = `[${JSON.stringify(address)},"${account.balance.toString()}",${rootNonce(account.nonce)}`;
-      const coins = coinEntries.get(address);
-      if (coins !== undefined) entry += `,[${coins.join(",")}]`;
-      entries.push(`${entry}]`);
-    }
-    return sha256Hex(`[${entries.join(",")}]`);
+    return sha256Hex(canonicalStateRootJson(this.accounts, this.coinBalances));
   }
 
   /** Sorted by address, which is also the order the root hashes them. */
