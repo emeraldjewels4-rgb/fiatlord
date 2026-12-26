@@ -185,17 +185,31 @@ test("waits for exact sats and the required confirmations", async () => {
   assert.equal(paid.btcTxid, "btc-1");
 });
 
-test("does not credit two orders from the same BTC transaction", async () => {
-  const address = "mockbtc1qshared";
+test("refuses to reuse one BTC address for two orders", () => {
+  const address = "mockbtc1qsame";
   const env = setup({ newBtcAddress: () => address });
   const first = env.desk.createOrder({ nightowlAddress: env.address, nightowlUnits: UNIT });
+  assert.equal(first.btcAddress, address);
+  expectChainError(
+    () => env.desk.createOrder({ nightowlAddress: env.address, nightowlUnits: UNIT }),
+    "duplicate_btc_address",
+    /already used by another order/,
+  );
+});
+
+test("does not credit two orders from the same BTC transaction", async () => {
+  const env = setup();
+  const first = env.desk.createOrder({ nightowlAddress: env.address, nightowlUnits: UNIT });
   const second = env.desk.createOrder({ nightowlAddress: env.address, nightowlUnits: UNIT });
-  env.watcher.record({
-    txid: "btc-shared-txid",
-    address,
-    sats: 100_000,
-    confirmations: 3,
-  });
+  assert.notEqual(first.btcAddress, second.btcAddress);
+  for (const order of [first, second]) {
+    env.watcher.record({
+      txid: "btc-shared-txid",
+      address: order.btcAddress,
+      sats: order.sats,
+      confirmations: 3,
+    });
+  }
 
   assert.equal((await env.desk.checkPayment(first.orderId)).status, "paid");
   const secondCheck = await env.desk.checkPayment(second.orderId);

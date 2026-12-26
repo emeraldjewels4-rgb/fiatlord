@@ -8,18 +8,26 @@ import { MockBtcWatcher } from "../src/btc-desk.ts";
 import type { PayoutInstruction } from "../src/btc-desk.ts";
 import { startBtcDeskServer } from "../src/btc-desk-server.ts";
 import { generateKeyPair } from "../src/crypto.ts";
+import { WatchOnlyAddressGenerator } from "../src/bitcoin-watch-only.ts";
 import { ChainError } from "../src/errors.ts";
 import { UNIT } from "../src/units.ts";
 import { tempDir } from "./helpers.ts";
 
 const PRICE_SATS_PER_NIGHTOWL = 100_000n;
 const MAX_SATS = 150_000;
+const WATCH_ONLY_ZPUB =
+  "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+const WATCH_ONLY_ADDRESS_0 = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+const WATCH_ONLY_ADDRESS_1 = "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g";
 
 interface TestServerOptions {
   env?: NodeJS.ProcessEnv;
   payout?: (instruction: PayoutInstruction) => Promise<{ txid: string }>;
   secret?: string;
   statePath?: string;
+  watchOnlyXpub?: string;
+  newBtcAddress?: () => string;
+  newOrderId?: () => string;
 }
 
 async function startTestServer(options: TestServerOptions = {}) {
@@ -41,8 +49,13 @@ async function startTestServer(options: TestServerOptions = {}) {
       if (options.payout) return options.payout(instruction);
       return { txid: `payout-${instruction.orderId}` };
     },
-    newOrderId: () => `order-${++nextOrder}`,
-    newBtcAddress: () => `mockbtc1qhttp${++nextAddress}`,
+    newOrderId: options.newOrderId ?? (() => `order-${++nextOrder}`),
+    newBtcAddress:
+      options.newBtcAddress ??
+      (options.watchOnlyXpub === undefined
+        ? () => `mockbtc1qhttp${++nextAddress}`
+        : undefined),
+    watchOnlyXpub: options.watchOnlyXpub,
     statePath: options.statePath,
   });
   return {
@@ -280,6 +293,73 @@ test("maps bad input, missing orders, wrong methods and payout failures to HTTP 
 
     const stillPaid = await fetch(`${env.base}/orders/${quote.orderId}`);
     assert.equal(((await stillPaid.json()) as { status: string }).status, "paid");
+  } finally {
+    await env.server.stop();
+  }
+});
+
+test("creates a fresh watch-only address per order and keeps it fresh across restarts", async () => {
+  const directory = await tempDir();
+  const statePath = join(directory, "orders.json");
+  let nextOrder = 0;
+  const newOrderId = () => `order-${++nextOrder}`;
+  const first = await startTestServer({ watchOnlyXpub: WATCH_ONLY_ZPUB, statePath, newOrderId });
+
+  try {
+    const firstQuoteResponse = await postJson(`${first.base}/quote`, {
+      nightowlAddress: first.address,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(firstQuoteResponse.status, 200);
+    const firstQuote = (await firstQuoteResponse.json()) as { btcAddress: string };
+    assert.equal(firstQuote.btcAddress, WATCH_ONLY_ADDRESS_0);
+
+    const secondQuoteResponse = await postJson(`${first.base}/quote`, {
+      nightowlAddress: first.address,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(secondQuoteResponse.status, 200);
+    const secondQuote = (await secondQuoteResponse.json()) as { btcAddress: string };
+    assert.equal(secondQuote.btcAddress, WATCH_ONLY_ADDRESS_1);
+    assert.notEqual(firstQuote.btcAddress, secondQuote.btcAddress);
+  } finally {
+    await first.server.stop();
+  }
+
+  const expectedThird = new WatchOnlyAddressGenerator(WATCH_ONLY_ZPUB).addressAt(2);
+  const second = await startTestServer({ watchOnlyXpub: WATCH_ONLY_ZPUB, statePath, newOrderId });
+  try {
+    const thirdQuoteResponse = await postJson(`${second.base}/quote`, {
+      nightowlAddress: second.address,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(thirdQuoteResponse.status, 200);
+    const thirdQuote = (await thirdQuoteResponse.json()) as { btcAddress: string };
+    assert.equal(thirdQuote.btcAddress, expectedThird);
+    assert.notEqual(thirdQuote.btcAddress, WATCH_ONLY_ADDRESS_0);
+    assert.notEqual(thirdQuote.btcAddress, WATCH_ONLY_ADDRESS_1);
+  } finally {
+    await second.server.stop();
+  }
+});
+
+test("refuses a fixed address that is already used by another order", async () => {
+  const env = await startTestServer({ newBtcAddress: () => WATCH_ONLY_ADDRESS_0 });
+  try {
+    const first = await postJson(`${env.base}/quote`, {
+      nightowlAddress: env.address,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(first.status, 200);
+    const second = await postJson(`${env.base}/quote`, {
+      nightowlAddress: env.address,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(second.status, 400);
+    assert.deepEqual(await second.json(), {
+      error: `BTC address \"${WATCH_ONLY_ADDRESS_0}\" is already used by another order`,
+      code: "duplicate_btc_address",
+    });
   } finally {
     await env.server.stop();
   }

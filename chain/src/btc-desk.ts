@@ -59,6 +59,8 @@ export interface PayoutReceipt {
 
 export type PayoutNightowl = (instruction: PayoutInstruction) => Promise<PayoutReceipt>;
 
+export type BtcAddressProvider = (usedAddresses: ReadonlySet<string>) => string;
+
 export interface BtcDeskOptions {
   operatorSecret: string;
   /** Sats for one whole NIGHTOWL (1e8 base units). */
@@ -70,7 +72,7 @@ export interface BtcDeskOptions {
   quoteTtlMs?: number;
   now?: () => number;
   newOrderId?: () => string;
-  newBtcAddress?: () => string;
+  newBtcAddress?: BtcAddressProvider;
   /** Optional JSON file for orders. No secrets or signatures are written. */
   statePath?: string;
 }
@@ -295,7 +297,7 @@ export class BtcDesk {
   private readonly payoutNightowl: PayoutNightowl;
   private readonly clock: () => number;
   private readonly nextOrderId: () => string;
-  private readonly nextBtcAddress: () => string;
+  private readonly nextBtcAddress: BtcAddressProvider;
   private readonly statePath: string | null;
   private readonly orders = new Map<string, InternalOrder>();
   private readonly inFlightPayouts = new Map<string, Promise<PayoutResult>>();
@@ -382,9 +384,16 @@ export class BtcDesk {
     if (this.orders.has(orderId)) {
       throw new ChainError(`order ID ${JSON.stringify(orderId)} already exists`, "duplicate_order");
     }
-    const btcAddress = this.nextBtcAddress().trim();
+    const usedAddresses = new Set([...this.orders.values()].map((order) => order.btcAddress));
+    const btcAddress = this.nextBtcAddress(usedAddresses).trim();
     if (btcAddress === "") {
       throw new ChainError("the BTC address provider returned an empty address", "bad_config");
+    }
+    if (usedAddresses.has(btcAddress)) {
+      throw new ChainError(
+        `BTC address ${JSON.stringify(btcAddress)} is already used by another order`,
+        "duplicate_btc_address",
+      );
     }
 
     const createdAt = this.clock();

@@ -24,11 +24,16 @@ const CHILD_ENV: NodeJS.ProcessEnv = Object.fromEntries(
       !key.startsWith("BITCOIN_") &&
       key !== "TATUM_API_KEY" &&
       key !== "NIGHTOWL_BTC_DESK_BTC_ADDRESS" &&
+      key !== "NIGHTOWL_BTC_DESK_BTC_XPUB" &&
       key !== OPERATOR_SECRET_ENV,
   ),
 );
 const BTC_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 const BTC_SCRIPTHASH = "9623df75239b5daa7f5f03042d325b51498c4bb7059c7748b17049bf96f73888";
+const BTC_ZPUB =
+  "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+const XPUB_ADDRESS_0 = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+const XPUB_ADDRESS_1 = "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g";
 const BTC_TXID = "a".repeat(64);
 const TIP_HEADER = "00".repeat(80);
 
@@ -140,8 +145,10 @@ test("btc-desk-server appears in help with the required environment variable", a
   assert.match(help.stdout, /--state <path>/);
   assert.match(help.stdout, /data\/btc-desk-orders\.json/);
   assert.match(help.stdout, /--btc-address <addr>/);
+  assert.match(help.stdout, /--btc-xpub <xpub>/);
   assert.match(help.stdout, /NIGHTOWL_BTC_DESK_OPERATOR_SECRET/);
   assert.match(help.stdout, /NIGHTOWL_BTC_DESK_BTC_ADDRESS/);
+  assert.match(help.stdout, /NIGHTOWL_BTC_DESK_BTC_XPUB/);
 });
 
 test("btc-desk-server refuses to start without the operator secret", async () => {
@@ -153,6 +160,88 @@ test("btc-desk-server refuses to start without the operator secret", async () =>
     (error: unknown) => {
       const rejected = error as { stderr?: string };
       assert.match(rejected.stderr ?? "", /NIGHTOWL_BTC_DESK_OPERATOR_SECRET/);
+      return true;
+    },
+  );
+});
+
+test("btc-desk-server creates a fresh watch-only address per order from an xpub", async () => {
+  const secret = randomBytes(32).toString("hex");
+  const directory = await mkdtemp(join(tmpdir(), "btc-desk-cli-xpub-"));
+  const statePath = join(directory, "orders.json");
+  const electrum = await startFakeElectrum();
+  const running = spawnedCli(
+    { ...CHILD_ENV, [OPERATOR_SECRET_ENV]: secret, BITCOIN_RPC_URL: electrum.url },
+    ["--state", statePath, "--btc-xpub", BTC_ZPUB],
+  );
+  let exitCode: number | null = null;
+  let stopError: string | null = null;
+
+  try {
+    const port = await waitForDeskServerPort(running.child, running.output);
+    const base = `http://127.0.0.1:${port}`;
+    const { stdout } = running.output();
+    assert.match(stdout, /^btc xpub\s+zpub/m);
+    assert.match(stdout, /^btc address\s+fresh native SegWit address per order/m);
+    assert.equal(stdout.includes(secret), false, "the operator secret must not be printed");
+
+    const addresses: string[] = [];
+    for (let index = 0; index < 2; index += 1) {
+      const quoteResponse = await fetch(`${base}/quote`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          nightowlAddress: generateKeyPair().address,
+          nightowlUnits: UNIT.toString(),
+        }),
+      });
+      assert.equal(quoteResponse.status, 200);
+      const quote = (await quoteResponse.json()) as { btcAddress: string };
+      addresses.push(quote.btcAddress);
+    }
+    assert.deepEqual(addresses, [XPUB_ADDRESS_0, XPUB_ADDRESS_1]);
+
+    const stored = await readFile(statePath, "utf8");
+    assert.equal(stored.includes(XPUB_ADDRESS_0), true);
+    assert.equal(stored.includes(XPUB_ADDRESS_1), true);
+    assert.equal(stored.includes(secret), false);
+  } finally {
+    if (running.child.exitCode === null) running.child.kill("SIGTERM");
+    exitCode = await waitForExit(running.child, 5_000).catch((error: unknown) => {
+      stopError = error instanceof Error ? error.message : String(error);
+      return null;
+    });
+    await electrum.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+
+  assert.equal(
+    exitCode,
+    0,
+    `btc-desk-server exits cleanly on SIGTERM${stopError === null ? "" : ` (${stopError})`}`,
+  );
+});
+
+test("btc-desk-server refuses to mix xpub and fixed address modes", async () => {
+  const secret = randomBytes(32).toString("hex");
+  await assert.rejects(
+    execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "btc-desk-server",
+        "--port",
+        "0",
+        "--btc-xpub",
+        BTC_ZPUB,
+        "--btc-address",
+        BTC_ADDRESS,
+      ],
+      { cwd: CHAIN_DIR, env: { ...CHILD_ENV, [OPERATOR_SECRET_ENV]: secret } },
+    ),
+    (error: unknown) => {
+      const rejected = error as { stderr?: string };
+      assert.match(rejected.stderr ?? "", /either --btc-xpub or --btc-address/);
       return true;
     },
   );

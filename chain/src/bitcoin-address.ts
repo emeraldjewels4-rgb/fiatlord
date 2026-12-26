@@ -235,6 +235,37 @@ function bech32Polymod(values: number[]): number {
   return checksum;
 }
 
+/** Encode a segwit program as a bech32/bech32m address. */
+export function encodeSegwitAddress(hrp: string, version: number, program: Uint8Array): string {
+  if (hrp.length === 0 || hrp.length > BECH32_HRP_MAX_LENGTH || hrp !== hrp.toLowerCase()) {
+    throw new ChainError(`invalid segwit human-readable part ${JSON.stringify(hrp)}`, "bad_request");
+  }
+  if (!Number.isInteger(version) || version < 0 || version > 16) {
+    throw new ChainError(`invalid segwit witness version ${String(version)}`, "bad_request");
+  }
+  if (program.length < 2 || program.length > 40) {
+    throw new ChainError(`invalid segwit program length ${program.length}`, "bad_request");
+  }
+  if (version === 0 && program.length !== 20 && program.length !== 32) {
+    throw new ChainError(`witness v0 program must be 20 or 32 bytes, got ${program.length}`, "bad_request");
+  }
+  const converted = convertBits([...program], 8, 5);
+  if (converted === null) {
+    throw new ChainError("segwit program could not be converted to bech32 words", "bad_request");
+  }
+  const data = [version, ...converted];
+  const constant = version === 0 ? BECH32_CONST : BECH32M_CONST;
+  const polymod = bech32Polymod([...bech32HrpExpand(hrp), ...data, 0, 0, 0, 0, 0, 0]) ^ constant;
+  const checksum: number[] = [];
+  for (let i = 0; i < 6; i += 1) checksum.push((polymod >> (5 * (5 - i))) & 31);
+  const encoded = [...data, ...checksum].map((value) => BECH32_CHARSET[value]!).join("");
+  const address = `${hrp}1${encoded}`;
+  if (address.length > BECH32_MAX_LENGTH) {
+    throw new ChainError(`segwit address exceeds ${BECH32_MAX_LENGTH} characters`, "bad_request");
+  }
+  return address;
+}
+
 function invalidAddress(address: string, detail: string): ChainError {
   return new ChainError(
     `invalid Bitcoin address ${JSON.stringify(address)}: ${detail}`,

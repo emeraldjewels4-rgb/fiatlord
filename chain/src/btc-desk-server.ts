@@ -15,7 +15,11 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { BtcDesk, readOperatorSecret } from "./btc-desk.ts";
-import type { BtcWatcher, PayoutNightowl } from "./btc-desk.ts";
+import type { BtcAddressProvider, BtcWatcher, PayoutNightowl } from "./btc-desk.ts";
+import {
+  createWatchOnlyAddressProvider,
+  WATCH_ONLY_XPUB_ENV,
+} from "./bitcoin-watch-only.ts";
 import { ChainError, errorCode, errorMessage } from "./errors.ts";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -34,7 +38,10 @@ export interface BtcDeskServerOptions {
   quoteTtlMs?: number;
   now?: () => number;
   newOrderId?: () => string;
-  newBtcAddress?: () => string;
+  /** Custom address provider; receives every address already in saved orders. */
+  newBtcAddress?: BtcAddressProvider;
+  /** Watch-only native SegWit account xpub or zpub for fresh per-order addresses. */
+  watchOnlyXpub?: string;
   statePath?: string;
 }
 
@@ -63,6 +70,7 @@ function statusFor(error: unknown): number {
     case "below_dust":
     case "over_limit":
     case "duplicate_order":
+    case "duplicate_btc_address":
       return 400;
     case "invalid_operator_authorization":
       return 401;
@@ -123,7 +131,18 @@ export async function startBtcDeskServer(
 ): Promise<RunningBtcDeskServer> {
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
-  const operatorSecret = readOperatorSecret(options.env ?? process.env);
+  const env = options.env ?? process.env;
+  const operatorSecret = readOperatorSecret(env);
+  const watchOnlyXpub = (options.watchOnlyXpub ?? env[WATCH_ONLY_XPUB_ENV] ?? "").trim();
+  if (options.newBtcAddress !== undefined && watchOnlyXpub !== "") {
+    throw new ChainError(
+      "provide either newBtcAddress or watchOnlyXpub, not both",
+      "bad_config",
+    );
+  }
+  const newBtcAddress =
+    options.newBtcAddress ??
+    (watchOnlyXpub !== "" ? createWatchOnlyAddressProvider(watchOnlyXpub) : undefined);
   const desk = new BtcDesk({
     operatorSecret,
     priceSatsPerNightowl: options.priceSatsPerNightowl,
@@ -134,7 +153,7 @@ export async function startBtcDeskServer(
     quoteTtlMs: options.quoteTtlMs,
     now: options.now,
     newOrderId: options.newOrderId,
-    newBtcAddress: options.newBtcAddress,
+    newBtcAddress,
     statePath: options.statePath,
   });
 
@@ -164,7 +183,7 @@ export async function startBtcDeskServer(
             "GET /health": "Liveness.",
             "POST /quote":
               "Create a NIGHTOWL quote and BTC order from JSON { nightowlAddress, nightowlUnits }.",
-            "GET /orders/:orderId": "Read order status and refresh the mock BTC payment check.",
+            "GET /orders/:orderId": "Read order status and refresh the read-only BTC payment check.",
             "POST /orders/:orderId/payout":
               "Operator-only payout. Send x-operator-signature: HMAC-SHA256 hex of nightowl-btc-desk/payout:<orderId>.",
           },

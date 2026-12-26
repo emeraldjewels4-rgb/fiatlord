@@ -20,6 +20,10 @@ import { readOperatorSecret } from "./btc-desk.ts";
 import { startBtcDeskServer } from "./btc-desk-server.ts";
 import { electrumScripthash } from "./bitcoin-address.ts";
 import { createBitcoinPaymentWatcher } from "./bitcoin-payment-watcher.ts";
+import {
+  WatchOnlyAddressGenerator,
+  WATCH_ONLY_XPUB_ENV,
+} from "./bitcoin-watch-only.ts";
 import { scanLoveriverEntangle } from "./loveriver-scan.ts";
 import { parseUpgradeManifest, planUpgrades, renderFusionPolicy } from "./upgrade-planner.ts";
 import { MemoryStore } from "./hub-store.ts";
@@ -203,8 +207,10 @@ Options:
   --host <host>        Bind address for quote-server, hub-server or btc-desk-server (default: 127.0.0.1).
   --port <n>           Port for quote-server (8600), hub-server (8700) or btc-desk-server (8610).
   --state <path>       Order file for btc-desk-server (default: ./data/btc-desk-orders.json).
-  --btc-address <addr> Watch-only mainnet Bitcoin address for btc-desk-server orders
-                       (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
+  --btc-xpub <xpub>    Watch-only native SegWit account xpub or zpub for a fresh
+                       address per btc-desk-server order (or NIGHTOWL_BTC_DESK_BTC_XPUB).
+  --btc-address <addr> Fixed watch-only mainnet Bitcoin address for one btc-desk-server
+                       order (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
   --fusion             Emit upgrade plan as Fusion instead of JSON (use --out for a file).
   --help               Show this help.
 
@@ -222,7 +228,7 @@ Hub usage:
 
 BTC desk usage:
   btc-desk-server --host 127.0.0.1 --port 8610 --state ./data/btc-desk-orders.json \\
-    --btc-address bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4
+    --btc-xpub zpub...
 
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
@@ -240,7 +246,8 @@ Environment:
   DOGECOIN_RPC_URL,
   BISQ_MARKETS_URL, P2POOL_URL,
   BITCOIN_RPC_URL, BITCOIN_API_KEY, TATUM_API_KEY (read-only Electrum endpoint; default mainnet gateway),
-  NIGHTOWL_BTC_DESK_BTC_ADDRESS (watch-only mainnet Bitcoin address for btc-desk-server orders),
+  NIGHTOWL_BTC_DESK_BTC_XPUB (watch-only native SegWit account xpub or zpub for btc-desk-server),
+  NIGHTOWL_BTC_DESK_BTC_ADDRESS (fixed watch-only mainnet Bitcoin address for one btc-desk-server order),
   NIGHTOWL_BTC_DESK_OPERATOR_SECRET (required by btc-desk-server, at least 32 characters)
 `;
 
@@ -1263,15 +1270,27 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
   }
   const statePath = resolve(rawState ?? "data/btc-desk-orders.json");
   readOperatorSecret(process.env);
+  const rawBtcXpub = optionalFlagValue(flags, "btc-xpub");
+  const btcXpub = (rawBtcXpub ?? process.env[WATCH_ONLY_XPUB_ENV] ?? "").trim();
   const rawBtcAddress = optionalFlagValue(flags, "btc-address");
   const btcAddress = (rawBtcAddress ?? process.env.NIGHTOWL_BTC_DESK_BTC_ADDRESS ?? "").trim();
-  if (btcAddress === "") {
+  if (btcXpub !== "" && btcAddress !== "") {
+    throw new ChainError("use either --btc-xpub or --btc-address, not both", "bad_flag");
+  }
+  if (btcXpub === "" && btcAddress === "") {
     throw new ChainError(
-      "--btc-address or NIGHTOWL_BTC_DESK_BTC_ADDRESS is required for btc-desk-server",
+      "--btc-xpub, --btc-address, NIGHTOWL_BTC_DESK_BTC_XPUB or NIGHTOWL_BTC_DESK_BTC_ADDRESS is required for btc-desk-server",
       "missing_flag",
     );
   }
-  electrumScripthash(btcAddress);
+  const addressConfig: { watchOnlyXpub?: string; newBtcAddress?: () => string } = {};
+  if (btcXpub !== "") {
+    new WatchOnlyAddressGenerator(btcXpub);
+    addressConfig.watchOnlyXpub = btcXpub;
+  } else {
+    electrumScripthash(btcAddress);
+    addressConfig.newBtcAddress = () => btcAddress;
+  }
   const server = await startBtcDeskServer({
     host,
     port,
@@ -1279,18 +1298,25 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     priceSatsPerNightowl: MOCK_DESK_PRICE_SATS,
     maxSatsPerOrder: MOCK_DESK_MAX_SATS,
     watcher: createBitcoinPaymentWatcher(process.env),
-    newBtcAddress: () => btcAddress,
+    ...addressConfig,
     payout: async ({ orderId }) => ({ txid: `mock-payout-${orderId}` }),
     statePath,
   });
   const log = loggerFor("cli");
+  const addressLines =
+    btcXpub !== ""
+      ? [
+          `btc xpub         ${btcXpub}`,
+          "btc address      fresh native SegWit address per order (external chain /0/i)",
+        ]
+      : [`btc address      ${btcAddress}`, "btc address mode fixed address (one order only)"];
 
   process.stdout.write(
     [
       `btc desk server  http://${host}:${server.port}`,
       "watcher          read-only Electrum (no keys, no broadcasts)",
       "payout           mock (no real NIGHTOWL)",
-      `btc address      ${btcAddress}`,
+      ...addressLines,
       "endpoints        POST /quote, GET /orders/:orderId, POST /orders/:orderId/payout",
       `price            ${MOCK_DESK_PRICE_SATS} sats per NIGHTOWL (mock)`,
       `max order        ${MOCK_DESK_MAX_SATS} sats`,

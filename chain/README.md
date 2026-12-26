@@ -64,6 +64,7 @@ repositories. Treat every external response as untrusted data.
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bisq, p2pool, Monero and Blink; CLI only)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
 - `btc-desk.ts` — `BtcDesk`, `MockBtcWatcher`, `readOperatorSecret`, `signPayoutAuthorization` (NIGHTOWL BTC desk prototype)
+- `bitcoin-watch-only.ts` — `WatchOnlyAddressGenerator`, `createWatchOnlyAddressProvider` (fresh native SegWit addresses from a watch-only xpub or zpub)
 - `bitcoin-payment-watcher.ts` — `BitcoinPaymentWatcher`, `createBitcoinPaymentWatcher` (read-only Electrum payment watcher)
 - `btc-desk-server.ts` — `startBtcDeskServer` (loopback HTTP routes for quote, order status and operator HMAC payout)
 - `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
@@ -828,17 +829,27 @@ curl 'http://127.0.0.1:8600/metrics'
 `btc-desk-server` starts the local NIGHTOWL BTC desk prototype with a
 read-only Electrum payment watcher and a mock payout. Set
 `NIGHTOWL_BTC_DESK_OPERATOR_SECRET` in the environment to at least 32
-characters; do not commit it. Set `--btc-address <addr>` or
-`NIGHTOWL_BTC_DESK_BTC_ADDRESS` to the watch-only mainnet Bitcoin address for
-new orders. The command refuses to start without the secret and a valid
-address. It binds to `127.0.0.1` by default and uses mock price 100,000 sats
-per NIGHTOWL with a 1,000,000 sat order cap.
+characters; do not commit it. Set `--btc-xpub <xpub>` or
+`NIGHTOWL_BTC_DESK_BTC_XPUB` to a watch-only native SegWit account key (`xpub`
+or `zpub`) to derive a fresh mainnet address for each order. The server refuses
+to start without the secret and one address source. It binds to `127.0.0.1` by
+default and uses mock price 100,000 sats per NIGHTOWL with a 1,000,000 sat
+order cap.
 
 ```bash
 export NIGHTOWL_BTC_DESK_OPERATOR_SECRET=...  # at least 32 characters
-export NIGHTOWL_BTC_DESK_BTC_ADDRESS=bc1q...  # watch-only mainnet address
+export NIGHTOWL_BTC_DESK_BTC_XPUB=zpub...     # watch-only account key, no private key
 node src/cli.ts btc-desk-server --host 127.0.0.1 --port 8610
 ```
+
+The xpub mode derives native SegWit addresses (`bc1q...`) on the external
+chain `/0/index`, starting at index 0. New orders skip every address already
+stored in the order file, so a restart does not reuse an old address. Keep the
+order file; if it is lost, derivation starts again at index 0. Only public
+keys are accepted: `xprv`/`yprv`/`zprv`, testnet keys and script-wrapped `ypub`
+keys are rejected. The legacy `--btc-address <addr>` or
+`NIGHTOWL_BTC_DESK_BTC_ADDRESS` mode fixes one address and allows one order;
+a second order is refused with `duplicate_btc_address`.
 
 The watcher uses the Electrum client in `src/electrs.ts`. It reads only the
 tip height and the unspent outputs for the exact order address scripthash. It
@@ -846,8 +857,8 @@ never signs or broadcasts. An order becomes `paid` only when the observation
 has the exact order address, the exact satoshi amount and at least the required
 confirmations. A wrong-amount payment goes to `review_required`. The same BTC
 transaction cannot mark two orders paid; the second order goes to
-`review_required`. The CLI gives every order the one configured address, so
-separate addresses need the programmatic `newBtcAddress` provider.
+`review_required`. Programmatic callers can pass `watchOnlyXpub` or a custom
+`newBtcAddress` provider to `startBtcDeskServer`.
 
 `BITCOIN_RPC_URL` points the watcher at another Electrum endpoint (default
 `https://bitcoin-mainnet.gateway.tatum.io`); `TATUM_API_KEY` or

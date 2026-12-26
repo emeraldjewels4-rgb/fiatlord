@@ -161,8 +161,12 @@ exists, and all limits and keys are assigned. If not, stop.
 
 **Prototype:** `chain/src/btc-desk.ts` and `chain/test/btc-desk.test.ts` cover
 the desk core: quote validation, confirmation checks, wrong-amount review,
-duplicate-txid review, expiry, operator HMAC authorization and idempotent
-payout. `chain/src/bitcoin-payment-watcher.ts` implements the read-only
+duplicate-address and duplicate-txid review, expiry, operator HMAC authorization
+and idempotent payout. `chain/src/bitcoin-watch-only.ts` derives a fresh
+native SegWit address per order from a watch-only account xpub or zpub. The
+desk skips addresses already in the order state, so a restart keeps new orders
+fresh, and a fixed address cannot be used for a second order.
+`chain/src/bitcoin-payment-watcher.ts` implements the read-only
 watcher over the Electrum client: it looks up the exact address scripthash,
 checks the exact satoshi amount and computes confirmations from the tip height.
 It only calls `blockchain.headers.subscribe` and
@@ -172,16 +176,17 @@ It only calls `blockchain.headers.subscribe` and
 payout route needs `x-operator-signature`, the HMAC for `payoutLine(orderId)`.
 The server reads `NIGHTOWL_BTC_DESK_OPERATOR_SECRET` at startup and refuses to
 start without a strong value. Run it with
-`node src/cli.ts btc-desk-server --host 127.0.0.1 --port 8610 --btc-address bc1q...`;
+`node src/cli.ts btc-desk-server --host 127.0.0.1 --port 8610 --btc-xpub zpub...`;
 that command uses the read-only Electrum watcher (`BITCOIN_RPC_URL` overrides
 the default mainnet endpoint) and a mock payout, and saves orders to
 `./data/btc-desk-orders.json` by default (`--state <path>` changes it). The CLI
-uses one configured watch-only address for new orders; programmatic callers
-can inject `newBtcAddress` for separate addresses. The stored file holds public
-order fields only, with no operator secret or signature. Payout idempotency
-survives a restart, and the restart tests cover both the desk core and the HTTP
-server. No key lives in the repo. The payout is still mocked, so the prototype
-sends no real BTC or NIGHTOWL.
+uses a watch-only native SegWit account xpub or zpub to derive a fresh address
+per order on `/0/index`; fixed `--btc-address` mode allows one order only.
+Programmatic callers can pass `watchOnlyXpub` or inject `newBtcAddress`. The
+stored file holds public order fields only, with no operator secret or
+signature. Payout idempotency survives a restart, and the restart tests cover
+both the desk core and the HTTP server. No private key lives in the repo. The
+payout is still mocked, so the prototype sends no real BTC or NIGHTOWL.
 
 - Build a separate desk service and order ledger. Keep it out of the public
   node RPC.
