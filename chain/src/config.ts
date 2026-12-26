@@ -206,6 +206,10 @@ export interface FiatConfig {
   veloraUrl: string | null;
   /** Optional Velora partner label. */
   veloraPartner: string | null;
+  /** QuickSwap V2 EVM RPC URLs by numeric chain id; empty disables QuickSwap. */
+  quickSwapRpcUrls: Record<string, string>;
+  /** QuickSwap token addresses by `chainId:SYMBOL`, used for symbol quotes. */
+  quickSwapTokens: Record<string, string>;
   /** Operator-provided chain keys; no chain keys are bundled. */
   chainKeys: Record<string, number>;
   /** The live AUD venues, in display priority order. */
@@ -284,6 +288,8 @@ export function defaultConfig(): ChainConfig {
       aggregatorUrls: [],
       veloraUrl: "https://api.velora.xyz",
       veloraPartner: null,
+      quickSwapRpcUrls: {},
+      quickSwapTokens: {},
       chainKeys: {},
       venues: [],
       pricesUrl: "https://www.coinspot.com.au/pubapi/v2/latest",
@@ -621,6 +627,30 @@ function applyEnvOverrides(config: ChainConfig, env: NodeJS.ProcessEnv): void {
   }
   if (env.CHAIN_FIAT_VELORA_PARTNER !== undefined) {
     config.fiat.veloraPartner = env.CHAIN_FIAT_VELORA_PARTNER.trim() || null;
+  }
+  if (env.CHAIN_FIAT_QUICKSWAP_RPC_URLS !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(env.CHAIN_FIAT_QUICKSWAP_RPC_URLS);
+    } catch (error) {
+      throw new ChainError(
+        `CHAIN_FIAT_QUICKSWAP_RPC_URLS is not valid JSON: ${(error as Error).message}`,
+        "config_invalid",
+      );
+    }
+    (config.fiat as { quickSwapRpcUrls?: unknown }).quickSwapRpcUrls = parsed;
+  }
+  if (env.CHAIN_FIAT_QUICKSWAP_TOKENS !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(env.CHAIN_FIAT_QUICKSWAP_TOKENS);
+    } catch (error) {
+      throw new ChainError(
+        `CHAIN_FIAT_QUICKSWAP_TOKENS is not valid JSON: ${(error as Error).message}`,
+        "config_invalid",
+      );
+    }
+    (config.fiat as { quickSwapTokens?: unknown }).quickSwapTokens = parsed;
   }
   if (env.CHAIN_FIAT_CHAIN_KEYS !== undefined) {
     let parsed: unknown;
@@ -1033,6 +1063,29 @@ export function validateConfig(config: ChainConfig): void {
       config.fiat.veloraPartner.length > 64)
   ) {
     fail("fiat.veloraPartner must be null or 1-64 characters");
+  }
+  if (!isPlainObject(config.fiat.quickSwapRpcUrls)) {
+    fail("fiat.quickSwapRpcUrls must be an object of chain id to RPC URL");
+  }
+  for (const [chainId, url] of Object.entries(config.fiat.quickSwapRpcUrls)) {
+    if (!/^\d+$/.test(chainId) || !Number.isSafeInteger(Number(chainId)) || Number(chainId) <= 0) {
+      fail(`fiat.quickSwapRpcUrls.${chainId} must use a positive numeric chain id`);
+    }
+    if (typeof url !== "string" || !/^https?:\/\/\S+$/.test(url)) {
+      fail(`fiat.quickSwapRpcUrls.${chainId} must be an http(s) URL`);
+    }
+  }
+  if (!isPlainObject(config.fiat.quickSwapTokens)) {
+    fail("fiat.quickSwapTokens must be an object of chainId:SYMBOL to address");
+  }
+  for (const [key, address] of Object.entries(config.fiat.quickSwapTokens)) {
+    const match = /^(\d+):([A-Za-z0-9]{1,32})$/.exec(key);
+    if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[1]) <= 0) {
+      fail(`fiat.quickSwapTokens.${key} key must be chainId:SYMBOL`);
+    }
+    if (typeof address !== "string" || !isAddress(address)) {
+      fail(`fiat.quickSwapTokens.${key} must be a valid EVM address`);
+    }
   }
   if (!isPlainObject(config.fiat.chainKeys)) {
     fail("fiat.chainKeys must be an object of key to numeric chain id");

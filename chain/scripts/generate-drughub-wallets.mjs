@@ -7,7 +7,7 @@
 // 0600. Private keys are never printed. The default set has 6 operators, 6
 // admins, 6 deployment, 6 treasury and 9,999 user wallets (short transaction
 // labels user-00001 through user-09999). A faucet wallet is allocated at
-// genesis, sends 9,999,999 NIGHTOWL to each operator wallet and each operator
+// genesis, sends 999,999,999 NIGHTOWL to each operator wallet and each operator
 // EVM chain address, then refills operators as they send 999,999,999 NIGHTOWL
 // to every admin, deployment, treasury and user wallet and EVM chain address.
 // Refills are constant and continuous with no refill cap: block rewards never
@@ -44,8 +44,8 @@ const BATCH_ENTRIES = 24; // 24 wallet pairs = 48 transfers per block
 const FAUCET_BUFFER = 1_000n * UNIT;
 const INDEX_HEADER = "role,label,nightowl_address,nightowl_file,evm_address,evm_file,evm_chain_address,amount_nightowl";
 
-const OPERATOR_AMOUNT = 9_999_999n * UNIT;
 const OTHER_AMOUNT = 999_999_999n * UNIT;
+const OPERATOR_AMOUNT = OTHER_AMOUNT;
 
 const ROLE_COUNTS = [
   { role: "operators", prefix: "operator", count: 6, amount: OPERATOR_AMOUNT, pad: 2 },

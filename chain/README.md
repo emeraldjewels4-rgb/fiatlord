@@ -73,6 +73,7 @@ repositories. Treat every external response as untrusted data.
 - `independentreserve.ts` — `fetchIndependentReservePrices` (targeted Independent Reserve AUD summaries)
 - `lifi.ts` — `LifiClient`, aggregator request/quote types, single-flight and short quote cache
 - `velora.ts` — `VeloraClient` (formerly ParaSwap Market API), independent same-chain route fallback
+- `quickswap.ts` — `QuickSwapClient`, same-chain QuickSwap V2 quotes from on-chain reserves on Polygon and Base
 - `aggregators.ts` — `FallbackAggregator` for an ordered route-provider list
 - `quote-service.ts` — `QuoteService`, `createQuoteService` and quote outcome types
 - `quote-request.ts` — `AssetRef`, `QuoteRequest`, `parseQuoteQuery`, `validateQuoteRequest`, `assetIdentity`, `chainIdOf` and `NATIVE_TOKEN_ADDRESS`
@@ -191,6 +192,9 @@ Edit the copy with your own public addresses. Keep `publicAddressesOnly` set to
 `CHAIN_LIQUIDITY_WALLETS_PATH`. The loader copies only the public fields, so an
 extra field in the file is never returned. If the file is missing, the route
 answers HTTP 404 with code `liquidity_wallets_unavailable` and names the path.
+
+The Polygon QuickSwap launch script can add liquidity from these wallets with
+`--liquidity-wallet-dir`; see [`contracts/README.md`](../contracts/README.md).
 
 ### EVM JSON-RPC (wallets)
 
@@ -704,15 +708,24 @@ same-chain fallback can bridge. The rules are fixed and visible in the answer:
   a non-numeric route cannot be checked and is refused. A route with a missing
   recipient or a guaranteed minimum above its expected output is refused.
 - **One answer, one contract.** Fiat-only requests use the fiat book; on-chain
-  requests use the aggregator chain (LI.FI first, then Velora by default).
-  LI.FI is the only cross-chain provider: Velora is same-chain only, so a LI.FI
-  outage leaves a cross-chain request with no executable route.
+  requests use the aggregator chain (LI.FI first, then Velora by default, then
+  QuickSwap V2 when an RPC URL is configured). LI.FI is the only cross-chain
+  provider: Velora and QuickSwap V2 are same-chain only, so a LI.FI outage
+  leaves a cross-chain request with no executable route.
   `fiat.aggregatorUrls` adds up to five additional LI.FI-compatible quote
   endpoints; `FallbackAggregator` tries LI.FI, its configured mirrors, then
-  Velora, preferring a later provider that returns a sendable transaction over
-  a non-executable reference. Embedders can pass arbitrary `Aggregator`
-  implementations instead. A provider outage is a warning if a fiat reference
-  still answers, and a no-quote otherwise.
+  Velora, then QuickSwap V2, preferring a later provider that returns a sendable
+  transaction over a non-executable reference. Embedders can pass arbitrary
+  `Aggregator` implementations instead. A provider outage is a warning if a
+  fiat reference still answers, and a no-quote otherwise.
+- **QuickSwap V2 is opt-in.** Set `fiat.quickSwapRpcUrls` (or
+  `CHAIN_FIAT_QUICKSWAP_RPC_URLS`) to an EVM RPC URL for chain `137` (Polygon) or
+  `8453` (Base) to add the on-chain QuickSwap V2 provider. It reads the factory
+  pair reserves and builds executable V2 router calldata. `fiat.quickSwapTokens`
+  (or `CHAIN_FIAT_QUICKSWAP_TOKENS`) maps `chainId:SYMBOL` to a token address so
+  symbol requests such as NIGHTOWL can quote without the address. The V2 router
+  cannot settle a service fee atomically, so a fee-bearing desk keeps a
+  QuickSwap answer as a non-executable reference.
 - **Disconnects stop the work.** Both HTTP surfaces listen for a closed
   response, abort the request signal, and pass it through the quote service,
   aggregator and price feeds; a caller that goes away does not leave an
@@ -735,6 +748,13 @@ node src/cli.ts quote --from AVAX --to AUD --amount 1000000000000000000 --from-d
 node src/cli.ts quote --from USDC --to ETH \
   --from-chain 137 --to-chain 1 \
   --amount 10000000 --from-address 0xYourAddress
+
+# One NIGHTOWL into USDC on Polygon through QuickSwap V2, after setting
+# fiat.quickSwapRpcUrls and fiat.quickSwapTokens for chain 137.
+node src/cli.ts quote --from NIGHTOWL --to USDC \
+  --from-chain 137 --to-chain 137 \
+  --amount 1000000000000000000 \
+  --from-address 0xYourAddress --to-address 0xYourAddress
 ```
 
 `quote-server` runs the same desk as a standalone HTTP service, with no chain

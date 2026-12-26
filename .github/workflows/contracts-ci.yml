@@ -40,7 +40,7 @@ jobs:
           set -o pipefail
           REPO_ROOT=$(git rev-parse --show-toplevel)
           missing=0
-          for p in MetaKakoon.sol MetaKakoon.build.json Solidarity.sol Solidarity.build.json build.cjs build-solidarity.cjs package.json package-lock.json test/cycle.test.cjs test/solidarity.test.cjs; do
+          for p in MetaKakoon.sol MetaKakoon.build.json Solidarity.sol Solidarity.build.json build.cjs build-solidarity.cjs package.json package-lock.json launch-quickswap.cjs test/cycle.test.cjs test/solidarity.test.cjs test/launch-quickswap.test.cjs; do
             rel="contracts/$p"
             if [ ! -e "$REPO_ROOT/$rel" ]; then
               echo "MISSING: $rel"; missing=1; continue

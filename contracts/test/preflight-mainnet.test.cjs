@@ -90,6 +90,22 @@ test("resolveRpc reads the secret JSON keyed by chain id without echoing URLs", 
   assert.ok(badProtocol.blockers.some((line) => line.includes("http or https")));
 });
 
+test("Arbitrum falls back to the Tatum gateway and keeps the optional API key", () => {
+  const defaultRpc = resolveRpc(
+    { chainId: 42161n, rpcUrl: null },
+    { MAINNET_RPC_URLS: JSON.stringify({ "1": "https://eth.example" }) },
+  );
+  assert.equal(defaultRpc.url, "https://arbitrum-one-mainnet.gateway.tatum.io");
+  assert.equal(defaultRpc.source, "default Tatum Arbitrum gateway");
+  assert.equal(defaultRpc.tatumApiKey, null);
+  assert.deepEqual(defaultRpc.blockers, []);
+
+  const keyed = resolveRpc({ chainId: 42161n, rpcUrl: null }, { TATUM_API_KEY: "test-gateway-key" });
+  assert.equal(keyed.url, "https://arbitrum-one-mainnet.gateway.tatum.io");
+  assert.equal(keyed.tatumApiKey, "test-gateway-key");
+  assert.deepEqual(keyed.blockers, []);
+});
+
 test("readDeployer validates the key without echoing it", () => {
   assert.equal(readDeployer({}).blocker, "DEPLOYER_PRIVATE_KEY is not set");
   const bad = readDeployer({ DEPLOYER_PRIVATE_KEY: "not-a-key" });

@@ -31,7 +31,25 @@ and is the unit shown by the wallet, API and explorer.
   Native NIGHTOWL fees go in full to `fees.wallets.nightowl`, and the miner
   gets the block reward only.
 - The chain is experimental and unaudited. It has no exchange or custody
-  integration, and its coins should not be treated as valuable.
+  integration, and its coins should not be treated as valuable. The repository
+  now has a guarded QuickSwap V2 launch script for a separate ERC-20 NIGHTOWL
+  pool on Polygon or Base, but no pool is live until an operator broadcasts it.
+- Public release status: the native chain is live and wallet-to-wallet
+  NIGHTOWL transfers work. There is no bridge, custodian, exchange listing,
+  market maker, audit or legal review. The five Polygon/Base liquidity wallets
+  hold no POL, ETH or USDC, and the five native liquidity addresses hold no
+  NIGHTOWL. No tradeable market exists today. New local wallet sets from
+  `generate-drughub-wallets.mjs` fund every role with 999,999,999 NIGHTOWL;
+  the live genesis still has 9,999 wallets with 9,999,999,990 NIGHTOWL each.
+- A bridge is not live. The concrete bridge and multichain listing plan is in
+  [`chain/docs/bridge-and-listing-plan.md`](chain/docs/bridge-and-listing-plan.md).
+  It uses a named custodial wrapped-token route and states the checks needed
+  before launch. No custodian has agreed to support Loveriver today.
+- A funded market-making plan is in
+  [`chain/docs/market-making-plan.md`](chain/docs/market-making-plan.md). It
+  explains why a pool cannot fill a trade larger than its inventory, names
+  market makers to contact, and lists the checks before funds move. No market
+  maker or funded pool is live today.
 
 ## Tradeable assets (desk list)
 
@@ -45,6 +63,11 @@ NIGHTOWL is a tradeable asset in the desk lists:
   Polygon, Base and Arbitrum One. The ERC-20 NIGHTOWL has 18 decimals and a
   fixed 1,000,000,000 supply; the native coin uses 8 decimals. That deployment
   is still a dry run, so no ERC-20 NIGHTOWL market or liquidity exists yet.
+  `contracts/launch-quickswap.cjs` prepares a QuickSwap V2 NIGHTOWL/USDC pool
+  on Polygon or Base, and can split the pool across the five ignored liquidity
+  wallet key files with `--liquidity-wallet-dir`. The quote desk can quote that
+  pool after its token address is configured with `CHAIN_FIAT_QUICKSWAP_TOKENS`.
+  This is a separate ERC-20 token, not a bridge for native NIGHTOWL.
 
 ## LWC/AUD and `LWCBridged` — legacy mirror labels
 

@@ -41,7 +41,8 @@ Options:
   --data <hex>       Deployment bytecode; estimates gas from it instead of --gas-units
   --to <address>     Optional recipient for --data (default: contract creation)
   --rpc-url <url>    RPC endpoint; env: MAINNET_RPC_URLS[chain-id],
-                     ARBITRUM_ONE_RPC_URL (42161) or TATUM_API_KEY (42161)
+                     ARBITRUM_ONE_RPC_URL (42161), or the default Tatum
+                     Arbitrum One gateway for chain 42161
   --help             Show this text
 
 Required environment:
@@ -174,15 +175,12 @@ function resolveRpc(config, env = process.env) {
     source = "ARBITRUM_ONE_RPC_URL";
   }
 
-  if (
-    url === null &&
-    chainKey === "42161" &&
-    typeof env.TATUM_API_KEY === "string" &&
-    env.TATUM_API_KEY.trim() !== ""
-  ) {
+  if (url === null && chainKey === "42161") {
     url = TATUM_ARBITRUM_URL;
-    source = "TATUM_API_KEY gateway";
-    tatumApiKey = env.TATUM_API_KEY.trim();
+    source = "default Tatum Arbitrum gateway";
+    if (typeof env.TATUM_API_KEY === "string" && env.TATUM_API_KEY.trim() !== "") {
+      tatumApiKey = env.TATUM_API_KEY.trim();
+    }
   }
 
   if (url === null) {
@@ -190,7 +188,7 @@ function resolveRpc(config, env = process.env) {
       blockers.push(
         rpcJsonMissingChain
           ? `MAINNET_RPC_URLS is missing chain ${chainKey}`
-          : `no RPC URL for chain ${chainKey} (set --rpc-url, MAINNET_RPC_URLS, ARBITRUM_ONE_RPC_URL or TATUM_API_KEY)`,
+          : `no RPC URL for chain ${chainKey} (set --rpc-url or MAINNET_RPC_URLS)`,
       );
     }
     return { url: null, source: null, tatumApiKey: null, blockers };

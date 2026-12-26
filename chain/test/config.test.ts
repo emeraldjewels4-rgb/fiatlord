@@ -731,6 +731,66 @@ test("the independent Velora fallback is configurable and can be disabled", asyn
   assert.throws(() => loadConfig(invalid, {}), /veloraUrl must be an http\(s\) URL or null/);
 });
 
+test("QuickSwap V2 RPC URLs and token addresses are configurable", async () => {
+  const path = await writeConfig({ chainId: "loveriver-entangle-test-1" });
+  const defaults = loadConfig(path, {});
+  assert.deepEqual(defaults.fiat.quickSwapRpcUrls, {});
+  assert.deepEqual(defaults.fiat.quickSwapTokens, {});
+
+  const token = "0x1111111111111111111111111111111111111111";
+  const config = loadConfig(path, {
+    CHAIN_FIAT_QUICKSWAP_RPC_URLS: JSON.stringify({ "137": "https://polygon-rpc.test" }),
+    CHAIN_FIAT_QUICKSWAP_TOKENS: JSON.stringify({ "137:NIGHTOWL": token }),
+  });
+  assert.deepEqual(config.fiat.quickSwapRpcUrls, { "137": "https://polygon-rpc.test" });
+  assert.deepEqual(config.fiat.quickSwapTokens, { "137:NIGHTOWL": token });
+
+  await assert.rejects(
+    async () => loadConfig(path, { CHAIN_FIAT_QUICKSWAP_RPC_URLS: "not json" }),
+    /CHAIN_FIAT_QUICKSWAP_RPC_URLS is not valid JSON/,
+  );
+  await assert.rejects(
+    async () => loadConfig(path, { CHAIN_FIAT_QUICKSWAP_TOKENS: "not json" }),
+    /CHAIN_FIAT_QUICKSWAP_TOKENS is not valid JSON/,
+  );
+
+  const badUrl = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { quickSwapRpcUrls: { "137": "ftp://polygon-rpc.test" } },
+  });
+  await assert.rejects(
+    async () => loadConfig(badUrl, {}),
+    /quickSwapRpcUrls\.137 must be an http\(s\) URL/,
+  );
+
+  const badChain = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { quickSwapRpcUrls: { polygon: "https://polygon-rpc.test" } },
+  });
+  await assert.rejects(
+    async () => loadConfig(badChain, {}),
+    /quickSwapRpcUrls\.polygon must use a positive numeric chain id/,
+  );
+
+  const badKey = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { quickSwapTokens: { NIGHTOWL: token } },
+  });
+  await assert.rejects(
+    async () => loadConfig(badKey, {}),
+    /quickSwapTokens\.NIGHTOWL key must be chainId:SYMBOL/,
+  );
+
+  const badAddress = await writeConfig({
+    chainId: "loveriver-entangle-test-1",
+    fiat: { quickSwapTokens: { "137:NIGHTOWL": "not-an-address" } },
+  });
+  await assert.rejects(
+    async () => loadConfig(badAddress, {}),
+    /quickSwapTokens\.137:NIGHTOWL must be a valid EVM address/,
+  );
+});
+
 test("a malformed fiat object is a config error, not a crash", async () => {
   const path = await writeConfig({ chainId: "loveriver-entangle-test-1", fiat: null });
   assert.throws(() => loadConfig(path, { CHAIN_FIAT_PRICES_URL: "https://legacy.test/latest" }), /fiat must be an object/);

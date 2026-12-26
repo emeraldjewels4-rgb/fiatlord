@@ -153,8 +153,9 @@ async function testMissingSecrets() {
   const noSecrets = goodEnv();
   delete noSecrets.ARBITRUM_ONE_RPC_URL;
   const missing = manifestFor(['--dry-run'], noSecrets);
-  assert.equal(missing.rpc.configured, false);
-  assert.ok(missing.blockers.some((line) => line.includes('ARBITRUM_ONE_RPC_URL')));
+  assert.equal(missing.rpc.configured, true);
+  assert.equal(missing.rpc.source, 'default Tatum Arbitrum gateway');
+  assert.equal(missing.blockers.some((line) => line.includes('ARBITRUM_ONE_RPC_URL')), false);
   assert.ok(missing.blockers.some((line) => line.includes('DEPLOYER_PRIVATE_KEY')));
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'metakakoon-deploy-'));
@@ -188,6 +189,7 @@ async function testMissingSecrets() {
   const readyText = fs.readFileSync(readyOut, 'utf8');
   assert.ok(!readyText.includes(ephemeral.privateKey), 'dry-run manifest must not contain the key');
   assert.ok(!readyText.includes(RPC_URL), 'dry-run manifest must not contain the RPC URL');
+  assert.ok(!readyText.includes('arbitrum-one-mainnet.gateway.tatum.io'), 'default RPC URL stays out of the manifest');
 
   fs.rmSync(tmp, { recursive: true, force: true });
 }

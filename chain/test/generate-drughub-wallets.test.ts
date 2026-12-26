@@ -587,7 +587,7 @@ test("uses --user-amount for every user row and balance while other roles keep t
   const operatorRows = rows.filter((row) => row.role === "operators");
   assert.equal(operatorRows.length, 2);
   assert.ok(
-    operatorRows.every((row) => row.amount_nightowl === "9999999"),
+    operatorRows.every((row) => row.amount_nightowl === "999999999"),
     "operators must keep their default amount",
   );
 
@@ -598,7 +598,7 @@ test("uses --user-amount for every user row and balance while other roles keep t
   assert.equal(summary.amounts.admin, "999999999");
   assert.equal(summary.amounts.deployment, "999999999");
   assert.equal(summary.amounts.treasury, "999999999");
-  assert.equal(summary.amounts.operator, "9999999");
+  assert.equal(summary.amounts.operator, "999999999");
 
   await verifyReopenedChainIndependent(outDir, rows);
 });
@@ -1437,7 +1437,7 @@ if (RUN_FULL_SCALE) {
     assert.ok(userRows.every((row) => row.amount_nightowl === "999999999"));
     const operatorRows = rows.filter((row) => row.role === "operators");
     assert.equal(operatorRows.length, 6);
-    assert.ok(operatorRows.every((row) => row.amount_nightowl === "9999999"));
+    assert.ok(operatorRows.every((row) => row.amount_nightowl === "999999999"));
     const keyCheck = await verifySavedWalletKeys(outDir, rows);
     assert.equal(keyCheck.derivedNightowlAddresses, 10024, "every saved NIGHTOWL address derives from its private key");
     assert.equal(keyCheck.derivedEvmAddresses, 10024, "every saved EVM address derives from its private key");

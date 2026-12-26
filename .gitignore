@@ -152,6 +152,7 @@
 !/contracts/metakakoon-constructor-values.json
 !/contracts/preflight-mainnet.cjs
 !/contracts/deploy-mainnet-asset-tokens.cjs
+!/contracts/launch-quickswap.cjs
 !/contracts/AssetToken.sol
 !/contracts/AssetToken.build.json
 !/contracts/build-asset-token.cjs
@@ -166,6 +167,7 @@
 !/contracts/test/deploy-metakakoon.test.cjs
 !/contracts/test/preflight-mainnet.test.cjs
 !/contracts/test/deploy-mainnet-asset-tokens.test.cjs
+!/contracts/test/launch-quickswap.test.cjs
 !/contracts/test/asset-token.test.cjs
 #!/contracts/cycle.test.cjs
 !/contracts/immut2.js

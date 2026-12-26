@@ -15,15 +15,16 @@
 //   --liquidity <address>    METAKAKOON_LIQUIDITY
 //   --admins <a1,...,a9>     METAKAKOON_ADMINS (nine addresses, comma separated)
 //   --epoch <unix|YYYY-MM-DD> METAKAKOON_EPOCH (1 January 00:00 UTC, not future)
-//   --rpc-url <url>          ARBITRUM_ONE_RPC_URL, or MAINNET_RPC_URLS key "42161"
+//   --rpc-url <url>          ARBITRUM_ONE_RPC_URL, MAINNET_RPC_URLS key "42161",
+//                            or the default Tatum Arbitrum One gateway
 //
 // --broadcast also needs the project secret DEPLOYER_PRIVATE_KEY, a new
 // --record path and CONFIRM_MAINNET=1. Before any transaction, the broadcast
 // path runs preflight-mainnet.cjs: it checks CONFIRM_MAINNET, the RPC chain id,
-// the deployer balance and the gas estimate. TATUM_API_KEY is sent as the
-// x-api-key header when set and no RPC URL is given, using the Tatum Arbitrum
-// One gateway. No key is ever read from or written to a file by this script,
-// and the record never contains a key or an RPC URL.
+// the deployer balance and the gas estimate. The default RPC is the Tatum
+// Arbitrum One gateway. TATUM_API_KEY is sent as the x-api-key header when set.
+// No key is ever read from or written to a file by this script, and the record
+// never contains a key or an RPC URL.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -71,12 +72,13 @@ Options:
   --admins <a1,...,a9>        Nine admin addresses; env: METAKAKOON_ADMINS
   --epoch <unix|YYYY-MM-DD>   1 January 00:00 UTC anchor; env: METAKAKOON_EPOCH
   --rpc-url <url>             Arbitrum One RPC; env: ARBITRUM_ONE_RPC_URL or MAINNET_RPC_URLS.42161
+                              Default: https://arbitrum-one-mainnet.gateway.tatum.io
   --help                      Show this text
 
 Required project secrets for --broadcast:
   CONFIRM_MAINNET=1           Confirms this is a real mainnet deployment.
   DEPLOYER_PRIVATE_KEY        Funded deployer key. Never pass it on the command line.
-  TATUM_API_KEY               Optional; used as x-api-key with the Tatum gateway.
+  TATUM_API_KEY               Optional; sent as x-api-key to the default Tatum gateway.
 
 Before any transaction, --broadcast checks CONFIRM_MAINNET, the RPC chain id,
 the deployer balance and the gas estimate. A failed check stops the deploy.
@@ -356,16 +358,9 @@ function readRpc(config, env = process.env) {
     }
   }
 
-  if (url === null && typeof config.tatumApiKey === 'string' && config.tatumApiKey.trim() !== '') {
-    url = TATUM_ARBITRUM_URL;
-    source = 'TATUM_API_KEY gateway';
-  }
-
   if (url === null) {
-    blockers.push(
-      'ARBITRUM_ONE_RPC_URL (or --rpc-url, MAINNET_RPC_URLS.42161, or TATUM_API_KEY) is not set',
-    );
-    return { url: null, source: null, blockers };
+    url = TATUM_ARBITRUM_URL;
+    source = 'default Tatum Arbitrum gateway';
   }
 
   let parsedUrl;

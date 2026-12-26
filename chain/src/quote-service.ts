@@ -37,6 +37,7 @@ import { quotePriceSources } from "./quote-provenance.ts";
 import { rankQuotes } from "./quote-ranking.ts";
 import { chainIdOf, validateQuoteRequest } from "./quote-request.ts";
 import { VeloraClient } from "./velora.ts";
+import { QuickSwapClient } from "./quickswap.ts";
 import type { QuoteRequest } from "./quote-request.ts";
 import { audValue, usdBridge, valued } from "./quote-valuation.ts";
 import type { Valuation, ValueBasis } from "./quote-valuation.ts";
@@ -628,6 +629,7 @@ function defaultAggregator(
       log: options.log,
       metrics: options.metrics,
     });
+  const quickSwapRpcUrls = fiat.quickSwapRpcUrls ?? {};
   const providers: Aggregator[] = [
     lifi(fiat.aggregatorUrl),
     ...(fiat.aggregatorUrls ?? []).map(lifi),
@@ -639,6 +641,18 @@ function defaultAggregator(
             fetchImpl: options.fetchImpl,
             log: options.log,
             metrics: options.metrics,
+          }),
+        ]
+      : []),
+    ...(Object.keys(quickSwapRpcUrls).length > 0
+      ? [
+          new QuickSwapClient({
+            rpcUrls: quickSwapRpcUrls,
+            tokens: fiat.quickSwapTokens,
+            fetchImpl: options.fetchImpl,
+            log: options.log,
+            metrics: options.metrics,
+            now: options.now,
           }),
         ]
       : []),
