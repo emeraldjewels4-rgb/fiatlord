@@ -224,6 +224,7 @@ def test_a_backup_that_restores_passes_the_local_checks():
 
 def test_a_backup_that_cannot_restore_fails_the_local_checks():
     """A file that is not a database is caught, not counted as a backup."""
+    import os
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -231,9 +232,14 @@ def test_a_backup_that_cannot_restore_fails_the_local_checks():
         backups = pathlib.Path(tmp) / "backups"
         data.mkdir()
         backups.mkdir()
-        write_backup(backups / "loveriver-entangle-20261212T060000.db", '{"btc": 1}')
+        valid = backups / "loveriver-entangle-20261212T060000.db"
+        write_backup(valid, '{"btc": 1}')
         broken = backups / "loveriver-entangle-20261212T060100.db"
         broken.write_bytes(b"not a database")
+        # File timestamps can have coarse resolution, so make the broken backup
+        # strictly newer than the valid one rather than relying on write order.
+        newer = valid.stat().st_mtime + 1
+        os.utime(broken, (newer, newer))
         rc, out = run_local_check(data, backups)
         assert rc == 1, "expected a failure, got exit %d:\n%s" % (rc, out)
         assert "restores and its price row reads back" in out, out
