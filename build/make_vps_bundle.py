@@ -116,6 +116,9 @@ def main() -> int:
     def normalize(info: tarfile.TarInfo) -> tarfile.TarInfo:
         # Root-owned on extraction; mtimes are kept so an asset ETag changes
         # when its bytes do. install.sh re-owns the tree for the service.
+        # Normalize modes: a checkout under a private umask (0700 dirs) must
+        # not make the release's public/ unreadable to the service user.
+        info.mode = 0o755 if info.isdir() or (info.mode & 0o111) else 0o644
         info.uid = 0
         info.gid = 0
         info.uname = "root"
@@ -124,7 +127,7 @@ def main() -> int:
 
     with tarfile.open(TARBALL, "w:gz") as tar:
         for path in sorted(STAGE.rglob("*")):
-            tar.add(path, arcname=str(path.relative_to(STAGE)), filter=normalize)
+            tar.add(path, arcname=str(path.relative_to(STAGE)), recursive=False, filter=normalize)
 
     digest = sha256(TARBALL)
     files = sum(1 for p in STAGE.rglob("*") if p.is_file())

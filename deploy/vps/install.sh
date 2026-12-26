@@ -131,10 +131,10 @@ health_enabled() {
   return 0
 }
 
-health_worker() {
-  # Print the worker stamp /api/version reports, or nothing when nothing
-  # answers on that URL within 2 s. Node's own fetch keeps the check free of
-  # extra tools on the host.
+health_probe() {
+  # Print the worker and asset stamps /api/version reports, separated by a tab,
+  # or nothing when nothing answers on that URL within 2 s. Node's own fetch
+  # keeps the check free of extra tools on the host.
   "$node_bin" --input-type=module -e '
     try {
       const response = await fetch(process.argv[1], {
@@ -142,7 +142,7 @@ health_worker() {
       });
       if (!response.ok) process.exit(0);
       const body = await response.json();
-      process.stdout.write(String(body.worker ?? ""));
+      process.stdout.write(String(body.worker ?? "") + "\t" + String(body.assets ?? ""));
     } catch {}
   ' "$1" 2>/dev/null || true
 }
@@ -150,24 +150,29 @@ health_worker() {
 check_health() {
   # The process that answers /api/version must be the release named here. A
   # restart that did not happen leaves the old process answering, so the worker
-  # stamp must match -- a 200 alone is not proof. The port comes from
-  # /etc/loveriver-entangle.env, because install.sh writes that file once and the operator
-  # may change PORT afterwards.
-  local release="$1" expected seen="" url
-  expected=$(schema_value "$release/BUILD.json" worker)
+  # and asset stamps must match -- a 200 alone is not proof, and a release that
+  # cannot serve its public files must not pass just because the worker is up.
+  # The port comes from /etc/loveriver-entangle.env, because install.sh writes
+  # that file once and the operator may change PORT afterwards.
+  local release="$1" expected_worker expected_assets seen_worker="" seen_assets="" probe="" url
+  expected_worker=$(schema_value "$release/BUILD.json" worker)
+  expected_assets=$(schema_value "$release/BUILD.json" assets)
   url="http://127.0.0.1:$(env_file_value PORT 8787)/api/version"
-  if [ -z "$expected" ]; then
-    echo "health check: $release/BUILD.json has no worker stamp; checking $url only." >&2
+  if [ -z "$expected_worker" ] || [ -z "$expected_assets" ]; then
+    echo "health check: $release/BUILD.json has no worker or assets stamp; checking $url only." >&2
   fi
   for _ in $(seq 1 20); do
-    seen=$(health_worker "$url")
-    if [ -n "$seen" ] && { [ -z "$expected" ] || [ "$seen" = "$expected" ]; }; then
-      echo "health check passed: $url reports worker $seen."
+    probe=$(health_probe "$url")
+    IFS=$'\t' read -r seen_worker seen_assets _ <<<"$probe" || true
+    if [ -n "$seen_worker" ] \
+      && { [ -z "$expected_worker" ] || [ "$seen_worker" = "$expected_worker" ]; } \
+      && { [ -z "$expected_assets" ] || [ "$seen_assets" = "$expected_assets" ]; }; then
+      echo "health check passed: $url reports worker $seen_worker assets $seen_assets."
       return 0
     fi
     sleep 0.5
   done
-  echo "health check did not pass: $url reports worker ${seen:-<none>}, the release is ${expected:-<any>}." >&2
+  echo "health check did not pass: $url reports worker ${seen_worker:-<none>} assets ${seen_assets:-<none>}, the release is worker ${expected_worker:-<any>} assets ${expected_assets:-<any>}." >&2
   echo "An old process may still be serving; check journalctl -u loveriver-entangle." >&2
   return 1
 }
