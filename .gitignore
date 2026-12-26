@@ -97,6 +97,9 @@
 # one Slack message, against a local endpoint and a temporary data directory.
 !/test_report_failure_once.py
 !/test_live_check_heartbeat.py
+# The fused stack check tar-extraction fallback test proves unsafe members are
+# refused and safe bundles still extract on Python before 3.12.
+!/test_fused_stack_bundle.py
 !/requirements.txt
 !/pyproject.toml
 

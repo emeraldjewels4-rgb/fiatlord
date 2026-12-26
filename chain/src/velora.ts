@@ -1,11 +1,11 @@
 /**
  * Velora (formerly ParaSwap) Market API quote path.
  *
- * This is the independent same-chain fallback for executable EVM routes.
- * LI.FI remains the first provider and the only cross-chain one; a LI.FI
- * outage must not silently remove same-chain execution. Velora quotes the
- * same chain separately. Its price route is not LI.FI-shaped, so the response
- * is normalized into the same AggregatorQuote contract and still passes
+ * This is the independent same-chain provider for executable EVM routes.
+ * LI.FI remains the primary provider and the only cross-chain one; Velora
+ * quotes the same chain separately and is queried alongside LI.FI and its
+ * configured mirrors. Its price route is not LI.FI-shaped, so the response is
+ * normalized into the same AggregatorQuote contract and still passes
  * QuoteService's route-safety checks.
  *
  * The adapter uses the fused GET /swap endpoint: it returns both the

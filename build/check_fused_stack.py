@@ -101,6 +101,19 @@ def run(label: str, args: list[str], cwd: pathlib.Path, stdin: str | None = None
     return done
 
 
+def extract_bundle(tar: tarfile.TarFile, dest: pathlib.Path) -> None:
+    """Extract the bundle; Python before 3.12 needs a manual member check."""
+    try:
+        tar.extractall(dest, filter="data")
+    except TypeError:
+        # Python before 3.12 has no extraction filter; refuse unsafe members first.
+        for member in tar.getmembers():
+            name = pathlib.PurePosixPath(member.name)
+            if name.is_absolute() or ".." in name.parts or member.issym() or member.islnk():
+                raise SystemExit(f"unsafe tar member: {member.name}")
+        tar.extractall(dest)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     require_php = args.require_php or in_ci()
@@ -119,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     temp = pathlib.Path(tempfile.mkdtemp(prefix="fused-stack-check-"))
     try:
         with tarfile.open(TARBALL, "r:gz") as tar:
-            tar.extractall(temp, filter="data")
+            extract_bundle(tar, temp)
         base = temp / ARCNAME
         if not base.is_dir():
             fail("extract bundle root", f"missing {ARCNAME}/")
