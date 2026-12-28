@@ -414,6 +414,62 @@ test("btc-desk-smoke requires an xpub", async () => {
   );
 });
 
+test("btc-desk-server refuses real payout without a treasury address or fresh auth", async () => {
+  const secret = randomBytes(32).toString("hex");
+  const baseEnv = {
+    ...CHILD_ENV,
+    [OPERATOR_SECRET_ENV]: secret,
+    NIGHTOWL_TREASURY_ADDRESS: "",
+  };
+  await assert.rejects(
+    execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "btc-desk-server",
+        "--port",
+        "0",
+        "--btc-address",
+        BTC_ADDRESS,
+        "--payout-key",
+        "treasury.json",
+      ],
+      { cwd: CHAIN_DIR, env: baseEnv },
+    ),
+    (error: unknown) => {
+      const rejected = error as { stderr?: string };
+      assert.match(
+        rejected.stderr ?? "",
+        /--treasury-address or NIGHTOWL_TREASURY_ADDRESS is required/,
+      );
+      return true;
+    },
+  );
+  await assert.rejects(
+    execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "btc-desk-server",
+        "--port",
+        "0",
+        "--btc-address",
+        BTC_ADDRESS,
+        "--payout-key",
+        "treasury.json",
+        "--treasury-address",
+        "fltreasury",
+      ],
+      { cwd: CHAIN_DIR, env: { ...baseEnv, NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH: "0" } },
+    ),
+    (error: unknown) => {
+      const rejected = error as { stderr?: string };
+      assert.match(rejected.stderr ?? "", /real NIGHTOWL payouts require fresh operator auth/);
+      return true;
+    },
+  );
+});
+
 test("btc-desk-server starts with the env secret, read-only watcher and mock payout", async () => {
   const secret = randomBytes(32).toString("hex");
   const directory = await mkdtemp(join(tmpdir(), "btc-desk-cli-"));

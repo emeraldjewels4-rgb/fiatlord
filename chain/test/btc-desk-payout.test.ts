@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   createCliNightowlPayout,
@@ -6,8 +9,12 @@ import {
   parseWalletSendTxid,
   payoutAttemptMemo,
 } from "../src/btc-desk-payout.ts";
+import { generateKeyPair } from "../src/crypto.ts";
 import { ChainError } from "../src/errors.ts";
+import { NIGHTOWL_FORK_HEIGHT } from "../src/nightowl-fork.ts";
 import { UNIT } from "../src/units.ts";
+import { createWallet } from "../src/wallet.ts";
+import { stubNode, type Broadcast } from "./stub-node.ts";
 
 const TXID = "a".repeat(64);
 
@@ -52,6 +59,34 @@ test("CLI payout sends the exact decimal amount and parses the tx line", async (
   assert.equal(calls[0]!.args.includes("/keys/treasury.json"), true);
   assert.equal(calls[0]!.timeoutMs, 1234);
   assert.match(calls[0]!.cwd, /chain$/);
+});
+
+test("real CLI payout with --memo stores the attempt memo in the broadcast transaction", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "nightowl-btc-desk-payout-"));
+  const broadcast: Broadcast[] = [];
+  const node = await stubNode(NIGHTOWL_FORK_HEIGHT - 1, broadcast);
+  try {
+    const keyPath = join(directory, "treasury.json");
+    await writeFile(keyPath, JSON.stringify(createWallet()));
+    const recipient = generateKeyPair().address;
+    // No fake runner: this runs the real `wallet send` command against the stub node.
+    const payout = createCliNightowlPayout({ keyPath, rpcUrl: node.base });
+    const attemptId = "attempt-real-cli-1";
+    const receipt = await payout(
+      { orderId: "order-real-cli-1", to: recipient, units: UNIT },
+      { attemptId },
+    );
+
+    assert.equal(broadcast.length, 1);
+    const tx = broadcast[0]!;
+    assert.equal(tx.to, recipient);
+    assert.equal(tx.amount, UNIT.toString());
+    assert.equal(tx.memo, `nightowl-btc-desk-payout:${attemptId}`);
+    assert.equal(receipt.txid, "ab".repeat(32));
+  } finally {
+    await node.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("CLI payout omits the memo without an attempt id and rejects invalid or oversized ids", async () => {
@@ -106,10 +141,9 @@ test("CLI payout refuses bad amounts and reports runner failures without key con
   );
 });
 
-test("wallet send txid parser handles text, JSON and missing output", () => {
+test("wallet send txid parser reads the tx line and rejects missing output", () => {
   assert.equal(parseWalletSendTxid(`tx           ${TXID}\n`), TXID);
-  assert.equal(parseWalletSendTxid(`{"txid":"${TXID.toUpperCase()}"}`), TXID);
-  assert.equal(parseWalletSendTxid(`result ${TXID}`), TXID);
+  assert.equal(parseWalletSendTxid(`from flsender\ntx ${TXID.toUpperCase()}\n`), TXID);
   assert.throws(
     () => parseWalletSendTxid("no hash here"),
     (error: unknown) => expectChainError(error, "bad_payout_receipt", /transaction id/),

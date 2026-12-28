@@ -924,16 +924,19 @@ Hardening controls:
   `NIGHTOWL_BTC_DESK_ALERT_WEBHOOK` receives event JSON. `GET /reconciliation`
   returns order, BTC, NIGHTOWL, refund and reorg totals.
 - `NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH=1` requires timestamp and nonce headers
-  on operator requests. `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS` accepts old
-  secrets during rotation. Quote, order and operator routes are rate limited
-  (HTTP 429 with `retry-after`).
+  on operator requests. Real wallet payouts require fresh auth by default and
+  refuse startup if fresh auth is disabled. `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS`
+  accepts old secrets during rotation. Quote, order and operator routes are rate
+  limited (HTTP 429 with `retry-after`).
 - A background monitor runs every 30 seconds in the CLI by default (set
   `NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS` to override, `0` to disable). It
   alerts once per attempt when a payout attempt stays `pending` for 5 minutes
   (set `NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS` to override, `0` to disable).
-- Set `NIGHTOWL_BTC_DESK_PAYOUT_KEY` (and optionally `NIGHTOWL_RPC_URL`,
-  `NIGHTOWL_TREASURY_ADDRESS`) to use the real `wallet send` payout adapter;
-  without it the payout stays mock.
+- Set `NIGHTOWL_BTC_DESK_PAYOUT_KEY` and `NIGHTOWL_TREASURY_ADDRESS` (and
+  optionally `NIGHTOWL_RPC_URL`) to use the real `wallet send` payout adapter;
+  without the key the payout stays mock. Real payouts require fresh operator
+  auth (on by default) and a treasury balance check; startup fails if either is
+  missing.
 
 Routes: `POST /quote`, `GET /orders/:orderId`,
 `POST /orders/:orderId/payout`, `POST /orders/:orderId/review`,
@@ -945,6 +948,20 @@ fresh mode). Orders are saved to `./data/btc-desk-orders.json` by default; use
 only, with no operator secret or signature. Payout idempotency survives a
 restart. A crash between the NIGHTOWL send and the final state write becomes a
 manual review hold on restart; it is not auto-retried.
+
+Operators can use the small CLI instead of hand-signing HTTP requests. It reads
+`NIGHTOWL_BTC_DESK_OPERATOR_SECRET`, targets `--desk <url>` (default
+`http://127.0.0.1:8610` or `NIGHTOWL_BTC_DESK_URL`), and signs every request
+with a fresh timestamp and nonce:
+
+```bash
+node src/cli.ts btc-desk-operator payout <orderId>
+node src/cli.ts btc-desk-operator review <orderId> --action reject --reason "wrong amount"
+node src/cli.ts btc-desk-operator refund <orderId> --reason "buyer underpaid" --txid <btcTxid>
+node src/cli.ts btc-desk-operator pause --reason "maintenance"
+node src/cli.ts btc-desk-operator resume
+node src/cli.ts btc-desk-operator reconciliation
+```
 
 ### Fee wallets
 

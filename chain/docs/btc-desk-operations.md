@@ -39,13 +39,16 @@ Optional real payout:
 - `NIGHTOWL_RPC_URL` or `--nightowl-rpc`: chain node RPC, default
   `http://127.0.0.1:8545`.
 - `NIGHTOWL_TREASURY_ADDRESS` or `--treasury-address`: address checked for the
-  treasury balance before payout.
+  treasury balance before payout. Required with real payout. Real payouts also
+  require fresh operator auth and refuse startup if fresh auth is off or the
+  treasury balance check is missing.
 
 Security settings:
 
 - `NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH=1`: reject legacy static payout
   signatures. Operator requests then need `x-operator-timestamp` and
-  `x-operator-nonce` too.
+  `x-operator-nonce` too. Real payouts require fresh auth by default; do not
+  set it to `0` with real payout.
 - `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS`: comma-separated old secrets
   accepted during rotation.
 - `NIGHTOWL_BTC_DESK_RATE_LIMIT` and `NIGHTOWL_BTC_DESK_RATE_WINDOW_MS`:
@@ -110,6 +113,28 @@ can find the transaction by memo and match it to the pending order. Use
 - `GET /reconciliation`: operator report; optional `from` and `to` query values
   in milliseconds.
 - `GET /health`: process liveness only.
+
+## Operator CLI
+
+Use `btc-desk-operator` to sign and send operator requests. It reads
+`NIGHTOWL_BTC_DESK_OPERATOR_SECRET` and targets `--desk <url>` (default
+`http://127.0.0.1:8610` or `NIGHTOWL_BTC_DESK_URL`). It prints the JSON
+response and never prints the secret.
+
+```bash
+node src/cli.ts btc-desk-operator payout <orderId>
+node src/cli.ts btc-desk-operator review <orderId> --action approve_payment --reason "matched" --txid <btcTxid>
+node src/cli.ts btc-desk-operator review <orderId> --action confirm_payout --reason "sent before crash" --txid <nightowlTxid>
+node src/cli.ts btc-desk-operator refund <orderId> --reason "buyer underpaid" --txid <btcTxid>
+node src/cli.ts btc-desk-operator pause --reason "maintenance"
+node src/cli.ts btc-desk-operator resume
+node src/cli.ts btc-desk-operator reconciliation
+node src/cli.ts btc-desk-operator reconciliation --from-ms 1700000000000 --to-ms 1700086400000
+```
+
+The `review` action values are `approve_payment`, `reject`, `refund`,
+`confirm_payout` and `retry_payout`. `refund` is a shortcut for the `refund`
+review action and requires `--txid`. Reconciliation times are milliseconds.
 
 ## Operator signatures
 
@@ -195,7 +220,8 @@ changes. Keep the audit file and backups on a separate disk or off-box copy.
 - Node 24 and the chain node RPC are running and reachable on loopback.
 - The desk binds `127.0.0.1` with TLS and access control in front.
 - Environment secrets are in a root-only env file, never in git or state.
-- `NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH=1` after clients are updated.
+- Fresh operator auth is on by default for real payouts; keep it on.
+- `NIGHTOWL_TREASURY_ADDRESS` is set with real payout, or startup fails.
 - `NIGHTOWL_BTC_DESK_AUDIT_PATH` and alert webhook are set.
 - A funded wallet file exists at `NIGHTOWL_BTC_DESK_PAYOUT_KEY`, with tight
   file permissions, only when real payout is enabled.

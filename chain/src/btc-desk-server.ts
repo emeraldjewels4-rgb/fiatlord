@@ -47,6 +47,8 @@ export interface BtcDeskServerOptions {
   maxSatsPerOrder: number;
   watcher: BtcWatcher;
   payout: PayoutNightowl;
+  /** True when `payout` can send real NIGHTOWL. Requires fresh auth and a treasury balance check. */
+  realPayout?: boolean;
   minConfirmations?: number;
   quoteTtlMs?: number;
   now?: () => number;
@@ -217,6 +219,23 @@ export async function startBtcDeskServer(
   const port = options.port ?? DEFAULT_PORT;
   const env = options.env ?? process.env;
   const operatorSecret = readOperatorSecret(env);
+  const realPayout = options.realPayout === true;
+  const freshAuthEnv = env.NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH?.trim();
+  const requireFreshOperatorAuth =
+    options.requireFreshOperatorAuth ??
+    (realPayout ? freshAuthEnv !== "0" : freshAuthEnv === "1");
+  if (realPayout && !requireFreshOperatorAuth) {
+    throw new ChainError(
+      "real NIGHTOWL payouts require fresh operator auth; do not disable NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH",
+      "bad_config",
+    );
+  }
+  if (realPayout && options.treasuryBalance === undefined) {
+    throw new ChainError(
+      "real NIGHTOWL payouts require a treasury balance check",
+      "bad_config",
+    );
+  }
   const watchOnlyXpub = (options.watchOnlyXpub ?? env[WATCH_ONLY_XPUB_ENV] ?? "").trim();
   if (options.newBtcAddress !== undefined && watchOnlyXpub !== "") {
     throw new ChainError(
@@ -275,8 +294,7 @@ export async function startBtcDeskServer(
     statePath: options.statePath,
     previousOperatorSecrets:
       options.previousOperatorSecrets ?? envList(env, "NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS"),
-    requireFreshOperatorAuth:
-      options.requireFreshOperatorAuth ?? env.NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH === "1",
+    requireFreshOperatorAuth,
     auditLog,
     payoutDelayMs,
     pauseOnReorg:

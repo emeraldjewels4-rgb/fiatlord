@@ -14,9 +14,8 @@ import { formatAmount } from "./units.ts";
 const CHAIN_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
-const TXID_PATTERN = /^[0-9a-f]{64}$/i;
 const MAX_MEMO_BYTES = 256;
-export const PAYOUT_ATTEMPT_MEMO_PREFIX = "nightowl-btc-desk-payout:";
+const PAYOUT_ATTEMPT_MEMO_PREFIX = "nightowl-btc-desk-payout:";
 
 export function payoutAttemptMemo(attemptId: string): string {
   const value = nonEmpty(attemptId, "attemptId");
@@ -120,30 +119,13 @@ function defaultRunner(
   });
 }
 
-/** Extract the transaction id from `wallet send` text or JSON output. */
+/** Extract the transaction id from the `tx <hash>` line that `wallet send` prints. */
 export function parseWalletSendTxid(stdout: string): string {
-  const text = stdout.trim();
-  if (text === "") {
+  if (stdout.trim() === "") {
     throw new ChainError("wallet send returned no output", "bad_payout_receipt");
-  }
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      const record = parsed as Record<string, unknown>;
-      for (const key of ["txid", "tx", "hash"]) {
-        const candidate = record[key];
-        if (typeof candidate === "string" && TXID_PATTERN.test(candidate.trim())) {
-          return candidate.trim().toLowerCase();
-        }
-      }
-    }
-  } catch {
-    // Plain text output is expected from `wallet send`.
   }
   const match = /^\s*tx\s+([0-9a-f]{64})\s*$/im.exec(stdout);
   if (match) return match[1]!.toLowerCase();
-  const loose = /([0-9a-f]{64})/i.exec(stdout);
-  if (loose) return loose[1]!.toLowerCase();
   throw new ChainError("wallet send output has no transaction id", "bad_payout_receipt");
 }
 

@@ -95,34 +95,26 @@ export class ResilientBtcWatcher implements BtcWatcher {
     this.onFailure = options.onFailure;
   }
 
-  async observe(
+  observe(
     address: string,
     expectedSats?: number,
   ): Promise<BtcPaymentObservation | null> {
-    for (let round = 0; round <= this.retries; round += 1) {
-      for (const watcher of this.watchers) {
-        try {
-          return await withTimeout(watcher.observe(address, expectedSats), this.timeoutMs);
-        } catch (error) {
-          this.reportFailure(error);
-        }
-      }
-      if (round < this.retries) {
-        await this.sleep(Math.min(RETRY_BACKOFF_MS * 2 ** round, MAX_RETRY_BACKOFF_MS));
-      }
-    }
-    throw new ChainError("BTC payment watcher unavailable", "watcher_unavailable");
+    return this.withFailover((watcher) => watcher.observe(address, expectedSats));
   }
 
-  async observeAll(address: string): Promise<BtcPaymentObservation[]> {
+  observeAll(address: string): Promise<BtcPaymentObservation[]> {
+    return this.withFailover(async (watcher) => {
+      if (typeof watcher.observeAll === "function") return await watcher.observeAll(address);
+      const one = await watcher.observe(address);
+      return one === null ? [] : [one];
+    });
+  }
+
+  private async withFailover<T>(call: (watcher: BtcWatcher) => Promise<T>): Promise<T> {
     for (let round = 0; round <= this.retries; round += 1) {
       for (const watcher of this.watchers) {
         try {
-          if (typeof watcher.observeAll === "function") {
-            return await withTimeout(watcher.observeAll(address), this.timeoutMs);
-          }
-          const one = await withTimeout(watcher.observe(address), this.timeoutMs);
-          return one === null ? [] : [one];
+          return await withTimeout(call(watcher), this.timeoutMs);
         } catch (error) {
           this.reportFailure(error);
         }

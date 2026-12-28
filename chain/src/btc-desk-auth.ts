@@ -191,11 +191,6 @@ export class OperatorAuth {
     return true;
   }
 
-  /** Drop replay-cache entries. Mainly useful for tests and long-running desks. */
-  clearReplayCache(): void {
-    this.seenNonces.clear();
-  }
-
   private verifyLegacy(action: OperatorAction, orderId: string, signature: string): boolean {
     if (this.requireFresh || action !== "payout") return false;
     return this.secrets.some((secret) =>

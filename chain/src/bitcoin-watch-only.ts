@@ -111,8 +111,6 @@ const DEFAULT_GAP_LIMIT = 20;
 export interface WatchOnlyAddressProviderOptions {
   /** Optional JSON file that stores the next external address index. */
   indexStatePath?: string;
-  /** Reserved for gap-scan callers; the provider never skips an unused gap. */
-  gapLimit?: number;
 }
 
 function readAddressIndex(indexStatePath: string): number {
@@ -166,7 +164,6 @@ export function createWatchOnlyAddressProvider(
   options: WatchOnlyAddressProviderOptions = {},
 ): (usedAddresses: ReadonlySet<string>) => string {
   const generator = new WatchOnlyAddressGenerator(xpub);
-  validateGapLimit(options.gapLimit);
   const rawIndexPath = options.indexStatePath;
   if (rawIndexPath !== undefined && rawIndexPath.trim() === "") {
     throw new ChainError("indexStatePath must not be empty", "bad_config");

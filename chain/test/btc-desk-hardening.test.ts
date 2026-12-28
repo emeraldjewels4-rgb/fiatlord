@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
@@ -15,6 +15,8 @@ import type {
   PayoutNightowl,
 } from "../src/btc-desk.ts";
 import { signOperatorRequest } from "../src/btc-desk-auth.ts";
+import { startBtcDeskMonitor } from "../src/btc-desk-monitor.ts";
+import type { MonitorEvent } from "../src/btc-desk-monitor.ts";
 import { generateKeyPair } from "../src/crypto.ts";
 import { ChainError } from "../src/errors.ts";
 import { UNIT } from "../src/units.ts";
@@ -53,6 +55,7 @@ interface EnvOptions {
   pauseOnReorg?: boolean;
   treasuryBalance?: () => Promise<bigint>;
   latePaymentReview?: boolean;
+  stateLock?: boolean;
   start?: number;
 }
 
@@ -78,6 +81,7 @@ function makeEnv(options: EnvOptions = {}) {
     newOrderId: () => `order-${++nextOrder}`,
     newBtcAddress: () => `mockbtc1qhard${++nextAddress}`,
     statePath: options.statePath,
+    stateLock: options.stateLock,
     auditPath: options.auditPath,
     payoutDelayMs: options.payoutDelayMs,
     pauseOnReorg: options.pauseOnReorg,
@@ -211,6 +215,114 @@ test("a pending payout attempt becomes a review hold and can be confirmed or ret
   assert.equal(paidOut.status, "paid_out");
   assert.equal(retryEnv.calls.length, 1);
   retryEnv.desk.close();
+});
+
+test("a crash hold cannot be approved twice and clears on reject or refund", async () => {
+  for (const action of ["reject", "refund"] as const) {
+    const directory = await tempDir();
+    const statePath = join(directory, `orders-${action}.json`);
+    const env = makeEnv({ statePath });
+    const mock = env.watcher as MockBtcWatcher;
+    const paid = await markPaid(env, mock);
+    env.desk.close();
+
+    const stored = JSON.parse(await readFile(statePath, "utf8")) as {
+      orders: Array<Record<string, unknown>>;
+    };
+    const order = stored.orders.find((entry) => entry.orderId === paid.orderId)!;
+    order.status = "paid";
+    order.paidAt = START;
+    order.payoutAttempt = {
+      id: `crash-${action}`,
+      startedAt: START,
+      status: "pending",
+      txid: null,
+    };
+    await writeFile(statePath, `${JSON.stringify(stored, null, 2)}\n`);
+
+    const secret = env.secret;
+    const restarted = makeEnv({ operatorSecret: secret, statePath, start: START, watcher: env.watcher });
+    const recovered = restarted.desk.getOrder(paid.orderId);
+    assert.equal(recovered.status, "review_required");
+    assert.equal(recovered.payoutAttemptStatus, "pending");
+
+    // approve_payment must not re-arm an order that may already have been paid.
+    const approve = freshAuth(secret, "review", paid.orderId, `approve-${action}`);
+    await expectChainError(
+      () =>
+        restarted.desk.resolveReview(
+          paid.orderId,
+          approve.authorization,
+          { action: "approve_payment", reason: "try to pay again" },
+          approve.meta,
+        ),
+      "review_not_allowed",
+      /pending payout/,
+    );
+    assert.equal(restarted.calls.length, 0);
+
+    const auth = freshAuth(secret, "review", paid.orderId, `resolve-${action}`);
+    const resolved = restarted.desk.resolveReview(
+      paid.orderId,
+      auth.authorization,
+      action === "refund"
+        ? { action: "refund", reason: "refunded in BTC", txid: "btc-refund-crash" }
+        : { action: "reject", reason: "not paying" },
+      auth.meta,
+    );
+    assert.equal(resolved.status, "expired");
+    assert.equal(resolved.payoutAttemptStatus, "failed");
+    assert.equal(resolved.payoutAttemptStartedAt, START);
+
+    // The cleared attempt must not trip the stale pending payout alert.
+    const events: MonitorEvent[] = [];
+    const monitor = startBtcDeskMonitor({
+      desk: restarted.desk,
+      intervalMs: 60_000,
+      pendingPayoutAlertMs: 1,
+      now: () => START + 600_000,
+      onEvent: (event) => {
+        events.push(event);
+      },
+    });
+    try {
+      await monitor.runOnce();
+    } finally {
+      monitor.stop();
+      restarted.desk.close();
+    }
+    assert.equal(
+      events.some((event) => event.type === "payout_attempt_pending_too_long"),
+      false,
+    );
+  }
+});
+
+test("a failed pre-send state write releases the treasury reservation", async () => {
+  const directory = await tempDir();
+  const stateDir = join(directory, "state");
+  const statePath = join(stateDir, "orders.json");
+  const env = makeEnv({
+    statePath,
+    stateLock: false,
+    treasuryBalance: async () => UNIT,
+  });
+  const mock = env.watcher as MockBtcWatcher;
+  const first = await markPaid(env, mock);
+  const second = await markPaid(env, mock);
+  // Make the next state write fail before NIGHTOWL is sent.
+  await rm(stateDir, { recursive: true, force: true });
+  await writeFile(stateDir, "not a directory");
+  for (const order of [first, second]) {
+    const auth = oldAuth(env.secret, order.orderId);
+    await expectChainError(
+      () => env.desk.payout(order.orderId, auth.authorization, auth.meta),
+      "state_write_failed",
+      /cannot write BTC desk state/,
+    );
+  }
+  assert.equal(env.calls.length, 0, "NIGHTOWL must not be sent when the pending attempt is not saved");
+  env.desk.close();
 });
 
 test("manual review can refund or approve a wrong-amount order", async () => {

@@ -34,6 +34,7 @@ const WATCH_ONLY_ADDRESS_1 = "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g";
 interface ServerOptions {
   env?: NodeJS.ProcessEnv;
   payout?: PayoutNightowl;
+  realPayout?: boolean;
   secret?: string;
   statePath?: string;
   watcher?: BtcWatcher;
@@ -71,6 +72,7 @@ async function startEnv(options: ServerOptions = {}) {
       if (options.payout) return options.payout(instruction);
       return { txid: `payout-${instruction.orderId}` };
     },
+    realPayout: options.realPayout,
     newOrderId: options.newOrderId ?? (() => `order-${++nextOrder}`),
     newBtcAddress:
       options.watchOnlyXpub !== undefined
@@ -388,6 +390,61 @@ test("background monitor alerts through audit and webhook for a stale pending pa
     assert.equal(alerts.length, 1);
   } finally {
     await second.server.stop();
+  }
+});
+
+test("real payouts require fresh operator auth and a treasury balance check", async () => {
+  const secret = randomBytes(32).toString("hex");
+  const base: BtcDeskServerOptions = {
+    host: "127.0.0.1",
+    port: 0,
+    env: { [OPERATOR_SECRET_ENV]: secret },
+    priceSatsPerNightowl: PRICE,
+    maxSatsPerOrder: MAX_SATS,
+    minConfirmations: 3,
+    watcher: new MockBtcWatcher(),
+    payout: async () => ({ txid: "real-payout" }),
+    realPayout: true,
+    newBtcAddress: () => "mockbtc1qrealonly",
+    now: () => START,
+  };
+  const expectBadConfig = async (promise: Promise<unknown>, message: RegExp): Promise<void> => {
+    await assert.rejects(promise, (error: unknown) => {
+      assert.ok(error instanceof ChainError);
+      assert.equal(error.code, "bad_config");
+      assert.match(error.message, message);
+      return true;
+    });
+  };
+
+  await expectBadConfig(startBtcDeskServer(base), /treasury balance check/);
+  await expectBadConfig(
+    startBtcDeskServer({ ...base, treasuryBalance: async () => UNIT, requireFreshOperatorAuth: false }),
+    /fresh operator auth/,
+  );
+  await expectBadConfig(
+    startBtcDeskServer({
+      ...base,
+      env: { [OPERATOR_SECRET_ENV]: secret, NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH: "0" },
+      treasuryBalance: async () => UNIT,
+    }),
+    /fresh operator auth/,
+  );
+
+  const server = await startBtcDeskServer({ ...base, treasuryBalance: async () => UNIT });
+  try {
+    const baseUrl = `http://127.0.0.1:${server.port}`;
+    const legacy = await postJson(
+      `${baseUrl}/payouts/pause`,
+      { reason: "test" },
+      { "x-operator-signature": signPayoutAuthorization(secret, "payout-control") },
+    );
+    assert.equal(legacy.status, 401);
+    const headers = freshHeaders(secret, "pause", "payout-control", "real-payout-pause-1");
+    const paused = await postJson(`${baseUrl}/payouts/pause`, { reason: "test" }, headers);
+    assert.equal(paused.status, 200);
+  } finally {
+    await server.stop();
   }
 });
 

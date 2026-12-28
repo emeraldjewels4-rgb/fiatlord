@@ -115,7 +115,6 @@ export interface BtcDeskOptions {
   previousOperatorSecrets?: string[];
   /** Refuse legacy static payout signatures. */
   requireFreshOperatorAuth?: boolean;
-  operatorAuthMaxSkewMs?: number;
   /** Append-only audit log file. No secrets or signatures are written. */
   auditPath?: string;
   /** Optional injected audit log; takes priority over auditPath. */
@@ -205,7 +204,7 @@ interface InternalOrder {
   reviewResolvedAt: number | null;
 }
 
-const REVIEW_ACTIONS = new Set<ReviewAction>([
+export const REVIEW_ACTIONS = new Set<ReviewAction>([
   "approve_payment",
   "reject",
   "refund",
@@ -531,7 +530,6 @@ export class BtcDesk {
       previousSecrets: previousOperatorSecrets,
       now: this.clock,
       requireFresh: options.requireFreshOperatorAuth === true,
-      maxSkewMs: options.operatorAuthMaxSkewMs,
     });
 
     if (typeof options.priceSatsPerNightowl !== "bigint" || options.priceSatsPerNightowl <= 0n) {
@@ -727,14 +725,6 @@ export class BtcDesk {
     }
   }
 
-  getPayoutControlWithAuth(
-    authorization: string,
-    meta: OperatorAuthMeta = {},
-  ): PayoutControlView {
-    this.authorizeOperator("report", "payout-control", authorization, meta);
-    return this.getPayoutControl();
-  }
-
   pausePayouts(
     reason: string,
     authorization: string,
@@ -791,11 +781,22 @@ export class BtcDesk {
       });
       return this.view(order);
     };
+    const cancelPendingPayout = (): void => {
+      if (order.payoutAttempt?.status === "pending") {
+        order.payoutAttempt = { ...order.payoutAttempt, status: "failed", txid: null };
+      }
+    };
 
     switch (input.action) {
       case "approve_payment": {
         if (order.status !== "review_required") {
           throw new ChainError(`order ${orderId} is not in review`, "review_not_allowed");
+        }
+        if (order.payoutAttempt?.status === "pending") {
+          throw new ChainError(
+            `order ${orderId} has a pending payout; use confirm_payout or retry_payout first`,
+            "review_not_allowed",
+          );
         }
         const txid = txidRaw === "" ? order.btcTxid : txidRaw;
         if (txid === null || txid.trim() === "") {
@@ -817,6 +818,7 @@ export class BtcDesk {
           throw new ChainError(`order ${orderId} is not in review`, "review_not_allowed");
         }
         const from = order.status;
+        cancelPendingPayout();
         order.reorgHold = false;
         order.status = "expired";
         order.paidAt = null;
@@ -835,6 +837,7 @@ export class BtcDesk {
           throw new ChainError("a refund needs a BTC refund transaction id", "bad_request");
         }
         const from = order.status;
+        cancelPendingPayout();
         order.refundTxid = txidRaw;
         order.reorgHold = false;
         order.status = "expired";
@@ -1108,7 +1111,11 @@ export class BtcDesk {
 
     const run = (async () => {
       await this.reserveTreasury(current);
-      return this.performPayout(current);
+      try {
+        return await this.performPayout(current);
+      } finally {
+        this.reservedUnits.delete(current.orderId);
+      }
     })();
     this.inFlightPayouts.set(orderId, run);
     try {
@@ -1162,47 +1169,42 @@ export class BtcDesk {
     this.saveState();
     this.auditRecord("payout_started", order.orderId, { attemptId: attempt.id });
 
-    let txid: string;
+    let receipt: PayoutReceipt;
     try {
-      let receipt: PayoutReceipt;
-      try {
-        receipt = await this.payoutNightowl(
-          {
-            orderId: order.orderId,
-            to: order.nightowlAddress,
-            units: order.nightowlUnits,
-          },
-          { attemptId: attempt.id },
-        );
-      } catch {
-        attempt.status = "failed";
-        attempt.txid = null;
-        order.payoutAttempt = attempt;
-        this.saveState();
-        this.auditRecord("payout_failed", order.orderId, { attemptId: attempt.id });
-        throw new ChainError(
-          `NIGHTOWL payout failed for order ${order.orderId}`,
-          "payout_failed",
-        );
-      }
-      if (!receipt || typeof receipt.txid !== "string" || receipt.txid.trim() === "") {
-        attempt.status = "failed";
-        attempt.txid = null;
-        order.payoutAttempt = attempt;
-        this.saveState();
-        this.auditRecord("payout_failed", order.orderId, {
-          attemptId: attempt.id,
-          reason: "bad_payout_receipt",
-        });
-        throw new ChainError(
-          `NIGHTOWL payout for order ${order.orderId} returned no transaction id`,
-          "bad_payout_receipt",
-        );
-      }
-      txid = receipt.txid.trim();
-    } finally {
-      this.reservedUnits.delete(order.orderId);
+      receipt = await this.payoutNightowl(
+        {
+          orderId: order.orderId,
+          to: order.nightowlAddress,
+          units: order.nightowlUnits,
+        },
+        { attemptId: attempt.id },
+      );
+    } catch {
+      attempt.status = "failed";
+      attempt.txid = null;
+      order.payoutAttempt = attempt;
+      this.saveState();
+      this.auditRecord("payout_failed", order.orderId, { attemptId: attempt.id });
+      throw new ChainError(
+        `NIGHTOWL payout failed for order ${order.orderId}`,
+        "payout_failed",
+      );
     }
+    if (!receipt || typeof receipt.txid !== "string" || receipt.txid.trim() === "") {
+      attempt.status = "failed";
+      attempt.txid = null;
+      order.payoutAttempt = attempt;
+      this.saveState();
+      this.auditRecord("payout_failed", order.orderId, {
+        attemptId: attempt.id,
+        reason: "bad_payout_receipt",
+      });
+      throw new ChainError(
+        `NIGHTOWL payout for order ${order.orderId} returned no transaction id`,
+        "bad_payout_receipt",
+      );
+    }
+    const txid = receipt.txid.trim();
 
     const previous = { ...order };
     order.payoutTxid = txid;

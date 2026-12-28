@@ -18,6 +18,8 @@ import { createDataHub } from "./data-hub.ts";
 import { startHubServer } from "./hub-server.ts";
 import { readOperatorSecret } from "./btc-desk.ts";
 import { startBtcDeskServer } from "./btc-desk-server.ts";
+import { createBtcDeskOperatorClient } from "./btc-desk-operator.ts";
+import type { ReviewAction } from "./btc-desk-operator.ts";
 import { createResilientBitcoinWatcher } from "./btc-desk-watcher.ts";
 import { createCliNightowlPayout, createRpcTreasuryBalance } from "./btc-desk-payout.ts";
 import { electrumScripthash } from "./bitcoin-address.ts";
@@ -151,6 +153,7 @@ Commands:
   quote-server         Run the standalone quote service (no chain node).
   btc-desk-server      Run the NIGHTOWL BTC desk (read-only BTC watcher; mock payout unless --payout-key is set).
   btc-desk-smoke       Check an xpub-derived address and scripthash with a read-only Electrum lookup.
+  btc-desk-operator    Sign and send operator requests: payout, review, refund, pause, resume, reconciliation.
   help                 Show this help.
 
 Options:
@@ -220,14 +223,22 @@ Options:
   --index <n>          External address index for btc-desk-smoke (default: 0).
   --smoke-check        Run the read-only xpub smoke check before btc-desk-server
                        listens (requires --btc-xpub).
+  --desk <url>         BTC desk base URL for btc-desk-operator (or NIGHTOWL_BTC_DESK_URL).
+  --action <action>    Review action for btc-desk-operator review: approve_payment,
+                       reject, refund, confirm_payout or retry_payout.
+  --reason <text>      Reason for btc-desk-operator review, refund or pause.
+  --txid <txid>        BTC transaction id for btc-desk-operator review or refund.
+  --from-ms <ms>       Start time in milliseconds for btc-desk-operator reconciliation.
+  --to-ms <ms>         End time in milliseconds for btc-desk-operator reconciliation.
   --btc-address <addr> Fixed watch-only mainnet Bitcoin address for one btc-desk-server
                        order (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
   --payout-key <path>  NIGHTOWL wallet file for real btc-desk-server payouts
-                       (or NIGHTOWL_BTC_DESK_PAYOUT_KEY); default is mock.
+                       (or NIGHTOWL_BTC_DESK_PAYOUT_KEY); default is mock. Real
+                       payouts require --treasury-address and fresh operator auth.
   --nightowl-rpc <url> NIGHTOWL node RPC for real payout/balance
                        (or NIGHTOWL_RPC_URL; default http://127.0.0.1:8545).
-  --treasury-address <a> Treasury address for the payout balance check
-                       (or NIGHTOWL_TREASURY_ADDRESS).
+  --treasury-address <a> Treasury address for the payout balance check; required
+                       with real payout (or NIGHTOWL_TREASURY_ADDRESS).
   --audit <path>       Append-only audit file (or NIGHTOWL_BTC_DESK_AUDIT_PATH).
   --address-index <p>  Durable xpub address index (or NIGHTOWL_BTC_DESK_BTC_ADDRESS_INDEX).
   --fusion             Emit upgrade plan as Fusion instead of JSON (use --out for a file).
@@ -252,6 +263,14 @@ BTC desk usage:
 BTC desk smoke check (read-only, before real orders):
   btc-desk-smoke --btc-xpub zpub... --index 0
 
+BTC desk operator (uses NIGHTOWL_BTC_DESK_OPERATOR_SECRET):
+  btc-desk-operator payout <orderId>
+  btc-desk-operator review <orderId> --action <action> --reason <text> [--txid <txid>]
+  btc-desk-operator refund <orderId> --reason <text> --txid <btcTxid>
+  btc-desk-operator pause --reason <text>
+  btc-desk-operator resume
+  btc-desk-operator reconciliation [--from-ms <ms>] [--to-ms <ms>]
+
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
   CHAIN_P2P_DENY, CHAIN_RPC_PORT, CHAIN_MINE, CHAIN_MINER_KEY, CHAIN_LOG_LEVEL,
@@ -270,7 +289,8 @@ Environment:
   BITCOIN_RPC_URL, BITCOIN_RPC_URLS, BITCOIN_API_KEY, TATUM_API_KEY (read-only Electrum endpoint and failover list),
   NIGHTOWL_BTC_DESK_BTC_XPUB (watch-only native SegWit account xpub or zpub for btc-desk-server or btc-desk-smoke),
   NIGHTOWL_BTC_DESK_BTC_ADDRESS (fixed watch-only mainnet Bitcoin address for one btc-desk-server order),
-  NIGHTOWL_BTC_DESK_OPERATOR_SECRET (required by btc-desk-server, at least 32 characters),
+  NIGHTOWL_BTC_DESK_OPERATOR_SECRET (required by btc-desk-server and btc-desk-operator, at least 32 characters),
+  NIGHTOWL_BTC_DESK_URL (BTC desk base URL for btc-desk-operator; default http://127.0.0.1:8610),
   NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS (comma-separated old secrets accepted during rotation),
   NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH, NIGHTOWL_BTC_DESK_RATE_LIMIT, NIGHTOWL_BTC_DESK_RATE_WINDOW_MS,
   NIGHTOWL_BTC_DESK_AUDIT_PATH, NIGHTOWL_BTC_DESK_ALERT_WEBHOOK,
@@ -1359,8 +1379,14 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     process.env.NIGHTOWL_TREASURY_ADDRESS ??
     ""
   ).trim();
+  if (payoutKey !== "" && treasuryAddress === "") {
+    throw new ChainError(
+      "--treasury-address or NIGHTOWL_TREASURY_ADDRESS is required with --payout-key or NIGHTOWL_BTC_DESK_PAYOUT_KEY",
+      "missing_flag",
+    );
+  }
   const treasuryBalance =
-    payoutKey !== "" && treasuryAddress !== ""
+    payoutKey !== ""
       ? createRpcTreasuryBalance({ rpcUrl: nightowlRpc, address: treasuryAddress })
       : undefined;
   const auditPath =
@@ -1390,6 +1416,7 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     ...(addressIndexPath === undefined ? {} : { addressIndexPath }),
     monitorIntervalMs: monitorEnv === undefined ? 30_000 : undefined,
     pauseOnReorg: pauseEnv === undefined ? true : pauseEnv === "1",
+    realPayout: payoutKey !== "",
     ...(treasuryBalance === undefined ? {} : { treasuryBalance }),
   });
   const log = loggerFor("cli");
@@ -1438,6 +1465,94 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
   await new Promise<void>(() => {
     // the server keeps the process alive until a signal arrives
   });
+}
+
+async function runBtcDeskOperator(
+  flags: Map<string, string>,
+  positional: string[],
+): Promise<void> {
+  const action = positional[0];
+  const known = new Set([
+    "payout",
+    "review",
+    "refund",
+    "pause",
+    "resume",
+    "reconciliation",
+  ]);
+  if (action === undefined || !known.has(action)) {
+    throw new ChainError(
+      "usage: btc-desk-operator payout|review|refund|pause|resume|reconciliation ...",
+      "bad_command",
+    );
+  }
+  const secret = readOperatorSecret(process.env);
+  const baseUrl = (
+    optionalFlagValue(flags, "desk") ??
+    process.env.NIGHTOWL_BTC_DESK_URL ??
+    "http://127.0.0.1:8610"
+  ).trim();
+  const client = createBtcDeskOperatorClient({ baseUrl, secret });
+  let result: unknown;
+
+  switch (action) {
+    case "payout": {
+      const orderId = requirePositional(positional[1], "order id");
+      result = await client.payout(orderId);
+      break;
+    }
+    case "review": {
+      const orderId = requirePositional(positional[1], "order id");
+      const reviewAction = requireFlag(flags, "action") as ReviewAction;
+      const reason = requireFlag(flags, "reason");
+      const txid = optionalFlagValue(flags, "txid");
+      result = await client.review(orderId, {
+        action: reviewAction,
+        reason,
+        ...(txid === undefined ? {} : { txid }),
+      });
+      break;
+    }
+    case "refund": {
+      const orderId = requirePositional(positional[1], "order id");
+      const reason = requireFlag(flags, "reason");
+      const txid = requireFlag(flags, "txid");
+      result = await client.refund(orderId, { reason, txid });
+      break;
+    }
+    case "pause": {
+      const reason = requireFlag(flags, "reason");
+      result = await client.pause(reason);
+      break;
+    }
+    case "resume":
+      result = await client.resume();
+      break;
+    case "reconciliation": {
+      const from = optionalMsFlag(flags, "from-ms");
+      const to = optionalMsFlag(flags, "to-ms");
+      result = await client.reconciliation({
+        ...(from === undefined ? {} : { from }),
+        ...(to === undefined ? {} : { to }),
+      });
+      break;
+    }
+  }
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+}
+
+function optionalMsFlag(flags: Map<string, string>, name: string): number | undefined {
+  const raw = optionalFlagValue(flags, name);
+  if (raw === undefined) return undefined;
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) {
+    throw new ChainError(`--${name} must be a non-negative whole number`, "bad_flag");
+  }
+  const number = Number(value);
+  if (!Number.isSafeInteger(number)) {
+    throw new ChainError(`--${name} is too large`, "bad_flag");
+  }
+  return number;
 }
 
 async function runBtcDeskSmoke(flags: Map<string, string>): Promise<void> {
@@ -1678,6 +1793,9 @@ async function main(argv: readonly string[]): Promise<void> {
       return;
     case "btc-desk-smoke":
       await runBtcDeskSmoke(args.flags);
+      return;
+    case "btc-desk-operator":
+      await runBtcDeskOperator(args.flags, args.positional);
       return;
     case "fee-wallet":
       await feeWallet(args.flags, args.positional);
