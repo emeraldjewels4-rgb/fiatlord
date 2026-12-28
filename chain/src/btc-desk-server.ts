@@ -67,6 +67,8 @@ export interface BtcDeskServerOptions {
   previousOperatorSecrets?: string[];
   /** Test-only opt-out: allow legacy static payout signatures without timestamp and nonce. */
   allowLegacyAuthForTests?: boolean;
+  /** Optional JSON file that keeps fresh-auth nonces across restarts. */
+  nonceStatePath?: string;
   auditPath?: string;
   auditLog?: BtcDeskAuditLog;
   onAuditEvent?: (event: BtcDeskEvent) => void | Promise<void>;
@@ -278,6 +280,10 @@ export async function startBtcDeskServer(
     new BtcDeskAuditLog({ path: auditPath, onEvent: onAuditEvent, now: options.now });
 
   const payoutDelayMs = options.payoutDelayMs ?? envWholeNumber(env, "NIGHTOWL_BTC_DESK_PAYOUT_DELAY_MS", 0);
+  const nonceStatePath =
+    options.nonceStatePath ??
+    (env.NIGHTOWL_BTC_DESK_NONCE_STATE_PATH?.trim() || undefined) ??
+    (options.statePath === undefined ? undefined : `${options.statePath}.nonces.json`);
   const desk = new BtcDesk({
     operatorSecret,
     priceSatsPerNightowl: options.priceSatsPerNightowl,
@@ -293,6 +299,7 @@ export async function startBtcDeskServer(
     previousOperatorSecrets:
       options.previousOperatorSecrets ?? envList(env, "NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS"),
     allowLegacyAuthForTests,
+    nonceStatePath,
     auditLog,
     payoutDelayMs,
     pauseOnReorg:

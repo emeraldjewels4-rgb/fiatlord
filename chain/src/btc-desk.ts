@@ -115,6 +115,8 @@ export interface BtcDeskOptions {
   previousOperatorSecrets?: string[];
   /** Test-only opt-out: allow legacy static payout signatures without timestamp and nonce. */
   allowLegacyAuthForTests?: boolean;
+  /** Optional JSON file that keeps fresh-auth nonces across restarts. */
+  nonceStatePath?: string;
   /** Append-only audit log file. No secrets or signatures are written. */
   auditPath?: string;
   /** Optional injected audit log; takes priority over auditPath. */
@@ -530,6 +532,7 @@ export class BtcDesk {
       previousSecrets: previousOperatorSecrets,
       now: this.clock,
       allowLegacyAuthForTests: options.allowLegacyAuthForTests === true,
+      nonceStatePath: options.nonceStatePath,
     });
 
     if (typeof options.priceSatsPerNightowl !== "bigint" || options.priceSatsPerNightowl <= 0n) {

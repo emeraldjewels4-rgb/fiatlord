@@ -925,8 +925,9 @@ Hardening controls:
   returns order, BTC, NIGHTOWL, refund and reorg totals.
 - Operator requests for payout, review, pause, resume and report require
   `x-operator-timestamp` and `x-operator-nonce` plus a fresh signature by
-  default; legacy static payout signatures are rejected. Tests can opt out with
-  `allowLegacyAuthForTests: true`. `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS`
+  default; legacy static payout signatures are rejected. Used nonces are saved
+  to `<state>.nonces.json` and survive restarts through the replay window. Tests
+  can opt out with `allowLegacyAuthForTests: true`. `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS`
   accepts old secrets during rotation. Quote, order and operator routes are rate
   limited (HTTP 429 with `retry-after`).
 - A background monitor runs every 30 seconds in the CLI by default (set

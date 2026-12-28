@@ -498,6 +498,41 @@ test("operator routes require timestamp and nonce headers by default", async () 
   }
 });
 
+test("a fresh-auth nonce cannot be replayed after a server restart", async () => {
+  const directory = await tempDir();
+  const statePath = join(directory, "orders.json");
+  const secret = randomBytes(32).toString("hex");
+  const first = await startEnv({ secret, statePath, now: () => START });
+  try {
+    const headers = freshHeaders(secret, "pause", "payout-control", "restart-replay-nonce-1");
+    const paused = await postJson(`${first.base}/payouts/pause`, { reason: "before restart" }, headers);
+    assert.equal(paused.status, 200);
+  } finally {
+    await first.server.stop();
+  }
+
+  const second = await startEnv({ secret, statePath, now: () => START });
+  try {
+    const replayHeaders = freshHeaders(secret, "pause", "payout-control", "restart-replay-nonce-1");
+    const replay = await postJson(
+      `${second.base}/payouts/pause`,
+      { reason: "after restart" },
+      replayHeaders,
+    );
+    assert.equal(replay.status, 401);
+    assert.equal(
+      ((await replay.json()) as { code: string }).code,
+      "invalid_operator_authorization",
+    );
+
+    const fresh = freshHeaders(secret, "pause", "payout-control", "restart-replay-nonce-2");
+    const pausedAgain = await postJson(`${second.base}/payouts/pause`, { reason: "new nonce" }, fresh);
+    assert.equal(pausedAgain.status, 200);
+  } finally {
+    await second.server.stop();
+  }
+});
+
 test("allowLegacyAuthForTests allows legacy payout signatures in tests", async () => {
   const env = await startEnv({ allowLegacyAuthForTests: true });
   try {

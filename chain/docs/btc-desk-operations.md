@@ -75,6 +75,9 @@ node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0
   the operator secret or request signatures.
 - The desk holds `<state>.lock`. A second process with a live owner fails with
   `state_locked`; a stale lock is removed. The lock is released on server stop.
+- Fresh-auth nonces are saved to `<state>.nonces.json` (or
+  `NIGHTOWL_BTC_DESK_NONCE_STATE_PATH`) until the replay window ends, so a
+  captured request cannot be replayed after a restart.
 - Every write goes to a unique temp file, is fsynced, then renamed. The
   previous file is copied to `<state>.bak`.
 - On restart, a `paid` order with a `pending` payout attempt becomes

@@ -7,6 +7,8 @@
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { writeJsonStateFile } from "./btc-desk-state.ts";
 import { ChainError } from "./errors.ts";
 
 export type OperatorAction = "payout" | "review" | "pause" | "resume" | "report";
@@ -37,6 +39,8 @@ export interface OperatorAuthOptions {
   /** Test-only opt-out: allow legacy static payout signatures without timestamp and nonce. */
   allowLegacyAuthForTests?: boolean;
   replayWindowMs?: number;
+  /** Optional JSON file that keeps used nonces across restarts. */
+  nonceStatePath?: string;
 }
 
 export interface OperatorAuthInput {
@@ -118,6 +122,7 @@ export class OperatorAuth {
   private readonly maxSkewMs: number;
   private readonly allowLegacyAuthForTests: boolean;
   private readonly replayWindowMs: number;
+  private readonly nonceStatePath?: string;
   private readonly seenNonces = new Map<string, number>();
 
   constructor(options: OperatorAuthOptions) {
@@ -144,6 +149,15 @@ export class OperatorAuth {
     }
     this.replayWindowMs = replayWindowMs;
     this.allowLegacyAuthForTests = options.allowLegacyAuthForTests === true;
+
+    const rawNoncePath = options.nonceStatePath;
+    if (rawNoncePath !== undefined) {
+      if (typeof rawNoncePath !== "string" || rawNoncePath.trim() === "") {
+        throw new ChainError("nonceStatePath must not be empty", "bad_config");
+      }
+      this.nonceStatePath = rawNoncePath.trim();
+      this.loadReplayCache(this.nonceStatePath);
+    }
   }
 
   verify(action: OperatorAction, orderId: string, input: OperatorAuthInput): boolean {
@@ -190,6 +204,12 @@ export class OperatorAuth {
     this.pruneReplayCache(now);
     if (this.seenNonces.has(nonce)) return false;
     this.seenNonces.set(nonce, now + this.replayWindowMs);
+    try {
+      this.saveReplayCache();
+    } catch (error) {
+      this.seenNonces.delete(nonce);
+      throw error;
+    }
     return true;
   }
 
@@ -204,6 +224,65 @@ export class OperatorAuth {
     for (const [nonce, expiresAt] of this.seenNonces) {
       if (expiresAt <= now) this.seenNonces.delete(nonce);
     }
+  }
+
+  private loadReplayCache(path: string): void {
+    if (!existsSync(path)) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      throw new ChainError(
+        `operator nonce state ${JSON.stringify(path)} is corrupt`,
+        "state_corrupt",
+      );
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new ChainError(
+        `operator nonce state ${JSON.stringify(path)} is corrupt`,
+        "state_corrupt",
+      );
+    }
+    const raw = parsed as Record<string, unknown>;
+    if (raw.version !== 1 || !Array.isArray(raw.nonces)) {
+      throw new ChainError(
+        `operator nonce state ${JSON.stringify(path)} is corrupt`,
+        "state_corrupt",
+      );
+    }
+    const now = this.clock();
+    for (const entry of raw.nonces) {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        throw new ChainError(
+          `operator nonce state ${JSON.stringify(path)} is corrupt`,
+          "state_corrupt",
+        );
+      }
+      const record = entry as Record<string, unknown>;
+      if (
+        typeof record.nonce !== "string" ||
+        record.nonce.trim() === "" ||
+        !Number.isSafeInteger(record.expiresAt) ||
+        (record.expiresAt as number) < 0
+      ) {
+        throw new ChainError(
+          `operator nonce state ${JSON.stringify(path)} is corrupt`,
+          "state_corrupt",
+        );
+      }
+      if ((record.expiresAt as number) > now) {
+        this.seenNonces.set(record.nonce, record.expiresAt as number);
+      }
+    }
+  }
+
+  private saveReplayCache(): void {
+    if (this.nonceStatePath === undefined) return;
+    const nonces = [...this.seenNonces.entries()].map(([nonce, expiresAt]) => ({
+      nonce,
+      expiresAt,
+    }));
+    writeJsonStateFile(this.nonceStatePath, { version: 1, nonces }, { backup: false });
   }
 }
 
