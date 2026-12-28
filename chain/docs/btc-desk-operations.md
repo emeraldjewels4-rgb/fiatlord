@@ -39,16 +39,15 @@ Optional real payout:
 - `NIGHTOWL_RPC_URL` or `--nightowl-rpc`: chain node RPC, default
   `http://127.0.0.1:8545`.
 - `NIGHTOWL_TREASURY_ADDRESS` or `--treasury-address`: address checked for the
-  treasury balance before payout. Required with real payout. Real payouts also
-  require fresh operator auth and refuse startup if fresh auth is off or the
-  treasury balance check is missing.
+  treasury balance before payout. Required with real payout; startup fails if
+  it is missing.
 
 Security settings:
 
-- `NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH=1`: reject legacy static payout
-  signatures. Operator requests then need `x-operator-timestamp` and
-  `x-operator-nonce` too. Real payouts require fresh auth by default; do not
-  set it to `0` with real payout.
+- Operator requests for payout, review, pause, resume and report require a
+  fresh signature with `x-operator-timestamp` and `x-operator-nonce` by
+  default. Legacy static payout signatures are rejected. Tests can opt out with
+  `allowLegacyAuthForTests: true`.
 - `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS`: comma-separated old secrets
   accepted during rotation.
 - `NIGHTOWL_BTC_DESK_RATE_LIMIT` and `NIGHTOWL_BTC_DESK_RATE_WINDOW_MS`:
@@ -85,7 +84,7 @@ node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0
 
 Before sending NIGHTOWL, payout checks:
 
-1. Operator signature, optional fresh timestamp and nonce, and replay cache.
+1. Operator signature with timestamp and nonce, and replay cache.
 2. Payout pause state and payout delay.
 3. Watcher refresh of the exact BTC payment; a reorg hold blocks payout.
 4. In-flight payout coalescing for the same order.
@@ -156,7 +155,8 @@ x-operator-nonce = unique value, 8-200 characters, no spaces
 Actions: `payout`, `review`, `pause`, `resume`, `report`. For pause, resume and
 report the target name is `payout-control` or `reconciliation` as used by the
 server. Fresh requests are valid for 5 minutes; nonces are kept for 10 minutes.
-Legacy signatures work only for payout, and only when strict fresh auth is off.
+Legacy static payout signatures are rejected unless a test explicitly sets
+`allowLegacyAuthForTests: true`.
 
 ## Reconciliation and audit
 
@@ -220,7 +220,8 @@ changes. Keep the audit file and backups on a separate disk or off-box copy.
 - Node 24 and the chain node RPC are running and reachable on loopback.
 - The desk binds `127.0.0.1` with TLS and access control in front.
 - Environment secrets are in a root-only env file, never in git or state.
-- Fresh operator auth is on by default for real payouts; keep it on.
+- Operator routes require fresh timestamp and nonce signatures; legacy static
+  payout signatures are rejected.
 - `NIGHTOWL_TREASURY_ADDRESS` is set with real payout, or startup fails.
 - `NIGHTOWL_BTC_DESK_AUDIT_PATH` and alert webhook are set.
 - A funded wallet file exists at `NIGHTOWL_BTC_DESK_PAYOUT_KEY`, with tight

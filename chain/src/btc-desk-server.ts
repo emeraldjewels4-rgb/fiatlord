@@ -65,7 +65,8 @@ export interface BtcDeskServerOptions {
   /** Persist the watch-only address index outside the order file. */
   addressIndexPath?: string;
   previousOperatorSecrets?: string[];
-  requireFreshOperatorAuth?: boolean;
+  /** Test-only opt-out: allow legacy static payout signatures without timestamp and nonce. */
+  allowLegacyAuthForTests?: boolean;
   auditPath?: string;
   auditLog?: BtcDeskAuditLog;
   onAuditEvent?: (event: BtcDeskEvent) => void | Promise<void>;
@@ -220,13 +221,10 @@ export async function startBtcDeskServer(
   const env = options.env ?? process.env;
   const operatorSecret = readOperatorSecret(env);
   const realPayout = options.realPayout === true;
-  const freshAuthEnv = env.NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH?.trim();
-  const requireFreshOperatorAuth =
-    options.requireFreshOperatorAuth ??
-    (realPayout ? freshAuthEnv !== "0" : freshAuthEnv === "1");
-  if (realPayout && !requireFreshOperatorAuth) {
+  const allowLegacyAuthForTests = options.allowLegacyAuthForTests === true;
+  if (realPayout && allowLegacyAuthForTests) {
     throw new ChainError(
-      "real NIGHTOWL payouts require fresh operator auth; do not disable NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH",
+      "real NIGHTOWL payouts require fresh operator auth; allowLegacyAuthForTests is not allowed",
       "bad_config",
     );
   }
@@ -294,7 +292,7 @@ export async function startBtcDeskServer(
     statePath: options.statePath,
     previousOperatorSecrets:
       options.previousOperatorSecrets ?? envList(env, "NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS"),
-    requireFreshOperatorAuth,
+    allowLegacyAuthForTests,
     auditLog,
     payoutDelayMs,
     pauseOnReorg:

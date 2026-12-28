@@ -234,7 +234,7 @@ Options:
                        order (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
   --payout-key <path>  NIGHTOWL wallet file for real btc-desk-server payouts
                        (or NIGHTOWL_BTC_DESK_PAYOUT_KEY); default is mock. Real
-                       payouts require --treasury-address and fresh operator auth.
+                       payouts also require --treasury-address.
   --nightowl-rpc <url> NIGHTOWL node RPC for real payout/balance
                        (or NIGHTOWL_RPC_URL; default http://127.0.0.1:8545).
   --treasury-address <a> Treasury address for the payout balance check; required
@@ -292,7 +292,7 @@ Environment:
   NIGHTOWL_BTC_DESK_OPERATOR_SECRET (required by btc-desk-server and btc-desk-operator, at least 32 characters),
   NIGHTOWL_BTC_DESK_URL (BTC desk base URL for btc-desk-operator; default http://127.0.0.1:8610),
   NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS (comma-separated old secrets accepted during rotation),
-  NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH, NIGHTOWL_BTC_DESK_RATE_LIMIT, NIGHTOWL_BTC_DESK_RATE_WINDOW_MS,
+  NIGHTOWL_BTC_DESK_RATE_LIMIT, NIGHTOWL_BTC_DESK_RATE_WINDOW_MS,
   NIGHTOWL_BTC_DESK_AUDIT_PATH, NIGHTOWL_BTC_DESK_ALERT_WEBHOOK,
   NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS, NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS,
   NIGHTOWL_BTC_DESK_PAYOUT_DELAY_MS,

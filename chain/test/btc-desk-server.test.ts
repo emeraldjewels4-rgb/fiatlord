@@ -63,6 +63,8 @@ async function startTestServer(options: TestServerOptions = {}) {
     smokeCheck: options.smokeCheck,
     smokeClient: options.smokeClient,
     statePath: options.statePath,
+    // These tests use static payout signatures; fresh auth is the default.
+    allowLegacyAuthForTests: true,
   });
   return {
     server,

@@ -923,9 +923,10 @@ Hardening controls:
 - Audit events append to `<state>.audit.jsonl` by default in the CLI, and
   `NIGHTOWL_BTC_DESK_ALERT_WEBHOOK` receives event JSON. `GET /reconciliation`
   returns order, BTC, NIGHTOWL, refund and reorg totals.
-- `NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH=1` requires timestamp and nonce headers
-  on operator requests. Real wallet payouts require fresh auth by default and
-  refuse startup if fresh auth is disabled. `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS`
+- Operator requests for payout, review, pause, resume and report require
+  `x-operator-timestamp` and `x-operator-nonce` plus a fresh signature by
+  default; legacy static payout signatures are rejected. Tests can opt out with
+  `allowLegacyAuthForTests: true`. `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS`
   accepts old secrets during rotation. Quote, order and operator routes are rate
   limited (HTTP 429 with `retry-after`).
 - A background monitor runs every 30 seconds in the CLI by default (set
@@ -934,16 +935,15 @@ Hardening controls:
   (set `NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS` to override, `0` to disable).
 - Set `NIGHTOWL_BTC_DESK_PAYOUT_KEY` and `NIGHTOWL_TREASURY_ADDRESS` (and
   optionally `NIGHTOWL_RPC_URL`) to use the real `wallet send` payout adapter;
-  without the key the payout stays mock. Real payouts require fresh operator
-  auth (on by default) and a treasury balance check; startup fails if either is
-  missing.
+  without the key the payout stays mock. Real payouts require a treasury
+  balance check; startup fails if it is missing.
 
 Routes: `POST /quote`, `GET /orders/:orderId`,
 `POST /orders/:orderId/payout`, `POST /orders/:orderId/review`,
 `POST /payouts/pause`, `POST /payouts/resume`, `GET /payouts/status`,
 `GET /reconciliation` and `GET /health`. Operator routes use
-`x-operator-signature` (and `x-operator-timestamp` plus `x-operator-nonce` in
-fresh mode). Orders are saved to `./data/btc-desk-orders.json` by default; use
+`x-operator-signature`, `x-operator-timestamp` and `x-operator-nonce`. Orders
+are saved to `./data/btc-desk-orders.json` by default; use
 `--state <path>` to choose another file. The file holds public order fields
 only, with no operator secret or signature. Payout idempotency survives a
 restart. A crash between the NIGHTOWL send and the final state write becomes a

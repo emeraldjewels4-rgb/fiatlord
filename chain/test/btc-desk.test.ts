@@ -46,6 +46,8 @@ function setup(options: SetupOptions = {}) {
     newOrderId: () => `order-${++nextOrder}`,
     newBtcAddress: options.newBtcAddress ?? (() => `mockbtc1qtest${++nextAddress}`),
     statePath: options.statePath,
+    // These tests use static payout signatures; fresh auth is the default.
+    allowLegacyAuthForTests: true,
     payout: async (instruction) => {
       calls.push(instruction);
       if (options.payout) return options.payout(instruction);

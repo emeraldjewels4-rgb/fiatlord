@@ -46,7 +46,6 @@ function freshAuth(
 interface EnvOptions {
   operatorSecret?: string;
   previousOperatorSecrets?: string[];
-  requireFreshOperatorAuth?: boolean;
   watcher?: BtcWatcher;
   payout?: PayoutNightowl;
   statePath?: string;
@@ -56,6 +55,7 @@ interface EnvOptions {
   treasuryBalance?: () => Promise<bigint>;
   latePaymentReview?: boolean;
   stateLock?: boolean;
+  allowLegacyAuthForTests?: boolean;
   start?: number;
 }
 
@@ -88,7 +88,7 @@ function makeEnv(options: EnvOptions = {}) {
     treasuryBalance: options.treasuryBalance,
     latePaymentReview: options.latePaymentReview,
     previousOperatorSecrets: options.previousOperatorSecrets,
-    requireFreshOperatorAuth: options.requireFreshOperatorAuth,
+    allowLegacyAuthForTests: options.allowLegacyAuthForTests ?? true,
   });
   const address = generateKeyPair().address;
   return {
@@ -382,6 +382,8 @@ test("manual review can refund or approve a wrong-amount order", async () => {
   );
   assert.equal(approved.status, "paid");
   assert.equal(approved.reviewResolution, "approved");
+  const rechecked = await env.desk.checkPayment(approveOrder.orderId);
+  assert.equal(rechecked.status, "paid", "a manual approval keeps the approved amount mismatch");
   const payoutAuth = oldAuth(env.secret, approveOrder.orderId);
   const payout = await env.desk.payout(approveOrder.orderId, payoutAuth.authorization, payoutAuth.meta);
   assert.equal(payout.status, "paid_out");
@@ -534,13 +536,59 @@ test("late payment review keeps an expired exact payment for the operator", asyn
   assert.equal((await env.desk.payout(order.orderId, payoutAuth.authorization, payoutAuth.meta)).status, "paid_out");
 });
 
+test("a reorg after manual approval moves the order back to a review hold", async () => {
+  const env = makeEnv({ latePaymentReview: true, pauseOnReorg: true });
+  const mock = env.watcher as MockBtcWatcher;
+  const order = env.desk.createOrder({ nightowlAddress: env.address, nightowlUnits: UNIT });
+  env.advance(10 * 60 * 1000 + 1);
+  assert.equal((await env.desk.checkPayment(order.orderId)).status, "expired");
+  mock.record({
+    txid: "btc-late-reorg-1",
+    address: order.btcAddress,
+    sats: order.sats,
+    confirmations: 4,
+  });
+  assert.equal((await env.desk.checkPayment(order.orderId)).status, "review_required");
+
+  const approve = freshAuth(env.secret, "review", order.orderId, "late-approve-reorg-1", env.now());
+  const approved = env.desk.resolveReview(
+    order.orderId,
+    approve.authorization,
+    { action: "approve_payment", reason: "late payment matched" },
+    approve.meta,
+  );
+  assert.equal(approved.status, "paid");
+  assert.equal(approved.reviewResolution, "approved");
+
+  // The approved order is still checked, so a reorg drops it back to review.
+  mock.setConfirmations("btc-late-reorg-1", 1);
+  const reorged = await env.desk.checkPayment(order.orderId);
+  assert.equal(reorged.status, "review_required");
+  assert.equal(reorged.reorgHold, true);
+  assert.equal(reorged.confirmations, 1);
+  assert.equal(reorged.paidAt, null);
+  assert.equal(env.desk.getPayoutControl().paused, true);
+  const legacy = oldAuth(env.secret, order.orderId);
+  await expectChainError(
+    () => env.desk.payout(order.orderId, legacy.authorization, legacy.meta),
+    "payout_paused",
+    /reorg hold/,
+  );
+
+  const resume = freshAuth(env.secret, "resume", "payout-control", "resume-late-reorg-1", env.now());
+  env.desk.resumePayouts(resume.authorization, resume.meta);
+  mock.setConfirmations("btc-late-reorg-1", order.requiredConfirmations);
+  assert.equal((await env.desk.checkPayment(order.orderId)).status, "paid");
+  assert.equal((await env.desk.payout(order.orderId, legacy.authorization, legacy.meta)).status, "paid_out");
+});
+
 test("fresh operator auth rejects legacy signatures, accepts rotation secrets and blocks replay", async () => {
   const oldSecret = randomBytes(32).toString("hex");
   const currentSecret = randomBytes(32).toString("hex");
   const env = makeEnv({
     operatorSecret: currentSecret,
     previousOperatorSecrets: [oldSecret],
-    requireFreshOperatorAuth: true,
+    allowLegacyAuthForTests: false,
   });
   const mock = env.watcher as MockBtcWatcher;
   const first = await markPaid(env, mock);

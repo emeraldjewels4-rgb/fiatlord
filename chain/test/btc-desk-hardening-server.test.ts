@@ -39,7 +39,7 @@ interface ServerOptions {
   statePath?: string;
   watcher?: BtcWatcher;
   auditPath?: string;
-  requireFreshOperatorAuth?: boolean;
+  allowLegacyAuthForTests?: boolean;
   previousOperatorSecrets?: string[];
   monitorIntervalMs?: number;
   pendingPayoutAlertMs?: number;
@@ -81,7 +81,7 @@ async function startEnv(options: ServerOptions = {}) {
     watchOnlyXpub: options.watchOnlyXpub,
     statePath: options.statePath,
     auditPath: options.auditPath,
-    requireFreshOperatorAuth: options.requireFreshOperatorAuth,
+    allowLegacyAuthForTests: options.allowLegacyAuthForTests,
     previousOperatorSecrets: options.previousOperatorSecrets,
     monitorIntervalMs: options.monitorIntervalMs,
     pendingPayoutAlertMs: options.pendingPayoutAlertMs,
@@ -143,7 +143,6 @@ test("HTTP review, pause/resume, report and fresh operator auth work end to end"
   const auditPath = join(directory, "audit.jsonl");
   const env = await startEnv({
     auditPath,
-    requireFreshOperatorAuth: true,
     now: () => START,
   });
   try {
@@ -419,15 +418,7 @@ test("real payouts require fresh operator auth and a treasury balance check", as
 
   await expectBadConfig(startBtcDeskServer(base), /treasury balance check/);
   await expectBadConfig(
-    startBtcDeskServer({ ...base, treasuryBalance: async () => UNIT, requireFreshOperatorAuth: false }),
-    /fresh operator auth/,
-  );
-  await expectBadConfig(
-    startBtcDeskServer({
-      ...base,
-      env: { [OPERATOR_SECRET_ENV]: secret, NIGHTOWL_BTC_DESK_REQUIRE_FRESH_AUTH: "0" },
-      treasuryBalance: async () => UNIT,
-    }),
+    startBtcDeskServer({ ...base, treasuryBalance: async () => UNIT, allowLegacyAuthForTests: true }),
     /fresh operator auth/,
   );
 
@@ -448,6 +439,93 @@ test("real payouts require fresh operator auth and a treasury balance check", as
   }
 });
 
+test("operator routes require timestamp and nonce headers by default", async () => {
+  const env = await startEnv({ now: () => START });
+  try {
+    const quoteResponse = await postJson(`${env.base}/quote`, {
+      nightowlAddress: env.address,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(quoteResponse.status, 200);
+    const quote = (await quoteResponse.json()) as { orderId: string };
+    const routes: Array<{
+      action: "payout" | "review" | "pause" | "resume" | "report";
+      target: string;
+      path: string;
+      body?: unknown;
+    }> = [
+      { action: "payout", target: quote.orderId, path: `/orders/${quote.orderId}/payout` },
+      {
+        action: "review",
+        target: quote.orderId,
+        path: `/orders/${quote.orderId}/review`,
+        body: { action: "reject", reason: "test" },
+      },
+      { action: "pause", target: "payout-control", path: "/payouts/pause", body: { reason: "test" } },
+      { action: "resume", target: "payout-control", path: "/payouts/resume", body: {} },
+      { action: "report", target: "reconciliation", path: "/reconciliation" },
+    ];
+    for (const route of routes) {
+      const signature = signOperatorRequest(
+        env.secret,
+        route.action,
+        route.target,
+        START,
+        `route-headers-${route.action}-1`,
+      );
+      const response =
+        route.body === undefined
+          ? await fetch(`${env.base}${route.path}`, {
+              method: route.action === "report" ? "GET" : "POST",
+              headers: { "x-operator-signature": signature },
+            })
+          : await postJson(`${env.base}${route.path}`, route.body, {
+              "x-operator-signature": signature,
+            });
+      assert.equal(response.status, 401, `${route.action} requires timestamp and nonce`);
+      assert.equal(
+        ((await response.json()) as { code: string }).code,
+        "invalid_operator_authorization",
+      );
+    }
+    const legacy = await fetch(`${env.base}/orders/${quote.orderId}/payout`, {
+      method: "POST",
+      headers: { "x-operator-signature": signPayoutAuthorization(env.secret, quote.orderId) },
+    });
+    assert.equal(legacy.status, 401, "legacy payout signatures are rejected by default");
+  } finally {
+    await env.server.stop();
+  }
+});
+
+test("allowLegacyAuthForTests allows legacy payout signatures in tests", async () => {
+  const env = await startEnv({ allowLegacyAuthForTests: true });
+  try {
+    const quoteResponse = await postJson(`${env.base}/quote`, {
+      nightowlAddress: env.address,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(quoteResponse.status, 200);
+    const quote = (await quoteResponse.json()) as { orderId: string; btcAddress: string; sats: number };
+    (env.watcher as MockBtcWatcher).record({
+      txid: "btc-legacy-opt-out-1",
+      address: quote.btcAddress,
+      sats: quote.sats,
+      confirmations: 3,
+    });
+    const paid = await fetch(`${env.base}/orders/${quote.orderId}`);
+    assert.equal(((await paid.json()) as { status: string }).status, "paid");
+    const payout = await fetch(`${env.base}/orders/${quote.orderId}/payout`, {
+      method: "POST",
+      headers: { "x-operator-signature": signPayoutAuthorization(env.secret, quote.orderId) },
+    });
+    assert.equal(payout.status, 200);
+    assert.equal(((await payout.json()) as { status: string }).status, "paid_out");
+  } finally {
+    await env.server.stop();
+  }
+});
+
 test("watcher outage fails closed on status and payout without sending NIGHTOWL", async () => {
   const base = new MockBtcWatcher();
   let failing = false;
@@ -462,7 +540,7 @@ test("watcher outage fails closed on status and payout without sending NIGHTOWL"
       return one === null ? [] : [one];
     },
   };
-  const env = await startEnv({ watcher });
+  const env = await startEnv({ watcher, allowLegacyAuthForTests: true });
   try {
     const quoteResponse = await postJson(`${env.base}/quote`, {
       nightowlAddress: env.address,

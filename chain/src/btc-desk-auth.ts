@@ -1,8 +1,9 @@
 /**
  * Operator request signing and rate limiting for the NIGHTOWL BTC desk.
  *
- * Fresh requests sign an action, order ID, timestamp and nonce. Legacy payout
- * signatures are accepted only for payouts when requireFresh is false.
+ * Fresh requests sign an action, order ID, timestamp and nonce and are required
+ * by default. Legacy static payout signatures are accepted only for payouts
+ * when `allowLegacyAuthForTests` is explicitly true.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -33,7 +34,8 @@ export interface OperatorAuthOptions {
   previousSecrets?: string[];
   now?: () => number;
   maxSkewMs?: number;
-  requireFresh?: boolean;
+  /** Test-only opt-out: allow legacy static payout signatures without timestamp and nonce. */
+  allowLegacyAuthForTests?: boolean;
   replayWindowMs?: number;
 }
 
@@ -114,7 +116,7 @@ export class OperatorAuth {
   private readonly secrets: string[];
   private readonly clock: () => number;
   private readonly maxSkewMs: number;
-  private readonly requireFresh: boolean;
+  private readonly allowLegacyAuthForTests: boolean;
   private readonly replayWindowMs: number;
   private readonly seenNonces = new Map<string, number>();
 
@@ -141,7 +143,7 @@ export class OperatorAuth {
       throw new ChainError("replayWindowMs must be a positive whole number", "bad_config");
     }
     this.replayWindowMs = replayWindowMs;
-    this.requireFresh = options.requireFresh === true;
+    this.allowLegacyAuthForTests = options.allowLegacyAuthForTests === true;
   }
 
   verify(action: OperatorAction, orderId: string, input: OperatorAuthInput): boolean {
@@ -192,7 +194,7 @@ export class OperatorAuth {
   }
 
   private verifyLegacy(action: OperatorAction, orderId: string, signature: string): boolean {
-    if (this.requireFresh || action !== "payout") return false;
+    if (!this.allowLegacyAuthForTests || action !== "payout") return false;
     return this.secrets.some((secret) =>
       safeHexEqual(signPayoutAuthorization(secret, orderId), signature),
     );

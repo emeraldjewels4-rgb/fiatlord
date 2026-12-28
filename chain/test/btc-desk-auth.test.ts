@@ -113,7 +113,7 @@ test("rejects stale, future, mismatched and malformed fresh requests", () => {
   assert.equal(auth.verify("payout", "order-1", {}), false);
 });
 
-test("accepts previous secrets for rotation and uses the current secret for legacy payouts", () => {
+test("accepts previous secrets for rotation", () => {
   const now = NOW;
   const auth = new OperatorAuth({
     secret: secretB,
@@ -126,31 +126,64 @@ test("accepts previous secrets for rotation and uses the current secret for lega
     auth.verify("review", "order-1", { signature: oldFresh, timestamp: String(now), nonce }),
     true,
   );
-  assert.equal(auth.verify("payout", "order-1", { signature: signPayoutAuthorization(secretA, "order-1") }), true);
-  assert.equal(auth.verify("payout", "order-1", { signature: signPayoutAuthorization(secretB, "order-1") }), true);
+  const currentFresh = signOperatorRequest(secretB, "payout", "order-1", now, "rotation-nonce-2");
   assert.equal(
-    auth.verify("payout", "order-1", { signature: signPayoutAuthorization(randomBytes(32).toString("hex"), "order-1") }),
+    auth.verify("payout", "order-1", {
+      signature: currentFresh,
+      timestamp: String(now),
+      nonce: "rotation-nonce-2",
+    }),
+    true,
+  );
+  const unknownFresh = signOperatorRequest(
+    randomBytes(32).toString("hex"),
+    "payout",
+    "order-1",
+    now,
+    "rotation-nonce-3",
+  );
+  assert.equal(
+    auth.verify("payout", "order-1", {
+      signature: unknownFresh,
+      timestamp: String(now),
+      nonce: "rotation-nonce-3",
+    }),
     false,
   );
 });
 
-test("allows legacy payout signatures only when fresh auth is not required", () => {
+test("requires fresh signatures by default and allows a test-only legacy opt-out", () => {
   const legacy = signPayoutAuthorization(secretA, "order-1");
-  const permissive = new OperatorAuth({ secret: secretA });
+  const strict = new OperatorAuth({ secret: secretA, now: () => NOW });
+  assert.equal(strict.verify("payout", "order-1", { signature: legacy }), false);
+  assert.equal(strict.verify("review", "order-1", { signature: legacy }), false);
+  assert.equal(strict.verify("pause", "payout-control", { signature: legacy }), false);
+  assert.equal(strict.verify("resume", "payout-control", { signature: legacy }), false);
+  assert.equal(strict.verify("report", "reconciliation", { signature: legacy }), false);
+
+  const routes: Array<{ action: "payout" | "review" | "pause" | "resume" | "report"; target: string }> = [
+    { action: "payout", target: "order-1" },
+    { action: "review", target: "order-1" },
+    { action: "pause", target: "payout-control" },
+    { action: "resume", target: "payout-control" },
+    { action: "report", target: "reconciliation" },
+  ];
+  for (const route of routes) {
+    const nonce = `strict-${route.action}-nonce`;
+    const signature = signOperatorRequest(secretA, route.action, route.target, NOW, nonce);
+    assert.equal(strict.verify(route.action, route.target, { signature }), false);
+    assert.equal(strict.verify(route.action, route.target, { signature, timestamp: String(NOW) }), false);
+    assert.equal(strict.verify(route.action, route.target, { signature, nonce }), false);
+    assert.equal(
+      strict.verify(route.action, route.target, { signature, timestamp: String(NOW), nonce }),
+      true,
+    );
+  }
+
+  const permissive = new OperatorAuth({ secret: secretA, allowLegacyAuthForTests: true });
   assert.equal(permissive.verify("payout", "order-1", { signature: legacy }), true);
   assert.equal(permissive.verify("review", "order-1", { signature: legacy }), false);
-  assert.equal(permissive.verify("pause", "order-1", { signature: legacy }), false);
-
-  const strict = new OperatorAuth({ secret: secretA, requireFresh: true, now: () => NOW });
-  assert.equal(strict.verify("payout", "order-1", { signature: legacy }), false);
-  assert.equal(
-    strict.verify("payout", "order-1", {
-      signature: signOperatorRequest(secretA, "payout", "order-1", NOW, "nonce-12345678"),
-      timestamp: String(NOW),
-      nonce: "nonce-12345678",
-    }),
-    true,
-  );
+  assert.equal(permissive.verify("pause", "payout-control", { signature: legacy }), false);
 });
 
 test("validates operator secrets and auth options", () => {

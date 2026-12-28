@@ -113,8 +113,8 @@ export interface BtcDeskOptions {
   stateBackup?: boolean;
   /** Additional operator secrets accepted during key rotation. */
   previousOperatorSecrets?: string[];
-  /** Refuse legacy static payout signatures. */
-  requireFreshOperatorAuth?: boolean;
+  /** Test-only opt-out: allow legacy static payout signatures without timestamp and nonce. */
+  allowLegacyAuthForTests?: boolean;
   /** Append-only audit log file. No secrets or signatures are written. */
   auditPath?: string;
   /** Optional injected audit log; takes priority over auditPath. */
@@ -529,7 +529,7 @@ export class BtcDesk {
       secret: this.operatorSecret,
       previousSecrets: previousOperatorSecrets,
       now: this.clock,
-      requireFresh: options.requireFreshOperatorAuth === true,
+      allowLegacyAuthForTests: options.allowLegacyAuthForTests === true,
     });
 
     if (typeof options.priceSatsPerNightowl !== "bigint" || options.priceSatsPerNightowl <= 0n) {
@@ -896,10 +896,8 @@ export class BtcDesk {
   async checkPayment(orderId: string): Promise<DeskOrderView> {
     const order = this.requireOrder(orderId);
     const wasExpired = order.status === "expired";
+    const approved = order.reviewResolution === "approved";
     if (order.status === "paid_out") return this.view(order);
-    if (order.status === "paid" && order.reviewResolution === "approved") {
-      return this.view(order);
-    }
     if (wasExpired) {
       if (!this.latePaymentReview || order.reviewResolution !== null) return this.view(order);
     } else if (order.status === "review_required" && !order.reorgHold) {
@@ -951,7 +949,7 @@ export class BtcDesk {
     }
     if (
       !Number.isSafeInteger(observation.sats) ||
-      observation.sats !== order.sats ||
+      (observation.sats !== order.sats && !approved) ||
       observation.sats <= 0 ||
       typeof observation.txid !== "string" ||
       observation.txid.trim() === ""
