@@ -125,6 +125,133 @@ test("monitor bounds concurrency and skips overlapping runs", async () => {
   assert.equal(checks, 16);
 });
 
+test("monitor alerts once when a pending payout attempt stays too long", async () => {
+  const now = 1_700_000_000_000;
+  const orders: MonitorOrder[] = [
+    {
+      orderId: "crash",
+      status: "review_required",
+      payoutAttemptId: "attempt-old",
+      payoutAttemptStatus: "pending",
+      payoutAttemptStartedAt: now - 120_000,
+    },
+    {
+      orderId: "paid",
+      status: "paid",
+      payoutAttemptId: "attempt-paid",
+      payoutAttemptStatus: "pending",
+      payoutAttemptStartedAt: now - 60_000,
+    },
+    {
+      orderId: "fresh",
+      status: "paid",
+      payoutAttemptId: "attempt-fresh",
+      payoutAttemptStatus: "pending",
+      payoutAttemptStartedAt: now - 1_000,
+    },
+    {
+      orderId: "failed",
+      status: "review_required",
+      payoutAttemptId: "attempt-failed",
+      payoutAttemptStatus: "failed",
+      payoutAttemptStartedAt: now - 600_000,
+    },
+    {
+      orderId: "done",
+      status: "paid_out",
+      payoutAttemptId: "attempt-done",
+      payoutAttemptStatus: "confirmed",
+      payoutAttemptStartedAt: now - 600_000,
+    },
+  ];
+  const events: MonitorEvent[] = [];
+  const monitor = startBtcDeskMonitor({
+    desk: deskWith(orders, async (orderId) => ({
+      orderId,
+      status: orders.find((order) => order.orderId === orderId)!.status,
+    })),
+    intervalMs: 60_000,
+    pendingPayoutAlertMs: 60_000,
+    now: () => now,
+    onEvent: (event) => {
+      events.push(event);
+    },
+  });
+  try {
+    await monitor.runOnce();
+    assert.deepEqual(events, [
+      {
+        type: "payout_attempt_pending_too_long",
+        orderId: "crash",
+        from: "review_required",
+        attemptId: "attempt-old",
+        startedAt: now - 120_000,
+        ageMs: 120_000,
+        thresholdMs: 60_000,
+      },
+      {
+        type: "payout_attempt_pending_too_long",
+        orderId: "paid",
+        from: "paid",
+        attemptId: "attempt-paid",
+        startedAt: now - 60_000,
+        ageMs: 60_000,
+        thresholdMs: 60_000,
+      },
+    ]);
+
+    await monitor.runOnce();
+    assert.equal(events.length, 2, "the same attempt must alert only once");
+
+    orders[0]!.payoutAttemptId = "attempt-retry";
+    orders[0]!.payoutAttemptStartedAt = now - 61_000;
+    await monitor.runOnce();
+    assert.equal(events.length, 3);
+    assert.equal(events[2]!.attemptId, "attempt-retry");
+
+    orders[0]!.payoutAttemptId = "attempt-cleared";
+    orders[0]!.payoutAttemptStartedAt = now - 1_000;
+    await monitor.runOnce();
+    orders[0]!.payoutAttemptId = "attempt-retry";
+    orders[0]!.payoutAttemptStartedAt = now - 61_000;
+    await monitor.runOnce();
+    assert.equal(events.length, 4);
+  } finally {
+    monitor.stop();
+  }
+});
+
+test("monitor can disable pending payout alerts", async () => {
+  const now = 1_700_000_000_000;
+  const events: MonitorEvent[] = [];
+  const monitor = startBtcDeskMonitor({
+    desk: deskWith(
+      [
+        {
+          orderId: "crash",
+          status: "review_required",
+          payoutAttemptId: "attempt-old",
+          payoutAttemptStatus: "pending",
+          payoutAttemptStartedAt: now - 600_000,
+        },
+      ],
+      async (orderId) => ({ orderId, status: "review_required" }),
+    ),
+    intervalMs: 60_000,
+    pendingPayoutAlertMs: 0,
+    now: () => now,
+    onEvent: (event) => {
+      events.push(event);
+    },
+  });
+  try {
+    await monitor.runOnce();
+  } finally {
+    monitor.stop();
+  }
+  assert.deepEqual(events, []);
+});
+
 test("monitor validates config and supports timer run and stop", async () => {
   const desk = deskWith([{ orderId: "one", status: "awaiting_payment" }], async (orderId) => ({
     orderId,
@@ -136,6 +263,10 @@ test("monitor validates config and supports timer run and stop", async () => {
   );
   assert.throws(
     () => startBtcDeskMonitor({ desk, intervalMs: 1000, concurrency: 0 }),
+    (error: unknown) => error instanceof ChainError && error.code === "bad_config",
+  );
+  assert.throws(
+    () => startBtcDeskMonitor({ desk, intervalMs: 1000, pendingPayoutAlertMs: -1 }),
     (error: unknown) => error instanceof ChainError && error.code === "bad_config",
   );
 

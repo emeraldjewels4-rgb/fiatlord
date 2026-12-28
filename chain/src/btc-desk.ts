@@ -149,6 +149,8 @@ export interface DeskOrderView {
   reorgHold: boolean;
   paidAt: number | null;
   payoutAttemptId: string | null;
+  payoutAttemptStatus: "pending" | "failed" | "confirmed" | null;
+  payoutAttemptStartedAt: number | null;
   refundTxid: string | null;
   reviewResolution: string | null;
 }
@@ -1427,6 +1429,8 @@ export class BtcDesk {
       reorgHold: order.reorgHold,
       paidAt: order.paidAt,
       payoutAttemptId: order.payoutAttempt?.id ?? null,
+      payoutAttemptStatus: order.payoutAttempt?.status ?? null,
+      payoutAttemptStartedAt: order.payoutAttempt?.startedAt ?? null,
       refundTxid: order.refundTxid,
       reviewResolution: order.reviewResolution,
     };

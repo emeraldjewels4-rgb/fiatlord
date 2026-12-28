@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readFile, unlink } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
@@ -41,6 +41,7 @@ interface ServerOptions {
   requireFreshOperatorAuth?: boolean;
   previousOperatorSecrets?: string[];
   monitorIntervalMs?: number;
+  pendingPayoutAlertMs?: number;
   webhookUrl?: string;
   webhookFetch?: typeof fetch;
   rateLimit?: { limit: number; windowMs: number } | false;
@@ -81,6 +82,7 @@ async function startEnv(options: ServerOptions = {}) {
     requireFreshOperatorAuth: options.requireFreshOperatorAuth,
     previousOperatorSecrets: options.previousOperatorSecrets,
     monitorIntervalMs: options.monitorIntervalMs,
+    pendingPayoutAlertMs: options.pendingPayoutAlertMs,
     webhookUrl: options.webhookUrl,
     webhookFetch: options.webhookFetch,
     rateLimit: options.rateLimit,
@@ -295,6 +297,97 @@ test("background monitor records audit events and sends webhook alerts", async (
     assert.equal(JSON.stringify(webhookBodies).includes(env.secret), false);
   } finally {
     await env.server.stop();
+  }
+});
+
+test("background monitor alerts through audit and webhook for a stale pending payout", async () => {
+  const directory = await tempDir();
+  const statePath = join(directory, "stale-orders.json");
+  const auditPath = join(directory, "stale-audit.jsonl");
+  const webhookBodies: Array<Record<string, unknown>> = [];
+  const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    if (typeof init?.body === "string") {
+      webhookBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+    }
+    return new Response("ok", { status: 200 });
+  }) as typeof fetch;
+
+  const first = await startEnv({ statePath, now: () => START });
+  let orderId = "";
+  try {
+    const quoteResponse = await postJson(`${first.base}/quote`, {
+      nightowlAddress: first.address,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(quoteResponse.status, 200);
+    const quote = (await quoteResponse.json()) as { orderId: string; btcAddress: string; sats: number };
+    orderId = quote.orderId;
+    (first.watcher as MockBtcWatcher).record({
+      txid: "btc-stale-monitor-1",
+      address: quote.btcAddress,
+      sats: quote.sats,
+      confirmations: 3,
+    });
+    const paidResponse = await fetch(`${first.base}/orders/${quote.orderId}`);
+    assert.equal(((await paidResponse.json()) as { status: string }).status, "paid");
+  } finally {
+    await first.server.stop();
+  }
+
+  const stored = JSON.parse(await readFile(statePath, "utf8")) as {
+    orders: Array<Record<string, unknown>>;
+  };
+  const order = stored.orders.find((entry) => entry.orderId === orderId)!;
+  order.status = "paid";
+  order.paidAt = START;
+  order.payoutAttempt = {
+    id: "stale-crash-attempt",
+    startedAt: START - 600_000,
+    status: "pending",
+    txid: null,
+  };
+  await writeFile(statePath, `${JSON.stringify(stored, null, 2)}\n`);
+
+  const second = await startEnv({
+    statePath,
+    secret: first.secret,
+    watcher: first.watcher,
+    auditPath,
+    monitorIntervalMs: 10,
+    webhookUrl: "https://alerts.invalid/hook",
+    webhookFetch: fakeFetch,
+  });
+  try {
+    await waitFor(async () => {
+      const events = readAuditEvents(auditPath);
+      return events.some(
+        (event) =>
+          event.type === "monitor_payout_pending_too_long" &&
+          event.orderId === orderId &&
+          event.details?.attemptId === "stale-crash-attempt",
+      );
+    });
+    await waitFor(() =>
+      webhookBodies.some(
+        (event) =>
+          event.type === "monitor_payout_pending_too_long" && event.orderId === orderId,
+      ),
+    );
+    const alert = readAuditEvents(auditPath).find(
+      (event) =>
+        event.type === "monitor_payout_pending_too_long" && event.orderId === orderId,
+    );
+    assert.equal(alert?.details?.attemptId, "stale-crash-attempt");
+    assert.equal(alert?.details?.thresholdMs, 300_000);
+    assert.equal(second.server.desk.getOrder(orderId).status, "review_required");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const alerts = readAuditEvents(auditPath).filter(
+      (event) =>
+        event.type === "monitor_payout_pending_too_long" && event.orderId === orderId,
+    );
+    assert.equal(alerts.length, 1);
+  } finally {
+    await second.server.stop();
   }
 });
 

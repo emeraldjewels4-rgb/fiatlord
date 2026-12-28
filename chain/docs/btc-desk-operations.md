@@ -26,6 +26,10 @@ Runbook defaults in the CLI:
 - Audit log: `<state>.audit.jsonl` (`--audit` overrides).
 - Monitor interval: 30 seconds (`NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS`;
   set `0` to disable).
+- Pending payout alert: 5 minutes (`NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS`;
+  set `0` to disable). The monitor writes one
+  `monitor_payout_pending_too_long` audit event per attempt and sends it to the
+  alert webhook when a payout attempt stays `pending` for that long.
 - Pause on reorg: enabled (`NIGHTOWL_BTC_DESK_PAUSE_ON_REORG=0` disables).
 
 Optional real payout:
@@ -160,6 +164,9 @@ changes. Keep the audit file and backups on a separate disk or off-box copy.
 
 ### Stuck payout or pending attempt
 
+- The monitor alerts with `monitor_payout_pending_too_long` when a pending
+  attempt is older than the alert threshold. Increase or lower
+  `NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS` as needed.
 - Look for `review_required` with a `payoutAttemptId` or a failed payout in the
   audit log.
 - Check the NIGHTOWL node and wallet for the transfer.

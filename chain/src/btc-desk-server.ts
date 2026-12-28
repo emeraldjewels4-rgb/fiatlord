@@ -19,7 +19,10 @@ import type { BtcAddressProvider, BtcWatcher, PayoutNightowl } from "./btc-desk.
 import { BtcDeskAuditLog, createWebhookNotifier } from "./btc-desk-audit.ts";
 import type { BtcDeskEvent } from "./btc-desk-audit.ts";
 import { RateLimiter } from "./btc-desk-auth.ts";
-import { startBtcDeskMonitor } from "./btc-desk-monitor.ts";
+import {
+  DEFAULT_PENDING_PAYOUT_ALERT_MS,
+  startBtcDeskMonitor,
+} from "./btc-desk-monitor.ts";
 import type { BtcDeskMonitor, MonitorEvent } from "./btc-desk-monitor.ts";
 import {
   createWatchOnlyAddressProvider,
@@ -68,6 +71,7 @@ export interface BtcDeskServerOptions {
   webhookFetch?: typeof fetch;
   monitorIntervalMs?: number;
   monitorConcurrency?: number;
+  pendingPayoutAlertMs?: number;
   onMonitorEvent?: (event: MonitorEvent) => void | Promise<void>;
   payoutDelayMs?: number;
   pauseOnReorg?: boolean;
@@ -284,6 +288,13 @@ export async function startBtcDeskServer(
 
   const monitorIntervalMs =
     options.monitorIntervalMs ?? envWholeNumber(env, "NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS", 0);
+  const pendingPayoutAlertMs =
+    options.pendingPayoutAlertMs ??
+    envWholeNumber(
+      env,
+      "NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS",
+      DEFAULT_PENDING_PAYOUT_ALERT_MS,
+    );
   const rateLimitConfig =
     options.rateLimit === false
       ? null
@@ -293,15 +304,21 @@ export async function startBtcDeskServer(
         });
   const rateLimiter = rateLimitConfig === null ? null : new RateLimiter(rateLimitConfig);
   const monitorEvent = async (event: MonitorEvent): Promise<void> => {
-    auditLog.record(
-      event.type === "status_changed" ? "monitor_status_changed" : "monitor_check_failed",
-      event.orderId,
-      {
-        from: event.from,
-        ...(event.to === undefined ? {} : { to: event.to }),
-        ...(event.error === undefined ? {} : { error: event.error }),
-      },
-    );
+    const auditType =
+      event.type === "status_changed"
+        ? "monitor_status_changed"
+        : event.type === "check_failed"
+          ? "monitor_check_failed"
+          : "monitor_payout_pending_too_long";
+    auditLog.record(auditType, event.orderId, {
+      from: event.from,
+      ...(event.to === undefined ? {} : { to: event.to }),
+      ...(event.error === undefined ? {} : { error: event.error }),
+      ...(event.attemptId === undefined ? {} : { attemptId: event.attemptId }),
+      ...(event.startedAt === undefined ? {} : { startedAt: event.startedAt }),
+      ...(event.ageMs === undefined ? {} : { ageMs: event.ageMs }),
+      ...(event.thresholdMs === undefined ? {} : { thresholdMs: event.thresholdMs }),
+    });
     if (options.onMonitorEvent) await options.onMonitorEvent(event);
   };
 
@@ -559,6 +576,7 @@ export async function startBtcDeskServer(
       desk,
       intervalMs: monitorIntervalMs,
       concurrency: options.monitorConcurrency,
+      pendingPayoutAlertMs,
       onEvent: monitorEvent,
     });
   }

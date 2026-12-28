@@ -2,18 +2,23 @@
  * Background order monitor for the BTC desk.
  *
  * It refreshes only open orders, reports status changes and watcher failures,
- * and limits how many payment checks run at once.
+ * alerts when a payout attempt stays pending for too long, and limits how many
+ * payment checks run at once.
  */
 
 import { ChainError, errorMessage } from "./errors.ts";
 
 const OPEN_STATUSES = new Set(["awaiting_payment", "confirming", "paid"]);
 const DEFAULT_CONCURRENCY = 4;
+export const DEFAULT_PENDING_PAYOUT_ALERT_MS = 5 * 60_000;
 
 export interface MonitorOrder {
   orderId: string;
   status: string;
   reorgHold?: boolean;
+  payoutAttemptId?: string | null;
+  payoutAttemptStatus?: string | null;
+  payoutAttemptStartedAt?: number | null;
 }
 
 export interface MonitorDesk {
@@ -22,11 +27,15 @@ export interface MonitorDesk {
 }
 
 export interface MonitorEvent {
-  type: "status_changed" | "check_failed";
+  type: "status_changed" | "check_failed" | "payout_attempt_pending_too_long";
   orderId: string;
   from: string;
   to?: string;
   error?: string;
+  attemptId?: string;
+  startedAt?: number;
+  ageMs?: number;
+  thresholdMs?: number;
 }
 
 export interface BtcDeskMonitorOptions {
@@ -34,6 +43,8 @@ export interface BtcDeskMonitorOptions {
   intervalMs: number;
   onEvent?: (event: MonitorEvent) => void | Promise<void>;
   concurrency?: number;
+  /** Alert when a pending payout attempt is at least this old; 0 disables it. */
+  pendingPayoutAlertMs?: number;
   now?: () => number;
 }
 
@@ -61,8 +72,17 @@ export function startBtcDeskMonitor(options: BtcDeskMonitorOptions): BtcDeskMoni
   if (!Number.isInteger(concurrency) || concurrency < 1) {
     throw new ChainError("monitor concurrency must be a whole number of at least 1", "bad_config");
   }
+  const pendingPayoutAlertMs = options.pendingPayoutAlertMs ?? DEFAULT_PENDING_PAYOUT_ALERT_MS;
+  if (!Number.isSafeInteger(pendingPayoutAlertMs) || pendingPayoutAlertMs < 0) {
+    throw new ChainError(
+      "monitor pendingPayoutAlertMs must be a non-negative whole number",
+      "bad_config",
+    );
+  }
   const desk = options.desk;
   const onEvent = options.onEvent;
+  const clock = options.now ?? (() => Date.now());
+  const alertedAttempts = new Map<string, string>();
   let running: Promise<void> | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -72,6 +92,38 @@ export function startBtcDeskMonitor(options: BtcDeskMonitorOptions): BtcDeskMoni
       await onEvent(event);
     } catch {
       // An alert callback must not stop other order checks.
+    }
+  };
+
+  const sweepPendingPayouts = async (): Promise<void> => {
+    const at = clock();
+    const live = new Map<string, string>();
+    for (const order of desk.listOrders()) {
+      if (order.payoutAttemptStatus !== "pending") continue;
+      const attemptId =
+        typeof order.payoutAttemptId === "string" ? order.payoutAttemptId.trim() : "";
+      const startedAt = order.payoutAttemptStartedAt;
+      if (attemptId === "" || typeof startedAt !== "number" || !Number.isFinite(startedAt)) {
+        continue;
+      }
+      live.set(order.orderId, attemptId);
+      if (pendingPayoutAlertMs === 0) continue;
+      const ageMs = at - startedAt;
+      if (ageMs < pendingPayoutAlertMs) continue;
+      if (alertedAttempts.get(order.orderId) === attemptId) continue;
+      alertedAttempts.set(order.orderId, attemptId);
+      await emit({
+        type: "payout_attempt_pending_too_long",
+        orderId: order.orderId,
+        from: order.status,
+        attemptId,
+        startedAt,
+        ageMs,
+        thresholdMs: pendingPayoutAlertMs,
+      });
+    }
+    for (const [orderId, attemptId] of [...alertedAttempts]) {
+      if (live.get(orderId) !== attemptId) alertedAttempts.delete(orderId);
     }
   };
 
@@ -108,6 +160,7 @@ export function startBtcDeskMonitor(options: BtcDeskMonitorOptions): BtcDeskMoni
       };
       const workers = Math.min(concurrency, Math.max(1, orders.length));
       await Promise.all(Array.from({ length: workers }, () => worker()));
+      await sweepPendingPayouts();
     })();
     try {
       await running;

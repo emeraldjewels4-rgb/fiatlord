@@ -928,7 +928,9 @@ Hardening controls:
   secrets during rotation. Quote, order and operator routes are rate limited
   (HTTP 429 with `retry-after`).
 - A background monitor runs every 30 seconds in the CLI by default (set
-  `NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS` to override, `0` to disable).
+  `NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS` to override, `0` to disable). It
+  alerts once per attempt when a payout attempt stays `pending` for 5 minutes
+  (set `NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS` to override, `0` to disable).
 - Set `NIGHTOWL_BTC_DESK_PAYOUT_KEY` (and optionally `NIGHTOWL_RPC_URL`,
   `NIGHTOWL_TREASURY_ADDRESS`) to use the real `wallet send` payout adapter;
   without it the payout stays mock.
