@@ -900,7 +900,7 @@ last status check still blocks payout. Programmatic callers can pass
 `watchOnlyXpub` or a custom `newBtcAddress` provider to `startBtcDeskServer`.
 
 `BITCOIN_RPC_URL` points the watcher at another Electrum endpoint (default
-`https://bitcoin-mainnet.gateway.tatum.io`); `BITCOIN_RPC_URLS` lists failover
+`https://bitcoin-mainnet-electrs.gateway.tatum.io`); `BITCOIN_RPC_URLS` lists failover
 endpoints in order. The watcher retries with a timeout and fails closed with
 `watcher_unavailable` (HTTP 503); payout refresh then sends nothing.
 `TATUM_API_KEY` or `BITCOIN_API_KEY` is sent as `x-api-key` when set. Keep all
