@@ -215,6 +215,24 @@ changes. Keep the audit file and backups on a separate disk or off-box copy.
 - `scanWatchOnlyGap(xpub, { isUsed, gapLimit })` scans external addresses
   until a run of unused addresses.
 
+## Pre-deploy checklist: enabling real payouts
+
+- Set `NIGHTOWL_BTC_DESK_PAYOUT_KEY` (or `--payout-key`) to the funded NIGHTOWL
+  wallet file path, with tight file permissions. Set only the path in the
+  environment. Keep keys out of the repo, state, logs, files and chat.
+- Set `NIGHTOWL_TREASURY_ADDRESS` (or `--treasury-address`). Startup fails
+  without it with real payout. Check that `NIGHTOWL_RPC_URL` reaches the node.
+- Keep fresh operator auth on. Payout, review, pause, resume and report need
+  `x-operator-signature`, `x-operator-timestamp` and `x-operator-nonce`. Use
+  `btc-desk-operator`, and never enable `allowLegacyAuthForTests` here.
+- Back up the state file, `<state>.bak`, address index and audit log, and check
+  that the backup timer restores them.
+- Keep caps low and run one small test order end to end: quote, BTC payment,
+  payout, audit log and the memo `nightowl-btc-desk-payout:<attemptId>` on the
+  NIGHTOWL transaction. Raise limits only after it succeeds.
+- Check pause and resume, `reconciliation`, and the alert webhook before opening
+  the desk to larger orders.
+
 ## VPS checklist
 
 - Node 24 and the chain node RPC are running and reachable on loopback.
