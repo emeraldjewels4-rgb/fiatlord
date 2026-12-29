@@ -35,6 +35,7 @@
 
 set -euo pipefail
 
+PROFILE="${PROFILE:-entangle}"
 REPO_URL="${REPO_URL:-https://github.com/emeraldjewels4-rgb/fiatlord.git}"
 BRANCH="${BRANCH:-main}"
 NODE_USER="${NODE_USER:-loveriver-entangle}"
@@ -67,6 +68,10 @@ REMOTE_DEPLOY_PROTOCOL=1
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+if [[ "${PROFILE}" != "entangle" ]]; then
+  die "bootstrap-vps.sh supports only the Entangle profile; got ${PROFILE}"
+fi
 
 PREVIOUS_COMMIT=""
 PREVIOUS_BRANCH=""

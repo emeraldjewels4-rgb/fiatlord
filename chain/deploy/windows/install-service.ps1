@@ -93,6 +93,7 @@
 #>
 [CmdletBinding()]
 param(
+  [string]$Profile = "entangle",
   [string]$Branch = "main",
   [string]$SourceRoot = "",
   [string]$InstallDir = "C:\loveriver-entangle",
@@ -114,6 +115,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($Profile -ne "entangle") {
+  throw "This script supports only the Entangle profile; got '$Profile'."
+}
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $TaskName = "LoveriverEntangle"
@@ -122,8 +126,8 @@ $BurnTaskName = "LoveriverEntangleFeeBurn"
 $BackupTaskName = "LoveriverEntangleBackup"
 $Repo = "https://github.com/emeraldjewels4-rgb/fiatlord.git"
 $ExpectedChainId = "loveriver-entangle-1"
-$ExpectedConfigSha256 = "c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474"
-$ExpectedGenesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
+$ExpectedConfigSha256 = "343464bb6871ac30d2aab32b4f78958de5b49ce59eee1c4a6bdc6747f6b46069"
+$ExpectedGenesisHash = "0000014a08bee4bd20aaf5cfe7691ad8318418e5ea2a7d63fa0e5ac32c020ce7"
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator
 )

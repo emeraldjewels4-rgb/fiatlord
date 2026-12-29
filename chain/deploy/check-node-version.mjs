@@ -36,7 +36,7 @@ const DEFAULTS = {
   remoteUrl: "http://127.0.0.1:8545",
   timeoutMs: 10000,
   chainId: "loveriver-entangle-1",
-  genesisHash: "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a",
+  genesisHash: "0000014a08bee4bd20aaf5cfe7691ad8318418e5ea2a7d63fa0e5ac32c020ce7",
   forkHeight: 172800,
 };
 

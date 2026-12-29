@@ -5,10 +5,14 @@
 # Exit codes: 0 = healthy or a restart was handled; 1 = a fault that needs
 # attention (chain mismatch, restart limit, low disk, failed cleanup/restart).
 param(
+  [string]$Profile = "entangle",
   [switch]$LibraryOnly
 )
 
 $ErrorActionPreference = "Continue"
+if ($Profile -ne "entangle") {
+  throw "This script supports only the Entangle profile; got '$Profile'."
+}
 $DataDir = "__DATA_DIR__"
 $RpcPort = __RPC_PORT__
 $P2pPort = __P2P_PORT__
@@ -21,8 +25,8 @@ $ConfigPath = "__CONFIG_PATH__"
 # chain, config or genesis is never restarted automatically: a restart cannot
 # fix a wrong chain or config.
 $ExpectedChainId = "loveriver-entangle-1"
-$ExpectedConfigSha256 = "c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474"
-$ExpectedGenesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
+$ExpectedConfigSha256 = "343464bb6871ac30d2aab32b4f78958de5b49ce59eee1c4a6bdc6747f6b46069"
+$ExpectedGenesisHash = "0000014a08bee4bd20aaf5cfe7691ad8318418e5ea2a7d63fa0e5ac32c020ce7"
 
 # Thresholds and limits. Keep chain/deploy/windows/README.md in step with these.
 $StallMinutes = 15

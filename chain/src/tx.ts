@@ -79,14 +79,18 @@ export interface TransferInput {
 }
 
 /** Build and sign a transfer for the key's own address. */
-export function createTransaction(input: TransferInput, privateKey: string): SignedTx {
+export function createTransaction(
+  input: TransferInput,
+  privateKey: string,
+  nativeSymbol: string = NATIVE_SYMBOL,
+): SignedTx {
   const publicKey = publicKeyFromPrivate(privateKey);
   const from = addressFromPublicKey(publicKey);
 
   if (!isValidAddress(input.to)) throw new ChainError(`invalid recipient ${input.to}`, "bad_address");
   if (input.amount <= 0n) throw new ChainError("amount must be positive", "bad_amount");
   if (input.fee < 0n) throw new ChainError("fee cannot be negative", "bad_amount");
-  if (input.coin !== undefined && (!COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === NATIVE_SYMBOL)) {
+  if (input.coin !== undefined && (!COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === nativeSymbol)) {
     throw new ChainError(`invalid coin ${JSON.stringify(input.coin)}`, "bad_coin");
   }
   if (input.bridge !== undefined && input.bridge !== "mint" && input.bridge !== "burn") {
@@ -117,14 +121,18 @@ export function createTransaction(input: TransferInput, privateKey: string): Sig
  * The signer's fl… address is derived from the key's 0x address body, so an
  * account imported from ZipChain stays under the owner's control.
  */
-export function createSecp256k1Transaction(input: TransferInput, privateKeyHex: string): SignedTx {
+export function createSecp256k1Transaction(
+  input: TransferInput,
+  privateKeyHex: string,
+  nativeSymbol: string = NATIVE_SYMBOL,
+): SignedTx {
   const publicKey = secp256k1PublicKeyFromPrivate(privateKeyHex);
   const from = addressFromSecp256k1PublicKey(publicKey);
 
   if (!isValidAddress(input.to)) throw new ChainError(`invalid recipient ${input.to}`, "bad_address");
   if (input.amount <= 0n) throw new ChainError("amount must be positive", "bad_amount");
   if (input.fee < 0n) throw new ChainError("fee cannot be negative", "bad_amount");
-  if (input.coin !== undefined && (!COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === NATIVE_SYMBOL)) {
+  if (input.coin !== undefined && (!COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === nativeSymbol)) {
     throw new ChainError(`invalid coin ${JSON.stringify(input.coin)}`, "bad_coin");
   }
   if (input.bridge !== undefined && input.bridge !== "mint" && input.bridge !== "burn") {
@@ -184,7 +192,11 @@ export function verifyTransaction(tx: SignedTx): boolean {
 }
 
 /** Structural validation of untrusted JSON; throws ChainError on any problem. */
-export function parseSignedTx(input: unknown): SignedTx {
+export function parseSignedTx(
+  input: unknown,
+  options: { nativeSymbol?: string } = {},
+): SignedTx {
+  const nativeSymbol = options.nativeSymbol ?? NATIVE_SYMBOL;
   if (!isJsonObject(input)) throw new ChainError("transaction must be an object", "bad_tx");
 
   const version = input.version;
@@ -221,7 +233,7 @@ export function parseSignedTx(input: unknown): SignedTx {
 
   let coin: string | undefined;
   if (input.coin !== undefined) {
-    if (typeof input.coin !== "string" || !COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === NATIVE_SYMBOL) {
+    if (typeof input.coin !== "string" || !COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === nativeSymbol) {
       throw new ChainError("transaction.coin is not a valid coin symbol", "bad_coin");
     }
     coin = input.coin;
@@ -295,10 +307,16 @@ export interface TxValidationOptions {
   feeInCoin?: boolean;
   /** bridge authority address; required to validate bridge mint transactions */
   bridgeAuthority?: string | null;
+  /** native coin symbol, so a tx coin cannot claim to be the native coin */
+  nativeSymbol?: string;
 }
 
 /** Checks a parsed transaction against the state it would execute on. */
 export function validateTransaction(tx: SignedTx, state: State, options: TxValidationOptions = {}): void {
+  const nativeSymbol = options.nativeSymbol ?? NATIVE_SYMBOL;
+  if (tx.coin !== undefined && tx.coin === nativeSymbol) {
+    throw new ChainError("transaction.coin is not a valid coin symbol", "bad_coin");
+  }
   if (!verifyTransaction(tx)) {
     throw new ChainError(`transaction ${txHash(tx)} has an invalid signature`, "bad_signature");
   }

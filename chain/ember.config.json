@@ -1,0 +1,68 @@
+{
+  "chainId": "loveriver-ember-1",
+  "nativeCoin": {
+    "name": "Ember",
+    "symbol": "EMBR",
+    "decimals": 8
+  },
+  "dataDir": "./data",
+  "genesis": {
+    "timestamp": 1798761600000,
+    "difficulty": 1000,
+    "blockReward": "100000000",
+    "blockTimeMs": 15000,
+    "retargetInterval": 20,
+    "minDifficulty": 1000,
+    "halvingInterval": 10000000,
+    "maxSupply": "2100000000000000",
+    "allocations": [
+      { "address": "flVXP1fkBwMYCLthRxsV9TNztk34uqVcBp3c", "amount": "95000000000000" },
+      { "address": "flVT41WLNcTeFfjdZaNZqGd5YjV9zroF9UGc", "amount": "5000000000000" }
+    ]
+  },
+  "p2p": {
+    "host": "0.0.0.0",
+    "port": 20110,
+    "peers": [],
+    "maxPeers": 32,
+    "deny": []
+  },
+  "rpc": {
+    "host": "127.0.0.1",
+    "port": 8555,
+    "mineEnabled": false,
+    "faucetPrivateKey": null
+  },
+  "evm": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 8556,
+    "chainId": 7713,
+    "gasPrice": "32000000000000"
+  },
+  "mining": {
+    "enabled": false,
+    "minerKey": null
+  },
+  "mempool": {
+    "maxTransactions": 5000,
+    "maxBlockTransactions": 500
+  },
+  "fees": {
+    "enabled": true,
+    "dir": "./fee-wallets",
+    "wallets": {
+      "embr": "flVCtCEyManuesLivorR7RQAmPybEnH9jGWx"
+    },
+    "burnAddresses": {
+      "embr": "flVNNRkh1G6ECHNpgDT9zR6QkNgud4yg5Uyb"
+    }
+  },
+  "fiat": {
+    "enabled": false,
+    "base": "AUD",
+    "spreadBps": 50,
+    "maxAgeMs": 120000,
+    "venues": []
+  }
+}

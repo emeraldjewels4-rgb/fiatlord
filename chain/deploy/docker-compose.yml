@@ -70,6 +70,48 @@ services:
       - "20102:20100"
       - "8547:8545"
 
+  ember-node:
+    <<: *node
+    profiles: ["ember"]
+    container_name: loveriver-ember-node
+    command: ["node"]
+    environment:
+      CHAIN_CONFIG: "/opt/loveriver-ember/chain/ember.config.json"
+      CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
+      CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:ember"
+      CHAIN_MINE: "1"
+      CHAIN_MINER_KEY: "/run/secrets/ember-miner.json"
+      CHAIN_RPC_HOST: "0.0.0.0"
+      CHAIN_EVM_RPC_ENABLED: "0"
+    volumes:
+      - ember-data:/data
+      - ./keys/ember-miner.json:/run/secrets/ember-miner.json:ro
+    ports:
+      - "20110:20110"
+      - "8555:8555"
+      - "8556:8556"
+
+  tide-node:
+    <<: *node
+    profiles: ["tide"]
+    container_name: loveriver-tide-node
+    command: ["node"]
+    environment:
+      CHAIN_CONFIG: "/opt/loveriver-tide/chain/tide.config.json"
+      CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
+      CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:tide"
+      CHAIN_MINE: "1"
+      CHAIN_MINER_KEY: "/run/secrets/tide-miner.json"
+      CHAIN_RPC_HOST: "0.0.0.0"
+      CHAIN_EVM_RPC_ENABLED: "0"
+    volumes:
+      - tide-data:/data
+      - ./keys/tide-miner.json:/run/secrets/tide-miner.json:ro
+    ports:
+      - "20120:20120"
+      - "8565:8565"
+      - "8566:8566"
+
   redis:
     image: redis:7-alpine
     container_name: loveriver-entangle-redis
@@ -92,3 +134,5 @@ volumes:
   node1-data:
   node2-data:
   node3-data:
+  ember-data:
+  tide-data:

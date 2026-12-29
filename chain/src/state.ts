@@ -23,6 +23,7 @@ const EMPTY_ACCOUNT: Account = { balance: 0n, nonce: 0 };
 export interface LegacyFeePolicy {
   mode?: "legacy";
   wallet: string;
+  nativeSymbol?: string;
   surcharge: bigint;
   activationHeight: number;
   /** Transfers to this address are removed from supply and pay no surcharge. */
@@ -36,7 +37,9 @@ export interface LegacyFeePolicy {
  */
 export interface SplitFeePolicy {
   mode: "split";
-  /** Minimum fee for a native NIGHTOWL transfer. */
+  /** Native coin symbol committed by this policy. */
+  nativeSymbol?: string;
+  /** Minimum fee for a native transfer. */
   minimumFee: bigint;
   minerBps: number;
   treasuryBps: number;
@@ -67,6 +70,8 @@ export function minimumFeeForTransaction(
 
 export interface CoinSupplyGenesis {
   symbol: string;
+  name?: string;
+  decimals?: number;
   allocations: readonly { address: string; amount: string }[];
 }
 
@@ -398,7 +403,7 @@ export class State {
     }
     if (transfer.fee < policy.minimumFee) {
       throw new ChainError(
-        `EVM transfer fee ${transfer.fee} is below the ${policy.minimumFee} NIGHTOWL minimum`,
+        `EVM transfer fee ${transfer.fee} is below the ${policy.minimumFee} ${policy.nativeSymbol ?? NATIVE_SYMBOL} minimum`,
         "fee_below_minimum",
       );
     }
@@ -558,7 +563,7 @@ export class State {
       if (fee > 0n) this.credit(policy.treasury, fee);
       return { fee, miner: 0n, treasury: fee };
     }
-    const asset = coin ?? NATIVE_SYMBOL;
+    const asset = coin ?? policy.nativeSymbol ?? NATIVE_SYMBOL;
     const minimum = minimumFeeForTransaction(tx, policy);
     if (fee < minimum) {
       throw new ChainError(

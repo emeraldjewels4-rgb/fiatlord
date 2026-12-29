@@ -66,7 +66,7 @@ import {
   readFeeWallet,
   setFeeWalletToken,
 } from "./fee-wallet.ts";
-import { configuredFeeWalletFor, feeUnits, feeWalletFor } from "./fees.ts";
+import { configuredFeeWalletFor, feeUnits } from "./fees.ts";
 import { resolveChainProfile } from "./chain-profiles.ts";
 import {
   feePolicyForProfile,
@@ -459,7 +459,7 @@ async function walletShow(flags: Map<string, string>): Promise<void> {
 
 async function walletBalance(flags: Map<string, string>): Promise<void> {
   const config = loadConfig(flags.get("config"));
-  const native = config.nativeCoin;
+  const native = config.nativeCoin ?? resolveChainProfile(config).nativeCoin;
   const wallet = readWallet(requireFlag(flags, "key"));
   const [account, coins] = await Promise.all([
     rpcGet<{ address: string; balance: string; nonce: number; coins?: Record<string, string> }>(
@@ -724,11 +724,11 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   const surcharge =
     split === null &&
     profile.key === "entangle" &&
-    config.fees.enabled &&
     nextHeight >= config.fees.activationHeight
       ? feeUnits(nativeDecimals)
       : 0n;
-  const surchargeWallet = surcharge > 0n ? feeWalletFor(config.fees, nativeSymbol) : null;
+  const surchargeWallet =
+    surcharge > 0n ? configuredFeeWalletFor(config.fees, nativeSymbol) : null;
   if (surcharge > 0n && !surchargeWallet) {
     throw new ChainError(
       `fees are enabled but fees.wallets.${nativeSymbol.toLowerCase()} is not configured`,

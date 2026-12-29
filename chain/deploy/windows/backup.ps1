@@ -12,12 +12,16 @@
 # access limited to SYSTEM and Administrators. At run time it is decrypted in
 # memory and sent to Node.js over standard input.
 param(
+  [string]$Profile = "entangle",
   [switch]$LibraryOnly,
   [switch]$SetPassphrase,
   [switch]$PassphraseStdin
 )
 
 $ErrorActionPreference = "Stop"
+if ($Profile -ne "entangle") {
+  throw "This script supports only the Entangle profile; got '$Profile'."
+}
 
 $script:dataDir = "__DATA_DIR__"
 $script:chainDir = "__CHAIN_DIR__"

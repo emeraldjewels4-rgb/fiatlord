@@ -14,12 +14,20 @@ import { isAddress } from "ethers";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError } from "./errors.ts";
 import { NIGHTOWL_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
+import { chainProfile, isEntangleTestChainId, isLocalGeneratorChainId } from "./chain-profiles.ts";
 import { COIN_SYMBOL_PATTERN, NATIVE_SYMBOL } from "./types.ts";
 import { isUnitString, parseUnits } from "./units.ts";
 
 export interface GenesisAllocation {
   address: string;
   amount: string;
+}
+
+/** The chain's native coin metadata. */
+export interface NativeCoinConfig {
+  name: string;
+  symbol: string;
+  decimals: number;
 }
 
 /** A non-native coin created in the genesis state, with fixed supply. */
@@ -224,6 +232,7 @@ export interface FiatConfig {
 
 export interface ChainConfig {
   chainId: string;
+  nativeCoin?: NativeCoinConfig;
   dataDir: string;
   genesis: GenesisConfig;
   p2p: P2PConfig;
@@ -245,6 +254,7 @@ export const DEFAULT_NIGHTOWL_FEE_WALLET = "flVVWPQaYvxTRgp1YhyAderiTHSN5RVZxpW8
 export function defaultConfig(): ChainConfig {
   return {
     chainId: "loveriver-entangle-1",
+    nativeCoin: { name: "NightOwl", symbol: "NIGHTOWL", decimals: 8 },
     dataDir: "./data",
     genesis: {
       timestamp: 1796083200000,
@@ -418,9 +428,15 @@ export function loadConfig(
   // venue list does not have to carry the old, now-unused URL fields. The
   // fallback is built from the same fields validation just checked.
   validateConfig(merged);
+  const profileKey =
+    chainProfile(merged.chainId)?.key ??
+    (isEntangleTestChainId(merged.chainId) || isLocalGeneratorChainId(merged.chainId)
+      ? "entangle"
+      : undefined);
   if (
-    (merged.fiat.venues as unknown) === undefined ||
-    (Array.isArray(merged.fiat.venues) && merged.fiat.venues.length === 0)
+    profileKey === "entangle" &&
+    ((merged.fiat.venues as unknown) === undefined ||
+      (Array.isArray(merged.fiat.venues) && merged.fiat.venues.length === 0))
   ) {
     merged.fiat.venues = defaultFiatVenues(merged.fiat);
   }
@@ -734,7 +750,27 @@ export function validateConfig(config: ChainConfig): void {
   if (!isPlainObject(config.fiat)) fail("fiat must be an object");
 
   if (!CHAIN_ID_PATTERN.test(config.chainId ?? "")) fail(`invalid chainId ${JSON.stringify(config.chainId)}`);
+  const compiledProfile =
+    chainProfile(config.chainId) ??
+    (isLocalGeneratorChainId(config.chainId) ? chainProfile("loveriver-entangle-1") : undefined);
+  if (!compiledProfile && !isEntangleTestChainId(config.chainId)) {
+    fail(`unknown chainId ${JSON.stringify(config.chainId)}: no compiled chain profile`);
+  }
   if (typeof config.dataDir !== "string" || config.dataDir.length === 0) fail("dataDir is required");
+
+  const nativeCoin = config.nativeCoin ?? { name: "NightOwl", symbol: NATIVE_SYMBOL, decimals: 8 };
+  if (!isPlainObject(nativeCoin)) fail("nativeCoin must be an object");
+  if (typeof nativeCoin.name !== "string" || nativeCoin.name.trim().length === 0) {
+    fail("nativeCoin.name must be a non-empty string");
+  }
+  if (typeof nativeCoin.symbol !== "string" || !COIN_SYMBOL_PATTERN.test(nativeCoin.symbol)) {
+    fail("nativeCoin.symbol must be an uppercase symbol of 2-12 letters or digits");
+  }
+  if (!Number.isInteger(nativeCoin.decimals) || nativeCoin.decimals < 0 || nativeCoin.decimals > 18) {
+    fail("nativeCoin.decimals must be an integer in [0, 18]");
+  }
+  const nativeSymbol = nativeCoin.symbol;
+  const nativeAsset = nativeSymbol.toLowerCase();
 
   const genesis = config.genesis;
   if (!Number.isInteger(genesis.timestamp) || genesis.timestamp <= 0) fail("genesis.timestamp must be a positive integer");
@@ -772,7 +808,7 @@ export function validateConfig(config: ChainConfig): void {
       if (
         typeof coin.symbol !== "string" ||
         !COIN_SYMBOL_PATTERN.test(coin.symbol) ||
-        coin.symbol === NATIVE_SYMBOL
+        coin.symbol === nativeSymbol
       ) {
         fail(`genesis coin has an invalid symbol ${JSON.stringify(coin.symbol)}`);
       }
@@ -828,6 +864,13 @@ export function validateConfig(config: ChainConfig): void {
 
   if (!isPlainObject(config.evm)) fail("evm must be an object");
   if (typeof config.evm.enabled !== "boolean") fail("evm.enabled must be a boolean");
+  if (compiledProfile && compiledProfile.key !== "entangle") {
+    if (config.evm.enabled) fail(`evm.enabled must be false for profile ${compiledProfile.key}`);
+    if (config.evm.chainId !== compiledProfile.evmChainId) {
+      fail(`evm.chainId for ${compiledProfile.chainId} is reserved as ${compiledProfile.evmChainId}`);
+    }
+    if (config.fiat.enabled) fail(`fiat.enabled must be false for profile ${compiledProfile.key}`);
+  }
   if (typeof config.evm.host !== "string" || config.evm.host.trim().length === 0) {
     fail("evm.host must be a non-empty string");
   }
@@ -870,7 +913,7 @@ export function validateConfig(config: ChainConfig): void {
   // Chain coins use the chain's own address format for fee wallets, not an EVM
   // address. Include every genesis coin so a ZPC fee wallet is a valid fl... address.
   const chainFeeAssets = new Set([
-    "nightowl",
+    nativeAsset,
     ...(genesis.coins ?? []).map((coin) => coin.symbol.toLowerCase()),
   ]);
   for (const [field, value] of [
@@ -890,7 +933,7 @@ export function validateConfig(config: ChainConfig): void {
       const lower = asset.toLowerCase();
       if (chainFeeAssets.has(lower)) {
         if (!isValidAddress(address)) {
-          const label = lower === "nightowl" ? "NIGHTOWL" : asset.toUpperCase();
+          const label = lower === nativeAsset ? nativeSymbol : asset.toUpperCase();
           fail(`fees.${field}.${asset} must be a valid ${label} address`);
         }
       } else if (!DISCLOSURE_ONLY_FEE_ASSETS.has(lower) && !isAddress(address)) {
@@ -906,16 +949,19 @@ export function validateConfig(config: ChainConfig): void {
       fail(`fees.wallets.${asset} is required for genesis coin ${coin.symbol}`);
     }
   }
-  const nightowlWallet = config.fees.wallets.nightowl ?? config.fees.wallets.NIGHTOWL;
-  if (nightowlWallet === undefined) {
-    fail("fees.wallets.nightowl is required for the NIGHTOWL fee fork");
+  const nativeWallet = config.fees.wallets[nativeAsset] ?? config.fees.wallets[nativeSymbol];
+  if (nativeWallet === undefined) {
+    if (nativeSymbol === NATIVE_SYMBOL) {
+      fail("fees.wallets.nightowl is required for the NIGHTOWL fee fork");
+    }
+    fail(`fees.wallets.${nativeAsset} is required for the ${nativeSymbol} fee policy`);
   }
-  if (!isValidAddress(nightowlWallet)) {
-    fail("fees.wallets.nightowl must be a valid NIGHTOWL address");
+  if (!isValidAddress(nativeWallet)) {
+    fail(`fees.wallets.${nativeAsset} must be a valid ${nativeSymbol} address`);
   }
-  const nightowlBurnAddress = config.fees.burnAddresses.nightowl ?? config.fees.burnAddresses.NIGHTOWL;
-  if (nightowlBurnAddress !== undefined && !isValidAddress(nightowlBurnAddress)) {
-    fail("fees.burnAddresses.nightowl must be a valid NIGHTOWL address");
+  const nativeBurnAddress = config.fees.burnAddresses[nativeAsset] ?? config.fees.burnAddresses[nativeSymbol];
+  if (nativeBurnAddress !== undefined && !isValidAddress(nativeBurnAddress)) {
+    fail(`fees.burnAddresses.${nativeAsset} must be a valid ${nativeSymbol} address`);
   }
 
   if (config.fiat.base !== "AUD") fail("fiat.base must be AUD");

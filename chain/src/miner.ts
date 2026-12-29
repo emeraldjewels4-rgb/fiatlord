@@ -14,7 +14,7 @@ import {
   difficultyTargetHex,
   headerHasher,
 } from "./block.ts";
-import { blockVersionAt } from "./nightowl-fork.ts";
+import { blockVersionForProfile } from "./fee-policy.ts";
 import type { Chain } from "./chain.ts";
 import type { EvmPendingEntry, Mempool } from "./mempool.ts";
 import { errorMessage } from "./errors.ts";
@@ -94,7 +94,7 @@ export class Miner {
 
     const timestamp = Math.max(Date.now(), parent.header.timestamp + 1);
     const header: BlockHeader = {
-      version: blockVersionAt(height),
+      version: blockVersionForProfile(this.chain.profile, height),
       chainId: this.chain.config.chainId,
       height,
       prevHash: blockHash(parent.header),
