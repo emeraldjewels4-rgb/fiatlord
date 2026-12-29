@@ -15,6 +15,7 @@ this repository only points to it. See [`RECOVERY.md`](RECOVERY.md).
 For what the project does and does not issue, see [`COINS.md`](COINS.md): NIGHTOWL
 is the native chain coin (the Loveriver coin), BUFFRUNE is a planned Bitcoin Rune,
 LWC/AUD is a legacy mirror label, and BTC, ETH, USDC and similar assets are external.
+The wallet key location map is in [`COINS.md`](COINS.md#wallet-locations).
 
 The chain has no runtime dependencies: Node.js 24 runs the TypeScript sources
 directly, and it has its own README, tests and ignore rules. The database tree
