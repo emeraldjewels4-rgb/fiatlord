@@ -269,7 +269,6 @@ export class Chain {
     if (!wallet) return null;
     return {
       wallet,
-      nativeSymbol,
       surcharge: feeUnits(profile.nativeCoin.decimals),
       activationHeight: fees.activationHeight,
       burnAddress: burnAddressFor(fees, nativeSymbol) ?? undefined,

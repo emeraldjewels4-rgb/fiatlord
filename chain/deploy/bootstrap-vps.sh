@@ -68,6 +68,11 @@ REMOTE_DEPLOY_PROTOCOL=1
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+PROFILE="${PROFILE:-entangle}"
+if [[ "${PROFILE}" != "entangle" ]]; then
+  die "bootstrap-vps.sh supports only the Entangle profile; Ember and Tide must be deployed separately"
+fi
+
 PREVIOUS_COMMIT=""
 PREVIOUS_BRANCH=""
 UPDATE_APPLIED=0

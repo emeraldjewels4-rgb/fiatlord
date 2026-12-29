@@ -70,6 +70,56 @@ services:
       - "20102:20100"
       - "8547:8545"
 
+  # Optional separate chains. Config files are chain/ember.config.json and
+  # chain/tide.config.json. Start with --profile ember or --profile tide.
+  ember-node:
+    <<: *node
+    profiles: ["ember"]
+    container_name: loveriver-ember-node
+    command: ["node"]
+    environment:
+      CHAIN_CONFIG: "/app/ember.config.json"
+      CHAIN_DATA_DIR: "/data"
+      CHAIN_FEES_DIR: "/data/fee-wallets"
+      CHAIN_P2P_HOST: "0.0.0.0"
+      CHAIN_P2P_PORT: "20110"
+      CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
+      CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:ember"
+      CHAIN_RPC_HOST: "0.0.0.0"
+      CHAIN_RPC_PORT: "8555"
+      CHAIN_EVM_RPC_ENABLED: "0"
+      CHAIN_MINE: "0"
+    volumes:
+      - ember-data:/data
+      - ../ember.config.json:/app/ember.config.json:ro
+    ports:
+      - "20110:20110"
+      - "8555:8555"
+
+  tide-node:
+    <<: *node
+    profiles: ["tide"]
+    container_name: loveriver-tide-node
+    command: ["node"]
+    environment:
+      CHAIN_CONFIG: "/app/tide.config.json"
+      CHAIN_DATA_DIR: "/data"
+      CHAIN_FEES_DIR: "/data/fee-wallets"
+      CHAIN_P2P_HOST: "0.0.0.0"
+      CHAIN_P2P_PORT: "20120"
+      CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
+      CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:tide"
+      CHAIN_RPC_HOST: "0.0.0.0"
+      CHAIN_RPC_PORT: "8565"
+      CHAIN_EVM_RPC_ENABLED: "0"
+      CHAIN_MINE: "0"
+    volumes:
+      - tide-data:/data
+      - ../tide.config.json:/app/tide.config.json:ro
+    ports:
+      - "20120:20120"
+      - "8565:8565"
+
   redis:
     image: redis:7-alpine
     container_name: loveriver-entangle-redis
@@ -92,3 +142,5 @@ volumes:
   node1-data:
   node2-data:
   node3-data:
+  ember-data:
+  tide-data:

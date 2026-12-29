@@ -170,8 +170,10 @@ else
     cd "$CHAIN_DIR"
     PREFLIGHT_DATA="$TMP_DATA" PREFLIGHT_CONFIG="$PROFILE_CONFIG_PATH" node --input-type=module <<'NODE' | tail -n 1
 import { loadConfig } from "./src/config.ts";
+import { resolveChainProfile } from "./src/chain-profiles.ts";
 import { Chain } from "./src/chain.ts";
 const config = loadConfig(process.env.PREFLIGHT_CONFIG, {});
+const profile = resolveChainProfile(config);
 const declared = {
   dataDir: config.dataDir,
   p2pPort: config.p2p.port,
@@ -182,7 +184,7 @@ const chain = await Chain.open(config);
 try {
   console.log(JSON.stringify({
     chainId: config.chainId,
-    nativeSymbol: config.nativeCoin.symbol,
+    nativeSymbol: profile.nativeCoin.symbol,
     timestamp: config.genesis.timestamp,
     difficulty: config.genesis.difficulty,
     hash: chain.genesisHash,

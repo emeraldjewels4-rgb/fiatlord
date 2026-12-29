@@ -14,10 +14,14 @@
 param(
   [switch]$LibraryOnly,
   [switch]$SetPassphrase,
-  [switch]$PassphraseStdin
+  [switch]$PassphraseStdin,
+  [string]$Profile = "entangle"
 )
 
 $ErrorActionPreference = "Stop"
+if ($Profile -ne "entangle") {
+  throw "backup.ps1 supports only the Entangle profile. This release refuses Ember, Tide and any other profile."
+}
 
 $script:dataDir = "__DATA_DIR__"
 $script:chainDir = "__CHAIN_DIR__"

@@ -3,6 +3,10 @@
 Run the NIGHTOWL node on Windows Server 2019, 2022 or 2025. The node runs as an
 at-startup scheduled task under `SYSTEM`. No Docker and no WSL are needed.
 
+## Entangle only
+
+The Windows installer, watchdog and backup scripts support the Entangle profile only. They refuse Ember, Tide or any other profile and stop with an error. Use the Linux deployment files for Ember and Tide until a profile-aware Windows release lands.
+
 ## Requirements
 
 - Windows Server with PowerShell 5.1 or newer.

@@ -52,6 +52,9 @@
   write files, or change the task or firewall. Exit code 0 means ready; 1
   means a check failed.
 
+.PARAMETER Profile
+  Chain profile. Only entangle is supported; other values stop with an error.
+
 .PARAMETER FeeBurnTask
   Add a monthly task that burns the fee wallets on day 1 at 03:00 server time.
   The burn deletes each fee-wallet key after a confirmed transfer.
@@ -110,12 +113,16 @@ param(
   [int]$BackupKeep = 14,
   [switch]$BackupPassphraseStdin,
   [switch]$Force,
-  [switch]$Check
+  [switch]$Check,
+  [string]$Profile = "entangle"
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if ($Profile -ne "entangle") {
+  throw "install-service.ps1 supports only the Entangle profile. This release refuses Ember, Tide and any other profile."
+}
 $TaskName = "LoveriverEntangle"
 $WatchTaskName = "LoveriverEntangleWatchdog"
 $BurnTaskName = "LoveriverEntangleFeeBurn"

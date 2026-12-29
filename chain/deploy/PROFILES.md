@@ -15,14 +15,15 @@ These commands print the planned paths, users, ports, files and units. They do
 not write files, install units, start processes or read keys.
 
 ```bash
-bash chain/deploy/render-profile.sh --profile entangle --dry-run
-bash chain/deploy/render-profile.sh --profile ember --preflight
-bash chain/deploy/render-profile.sh --profile tide --preflight --json
+node chain/deploy/profile-render.mjs --profile entangle --dry-run
+node chain/deploy/profile-render.mjs --profile ember --preflight
+node chain/deploy/profile-render.mjs --profile tide --preflight --json
 ```
 
-The Ember and Tide unit and env templates are in `chain/deploy/`. The optional
-Docker Compose services use the `ember` and `tide` Compose profiles and leave the
-live Entangle services unchanged.
+The Ember and Tide config files are `chain/ember.config.json` and
+`chain/tide.config.json`. Their unit and env templates are in `chain/deploy/`.
+The optional Docker Compose services use the `ember` and `tide` Compose profiles
+and leave the live Entangle services unchanged.
 
 ## Safety guards
 

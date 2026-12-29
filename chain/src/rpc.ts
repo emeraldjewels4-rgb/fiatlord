@@ -242,8 +242,6 @@ export class RpcServer {
             chainId: this.config.chainId,
             version: this.version,
             evmForkHeight: evmForkHeight(),
-            profile: this.chain.profile,
-            nativeCoin: this.chain.profile.nativeCoin,
           }),
         );
         return;
@@ -432,7 +430,7 @@ export class RpcServer {
         }
         const body = await readJson(request);
         const nativeSymbol = this.chain.profile.nativeCoin.symbol;
-        const tx = parseSignedTx(body, { nativeSymbol });
+        const tx = parseSignedTx(body);
         const policy = this.chain.feePolicyAt(this.chain.height + 1);
         if (policy?.mode === "split") {
           const fee = BigInt(tx.fee);
@@ -634,7 +632,6 @@ export class RpcServer {
           const tx = createTransaction(
             { to, amount, fee, nonce: this.chain.stateView.nonce(faucetAddress), timestamp: Date.now() },
             faucetKey,
-            nativeCoin.symbol,
           );
           const entry = this.mempool.add(tx, this.chain.stateView);
           this.deps.onTransaction?.(tx);

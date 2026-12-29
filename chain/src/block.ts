@@ -13,13 +13,13 @@ import { EMPTY_MERKLE_ROOT, isValidAddress, merkleRoot, sha256Hex, ZERO_HASH } f
 import { canonicalJson, isJsonObject } from "./encoding.ts";
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import { resolveChainProfile } from "./chain-profiles.ts";
 import {
-  blockVersionAt,
   NIGHTOWL_BLOCK_VERSION,
   NIGHTOWL_EVM_BLOCK_VERSION,
   NIGHTOWL_LEGACY_BLOCK_VERSION,
-  nightowlFeePolicyHash,
 } from "./nightowl-fork.ts";
+import { blockVersionForProfile, feePolicyHashForProfile } from "./fee-policy.ts";
 import { validateEvmTransfer } from "./evm-tx.ts";
 import { configuredFeeWalletFor } from "./fees.ts";
 import type { State } from "./state.ts";
@@ -236,9 +236,10 @@ function requireInteger(value: unknown, name: string, min: number, max: number):
 }
 
 export function createGenesisBlock(config: ChainConfig, state: State): Block {
-  if (blockVersionAt(0) !== BLOCK_VERSION) {
+  const profile = resolveChainProfile(config);
+  if (blockVersionForProfile(profile, 0) !== BLOCK_VERSION) {
     throw new ChainError(
-      "the NIGHTOWL fork cannot start at genesis; it must preserve pre-fork history",
+      "a fee fork cannot start at genesis; it must preserve pre-fork history",
       "bad_fork_height",
     );
   }
@@ -279,8 +280,9 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
   const header = block.header;
   const parent = history[history.length - 1];
   if (!parent) throw new ChainError("validateBlock needs the parent in history", "bad_chain");
+  const profile = resolveChainProfile(config);
 
-  const expectedVersion = blockVersionAt(header.height);
+  const expectedVersion = blockVersionForProfile(profile, header.height);
   if (header.version !== expectedVersion) {
     throw new ChainError(
       `block at height ${header.height} must use version ${expectedVersion}, not ${header.version}`,
@@ -305,14 +307,15 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
     header.version === NIGHTOWL_BLOCK_VERSION ||
     header.version === NIGHTOWL_EVM_BLOCK_VERSION
   ) {
-    const treasury = configuredFeeWalletFor(config.fees, "nightowl");
+    const treasury = configuredFeeWalletFor(config.fees, profile.nativeCoin.symbol);
     if (!treasury) {
       throw new ChainError(
-        "the NIGHTOWL fee treasury is not configured",
+        `the ${profile.nativeCoin.symbol} fee treasury is not configured`,
         "missing_fee_treasury",
       );
     }
-    const expectedHash = nightowlFeePolicyHash(
+    const expectedHash = feePolicyHashForProfile(
+      profile,
       treasury,
       config.genesis.coins ?? [],
       config.fees.wallets,
