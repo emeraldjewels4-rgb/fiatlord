@@ -30,6 +30,9 @@ services:
       CHAIN_TRUSTED_PROXIES: ${CHAIN_TRUSTED_PROXIES:-172.18.0.1}
       # Shared rate-limit counters so extra chain nodes enforce one total limit.
       CHAIN_RATE_LIMIT_REDIS_URL: ${CHAIN_RATE_LIMIT_REDIS_URL:-redis://redis:6379/0}
+      # LI.FI integrator id for fee-bearing quotes (public id, not a secret).
+      LIFI_INTEGRATOR: ${LIFI_INTEGRATOR:-}
+      LIFI_API_KEY: ${LIFI_API_KEY:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -50,6 +53,9 @@ services:
       CHAIN_TRUSTED_PROXIES: ${CHAIN_TRUSTED_PROXIES:-172.18.0.1}
       CHAIN_P2P_PEERS: loveriver:20100
       CHAIN_RATE_LIMIT_REDIS_URL: ${CHAIN_RATE_LIMIT_REDIS_URL:-redis://redis:6379/0}
+      # LI.FI integrator id for fee-bearing quotes (public id, not a secret).
+      LIFI_INTEGRATOR: ${LIFI_INTEGRATOR:-}
+      LIFI_API_KEY: ${LIFI_API_KEY:-}
     depends_on:
       redis:
         condition: service_healthy

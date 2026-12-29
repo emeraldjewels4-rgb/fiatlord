@@ -188,3 +188,90 @@ test("accounts are ranked by balance and zero balances are not listed as holders
   assert.equal(top[0]!.address, bob.address);
   assert.equal(top[1]!.address, alice.address);
 });
+
+test("applyBlock in place matches copied apply", () => {
+  const sender = generateKeyPair();
+  const recipient = generateKeyPair();
+  const miner = generateKeyPair();
+  const makeState = () => State.fromAllocations([{ address: sender.address, amount: "1000000" }]);
+  const tx = createTransaction(
+    { to: recipient.address, amount: 250_000n, fee: 10_000n, nonce: 0, timestamp: Date.now() },
+    sender.privateKey,
+  );
+  const block: Block = { header: headerFor(miner.address), transactions: [tx] };
+
+  const copied = makeState();
+  const copiedApplied = copied.applyBlock(block, 5_000_000_000n);
+  const inPlace = makeState();
+  const inPlaceApplied = inPlace.applyBlock(block, 5_000_000_000n, null, [], { inPlace: true });
+
+  assert.equal(inPlaceApplied.state, inPlace);
+  assert.equal(inPlace.root(), copiedApplied.state.root());
+  assert.equal(inPlace.totalSupply(), copiedApplied.state.totalSupply());
+  assert.deepEqual(inPlace.get(sender.address), copiedApplied.state.get(sender.address));
+});
+
+test("incremental state root cache matches a fresh state after mutations", () => {
+  const alice = generateKeyPair();
+  const bob = generateKeyPair();
+  const coinOnly = generateKeyPair();
+  const coinOnlyZ = generateKeyPair();
+  const extra = generateKeyPair();
+  const state = State.fromAllocations(
+    [
+      { address: alice.address, amount: "100" },
+      { address: bob.address, amount: "50" },
+    ],
+    [
+      {
+        symbol: "ZPC",
+        allocations: [
+          { address: alice.address, amount: "5" },
+          { address: bob.address, amount: "7" },
+          { address: coinOnly.address, amount: "9" },
+          { address: coinOnlyZ.address, amount: "9" },
+        ],
+      },
+      {
+        symbol: "AAA",
+        allocations: [
+          { address: bob.address, amount: "3" },
+          { address: coinOnly.address, amount: "4" },
+        ],
+      },
+    ],
+  );
+  const freshRoot = () => new State(state.accounts, state.coinBalances).root();
+  assert.equal(state.root(), freshRoot());
+
+  state.credit(alice.address, 25n);
+  assert.equal(state.root(), freshRoot());
+  state.creditCoin("ZPC", alice.address, 10n);
+  assert.equal(state.root(), freshRoot());
+  state.debitCoin("ZPC", coinOnlyZ.address, 9n);
+  assert.equal(state.root(), freshRoot());
+  state.accounts.set(extra.address, { balance: 11n, nonce: 1 });
+  assert.equal(state.root(), freshRoot());
+  state.creditCoin("AAA", extra.address, 4n);
+  assert.equal(state.root(), freshRoot());
+  state.accounts.set(extra.address, { balance: 0n, nonce: 0 });
+  assert.equal(state.root(), freshRoot());
+  state.accounts.delete(extra.address);
+  assert.equal(state.root(), freshRoot());
+  state.coinBalances.get("ZPC")!.clear();
+  assert.equal(state.root(), freshRoot());
+  state.coinBalances.set("NEW", new Map([[alice.address, 42n]]));
+  assert.equal(state.root(), freshRoot());
+  assert.equal(state.totalSupply(), 175n);
+
+  const child = state.clone();
+  child.credit(bob.address, 5n);
+  assert.equal(state.root(), freshRoot());
+  assert.equal(state.totalSupply(), 175n);
+  assert.equal(child.root(), new State(child.accounts, child.coinBalances).root());
+  assert.equal(child.totalSupply(), 180n);
+
+  state.accounts.clear();
+  assert.equal(state.totalSupply(), 0n);
+  assert.equal(state.root(), freshRoot());
+});

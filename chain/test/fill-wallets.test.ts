@@ -307,6 +307,33 @@ test("fails with a clear error when the supply cap blocks a refill", async () =>
   );
 });
 
+test("fills wallets for Ember and Tide profiles with their own minimum fee", async () => {
+  for (const profile of ["ember", "tide"] as const) {
+    const walletDir = await tempDir();
+    await mkdir(join(walletDir, "operators"), { recursive: true });
+    await mkdir(join(walletDir, "users"), { recursive: true });
+    const admin = createWallet("operator-01");
+    const user = createWallet("user-1");
+    await writeFile(join(walletDir, "operators", `${admin.label}.json`), JSON.stringify(admin));
+    await writeFile(join(walletDir, "users", `${user.label}.json`), JSON.stringify(user));
+
+    const perWallet = UNIT / 10n;
+    const result = await fillWallets({
+      profile,
+      perWallet,
+      batchSize: 1,
+      userCount: 1,
+      adminCount: 1,
+      walletDir,
+      dataDir: await tempDir(),
+    });
+
+    assert.equal(result.filled, 1, profile);
+    assert.equal(result.balances[0], perWallet, profile);
+    assert.equal(result.adminBalances[0], 0n, profile);
+  }
+});
+
 test("refills an operator each time it is emptied, with no supply cap", async () => {
   const walletDir = await tempDir();
   await mkdir(join(walletDir, "operators"), { recursive: true });

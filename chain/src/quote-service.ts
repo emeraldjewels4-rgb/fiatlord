@@ -159,14 +159,6 @@ function isAddress(value: string): boolean {
   return /^0x[0-9a-fA-F]{40}$/.test(value);
 }
 
-/** Fiat quotes cannot defer decimals to a provider; fail before pricing. */
-function fiatDecimals(asset: { symbol: string; decimals?: number }, side: string): number {
-  if (asset.decimals === undefined) {
-    throw new ChainError(`${side}Decimals is required for a fiat quote`, "bad_request");
-  }
-  return asset.decimals;
-}
-
 /**
  * A route is only safe to use when it is the route that was asked for. A
  * caller's wrong chain or decimals would otherwise compare different units and
@@ -498,81 +490,89 @@ export class QuoteService {
           "same ticker on two chains cannot be priced by the fiat book; an aggregator route is required",
         );
       } else if (priced(fromCode) && priced(toCode)) {
-        const fromDecimals = fiatDecimals(request.from, "from");
-        const toDecimals = fiatDecimals(request.to, "to");
-        const inHuman = fromSmallestUnits(request.amount, fromDecimals);
-        const fiat = quoteFiatSwap({
-          from: request.from.symbol,
-          to: request.to.symbol,
-          amount: inHuman,
-          book,
-          rules: this.rules,
-          now,
-        });
-
-        if (fiat) {
-          const outUnits = toSmallestUnits(fiat.amountOut, toDecimals);
-          if (outUnits > 0n) {
-            // The fiat rule floors the output in the destination's smallest
-            // unit. Report that same amount everywhere, so a display field or
-            // rate never claims a fraction the quote cannot pay.
-            const amountOutHuman = fromSmallestUnits(outUnits, toDecimals);
-            const inputAud = fromCode === AUD
-              ? null
-              : audValue(book, fromCode, request.amount, fromDecimals, "bid", this.rules, now);
-            const outputAud = toCode === AUD
-              ? null
-              : audValue(book, toCode, outUnits, toDecimals, "last", this.rules, now);
-            const fiatInput: Valuation = fromCode === AUD
-              ? { value: inHuman, basis: "aud" }
-              : {
-                  value: inputAud?.value ?? null,
-                  basis: inputAud?.source ?? null,
-                };
-            const fiatOutput: Valuation = toCode === AUD
-              ? { value: amountOutHuman, basis: "aud" }
-              : {
-                  value: outputAud?.value ?? null,
-                  basis: outputAud?.source ?? null,
-                };
-            const venues = [
-              ...new Set([fiat.from.source, fiat.to.source].filter((source) => source !== AUD)),
-            ].sort();
-            const oldestSourceAsOf = Math.min(fiat.from.asOf, fiat.to.asOf);
-            const quoteExpiresAt = Number.isFinite(oldestSourceAsOf)
-              ? oldestSourceAsOf + this.rules.maxAgeMs
-              : expiresAt;
-
-            quotes.push({
-              source: "fiat",
-              venue: venues.join("+") || "fiat",
-              venues,
-              executable: false,
-              amountIn: request.amount.toString(),
-              amountOut: outUnits.toString(),
-              amountOutMin: outUnits.toString(),
-              amountInHuman: inHuman,
-              amountOutHuman,
-              valueInAud: fiatInput.value,
-              valueOutAud: fiatOutput.value,
-              valueInBasis: fiatInput.basis,
-              valueOutBasis: fiatOutput.basis,
-              expiresAt: quoteExpiresAt,
-              rate: inHuman > 0 ? amountOutHuman / inHuman : null,
-              feeUsd: 0,
-              feesIncluded: false,
-              durationSec: 0,
-              asOf: now,
-              transactionRequest: null,
-              note: `Indicative AUD reference using ${venues.join(" and ") || "the fiat book"}; an account on each venue may be required and the output is gross of trading fees. Not an on-chain route.`,
-            });
-          } else {
-            reasons.push("fiat quote rounds to zero in the destination unit");
-          }
-        } else {
+        const fromDecimals =
+          request.from.decimals ?? aggregatorResult.quotes[0]?.fromToken.decimals;
+        const toDecimals =
+          request.to.decimals ?? aggregatorResult.quotes[0]?.toToken.decimals;
+        if (fromDecimals === undefined || toDecimals === undefined) {
           reasons.push(
-            `no fiat venue has a fresh two-sided price for ${request.from.symbol}/${request.to.symbol}`,
+            "fromDecimals and toDecimals are required to price the fiat reference; an aggregator route is required",
           );
+        } else {
+          const inHuman = fromSmallestUnits(request.amount, fromDecimals);
+          const fiat = quoteFiatSwap({
+            from: request.from.symbol,
+            to: request.to.symbol,
+            amount: inHuman,
+            book,
+            rules: this.rules,
+            now,
+          });
+
+          if (fiat) {
+            const outUnits = toSmallestUnits(fiat.amountOut, toDecimals);
+            if (outUnits > 0n) {
+              // The fiat rule floors the output in the destination's smallest
+              // unit. Report that same amount everywhere, so a display field or
+              // rate never claims a fraction the quote cannot pay.
+              const amountOutHuman = fromSmallestUnits(outUnits, toDecimals);
+              const inputAud = fromCode === AUD
+                ? null
+                : audValue(book, fromCode, request.amount, fromDecimals, "bid", this.rules, now);
+              const outputAud = toCode === AUD
+                ? null
+                : audValue(book, toCode, outUnits, toDecimals, "last", this.rules, now);
+              const fiatInput: Valuation = fromCode === AUD
+                ? { value: inHuman, basis: "aud" }
+                : {
+                    value: inputAud?.value ?? null,
+                    basis: inputAud?.source ?? null,
+                  };
+              const fiatOutput: Valuation = toCode === AUD
+                ? { value: amountOutHuman, basis: "aud" }
+                : {
+                    value: outputAud?.value ?? null,
+                    basis: outputAud?.source ?? null,
+                  };
+              const venues = [
+                ...new Set([fiat.from.source, fiat.to.source].filter((source) => source !== AUD)),
+              ].sort();
+              const oldestSourceAsOf = Math.min(fiat.from.asOf, fiat.to.asOf);
+              const quoteExpiresAt = Number.isFinite(oldestSourceAsOf)
+                ? oldestSourceAsOf + this.rules.maxAgeMs
+                : expiresAt;
+
+              quotes.push({
+                source: "fiat",
+                venue: venues.join("+") || "fiat",
+                venues,
+                executable: false,
+                amountIn: request.amount.toString(),
+                amountOut: outUnits.toString(),
+                amountOutMin: outUnits.toString(),
+                amountInHuman: inHuman,
+                amountOutHuman,
+                valueInAud: fiatInput.value,
+                valueOutAud: fiatOutput.value,
+                valueInBasis: fiatInput.basis,
+                valueOutBasis: fiatOutput.basis,
+                expiresAt: quoteExpiresAt,
+                rate: inHuman > 0 ? amountOutHuman / inHuman : null,
+                feeUsd: 0,
+                feesIncluded: false,
+                durationSec: 0,
+                asOf: now,
+                transactionRequest: null,
+                note: `Indicative AUD reference using ${venues.join(" and ") || "the fiat book"}; an account on each venue may be required and the output is gross of trading fees. Not an on-chain route.`,
+              });
+            } else {
+              reasons.push("fiat quote rounds to zero in the destination unit");
+            }
+          } else {
+            reasons.push(
+              `no fiat venue has a fresh two-sided price for ${request.from.symbol}/${request.to.symbol}`,
+            );
+          }
         }
       } else if (fromCode === AUD || toCode === AUD) {
         reasons.push(`no fiat venue lists ${(fromCode === AUD ? toCode : fromCode).toUpperCase()}`);

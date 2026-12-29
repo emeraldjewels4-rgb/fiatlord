@@ -528,6 +528,34 @@ test("an on-chain route uses provider token metadata when decimals are omitted",
   assert.equal(outcome.best.amountOutHuman, 0.995);
 });
 
+test("an on-chain route with fiat book prices works when decimals are omitted", async () => {
+  const service = new QuoteService({
+    aggregator: aggregator(lifiQuote()),
+    prices: async () => book([
+      { code: "usdc", bid: 1.5, ask: 1.51, last: 1.505 },
+      { code: "eth", bid: 3_800, ask: 4_000, last: 3_900 },
+    ]),
+    rules: RULES,
+    now: () => NOW,
+  });
+
+  const outcome = await service.quote({
+    ...USDC_TO_ETH,
+    from: { ...USDC_TO_ETH.from, decimals: undefined },
+    to: { ...USDC_TO_ETH.to, decimals: undefined },
+  });
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.equal(outcome.bestExecutable?.source, "lifi");
+  assert.equal(outcome.bestExecutable?.executable, true);
+  assert.equal(outcome.bestExecutable?.amountInHuman, 10);
+  const fiat = outcome.quotes.find((quote) => quote.source === "fiat");
+  assert.ok(fiat);
+  assert.equal(fiat.executable, false);
+  assert.equal(fiat.amountInHuman, 10);
+  assert.equal(fiat.valueInBasis, "coinspot");
+});
+
 test("a route for another chain is refused", async () => {
   const service = new QuoteService({
     aggregator: aggregator(lifiQuote({ fromChainId: 10 })),

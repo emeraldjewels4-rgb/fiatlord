@@ -1,0 +1,44 @@
+# Chain profiles
+
+The node has three compiled profiles. A profile fixes the chain ID, native coin,
+fee schedule, ports, service account, paths and unit names.
+
+| Profile | Chain ID | Config | User | Paths | Ports (p2p/api/evm) | Redis prefix | Explorer |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Entangle | `loveriver-entangle-1` | `chain/chain.config.json` | `loveriver-entangle` | `/opt/loveriver-entangle`, `/var/lib/loveriver-entangle`, `/etc/loveriver-entangle.env` | 20100 / 8545 / 8546 | `loveriver:ratelimit` | `/` |
+| Ember | `loveriver-ember-1` | `chain/ember.config.json` | `loveriver-ember` | `/opt/loveriver-ember`, `/var/lib/loveriver-ember`, `/etc/loveriver-ember.env` | 20110 / 8555 / 8556 | `loveriver:ratelimit:ember` | `/ember/` |
+| Tide | `loveriver-tide-1` | `chain/tide.config.json` | `loveriver-tide` | `/opt/loveriver-tide`, `/var/lib/loveriver-tide`, `/etc/loveriver-tide.env` | 20120 / 8565 / 8566 | `loveriver:ratelimit:tide` | `/tide/` |
+
+## Dry-run render and preflight
+
+These commands print the planned paths, users, ports, files and units. They do
+not write files, install units, start processes or read keys.
+
+```bash
+bash chain/deploy/render-profile.sh --profile entangle --dry-run
+bash chain/deploy/render-profile.sh --profile ember --preflight
+bash chain/deploy/render-profile.sh --profile tide --preflight --json
+```
+
+The Ember and Tide unit and env templates are in `chain/deploy/`. The optional
+Docker Compose services use the `ember` and `tide` Compose profiles and leave the
+live Entangle services unchanged.
+
+## Safety guards
+
+`bootstrap-vps.sh` and `deploy-remote.sh` still target only Entangle. They
+refuse Ember and Tide with a clear message so a new profile cannot overwrite or
+mix with the live Entangle service. The Windows installer, watchdog and backup
+task also refuse non-Entangle profiles. Windows support remains Entangle-only
+until a profile-aware release lands.
+
+`seed-preflight.sh --profile <name>` and `smoke-test.sh --profile <name>` read
+the profile chain ID, native coin, ports, data paths and unit names from
+`profile-render.mjs`. Seed preflight checks the profile config and unit template,
+refuses a port collision with a running node, and uses the profile ports for its
+firewall checks. Smoke test starts an isolated node with a generated profile
+config and temporary data directory, and checks status, height gain, genesis
+hash, peer count and a transfer.
+
+No profile render or preflight step deploys a chain, installs a service or
+generates a key.

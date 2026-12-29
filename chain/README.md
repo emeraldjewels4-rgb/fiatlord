@@ -63,6 +63,11 @@ repositories. Treat every external response as untrusted data.
 - `electrs.ts` — `ElectrumClient`, `createElectrumClient` (read-only Bitcoin Electrum protocol over the Electrs gateway; module only)
 - `data-hub.ts` — `DataHub`, `createDataHub` (isolated read-only snapshot across Bisq, p2pool, Monero and Blink; CLI only)
 - `hub-server.ts` — `startHubServer` (read-only HTTP adapter for the unified snapshot)
+- `btc-desk.ts` — `BtcDesk`, `MockBtcWatcher`, `readOperatorSecret`, `signPayoutAuthorization` (NIGHTOWL BTC desk prototype)
+- `bitcoin-watch-only.ts` — `WatchOnlyAddressGenerator`, `createWatchOnlyAddressProvider` (fresh native SegWit addresses from a watch-only xpub or zpub)
+- `bitcoin-watch-only-smoke.ts` — `checkWatchOnlyAddress`, `createWatchOnlySmokeClient` (read-only xpub address and scripthash smoke check)
+- `bitcoin-payment-watcher.ts` — `BitcoinPaymentWatcher`, `createBitcoinPaymentWatcher` (read-only Electrum payment watcher)
+- `btc-desk-server.ts` — `startBtcDeskServer` (loopback HTTP routes for quote, order status and operator HMAC payout)
 - `hub-store.ts` — optional Memory, D1 and MySQL projections of successful hub captures
 - `upgrade-planner.ts` — `parseUpgradeManifest`, `planUpgrades`, `renderFusionPolicy`, `UPGRADE_BOUNDARY` (height-gated schedule and empty automatic-update boundary; never applies)
 - `swap.ts` — `executeSwap`, `readEvmKeyFile` (EVM signing and broadcast; loaded only by `swap`)
@@ -820,6 +825,143 @@ node:
 node src/cli.ts quote-server --host 127.0.0.1 --port 8600
 curl 'http://127.0.0.1:8600/quote?from=BTC&to=AUD&amount=100000000&fromDecimals=8'
 curl 'http://127.0.0.1:8600/metrics'
+```
+
+`btc-desk-server` starts the NIGHTOWL BTC desk with a
+read-only Electrum payment watcher and a mock payout by default. Set
+`NIGHTOWL_BTC_DESK_OPERATOR_SECRET` in the environment to at least 32
+characters; do not commit it. Set `--btc-xpub <xpub>` or
+`NIGHTOWL_BTC_DESK_BTC_XPUB` to a watch-only native SegWit account key (`xpub`
+or `zpub`) to derive a fresh mainnet address for each order. The server refuses
+to start without the secret and one address source. It binds to `127.0.0.1` by
+default and uses mock price 100,000 sats per NIGHTOWL with a 1,000,000 sat
+order cap.
+
+```bash
+export NIGHTOWL_BTC_DESK_OPERATOR_SECRET=...  # at least 32 characters
+export NIGHTOWL_BTC_DESK_BTC_XPUB=zpub...     # watch-only account key, no private key
+node src/cli.ts btc-desk-server --host 127.0.0.1 --port 8610
+```
+
+The xpub mode derives native SegWit addresses (`bc1q...`) on the external
+chain `/0/index`, starting at index 0. New orders skip every address already
+stored in the order file, and the CLI also saves the next index beside the
+state file (`<state>.addresses.json`, or `--address-index`). If the order file
+is lost, the saved index still prevents address reuse; the
+`scanWatchOnlyGap` helper can scan for used addresses when both files are
+missing. Only public
+keys are accepted: `xprv`/`yprv`/`zprv`, testnet keys and script-wrapped `ypub`
+keys are rejected. The legacy `--btc-address <addr>` or
+`NIGHTOWL_BTC_DESK_BTC_ADDRESS` mode fixes one address and allows one order;
+a second order is refused with `duplicate_btc_address`.
+
+Before taking real orders, run the read-only smoke check:
+
+```bash
+node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0
+```
+
+The smoke check derives the address at the external index (default 0), computes
+its Electrum scripthash, and queries the live endpoint in `BITCOIN_RPC_URL`
+for the tip height and the unspent outputs of that exact scripthash. It calls
+only `blockchain.headers.subscribe` and
+`blockchain.scripthash.listunspent`, never signs or broadcasts, and exits
+non-zero on a bad key, a bad index or a malformed response. Success prints the
+address, scripthash, tip height, UTXO count and confirmed/unconfirmed sats. The
+check confirms that the endpoint is reachable and answers the same lookup the
+watcher uses; it does not prove ownership or funds. `--btc-xpub` can be replaced
+by `NIGHTOWL_BTC_DESK_BTC_XPUB`.
+
+Add `--smoke-check` to `btc-desk-server` to run the same read-only smoke check
+at index 0 before the server listens:
+
+```bash
+node src/cli.ts btc-desk-server --host 127.0.0.1 --port 8610 \\
+  --btc-xpub zpub... --smoke-check
+```
+
+If the endpoint check fails, the server exits with an error and does not bind
+the port. `--smoke-check` needs xpub mode; it is refused with a fixed
+`--btc-address`.
+
+The watcher uses the Electrum client in `src/electrs.ts`. It reads only the
+tip height and the unspent outputs for the exact order address scripthash. It
+never signs or broadcasts. An order becomes `paid` only when the observation
+has the exact order address, the exact satoshi amount and at least the required
+confirmations. Multiple UTXOs are summed, with the lowest confirmation count;
+partial or extra payments go to `review_required`. A wrong-amount payment goes
+to `review_required`. The same BTC transaction cannot mark two orders paid; the
+second order goes to `review_required`. A paid order is checked again on each
+status read. If a Bitcoin reorg drops it below the required confirmations, it
+moves to `review_required`, payout is blocked, and it returns to `paid` only
+after it reconfirms. This reorg hold survives a restart. Payout also refreshes
+the payment from the watcher before it sends NIGHTOWL, so a reorg after the
+last status check still blocks payout. Programmatic callers can pass
+`watchOnlyXpub` or a custom `newBtcAddress` provider to `startBtcDeskServer`.
+
+`BITCOIN_RPC_URL` points the watcher at another Electrum endpoint (default
+`https://bitcoin-mainnet-electrs.gateway.tatum.io`); `BITCOIN_RPC_URLS` lists failover
+endpoints in order. The watcher retries with a timeout and fails closed with
+`watcher_unavailable` (HTTP 503); payout refresh then sends nothing.
+`TATUM_API_KEY` or `BITCOIN_API_KEY` is sent as `x-api-key` when set. Keep all
+keys in the environment, never in the repo or the order file.
+
+Hardening controls:
+- State writes use a lock file (`state_locked`), a unique temp file, fsync and a
+  `.bak` copy. The lock is released on server stop.
+- Payout saves a pending attempt before sending NIGHTOWL. A crash leaves the
+  order in `review_required` with `payoutAttemptId`; the operator resolves it by
+  `confirm_payout` or `retry_payout` instead of paying twice.
+- Manual review actions are `approve_payment`, `reject`, `refund`,
+  `confirm_payout` and `retry_payout`. Refunds and confirmations record a
+  transaction id in the order state.
+- `POST /payouts/pause` and `POST /payouts/resume` control all payouts; the
+  state survives restarts. `pauseOnReorg` also pauses automatically on a reorg
+  hold. `payoutDelayMs` waits after confirmation before payout.
+- A treasury balance reader and in-flight unit reservation block payouts when
+  the treasury is too low (`treasury_balance_low`).
+- Audit events append to `<state>.audit.jsonl` by default in the CLI, and
+  `NIGHTOWL_BTC_DESK_ALERT_WEBHOOK` receives event JSON. `GET /reconciliation`
+  returns order, BTC, NIGHTOWL, refund and reorg totals.
+- Operator requests for payout, review, pause, resume and report require
+  `x-operator-timestamp` and `x-operator-nonce` plus a fresh signature by
+  default; legacy static payout signatures are rejected. Used nonces are saved
+  to `<state>.nonces.json` and survive restarts through the replay window. Tests
+  can opt out with `allowLegacyAuthForTests: true`. `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS`
+  accepts old secrets during rotation. Quote, order and operator routes are rate
+  limited (HTTP 429 with `retry-after`).
+- A background monitor runs every 30 seconds in the CLI by default (set
+  `NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS` to override, `0` to disable). It
+  alerts once per attempt when a payout attempt stays `pending` for 5 minutes
+  (set `NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS` to override, `0` to disable).
+- Set `NIGHTOWL_BTC_DESK_PAYOUT_KEY` and `NIGHTOWL_TREASURY_ADDRESS` (and
+  optionally `NIGHTOWL_RPC_URL`) to use the real `wallet send` payout adapter;
+  without the key the payout stays mock. Real payouts require a treasury
+  balance check; startup fails if it is missing.
+
+Routes: `POST /quote`, `GET /orders/:orderId`,
+`POST /orders/:orderId/payout`, `POST /orders/:orderId/review`,
+`POST /payouts/pause`, `POST /payouts/resume`, `GET /payouts/status`,
+`GET /reconciliation` and `GET /health`. Operator routes use
+`x-operator-signature`, `x-operator-timestamp` and `x-operator-nonce`. Orders
+are saved to `./data/btc-desk-orders.json` by default; use
+`--state <path>` to choose another file. The file holds public order fields
+only, with no operator secret or signature. Payout idempotency survives a
+restart. A crash between the NIGHTOWL send and the final state write becomes a
+manual review hold on restart; it is not auto-retried.
+
+Operators can use the small CLI instead of hand-signing HTTP requests. It reads
+`NIGHTOWL_BTC_DESK_OPERATOR_SECRET`, targets `--desk <url>` (default
+`http://127.0.0.1:8610` or `NIGHTOWL_BTC_DESK_URL`), and signs every request
+with a fresh timestamp and nonce:
+
+```bash
+node src/cli.ts btc-desk-operator payout <orderId>
+node src/cli.ts btc-desk-operator review <orderId> --action reject --reason "wrong amount"
+node src/cli.ts btc-desk-operator refund <orderId> --reason "buyer underpaid" --txid <btcTxid>
+node src/cli.ts btc-desk-operator pause --reason "maintenance"
+node src/cli.ts btc-desk-operator resume
+node src/cli.ts btc-desk-operator reconciliation
 ```
 
 ### Fee wallets
