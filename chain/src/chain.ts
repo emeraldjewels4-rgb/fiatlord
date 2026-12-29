@@ -123,7 +123,7 @@ export class Chain {
   // bootstrapping
 
   private async bootstrapGenesis(): Promise<void> {
-    const state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []);
+    const state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? [], this.config.genesis.bridgeAuthority ?? null);
     const genesis = createGenesisBlock(this.config, state);
 
     this.blocks = [genesis];
@@ -153,7 +153,7 @@ export class Chain {
       );
     }
 
-    const expectedRoot = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []).root();
+    const expectedRoot = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? [], this.config.genesis.bridgeAuthority ?? null).root();
     const expectedHeader =
       genesis.header.timestamp === this.config.genesis.timestamp &&
       genesis.header.difficulty === this.config.genesis.difficulty &&
@@ -170,7 +170,7 @@ export class Chain {
       throw new ChainError("block store: genesis block fails its own proof of work", "corrupt_store");
     }
 
-    let state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []);
+    let state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? [], this.config.genesis.bridgeAuthority ?? null);
     const history: Block[] = [];
     let work = 0n;
 
@@ -269,7 +269,6 @@ export class Chain {
     if (!wallet) return null;
     return {
       wallet,
-      nativeSymbol,
       surcharge: feeUnits(profile.nativeCoin.decimals),
       activationHeight: fees.activationHeight,
       burnAddress: burnAddressFor(fees, nativeSymbol) ?? undefined,
@@ -395,7 +394,7 @@ export class Chain {
     if (height < 0 || height > this.height) {
       throw new ChainError(`no state at height ${height}`, "bad_height");
     }
-    let state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []);
+    let state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? [], this.config.genesis.bridgeAuthority ?? null);
     for (let index = 1; index <= height; index += 1) {
       const block = this.blocks[index]!;
       state = state.applyBlock(
@@ -495,7 +494,8 @@ export class Chain {
     }
 
     const history = this.blocks.slice(Math.max(0, forkHeight + 1 - this.historySize), forkHeight + 1);
-    let state = this.stateAt(forkHeight);
+    const extendsTip = forkHeight === this.height;
+    let state = extendsTip ? this.state.clone() : this.stateAt(forkHeight);
 
     for (const block of candidate) {
       this.assertTransactionCap(block);
@@ -505,6 +505,7 @@ export class Chain {
         blockRewardAt(this.config, block.header.height, state.totalSupply()),
         this.feePolicyAt(block.header.height),
         this.evmTransfersOf(block),
+        { inPlace: true },
       );
       if (applied.state.root() !== block.header.stateRoot) {
         throw new ChainError(`block ${block.header.height} has a state root that does not match its transactions`, "bad_state_root");
@@ -513,6 +514,19 @@ export class Chain {
       state = applied.state;
       history.push(block);
       if (history.length > this.historySize) history.shift();
+    }
+
+    if (extendsTip) {
+      await this.store.appendMany(candidate);
+      let work = this.totalWork;
+      for (const block of candidate) {
+        this.blocks.push(block);
+        work += headerWork(block.header.difficulty);
+        this.cumulativeWork.push(work);
+        this.indexBlock(block, this.blocks.length - 1);
+      }
+      this.state = state;
+      return { adopted: true, height: this.height, added: candidate.length, removed: 0 };
     }
 
     const removed = this.blocks.length - (forkHeight + 1);

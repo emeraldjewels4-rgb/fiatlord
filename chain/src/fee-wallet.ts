@@ -1,12 +1,13 @@
 /**
  * Per-asset fee wallets and the monthly burn.
  *
- * A fee wallet is an ordinary key file plus `asset` and `kind` metadata. NIGHTOWL
- * wallets use the chain's ed25519 format; EVM wallets use an ethers key. The
- * monthly burn sends the whole balance to the configured burn address and,
- * after the transfer confirms, deletes the local key file. NIGHTOWL burns remove
- * coins from supply only before the fee fork: from block 172,800 a split block
- * credits every transfer, including the burn address.
+ * A fee wallet is an ordinary key file plus `asset` and `kind` metadata. Native
+ * coin wallets use the chain's ed25519 format; EVM wallets use an ethers key.
+ * The monthly burn sends the whole balance to the configured burn address and,
+ * after the transfer confirms, deletes the local key file. Native burns remove
+ * coins from supply only on the legacy NIGHTOWL phase before the fee fork:
+ * from block 172,800 a split block credits every transfer, including the burn
+ * address. Ember and Tide use that credited rule from block 1.
  *
  * BTC and AUD are deliberately not signable here: this project has no Bitcoin
  * transaction signer and no custody of fiat. Their fee addresses can still be
@@ -17,18 +18,23 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { resolveChainProfile } from "./chain-profiles.ts";
+import type { ChainProfile } from "./chain-profiles.ts";
 import type { ChainConfig } from "./config.ts";
 import { isValidAddress } from "./crypto.ts";
 import { ChainError, errorMessage } from "./errors.ts";
+import {
+  minimumFeeForProfile,
+  sendFeeForProfile,
+  splitStartHeight,
+} from "./fee-policy.ts";
 import { burnAddressFor } from "./fees.ts";
-import { resolveChainProfile } from "./chain-profiles.ts";
-import { minimumFeeForProfile, sendFeeForProfile, splitStartHeight } from "./fee-policy.ts";
 import { createWallet } from "./wallet.ts";
 import type { WalletFile } from "./wallet.ts";
 import { createTransaction } from "./tx.ts";
 import { formatCoinAmount, parseCoinAmount } from "./units.ts";
 
-export type FeeWalletKind = "nightowl" | "native" | "evm" | "coin";
+export type FeeWalletKind = "native" | "nightowl" | "evm" | "coin";
 
 export interface FeeWalletRecord extends Partial<WalletFile> {
   version: 1;
@@ -62,8 +68,9 @@ export interface BurnOptions {
   /** Burn destination override; a blank value falls back to `fees.burnAddresses`. */
   burnAddress?: string;
   /**
-   * NIGHTOWL network fee; omitted, it follows `sendFeeAt` for the target height
-   * (0.66 NIGHTOWL at and after the fork, 0.001 NIGHTOWL before it).
+   * Native coin network fee; omitted, it follows the chain profile for the
+   * target height (the minimum fee from the split start, or the legacy 0.001
+   * NIGHTOWL fee before the Entangle fork).
    */
   fee?: string;
   /** EVM ERC-20 contract; omit for the native asset. */
@@ -157,11 +164,12 @@ export async function createFeeWallet(
 
   const profile = resolveChainProfile(config);
   const nativeKey = profile.nativeCoin.symbol.toLowerCase();
+  const isNative = normalized === nativeKey;
   const token = options.token?.trim();
   if (token !== undefined && token.length === 0) {
     throw new ChainError("fee wallet token must be a non-empty EVM address", "bad_token");
   }
-  if (normalized === nativeKey && token !== undefined) {
+  if (isNative && token !== undefined) {
     throw new ChainError(`${profile.nativeCoin.symbol} fee wallets cannot use an ERC-20 token`, "bad_token");
   }
   const coin = (config.genesis.coins ?? []).find(
@@ -175,13 +183,13 @@ export async function createFeeWallet(
   await mkdir(dirname(path), { recursive: true });
 
   let record: FeeWalletRecord;
-  if (normalized === nativeKey || coin !== undefined) {
+  if (isNative || coin !== undefined) {
     const wallet = createWallet();
     record = {
       ...wallet,
       version: 1,
       asset: normalized,
-      kind: coin !== undefined ? "coin" : profile.key === "entangle" ? "nightowl" : "native",
+      kind: coin === undefined ? "native" : "coin",
       ...(coin === undefined ? {} : { coin: coin.symbol }),
     };
   } else {
@@ -221,7 +229,7 @@ export async function setFeeWalletToken(
   }
 
   const wallet = await readFeeWallet(config, normalized);
-  if (normalized === "nightowl" || wallet.kind !== "evm") {
+  if (wallet.kind !== "evm") {
     throw new ChainError(
       `fee wallet ${normalized} is not an EVM wallet; only EVM fee wallets can record an ERC-20 token`,
       "bad_token",
@@ -263,8 +271,8 @@ export async function readFeeWallet(
   }
   const record = raw as Partial<FeeWalletRecord>;
   if (
-    record.kind !== "nightowl" &&
     record.kind !== "native" &&
+    record.kind !== "nightowl" &&
     record.kind !== "evm" &&
     record.kind !== "coin"
   ) {
@@ -291,7 +299,8 @@ export async function readFeeWallet(
   return {
     version: 1,
     asset: (record.asset ?? asset).toLowerCase(),
-    kind: record.kind,
+    // Old Entangle records use kind "nightowl"; native is the generic kind.
+    kind: record.kind === "nightowl" ? "native" : record.kind,
     address: record.address,
     privateKey: record.privateKey,
     createdAt: record.createdAt ?? new Date().toISOString(),
@@ -330,9 +339,9 @@ export async function listFeeWallets(config: ChainConfig): Promise<FeeWalletSumm
 }
 
 /**
- * Burn one asset's whole spendable balance. NIGHTOWL waits for the burn to appear in
- * a block before deleting the key; EVM waits for a successful receipt. A failed
- * or pending burn never deletes the key.
+ * Burn one asset's whole spendable balance. A native coin waits for the burn to
+ * appear in a block before deleting the key; EVM waits for a successful receipt.
+ * A failed or pending burn never deletes the key.
  */
 export async function burnFeeWallet(
   config: ChainConfig,
@@ -340,7 +349,6 @@ export async function burnFeeWallet(
   options: BurnOptions,
 ): Promise<BurnResult> {
   const profile = resolveChainProfile(config);
-  const nativeSymbol = profile.nativeCoin.symbol;
   const wallet = await readFeeWallet(config, asset);
   const burnAddress = resolvedBurnAddress(config, wallet.asset, options.burnAddress);
   if (!burnAddress) {
@@ -349,10 +357,16 @@ export async function burnFeeWallet(
       "missing_burn_address",
     );
   }
-  const nativeWallet = wallet.kind === "nightowl" || wallet.kind === "native";
-  if (nativeWallet && !isValidAddress(burnAddress)) {
+  const nativeKind = wallet.kind === "native" || wallet.kind === "nightowl";
+  if (nativeKind && wallet.asset !== profile.nativeCoin.symbol.toLowerCase()) {
     throw new ChainError(
-      `burn address ${JSON.stringify(burnAddress)} is not a valid ${nativeSymbol} address`,
+      `fee wallet ${wallet.asset} is not the native ${profile.nativeCoin.symbol} fee wallet for ${profile.chainId}`,
+      "unsupported_fee_wallet",
+    );
+  }
+  if (nativeKind && !isValidAddress(burnAddress)) {
+    throw new ChainError(
+      `burn address ${JSON.stringify(burnAddress)} is not a valid ${profile.nativeCoin.symbol} address`,
       "bad_address",
     );
   }
@@ -364,7 +378,7 @@ export async function burnFeeWallet(
       "unsupported_fee_wallet",
     );
   }
-  const result = nativeWallet
+  const result = nativeKind
     ? await burnNative(profile, wallet, burnAddress, options)
     : await burnEvm(wallet, burnAddress, {
         ...options,
@@ -434,13 +448,11 @@ export async function burnAllFeeWallets(
 }
 
 async function burnNative(
-  profile: ReturnType<typeof resolveChainProfile>,
+  profile: ChainProfile,
   wallet: FeeWalletRecord,
   burnAddress: string,
   options: BurnOptions,
 ): Promise<Omit<BurnResult, "keyDeleted">> {
-  const nativeSymbol = profile.nativeCoin.symbol;
-  const nativeDecimals = profile.nativeCoin.decimals;
   const base = options.rpcUrl.replace(/\/+$/, "");
   const [account, status] = await Promise.all([
     rpcJson<{ balance: string; nonce: number }>(
@@ -449,33 +461,36 @@ async function burnNative(
     rpcJson<{ height: number }>(`${base}/api/status`),
   ]);
   const balance = BigInt(account.balance);
+  const symbol = profile.nativeCoin.symbol;
+  const decimals = profile.nativeCoin.decimals;
   // The burn is a normal transaction, so its default fee has to follow the same
-  // fork rule as `wallet send`: from the fork the fee is the whole protocol fee
-  // and 0.001 NIGHTOWL would be refused by the minimum, so the default becomes that
-  // minimum instead. An explicit --fee below it is named back to the operator.
-  // Before the fork the burn address is not credited, so burning removes coins
-  // from supply. From the fork a split block credits every transfer, including
-  // the burn address: the burn moves coins there and the fee goes to the
-  // NIGHTOWL fee wallet.
+  // rule as `wallet send`: from the fee split start the fee is the whole
+  // protocol fee and the legacy 0.001 NIGHTOWL fee would be refused by the
+  // minimum, so the default becomes that minimum instead. An explicit --fee
+  // below it is named back to the operator. Before the NIGHTOWL fork the burn
+  // address is not credited, so burning removes coins from supply. From the
+  // split start a block credits every transfer, including the burn address:
+  // the burn moves coins there and the fee goes to the native fee wallet.
+  // Ember and Tide use that credited rule from block 1.
   const nextHeight = status.height + 1;
   const forkActive = nextHeight >= splitStartHeight(profile);
+  const minimumFee = minimumFeeForProfile(profile);
   const fee =
     options.fee === undefined
       ? sendFeeForProfile(profile, nextHeight)
-      : parseCoinAmount(options.fee, nativeDecimals);
-  const minimum = minimumFeeForProfile(profile);
-  if (forkActive && fee < minimum) {
+      : parseCoinAmount(options.fee, decimals);
+  if (forkActive && fee < minimumFee) {
     throw new ChainError(
-      `a version-2 fee of ${formatCoinAmount(fee, nativeDecimals)} ${nativeSymbol} is below the ` +
-        `${formatCoinAmount(minimum, nativeDecimals)} ${nativeSymbol} minimum; ` +
-        `pass --fee ${formatCoinAmount(minimum, nativeDecimals)} or more`,
+      `a version-2 fee of ${formatCoinAmount(fee, decimals)} ${symbol} is below the ` +
+        `${formatCoinAmount(minimumFee, decimals)} ${symbol} minimum; ` +
+        `pass --fee ${formatCoinAmount(minimumFee, decimals)} or more`,
       "fee_below_minimum",
     );
   }
   const amount = balance - fee;
   if (amount <= 0n) {
     throw new ChainError(
-      `${nativeSymbol} fee wallet ${wallet.address} has ${formatCoinAmount(balance, nativeDecimals)} ${nativeSymbol}; it cannot cover the ${formatCoinAmount(fee, nativeDecimals)} ${nativeSymbol} network fee`,
+      `${symbol} fee wallet ${wallet.address} has ${formatCoinAmount(balance, decimals)} ${symbol}; it cannot cover the ${formatCoinAmount(fee, decimals)} ${symbol} network fee`,
       "fee_wallet_empty",
     );
   }
@@ -483,14 +498,13 @@ async function burnNative(
   const tx = createTransaction(
     { to: burnAddress, amount, fee, nonce: account.nonce, memo: "fee-wallet monthly burn" },
     wallet.privateKey,
-    nativeSymbol,
   );
   const accepted = await rpcJson<{ accepted: boolean; hash: string }>(`${base}/api/tx`, {
     method: "POST",
     body: JSON.stringify(tx),
   });
   if (!accepted.accepted) {
-    throw new ChainError(`the node did not accept the ${nativeSymbol} burn`, "burn_rejected");
+    throw new ChainError(`the node did not accept the ${symbol} burn`, "burn_rejected");
   }
 
   const timeout = options.waitTimeoutMs ?? 120_000;
@@ -503,7 +517,7 @@ async function burnNative(
     if (status?.inChain) break;
     if (Date.now() >= deadline) {
       throw new ChainError(
-        `${nativeSymbol} burn ${accepted.hash} is still pending; the key was not deleted`,
+        `${symbol} burn ${accepted.hash} is still pending; the key was not deleted`,
         "burn_pending",
       );
     }

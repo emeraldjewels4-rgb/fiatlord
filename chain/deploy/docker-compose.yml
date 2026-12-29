@@ -70,50 +70,55 @@ services:
       - "20102:20100"
       - "8547:8545"
 
-  # Optional Ember node. Start it explicitly with `--profile ember` after the
-  # launch config exists at chain/ember.config.json. The live Entangle services
-  # above stay unchanged and do not start this service.
-  ember:
+  # Optional separate chains. Config files are chain/ember.config.json and
+  # chain/tide.config.json. Start with --profile ember or --profile tide.
+  ember-node:
     <<: *node
     profiles: ["ember"]
     container_name: loveriver-ember-node
     command: ["node"]
     environment:
       CHAIN_CONFIG: "/app/ember.config.json"
+      CHAIN_DATA_DIR: "/data"
+      CHAIN_FEES_DIR: "/data/fee-wallets"
+      CHAIN_P2P_HOST: "0.0.0.0"
+      CHAIN_P2P_PORT: "20110"
       CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
       CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:ember"
-      CHAIN_RPC_HOST: "127.0.0.1"
-      CHAIN_RPC_MINE: "0"
-      CHAIN_P2P_PORT: "20110"
+      CHAIN_RPC_HOST: "0.0.0.0"
       CHAIN_RPC_PORT: "8555"
+      CHAIN_EVM_RPC_ENABLED: "0"
+      CHAIN_MINE: "0"
     volumes:
       - ember-data:/data
       - ../ember.config.json:/app/ember.config.json:ro
-      - ./keys/ember-miner.json:/run/secrets/miner.json:ro
     ports:
       - "20110:20110"
+      - "8555:8555"
 
-  # Optional Tide node. Start it explicitly with `--profile tide` after the
-  # launch config exists at chain/tide.config.json.
-  tide:
+  tide-node:
     <<: *node
     profiles: ["tide"]
     container_name: loveriver-tide-node
     command: ["node"]
     environment:
       CHAIN_CONFIG: "/app/tide.config.json"
+      CHAIN_DATA_DIR: "/data"
+      CHAIN_FEES_DIR: "/data/fee-wallets"
+      CHAIN_P2P_HOST: "0.0.0.0"
+      CHAIN_P2P_PORT: "20120"
       CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
       CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:tide"
-      CHAIN_RPC_HOST: "127.0.0.1"
-      CHAIN_RPC_MINE: "0"
-      CHAIN_P2P_PORT: "20120"
+      CHAIN_RPC_HOST: "0.0.0.0"
       CHAIN_RPC_PORT: "8565"
+      CHAIN_EVM_RPC_ENABLED: "0"
+      CHAIN_MINE: "0"
     volumes:
       - tide-data:/data
       - ../tide.config.json:/app/tide.config.json:ro
-      - ./keys/tide-miner.json:/run/secrets/miner.json:ro
     ports:
       - "20120:20120"
+      - "8565:8565"
 
   redis:
     image: redis:7-alpine

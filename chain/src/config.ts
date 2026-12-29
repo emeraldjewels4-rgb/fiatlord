@@ -12,11 +12,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isAddress } from "ethers";
 import { isValidAddress } from "./crypto.ts";
+import { resolveChainProfile } from "./chain-profiles.ts";
 import { ChainError } from "./errors.ts";
 import { NIGHTOWL_FEE_ACTIVATION_HEIGHT } from "./fees.ts";
-import { resolveLoadedProfile } from "./chain-profiles.ts";
-import { COIN_SYMBOL_PATTERN, DEFAULT_NATIVE_COIN } from "./types.ts";
-import type { NativeCoinConfig } from "./types.ts";
+import { COIN_SYMBOL_PATTERN, NATIVE_SYMBOL } from "./types.ts";
 import { isUnitString, parseUnits } from "./units.ts";
 
 export interface GenesisAllocation {
@@ -58,6 +57,8 @@ export interface GenesisConfig {
   allocations: GenesisAllocation[];
   /** Extra native coins issued at genesis, for example ZPC. */
   coins?: GenesisCoinConfig[];
+  /** Address allowed to sign bridge mint transactions; null disables minting. */
+  bridgeAuthority?: string | null;
 }
 
 export interface P2PConfig {
@@ -224,8 +225,6 @@ export interface FiatConfig {
 
 export interface ChainConfig {
   chainId: string;
-  /** Native coin metadata. Omitted configs fall back to NIGHTOWL. */
-  nativeCoin: NativeCoinConfig;
   dataDir: string;
   genesis: GenesisConfig;
   p2p: P2PConfig;
@@ -247,7 +246,6 @@ export const DEFAULT_NIGHTOWL_FEE_WALLET = "flVVWPQaYvxTRgp1YhyAderiTHSN5RVZxpW8
 export function defaultConfig(): ChainConfig {
   return {
     chainId: "loveriver-entangle-1",
-    nativeCoin: { ...DEFAULT_NATIVE_COIN },
     dataDir: "./data",
     genesis: {
       timestamp: 1796083200000,
@@ -421,9 +419,9 @@ export function loadConfig(
   // venue list does not have to carry the old, now-unused URL fields. The
   // fallback is built from the same fields validation just checked.
   validateConfig(merged);
-  const profile = resolveLoadedProfile(merged);
+  const profileKey = resolveChainProfile(merged).key;
   if (
-    profile.key === "entangle" &&
+    profileKey === "entangle" &&
     ((merged.fiat.venues as unknown) === undefined ||
       (Array.isArray(merged.fiat.venues) && merged.fiat.venues.length === 0))
   ) {
@@ -737,25 +735,9 @@ export function validateConfig(config: ChainConfig): void {
   };
 
   if (!isPlainObject(config.fiat)) fail("fiat must be an object");
-  const errorMessageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
   if (!CHAIN_ID_PATTERN.test(config.chainId ?? "")) fail(`invalid chainId ${JSON.stringify(config.chainId)}`);
-  if (!isPlainObject(config.nativeCoin)) fail("nativeCoin must be an object");
-  if (typeof config.nativeCoin.name !== "string" || config.nativeCoin.name.trim().length === 0) {
-    fail("nativeCoin.name must be a non-empty string");
-  }
-  if (typeof config.nativeCoin.symbol !== "string" || !COIN_SYMBOL_PATTERN.test(config.nativeCoin.symbol)) {
-    fail(`nativeCoin.symbol must be an upper-case symbol, got ${JSON.stringify(config.nativeCoin.symbol)}`);
-  }
-  if (!Number.isInteger(config.nativeCoin.decimals) || config.nativeCoin.decimals < 0 || config.nativeCoin.decimals > 18) {
-    fail("nativeCoin.decimals must be an integer from 0 to 18");
-  }
-  let profile!: ReturnType<typeof resolveLoadedProfile>;
-  try {
-    profile = resolveLoadedProfile(config);
-  } catch (error) {
-    return fail(errorMessageOf(error));
-  }
+  const profile = resolveChainProfile(config);
   if (typeof config.dataDir !== "string" || config.dataDir.length === 0) fail("dataDir is required");
 
   const genesis = config.genesis;
@@ -794,7 +776,7 @@ export function validateConfig(config: ChainConfig): void {
       if (
         typeof coin.symbol !== "string" ||
         !COIN_SYMBOL_PATTERN.test(coin.symbol) ||
-        coin.symbol === config.nativeCoin.symbol
+        coin.symbol === profile.nativeCoin.symbol
       ) {
         fail(`genesis coin has an invalid symbol ${JSON.stringify(coin.symbol)}`);
       }
@@ -837,6 +819,12 @@ export function validateConfig(config: ChainConfig): void {
     }
   }
 
+  if (genesis.bridgeAuthority !== undefined && genesis.bridgeAuthority !== null) {
+    if (typeof genesis.bridgeAuthority !== "string" || !isValidAddress(genesis.bridgeAuthority)) {
+      fail("genesis.bridgeAuthority must be a valid address or null");
+    }
+  }
+
   // Port 0 asks the OS for a free port; useful in tests and for sidecar nodes.
   if (!Number.isInteger(config.p2p.port) || config.p2p.port < 0 || config.p2p.port > 65535) fail("p2p.port must be 0-65535");
   if (!Number.isInteger(config.rpc.port) || config.rpc.port < 0 || config.rpc.port > 65535) fail("rpc.port must be 0-65535");
@@ -845,7 +833,7 @@ export function validateConfig(config: ChainConfig): void {
   if (!isPlainObject(config.evm)) fail("evm must be an object");
   if (typeof config.evm.enabled !== "boolean") fail("evm.enabled must be a boolean");
   if (profile.key !== "entangle" && config.evm.enabled) {
-    fail(`evm.enabled must be false for chain ${config.chainId}`);
+    fail(`evm.enabled is not supported for the ${profile.key} profile`);
   }
   if (typeof config.evm.host !== "string" || config.evm.host.trim().length === 0) {
     fail("evm.host must be a non-empty string");
@@ -863,9 +851,6 @@ export function validateConfig(config: ChainConfig): void {
     config.evm.chainId > Number.MAX_SAFE_INTEGER
   ) {
     fail("evm.chainId must be a positive integer that fits in a JavaScript number");
-  }
-  if (config.evm.chainId !== profile.evmChainId) {
-    fail(`evm.chainId must stay ${profile.evmChainId} for chain ${config.chainId}`);
   }
   if (!isUnitString(config.evm.gasPrice) || parseUnits(config.evm.gasPrice) <= 0n) {
     fail("evm.gasPrice must be a positive integer wei string");
@@ -891,8 +876,9 @@ export function validateConfig(config: ChainConfig): void {
   }
   // Chain coins use the chain's own address format for fee wallets, not an EVM
   // address. Include every genesis coin so a ZPC fee wallet is a valid fl... address.
-  const nativeKey = config.nativeCoin.symbol.toLowerCase();
+  const nativeKey = profile.nativeCoin.symbol.toLowerCase();
   const chainFeeAssets = new Set([
+    "nightowl",
     nativeKey,
     ...(genesis.coins ?? []).map((coin) => coin.symbol.toLowerCase()),
   ]);
@@ -913,7 +899,7 @@ export function validateConfig(config: ChainConfig): void {
       const lower = asset.toLowerCase();
       if (chainFeeAssets.has(lower)) {
         if (!isValidAddress(address)) {
-          const label = lower === nativeKey ? config.nativeCoin.symbol : asset.toUpperCase();
+          const label = lower === nativeKey ? profile.nativeCoin.symbol : asset.toUpperCase();
           fail(`fees.${field}.${asset} must be a valid ${label} address`);
         }
       } else if (!DISCLOSURE_ONLY_FEE_ASSETS.has(lower) && !isAddress(address)) {
@@ -929,17 +915,17 @@ export function validateConfig(config: ChainConfig): void {
       fail(`fees.wallets.${asset} is required for genesis coin ${coin.symbol}`);
     }
   }
-  const nativeWallet = config.fees.wallets[nativeKey] ?? config.fees.wallets[config.nativeCoin.symbol];
+  const nativeWallet = config.fees.wallets[nativeKey] ?? config.fees.wallets[profile.nativeCoin.symbol];
   if (nativeWallet === undefined) {
-    fail(`fees.wallets.${nativeKey} is required for the ${profile.key === "entangle" ? "NIGHTOWL fee fork" : `${config.nativeCoin.symbol} fee rule`}`);
+    fail(`fees.wallets.${nativeKey} is required for the ${profile.nativeCoin.symbol} fee fork`);
   }
   if (!isValidAddress(nativeWallet)) {
-    fail(`fees.wallets.${nativeKey} must be a valid ${config.nativeCoin.symbol} address`);
+    fail(`fees.wallets.${nativeKey} must be a valid ${profile.nativeCoin.symbol} address`);
   }
   const nativeBurnAddress =
-    config.fees.burnAddresses[nativeKey] ?? config.fees.burnAddresses[config.nativeCoin.symbol];
+    config.fees.burnAddresses[nativeKey] ?? config.fees.burnAddresses[profile.nativeCoin.symbol];
   if (nativeBurnAddress !== undefined && !isValidAddress(nativeBurnAddress)) {
-    fail(`fees.burnAddresses.${nativeKey} must be a valid ${config.nativeCoin.symbol} address`);
+    fail(`fees.burnAddresses.${nativeKey} must be a valid ${profile.nativeCoin.symbol} address`);
   }
 
   if (config.fiat.base !== "AUD") fail("fiat.base must be AUD");

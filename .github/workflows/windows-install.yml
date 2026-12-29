@@ -101,8 +101,8 @@ jobs:
             throw "The zip and raw configs differ: $zipHash vs $rawHash"
           }
 
-          $expectedConfigSha256 = "c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474"
-          $expectedGenesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
+          $expectedConfigSha256 = "343464bb6871ac30d2aab32b4f78958de5b49ce59eee1c4a6bdc6747f6b46069"
+          $expectedGenesisHash = "0000014a08bee4bd20aaf5cfe7691ad8318418e5ea2a7d63fa0e5ac32c020ce7"
           if ($rawHash.ToLowerInvariant() -ne $expectedConfigSha256) {
             throw "Unexpected chain.config.json SHA-256: $rawHash (expected $expectedConfigSha256)"
           }
@@ -244,8 +244,8 @@ jobs:
             }
             # Write-Host $installOut.Result
 
-            $expectedConfigSha256 = "c1ccdc459df95cd0a9527855f4bff8025f579837c8b11e152765d93206294474"
-            $expectedGenesisHash = "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a"
+            $expectedConfigSha256 = "343464bb6871ac30d2aab32b4f78958de5b49ce59eee1c4a6bdc6747f6b46069"
+            $expectedGenesisHash = "0000014a08bee4bd20aaf5cfe7691ad8318418e5ea2a7d63fa0e5ac32c020ce7"
             $installedConfig = Join-Path $installDir "chain\chain.config.json"
             $installedHash = (Get-FileHash -Path $installedConfig -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($installedHash -ne $expectedConfigSha256) {
@@ -542,7 +542,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $status = Invoke-RestMethod "http://127.0.0.1:8545/api/status" -TimeoutSec 5
           if ($status.chainId -ne "loveriver-entangle-1") { throw "Unexpected chain id: $($status.chainId)" }
-          if ($status.genesisHash -ne "00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a") {
+          if ($status.genesisHash -ne "0000014a08bee4bd20aaf5cfe7691ad8318418e5ea2a7d63fa0e5ac32c020ce7") {
             throw "Unexpected genesis hash: $($status.genesisHash)"
           }
           if ($status.miner.running) { throw "Mining is on with -NoMine." }

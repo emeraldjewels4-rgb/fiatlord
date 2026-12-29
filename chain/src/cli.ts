@@ -533,7 +533,7 @@ async function walletShow(flags: Map<string, string>): Promise<void> {
 
 async function walletBalance(flags: Map<string, string>): Promise<void> {
   const config = loadConfig(flags.get("config"));
-  const native = config.nativeCoin;
+  const native = resolveChainProfile(config).nativeCoin;
   const wallet = readWallet(requireFlag(flags, "key"));
   const [account, coins] = await Promise.all([
     rpcGet<{ address: string; balance: string; nonce: number; coins?: Record<string, string> }>(

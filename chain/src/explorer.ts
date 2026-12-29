@@ -6,29 +6,12 @@
  * only the public JSON API the node already exposes.
  */
 
-import type { NativeCoinConfig } from "./types.ts";
-import type { ChainProfile } from "./chain-profiles.ts";
-import { ENTANGLE_PROFILE, chainProfile } from "./chain-profiles.ts";
-
 export interface ExplorerOptions {
   chainId: string;
   version: string;
   evmForkHeight: number;
-  /** Optional native coin override; otherwise the chain profile supplies it. */
-  nativeCoin?: NativeCoinConfig;
-  /** Optional profile override for callers that already resolved the chain. */
-  profile?: ChainProfile;
-}
-
-/** Explorer-only wallet chain metadata. Consensus values come from the profile. */
-const EXPLORER_CHAIN_META: Record<string, { chainName: string; evmChainId: number }> = {
-  entangle: { chainName: "Lover River Entangle", evmChainId: 7712 },
-  ember: { chainName: "Lover River Ember", evmChainId: 7713 },
-  tide: { chainName: "Lover River Tide", evmChainId: 7714 },
-};
-
-function jsString(value: string): string {
-  return JSON.stringify(value).replace(/</g, "\\u003c");
+  profile?: { key: string; nativeCoin: { name: string; symbol: string; decimals: number }; explorerBasePath?: string };
+  nativeCoin?: { name: string; symbol: string; decimals: number };
 }
 
 /**
@@ -135,11 +118,10 @@ export const EXPLORER_HELPERS = `
     throw new Error("Recipient must be a 0x… EVM address or a valid fl… address.");
   }
 
-  function parseAmountToWei(value, symbol) {
-    var label = symbol || "native coin";
+  function parseAmountToWei(value) {
     var text = String(value || "").trim();
     if (!/^[0-9]+([.][0-9]{1,18})?$/.test(text)) {
-      throw new Error("Amount must be a positive " + label + " number with at most 18 decimals.");
+      throw new Error("Amount must be a positive NIGHTOWL number with at most 18 decimals.");
     }
     var parts = text.split(".");
     var whole = BigInt(parts[0] || "0");
@@ -171,70 +153,9 @@ export const EXPLORER_HELPERS = `
 `;
 
 export function renderExplorer(options: ExplorerOptions): string {
-  const fallback = chainProfile(options.chainId) ?? ENTANGLE_PROFILE;
-  const profile = options.profile ?? fallback;
-  const nativeCoin = options.nativeCoin ?? profile.nativeCoin;
-  const meta = EXPLORER_CHAIN_META[profile.key] ?? EXPLORER_CHAIN_META.entangle!;
-  const walletSymbol = nativeCoin.symbol.length <= 6 ? nativeCoin.symbol : nativeCoin.symbol.slice(0, 5);
-  const chainIdHex = `0x${meta.evmChainId.toString(16)}`;
   const forkHeight = Number.isSafeInteger(options.evmForkHeight) && options.evmForkHeight >= 0
     ? options.evmForkHeight
     : 0;
-  const evmEnabled = profile.evmStartHeight !== null;
-  const walletCss = evmEnabled
-    ? `  #wallet-panel .body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
-  #wallet-panel .rpc-line { color: var(--muted); font-family: var(--mono); font-size: 12px; word-break: break-all; }
-  #send-form { display: flex; gap: 10px; flex-wrap: wrap; }
-  #send-form input {
-    background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
-    color: var(--text); padding: 10px 12px; font-family: var(--mono); font-size: 13px; outline: none;
-  }
-  #send-form input:focus { border-color: #33415a; }
-  #send-to { flex: 1; min-width: 240px; }
-  #send-amount { width: 170px; }
-  #send-form button {
-    background: var(--accent); color: #16130a; border: 0; border-radius: 10px;
-    padding: 10px 18px; font-weight: 650; cursor: pointer; font-size: 13px;
-  }
-  #send-form button:disabled { opacity: 0.5; cursor: default; }
-  #send-status { font-family: var(--mono); font-size: 12px; color: var(--muted); word-break: break-all; }
-  #send-status.error { color: var(--red); }
-  #send-status.ok { color: var(--green); }
-`
-    : "";
-  const walletHeader = evmEnabled
-    ? `  <button id="add-network" style="display:none;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:6px 14px;font-weight:650;cursor:pointer;font-size:13px;">Add / Switch Network</button>
-  <button id="connect" style="background:var(--accent);color:#16130a;border:0;border-radius:10px;padding:6px 14px;font-weight:650;cursor:pointer;font-size:13px;">Connect Wallet</button>
-  <span id="wallet" class="pill" style="display:none;"></span>
-`
-    : "";
-  const walletPanel = evmEnabled
-    ? `  <section id="wallet-panel" class="panel" style="display:none;margin-bottom:24px;">
-    <h2>Send ${escapeHtml(nativeCoin.symbol)}</h2>
-    <div class="body">
-      <div class="rpc-line">RPC URL: <span id="wallet-rpc"></span></div>
-      <form id="send-form">
-        <input id="send-to" placeholder="Recipient 0x… or fl… address" autocomplete="off" spellcheck="false" />
-        <input id="send-amount" placeholder="Amount ${escapeHtml(nativeCoin.symbol)}" inputmode="decimal" autocomplete="off" />
-        <button type="submit">Send</button>
-      </form>
-      <div id="send-status"></div>
-      <div class="muted" style="font-size:12px;">
-        Click “Add / Switch Network” first. Chain ID ${meta.evmChainId} (${chainIdHex}). The wallet uses 18 decimals; the chain stores ${nativeCoin.decimals} decimals.
-        Sends are accepted from block ${forkHeight} (version-3 fork).
-      </div>
-    </div>
-  </section>
-
-`
-    : "";
-  const evmScriptVars = evmEnabled
-    ? `  var EXPLORER_CHAIN_NAME = ${jsString(meta.chainName)};
-  var EXPLORER_EVM_CHAIN_ID = ${meta.evmChainId};
-  var EXPLORER_EVM_CHAIN_ID_HEX = ${jsString(chainIdHex)};
-${EXPLORER_HELPERS}
-`
-    : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -302,10 +223,27 @@ ${EXPLORER_HELPERS}
   .truncate { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
   #detail { margin-bottom: 24px; }
   #detail .panel { padding: 18px; }
-  #detail .panel h2 { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
   #detail pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-family: var(--mono); font-size: 13px; color: var(--text); }
   #detail .error { color: var(--red); }
-${walletCss}  footer { color: var(--muted); font-size: 12px; margin-top: 30px; font-family: var(--mono); }
+  #wallet-panel .body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  #wallet-panel .rpc-line { color: var(--muted); font-family: var(--mono); font-size: 12px; word-break: break-all; }
+  #send-form { display: flex; gap: 10px; flex-wrap: wrap; }
+  #send-form input {
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+    color: var(--text); padding: 10px 12px; font-family: var(--mono); font-size: 13px; outline: none;
+  }
+  #send-form input:focus { border-color: #33415a; }
+  #send-to { flex: 1; min-width: 240px; }
+  #send-amount { width: 170px; }
+  #send-form button {
+    background: var(--accent); color: #16130a; border: 0; border-radius: 10px;
+    padding: 10px 18px; font-weight: 650; cursor: pointer; font-size: 13px;
+  }
+  #send-form button:disabled { opacity: 0.5; cursor: default; }
+  #send-status { font-family: var(--mono); font-size: 12px; color: var(--muted); word-break: break-all; }
+  #send-status.error { color: var(--red); }
+  #send-status.ok { color: var(--green); }
+  footer { color: var(--muted); font-size: 12px; margin-top: 30px; font-family: var(--mono); }
 </style>
 </head>
 <body>
@@ -315,7 +253,10 @@ ${walletCss}  footer { color: var(--muted); font-size: 12px; margin-top: 30px; f
   <span class="pill">v${escapeHtml(options.version)}</span>
   <span class="pill" id="peer-pill">peers 0</span>
   <input id="rpcinput" placeholder="RPC URL" style="background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:6px 10px;font-family:var(--mono);font-size:12px;width:180px;" />
-${walletHeader}</header>
+  <button id="add-network" style="display:none;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:6px 14px;font-weight:650;cursor:pointer;font-size:13px;">Add / Switch Network</button>
+  <button id="connect" style="background:var(--accent);color:#16130a;border:0;border-radius:10px;padding:6px 14px;font-weight:650;cursor:pointer;font-size:13px;">Connect Wallet</button>
+  <span id="wallet" class="pill" style="display:none;"></span>
+</header>
 
 <main>
   <section class="stats" id="stats"></section>
@@ -327,7 +268,24 @@ ${walletHeader}</header>
 
   <section id="detail" hidden></section>
 
-${walletPanel}  <section class="grid">
+  <section id="wallet-panel" class="panel" style="display:none;margin-bottom:24px;">
+    <h2>Send NIGHTOWL</h2>
+    <div class="body">
+      <div class="rpc-line">RPC URL: <span id="wallet-rpc"></span></div>
+      <form id="send-form">
+        <input id="send-to" placeholder="Recipient 0x… or fl… address" autocomplete="off" spellcheck="false" />
+        <input id="send-amount" placeholder="Amount NIGHTOWL" inputmode="decimal" autocomplete="off" />
+        <button type="submit">Send</button>
+      </form>
+      <div id="send-status"></div>
+      <div class="muted" style="font-size:12px;">
+        Click “Add / Switch Network” first. Chain ID 7712 (0x1e20). The wallet uses 18 decimals; the chain stores 8 decimals.
+        Sends are accepted from block ${forkHeight} (version-3 fork).
+      </div>
+    </div>
+  </section>
+
+  <section class="grid">
     <div class="panel">
       <h2>Latest blocks</h2>
       <table>
@@ -351,11 +309,9 @@ ${walletPanel}  <section class="grid">
 (function () {
   "use strict";
 
-  var DECIMALS = ${nativeCoin.decimals};
-  var NATIVE_SYMBOL = ${jsString(nativeCoin.symbol)};
-  var NATIVE_NAME = ${jsString(nativeCoin.name)};
-  var EXPLORER_BASE_PATH = ${jsString(profile.explorerBasePath)};
-${evmScriptVars}  var lastKnownHeight = null;
+  var DECIMALS = 8;
+  var UNIT = 100000000n;
+${EXPLORER_HELPERS}
 
   function short(value, head, tail) {
     if (!value) return "";
@@ -413,7 +369,7 @@ ${evmScriptVars}  var lastKnownHeight = null;
     var items = [
       ["Height", status.height.toLocaleString()],
       ["Difficulty", Number(status.difficulty).toLocaleString()],
-      ["Supply", amount(status.supply) + " " + NATIVE_SYMBOL]
+      ["Supply", amount(status.supply) + " NIGHTOWL"]
     ];
     (status.coins || []).forEach(function (coin) {
       items.push(["Supply " + coin.symbol, amount(coin.supply, coin.decimals) + " " + coin.symbol]);
@@ -471,7 +427,7 @@ ${evmScriptVars}  var lastKnownHeight = null;
     }
     transactions.forEach(function (entry) {
       var row = document.createElement("tr");
-      var symbol = entry.tx.coin || NATIVE_SYMBOL;
+      var symbol = entry.tx.coin || "NIGHTOWL";
       var meta = coins[symbol] || { decimals: DECIMALS };
       linkCell(row, short(entry.hash, 10, 6), "?tx=" + entry.hash, "truncate");
       linkCell(row, short(entry.tx.from, 6, 4), "?address=" + entry.tx.from, "truncate");
@@ -565,7 +521,7 @@ ${evmScriptVars}  var lastKnownHeight = null;
     return "";
   })();
 
-${evmEnabled ? `  function evmRpcUrl() {
+  function evmRpcUrl() {
     return evmRpcUrlFor(rpcBase, window.location);
   }
 
@@ -606,11 +562,12 @@ ${evmEnabled ? `  function evmRpcUrl() {
 
   function chainParams() {
     return {
-      chainId: ${jsString(chainIdHex)},
-      chainName: ${jsString(meta.chainName)},
-      nativeCurrency: { name: ${jsString(nativeCoin.symbol)}, symbol: ${jsString(walletSymbol)}, decimals: 18 },
+      chainId: "0x1e20",
+      chainName: "Lover River Entangle",
+      // Wallets accept 1-6 characters for the symbol; the chain currency keeps the longer NIGHTOWL name.
+      nativeCurrency: { name: "NIGHTOWL", symbol: "NIGHT", decimals: 18 },
       rpcUrls: [evmRpcUrl()],
-      blockExplorerUrls: [window.location.origin + ${jsString(profile.explorerBasePath)}]
+      blockExplorerUrls: [window.location.origin + "/explorer/"]
     };
   }
 
@@ -626,7 +583,7 @@ ${evmEnabled ? `  function evmRpcUrl() {
       });
       var data = await res.json();
       if (data && data.result) {
-        label.textContent = address.slice(0, 6) + "..." + address.slice(-4) + "  " + formatWei(BigInt(data.result)) + " " + NATIVE_SYMBOL;
+        label.textContent = address.slice(0, 6) + "..." + address.slice(-4) + "  " + formatWei(BigInt(data.result)) + " NIGHTOWL";
       }
     } catch (error) {
       label.textContent = address.slice(0, 6) + "..." + address.slice(-4) + "  balance unavailable";
@@ -683,7 +640,7 @@ ${evmEnabled ? `  function evmRpcUrl() {
     var params = chainParams();
     try {
       await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: params.chainId }] });
-      setStatus("Network selected: " + params.chainName + " (" + EXPLORER_EVM_CHAIN_ID + ").", "ok");
+      setStatus("Network selected: " + params.chainName + " (7712).", "ok");
     } catch (error) {
       var code = errorCode(error);
       if (code === 4902) {
@@ -691,7 +648,7 @@ ${evmEnabled ? `  function evmRpcUrl() {
           await window.ethereum.request({ method: "wallet_addEthereumChain", params: [params] });
           // MetaMask can drop this site's account permission after adding a chain (issue #47773).
           reconnectAfterAdd = true;
-          setStatus("Network added: " + params.chainName + " (" + EXPLORER_EVM_CHAIN_ID + ").", "ok");
+          setStatus("Network added: " + params.chainName + " (7712).", "ok");
         } catch (addError) {
           setStatus("Could not add network: " + errorText(addError), "error");
         }
@@ -769,7 +726,7 @@ ${evmEnabled ? `  function evmRpcUrl() {
     var value;
     try {
       to = resolveRecipient(document.getElementById("send-to").value);
-      value = parseAmountToWei(document.getElementById("send-amount").value, NATIVE_SYMBOL);
+      value = parseAmountToWei(document.getElementById("send-amount").value);
     } catch (error) {
       setStatus(errorText(error), "error");
       return;
@@ -846,7 +803,6 @@ ${evmEnabled ? `  function evmRpcUrl() {
       }
     });
   }
-` : ""}
 
   (function () {
     var input = document.getElementById("rpcinput");

@@ -141,7 +141,6 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
 
   const config = defaultConfig();
   config.chainId = profile.chainId;
-  config.nativeCoin = { ...profile.nativeCoin };
   config.evm = { ...config.evm, enabled: false, chainId: profile.evmChainId };
   config.fees = {
     ...config.fees,
@@ -205,7 +204,6 @@ export async function fillWallets(options: FillOptions): Promise<FillResult> {
     const tx = createTransaction(
       { to, amount, fee, nonce: nonceFor(from.address), timestamp: Date.now() },
       from.privateKey,
-      symbol,
     );
     mempool.add(tx, chain.stateView);
   }

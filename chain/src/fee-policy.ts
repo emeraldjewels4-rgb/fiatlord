@@ -1,10 +1,9 @@
 /**
- * Generic fee-policy engine.
+ * Fee-policy helpers shared by the chain, CLI, RPC and peer layers.
  *
- * The NIGHTOWL schedule is one compiled profile. Ember and Tide use the same
- * split policy from block 1, but their own native coin, fee wallet and policy
- * hash inputs. Entangle keeps the exact NIGHTOWL hash bytes from before this
- * file was introduced.
+ * Entangle keeps the compiled NIGHTOWL policy and its exact policy hash. Ember
+ * and Tide pay the native minimum from the first block; their hash includes the
+ * chain identity and native symbol so the two chains can never share blocks.
  */
 
 import type { ChainProfile } from "./chain-profiles.ts";
@@ -12,81 +11,36 @@ import { isValidAddress, sha256Hex } from "./crypto.ts";
 import { canonicalJson } from "./encoding.ts";
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
-import { evmForkHeight } from "./evm-tx.ts";
+import {
+  DEFAULT_SEND_FEE,
+  NIGHTOWL_BLOCK_VERSION,
+  NIGHTOWL_LEGACY_BLOCK_VERSION,
+  blockVersionAt,
+  minimumFeeForDecimals,
+  nightowlFeePolicy,
+  nightowlFeePolicyHash,
+  nightowlFeeSplit,
+  nightowlForkHeight,
+  sendFeeAt,
+} from "./nightowl-fork.ts";
+import type { GenesisCoinAccounts } from "./nightowl-fork.ts";
 import type { SplitFeePolicy } from "./state.ts";
-import type { GenesisCoinAccounts } from "./types.ts";
-import { parseAssetAmount } from "./fees.ts";
-import { formatAmount } from "./units.ts";
 
-export const LEGACY_BLOCK_VERSION = 1;
-export const SPLIT_BLOCK_VERSION = 2;
-export const EVM_BLOCK_VERSION = 3;
-
-/** 0.66 of one native coin, rounded up to the smallest unit. */
-export function minimumFeeForDecimals(decimals: number): bigint {
-  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) {
-    throw new ChainError(`invalid asset decimals ${decimals}`, "bad_amount");
-  }
-  const scale = 10n ** BigInt(decimals);
-  return (66n * scale + 99n) / 100n;
-}
-
-export function minimumFeeForProfile(profile: ChainProfile): bigint {
-  return minimumFeeForDecimals(profile.nativeCoin.decimals);
-}
-
-/** Default fee for `wallet send` or a native fee-wallet burn at one height. */
-export function sendFeeForProfile(
-  profile: ChainProfile,
-  height: number,
-  coinDecimals?: number,
-): bigint {
-  const nativeDecimals = profile.nativeCoin.decimals;
-  if (!Number.isInteger(height) || height < splitStartHeight(profile)) {
-    return parseAssetAmount("0.001", nativeDecimals);
-  }
-  return coinDecimals === undefined
-    ? minimumFeeForProfile(profile)
-    : minimumFeeForDecimals(coinDecimals);
-}
-
-/** A height a test pinned in place of the NIGHTOWL fork height, or null. */
-let nightowlForkOverride: number | null = null;
-
-export function nightowlForkHeight(): number {
-  return nightowlForkOverride ?? 172_800;
-}
-
-export function setNightowlForkHeightForTests(height: number | null): void {
-  if (height !== null && (!Number.isInteger(height) || height < 0)) {
-    throw new ChainError(
-      `a test fork height must be a non-negative integer, got ${height}`,
-      "bad_fork_height",
-    );
-  }
-  nightowlForkOverride = height;
-}
-
-/** First height that uses the split fee policy. */
-export function splitStartHeight(profile: ChainProfile): number {
-  return profile.key === "entangle" ? nightowlForkHeight() : profile.splitStartHeight;
-}
-
-/** Block version required at one height for a profile. */
-export function blockVersionForProfile(profile: ChainProfile, height: number): number {
-  if (!Number.isInteger(height) || height < 1) return LEGACY_BLOCK_VERSION;
-  if (profile.key === "entangle") {
-    if (height >= evmForkHeight()) return EVM_BLOCK_VERSION;
-    return height >= splitStartHeight(profile) ? SPLIT_BLOCK_VERSION : LEGACY_BLOCK_VERSION;
-  }
-  return height >= profile.splitStartHeight ? SPLIT_BLOCK_VERSION : LEGACY_BLOCK_VERSION;
-}
+const MINER_BPS = 0;
+const TREASURY_BPS = 10_000;
+const NEW_CHAIN_POLICY_TAG = "native-fee-split-v1";
 
 function lookupFeeWallet(
   wallets: Readonly<Record<string, string>>,
   symbol: string,
 ): string | undefined {
   return wallets[symbol.toLowerCase()] ?? wallets[symbol.toUpperCase()] ?? wallets[symbol];
+}
+
+function sortedStrings(values: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of Object.keys(values).sort()) out[key] = values[key]!;
+  return out;
 }
 
 function coinPolicyMaps(
@@ -113,76 +67,43 @@ function coinPolicyMaps(
   return { coinMinimumFees, coinFeeWallets };
 }
 
-export function splitFee(
-  fee: bigint,
-  minimum: bigint,
-  options: { coin?: boolean; hasOwnWallet?: boolean; nativeSymbol?: string } = {},
-): { miner: bigint; treasury: bigint; coinWallet: bigint } {
-  if (fee < 0n) {
-    throw new ChainError("a version-2 fee cannot be negative", "bad_amount");
-  }
-  if (fee < minimum) {
-    throw new ChainError(
-      `a version-2 fee of ${formatAmount(fee)} is below the ${formatAmount(minimum)} minimum`,
-      "fee_below_minimum",
-    );
-  }
-  if (!options.coin) {
-    return { miner: 0n, treasury: fee, coinWallet: 0n };
-  }
-  const coinWallet = fee - minimum;
-  if (coinWallet > 0n && options.hasOwnWallet === false) {
-    throw new ChainError(
-      "a coin fee above the minimum needs the coin's own fee wallet in fees.wallets.<coin>",
-      "missing_coin_fee_wallet",
-    );
-  }
-  return { miner: 0n, treasury: minimum, coinWallet };
+/** The first height that uses the split fee policy. */
+export function splitStartHeight(profile: ChainProfile): number {
+  return profile.key === "entangle" ? nightowlForkHeight() : 1;
 }
 
-/** The canonical hash inputs for a split-policy header. */
-export function splitFeePolicyHash(
+/** The block version a header at `height` must carry for this profile. */
+export function blockVersionForProfile(profile: ChainProfile, height: number): number {
+  if (profile.key === "entangle") return blockVersionAt(height);
+  // Ember and Tide start their split-fee block at height 1. EVM stays off.
+  if (!Number.isInteger(height) || height < 1) return NIGHTOWL_LEGACY_BLOCK_VERSION;
+  return NIGHTOWL_BLOCK_VERSION;
+}
+
+/** The smallest native fee for a profile, in native units. */
+export function minimumFeeForProfile(profile: ChainProfile): bigint {
+  return minimumFeeForDecimals(profile.nativeCoin.decimals);
+}
+
+/** The default wallet-send fee at `height`, in native or coin units. */
+export function sendFeeForProfile(
+  profile: ChainProfile,
+  height: number,
+  coinDecimals?: number,
+): bigint {
+  if (profile.key === "entangle") return sendFeeAt(height, coinDecimals);
+  if (height < splitStartHeight(profile)) return DEFAULT_SEND_FEE;
+  return coinDecimals === undefined
+    ? minimumFeeForProfile(profile)
+    : minimumFeeForDecimals(coinDecimals);
+}
+
+function newChainFeePolicyHash(
   profile: ChainProfile,
   treasury: string,
-  coins: readonly GenesisCoinAccounts[] = [],
-  feeWallets: Readonly<Record<string, string>> = {},
+  coins: readonly GenesisCoinAccounts[],
+  feeWallets: Readonly<Record<string, string>>,
 ): string {
-  const { coinMinimumFees, coinFeeWallets } = coinPolicyMaps(coins, feeWallets);
-  const minimums: Record<string, string> = {};
-  for (const key of Object.keys(coinMinimumFees).sort()) {
-    minimums[key] = coinMinimumFees[key]!.toString();
-  }
-  const wallets: Record<string, string> = {};
-  for (const key of Object.keys(coinFeeWallets).sort()) {
-    wallets[key] = coinFeeWallets[key]!;
-  }
-  const payload: Record<string, unknown> = {
-    policy: profile.policyTag,
-    minimumFee: minimumFeeForProfile(profile).toString(),
-    minerBps: 0,
-    treasuryBps: 10_000,
-    treasury,
-    feeAsset: "transfer-coin",
-    feeSplit: profile.feeSplitTag,
-    coinMinimumFees: minimums,
-    coinFeeWallets: wallets,
-  };
-  // Entangle must keep the exact old JSON keys and order. New chains commit to
-  // their chain ID and native symbol too, so one policy hash cannot cross chains.
-  if (profile.includeChainIdentityInPolicyHash) {
-    payload.chainId = profile.chainId;
-    payload.nativeSymbol = profile.nativeCoin.symbol;
-  }
-  return sha256Hex(canonicalJson(payload as unknown as JsonValue));
-}
-
-/** Builds the split policy for a profile. */
-export function feePolicyForProfile(
-  profile: ChainProfile,
-  treasury: string,
-  coins: readonly GenesisCoinAccounts[] = [],
-  feeWallets: Readonly<Record<string, string>> = {},
-): SplitFeePolicy {
   if (!isValidAddress(treasury)) {
     throw new ChainError(
       `the ${profile.nativeCoin.symbol} fee treasury ${JSON.stringify(treasury)} is not a valid address`,
@@ -190,15 +111,69 @@ export function feePolicyForProfile(
     );
   }
   const { coinMinimumFees, coinFeeWallets } = coinPolicyMaps(coins, feeWallets);
+  const minimums: Record<string, string> = {};
+  for (const key of Object.keys(coinMinimumFees).sort()) {
+    minimums[key] = coinMinimumFees[key]!.toString();
+  }
+  const hashInput: JsonValue = {
+    policy: NEW_CHAIN_POLICY_TAG,
+    chainId: profile.chainId,
+    nativeSymbol: profile.nativeCoin.symbol,
+    minimumFee: minimumFeeForProfile(profile).toString(),
+    minerBps: MINER_BPS,
+    treasuryBps: TREASURY_BPS,
+    treasury,
+    feeAsset: "transfer-coin",
+    feeSplit: "native-fee-to-native-wallet",
+    coinMinimumFees: minimums,
+    coinFeeWallets: sortedStrings(coinFeeWallets),
+  };
+  return sha256Hex(canonicalJson(hashInput));
+}
+
+/** The canonical split-policy hash for a profile and block height. */
+export function feePolicyHashForProfile(
+  profile: ChainProfile,
+  treasury: string,
+  coins: readonly GenesisCoinAccounts[] = [],
+  feeWallets: Readonly<Record<string, string>> = {},
+): string {
+  if (profile.key === "entangle") {
+    return nightowlFeePolicyHash(treasury, coins, feeWallets);
+  }
+  return newChainFeePolicyHash(profile, treasury, coins, feeWallets);
+}
+
+/** The compiled split fee policy for a profile. */
+export function feePolicyForProfile(
+  profile: ChainProfile,
+  treasury: string,
+  coins: readonly GenesisCoinAccounts[] = [],
+  feeWallets: Readonly<Record<string, string>> = {},
+): SplitFeePolicy {
+  if (profile.key === "entangle") {
+    return nightowlFeePolicy(treasury, coins, feeWallets);
+  }
+  const policyHash = newChainFeePolicyHash(profile, treasury, coins, feeWallets);
+  const { coinMinimumFees, coinFeeWallets } = coinPolicyMaps(coins, feeWallets);
   return {
     mode: "split",
     nativeSymbol: profile.nativeCoin.symbol,
     minimumFee: minimumFeeForProfile(profile),
-    minerBps: 0,
-    treasuryBps: 10_000,
+    minerBps: MINER_BPS,
+    treasuryBps: TREASURY_BPS,
     treasury,
     coinMinimumFees,
     coinFeeWallets,
-    policyHash: splitFeePolicyHash(profile, treasury, coins, feeWallets),
+    policyHash,
   };
+}
+
+/** Splits a split-policy fee the same way `State.executeSplit` does. */
+export function splitFee(
+  fee: bigint,
+  minimum: bigint,
+  options: { coin?: boolean; hasOwnWallet?: boolean } = {},
+): ReturnType<typeof nightowlFeeSplit> {
+  return nightowlFeeSplit(fee, minimum, options);
 }

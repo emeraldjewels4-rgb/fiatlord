@@ -1,7 +1,7 @@
 # NIGHTOWL launch notes
 
 - Chain id: `loveriver-entangle-1`
-- Genesis hash: `00000068fa191006eb7d83d2c3076bb74d261958737a1f6bb73a4e6b352ebb4a`
+- Genesis hash: `0000014a08bee4bd20aaf5cfe7691ad8318418e5ea2a7d63fa0e5ac32c020ce7`
 - Seed peer: `93.127.143.110:8443` (alternate `93.127.143.110:20100`). Both ports reach the same seed node.
 - Miner address: `flVKtZaNsNpP6KYb2p1t5gd8brAwocRguTzY` (from `/api/mining`).
 - Block time: 15 seconds

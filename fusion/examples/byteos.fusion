@@ -156,6 +156,18 @@ def is_uint(text) {
     return 1
 }
 
+def parse_uint(text) {
+    let value = 0
+    let i = 0
+    let n = len(text)
+    while i < n {
+        let ch = slice(text, i, i + 1)
+        value = value * 10 + find_char_from("0123456789", ch, 0)
+        i = i + 1
+    }
+    return value
+}
+
 # ---------------- path helpers ----------------
 
 def norm(path) {
@@ -471,7 +483,7 @@ def kill_pid(pid) {
         i = j
         let us1 = find_char_from(rec, "\u001f", 0)
         let pid_str = slice(rec, 0, us1)
-        let pid_val = int(pid_str)
+        let pid_val = parse_uint(pid_str)
         if pid_val == pid {
             found = 1
             let us2 = find_char_from(rec, "\u001f", us1 + 1)
@@ -707,7 +719,7 @@ def load_state(data) {
     cwd = new_cwd
     user = new_user
     hostname = new_hostname
-    next_pid = int(pid_text)
+    next_pid = parse_uint(pid_text)
     procs = new_procs
     env_os = new_env
     return 1
@@ -985,7 +997,7 @@ def run_command(line) {
             print("kill: invalid pid '" + pid_tok + "'")
             return
         }
-        let pid = int(pid_tok)
+        let pid = parse_uint(pid_tok)
         if pid == 0 {
             print("kill: (0) - Operation not permitted")
             return

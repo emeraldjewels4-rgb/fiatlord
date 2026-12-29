@@ -1,30 +1,7 @@
 /** Wire and storage types. Everything here is JSON-safe so it can be hashed or sent over P2P. */
 
-/** The original chain's native coin symbol, kept for old tests and imports. */
+/** The chain's native coin. Transactions without `coin` move NIGHTOWL. */
 export const NATIVE_SYMBOL = "NIGHTOWL";
-
-/** Native coin metadata. `Tx.coin` stays absent when this coin moves. */
-export interface NativeCoinConfig {
-  name: string;
-  /** Upper-case symbol, for example "NIGHTOWL" or "EMBR". */
-  symbol: string;
-  decimals: number;
-}
-
-export const DEFAULT_NATIVE_COIN: NativeCoinConfig = {
-  name: "NightOwl",
-  symbol: NATIVE_SYMBOL,
-  decimals: 8,
-};
-
-/** A genesis coin and the accounts that receive its genesis allocation. */
-export interface GenesisCoinAccounts {
-  symbol: string;
-  /** Display decimals; used to derive this coin's minimum fee. */
-  decimals?: number;
-  allocations: readonly { address: string }[];
-}
-
 /** Coin symbols are upper-case letters and digits, 2 to 12 characters. */
 export const COIN_SYMBOL_PATTERN = /^[A-Z0-9]{2,12}$/;
 
@@ -42,6 +19,7 @@ export interface Tx {
   memo?: string;
   /** Genesis coin symbol, e.g. "ZPC". Absent means the native NIGHTOWL coin. */
   coin?: string;
+  bridge?: "mint" | "burn";
   /**
    * Signature scheme. Absent means ed25519 (unchanged from earlier versions).
    * "secp256k1" lets an EVM-style owner sign with its 0x key (personal_sign).

@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 #
-# Deploy a committed branch to an existing Loveriver Entangle VPS over SSH.
+# Deploy a committed branch to an existing Loveriver VPS over SSH.
 # Run this on your workstation, from anywhere inside the repository:
 #
 #   ./chain/deploy/deploy-remote.sh root@203.0.113.10
+#   ./chain/deploy/deploy-remote.sh --profile ember root@203.0.113.10
+#
+# The selected profile is updated over SSH through its own bootstrap. Ember
+# and Tide use only their own paths, units and service. Entangle is untouched.
 #
 # The branch is pushed to origin first, so the server can pull it. Then the
 # local bootstrap is streamed over SSH in update-only mode: it fetches the
@@ -21,14 +25,14 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Deploy a committed branch to an existing Loveriver Entangle VPS over SSH.
+Deploy a committed branch to an existing Loveriver VPS over SSH.
 
 Usage:
   deploy-remote.sh [options] <user@host>
 
 Options:
   --branch NAME       Branch to deploy (default: the checked-out branch)
-  --profile NAME      Chain profile (default: entangle; only entangle is supported)
+  --profile NAME      Chain profile: entangle, ember or tide (default: entangle)
   --identity FILE     SSH private key (or use ssh-agent/ssh config)
   --port PORT         SSH port
   --ssh-option OPT    Extra ssh -o option; repeat for more than one
@@ -37,10 +41,11 @@ Options:
   --dry-run           Print the remote command without pushing or connecting
   -h, --help          Show this help
 
-The server must already have been installed with bootstrap-vps.sh using its
-standard paths (or custom units that match those paths). This script only
-updates an existing install; commit your changes first. The update also
-reinstalls and re-enables the monthly fee-wallet burn timer.
+The server must already have been installed with bootstrap-vps.sh using the
+selected profile's standard paths (or custom units that match those paths). This
+script only updates an existing install; commit your changes first. The update
+reinstalls and re-enables the selected profile's monthly fee-wallet burn timer.
+A failed update restores only that profile's checkout, units and service.
 EOF
 }
 
@@ -54,7 +59,7 @@ BOOTSTRAP_PATH="chain/deploy/bootstrap-vps.sh"
 BOOTSTRAP_CONTENT=""
 
 BRANCH=""
-PROFILE="entangle"
+PROFILE="${PROFILE:-entangle}"
 HOST=""
 SSH_IDENTITY=""
 SSH_PORT=""
@@ -127,11 +132,8 @@ done
 [[ -n "${HOST}" ]] || { usage >&2; exit 2; }
 [[ "${HOST}" != -* ]] || die "host must be user@hostname, not an option"
 case "${PROFILE}" in
-  entangle) ;;
-  ember|tide)
-    die "deploy-remote.sh supports only the Entangle profile; render ${PROFILE} without changing anything: bash chain/deploy/render-profile.sh --profile ${PROFILE} --dry-run"
-    ;;
-  *) die "unknown profile ${PROFILE}; choose entangle, ember or tide" ;;
+  entangle|ember|tide) ;;
+  *) die "unknown profile ${PROFILE} (expected entangle, ember or tide)" ;;
 esac
 
 git -C "${ROOT}" remote get-url origin >/dev/null 2>&1 \
@@ -188,14 +190,14 @@ if ((${#SSH_OPTIONS[@]} > 0)); then
 fi
 
 quote() { printf '%q' "$1"; }
-REMOTE_ENV="UPDATE_ONLY=1 BRANCH=$(quote "${BRANCH}") EXPECTED_COMMIT=$(quote "${COMMIT}") PROFILE=$(quote "${PROFILE}")"
+REMOTE_ENV="UPDATE_ONLY=1 PROFILE=$(quote "${PROFILE}") BRANCH=$(quote "${BRANCH}") EXPECTED_COMMIT=$(quote "${COMMIT}")"
 REMOTE_COMMAND="env ${REMOTE_ENV} bash -s"
 if [[ "${NO_SUDO}" == "0" ]]; then
   REMOTE_COMMAND="sudo ${REMOTE_COMMAND}"
 fi
 
 if [[ "${DRY_RUN}" == "1" ]]; then
-  log "dry run: no push and no SSH connection"
+  log "dry run: profile ${PROFILE}; no push and no SSH connection"
   if [[ "${PUSH}" == "1" ]]; then
     printf '  git push origin %s\n' "${BRANCH}"
   else

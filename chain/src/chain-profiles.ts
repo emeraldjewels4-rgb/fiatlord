@@ -1,169 +1,180 @@
 /**
  * Compiled chain profiles.
  *
- * A profile is the consensus identity of one chain: its native coin and its
- * fee/block schedule. The profile follows the chain ID. Old unit tests that
- * use a test chain ID still resolve by their native coin, while the config
- * loader rejects unknown production chain IDs.
+ * Entangle keeps the existing NIGHTOWL rules. Ember and Tide have their own
+ * identity and deployment metadata. The ZPC draft chain is an Entangle-derived
+ * chain: it uses the NIGHTOWL native coin and the compiled fee fork at 172,800.
  */
 
+import type { ChainConfig } from "./config.ts";
 import { ChainError } from "./errors.ts";
-import type { NativeCoinConfig } from "./types.ts";
-import { DEFAULT_NATIVE_COIN } from "./types.ts";
 
 export type ChainProfileKey = "entangle" | "ember" | "tide";
-export type FeeRule = "entangle-legacy-then-split" | "native-split-from-block-1";
 
 export interface ChainProfile {
   key: ChainProfileKey;
   chainId: string;
-  nativeCoin: NativeCoinConfig;
-  feeRule: FeeRule;
-  /** First block that uses the split fee policy. */
-  splitStartHeight: number;
-  /** First block that allows EVM transfers; null means EVM stays off. */
-  evmStartHeight: number | null;
-  maxBlockVersion: number;
-  /** Reserved EVM chain ID for this profile; it must not change. */
+  nativeCoin: {
+    name: string;
+    symbol: string;
+    decimals: number;
+  };
   evmChainId: number;
   explorerBasePath: string;
-  policyTag: string;
-  feeSplitTag: string;
-  includeChainIdentityInPolicyHash: boolean;
+  serviceUser: string;
+  installDir: string;
+  dataDir: string;
+  feeDir: string;
+  envFile: string;
+  backupDir: string;
+  minerKey: string;
+  configFile: string;
+  redisPrefix: string;
+  nodeUnit: string;
+  feeUnit: string;
+  feeTimer: string;
+  p2pPort: number;
+  rpcPort: number;
+  evmPort: number;
 }
 
-export const NIGHTOWL_NATIVE_COIN: NativeCoinConfig = { ...DEFAULT_NATIVE_COIN };
-
-export const ENTANGLE_PROFILE: ChainProfile = {
+const ENTANGLE: ChainProfile = {
   key: "entangle",
   chainId: "loveriver-entangle-1",
-  nativeCoin: { ...NIGHTOWL_NATIVE_COIN },
-  feeRule: "entangle-legacy-then-split",
-  splitStartHeight: 172_800,
-  evmStartHeight: 345_600,
-  maxBlockVersion: 3,
+  nativeCoin: { name: "NightOwl", symbol: "NIGHTOWL", decimals: 8 },
   evmChainId: 7712,
   explorerBasePath: "/",
-  policyTag: "nightowl-fee-split-v3",
-  feeSplitTag: "minimum-to-nightowl-excess-to-coin-wallet",
-  includeChainIdentityInPolicyHash: false,
+  serviceUser: "loveriver-entangle",
+  installDir: "/opt/loveriver-entangle",
+  dataDir: "/var/lib/loveriver-entangle",
+  feeDir: "/var/lib/loveriver-entangle/fee-wallets",
+  envFile: "/etc/loveriver-entangle.env",
+  backupDir: "/var/backups/loveriver-entangle",
+  minerKey: "/etc/loveriver-entangle/miner.json",
+  configFile: "chain/chain.config.json",
+  redisPrefix: "loveriver:ratelimit",
+  nodeUnit: "loveriver-entangle.service",
+  feeUnit: "loveriver-entangle-fee-burn.service",
+  feeTimer: "loveriver-entangle-fee-burn.timer",
+  p2pPort: 20100,
+  rpcPort: 8545,
+  evmPort: 8546,
 };
 
-export const EMBER_PROFILE: ChainProfile = {
+const EMBER: ChainProfile = {
   key: "ember",
   chainId: "loveriver-ember-1",
   nativeCoin: { name: "Ember", symbol: "EMBR", decimals: 8 },
-  feeRule: "native-split-from-block-1",
-  splitStartHeight: 1,
-  evmStartHeight: null,
-  maxBlockVersion: 2,
   evmChainId: 7713,
   explorerBasePath: "/ember/",
-  policyTag: "native-fee-split-v1",
-  feeSplitTag: "native-fee-to-native-wallet",
-  includeChainIdentityInPolicyHash: true,
+  serviceUser: "loveriver-ember",
+  installDir: "/opt/loveriver-ember",
+  dataDir: "/var/lib/loveriver-ember",
+  feeDir: "/var/lib/loveriver-ember/fee-wallets",
+  envFile: "/etc/loveriver-ember.env",
+  backupDir: "/var/backups/loveriver-ember",
+  minerKey: "/etc/loveriver-ember/miner.json",
+  configFile: "chain/ember.config.json",
+  redisPrefix: "loveriver:ratelimit:ember",
+  nodeUnit: "loveriver-ember.service",
+  feeUnit: "loveriver-ember-fee-burn.service",
+  feeTimer: "loveriver-ember-fee-burn.timer",
+  p2pPort: 20110,
+  rpcPort: 8555,
+  evmPort: 8556,
 };
 
-export const TIDE_PROFILE: ChainProfile = {
+const TIDE: ChainProfile = {
   key: "tide",
   chainId: "loveriver-tide-1",
   nativeCoin: { name: "Tide", symbol: "TIDE", decimals: 8 },
-  feeRule: "native-split-from-block-1",
-  splitStartHeight: 1,
-  evmStartHeight: null,
-  maxBlockVersion: 2,
   evmChainId: 7714,
   explorerBasePath: "/tide/",
-  policyTag: "native-fee-split-v1",
-  feeSplitTag: "native-fee-to-native-wallet",
-  includeChainIdentityInPolicyHash: true,
+  serviceUser: "loveriver-tide",
+  installDir: "/opt/loveriver-tide",
+  dataDir: "/var/lib/loveriver-tide",
+  feeDir: "/var/lib/loveriver-tide/fee-wallets",
+  envFile: "/etc/loveriver-tide.env",
+  backupDir: "/var/backups/loveriver-tide",
+  minerKey: "/etc/loveriver-tide/miner.json",
+  configFile: "chain/tide.config.json",
+  redisPrefix: "loveriver:ratelimit:tide",
+  nodeUnit: "loveriver-tide.service",
+  feeUnit: "loveriver-tide-fee-burn.service",
+  feeTimer: "loveriver-tide-fee-burn.timer",
+  p2pPort: 20120,
+  rpcPort: 8565,
+  evmPort: 8566,
+};
+
+const ZPC_DRAFT: ChainProfile = {
+  ...ENTANGLE,
+  chainId: "loveriver-entangle-zpc-1",
+  evmChainId: 7715,
+  serviceUser: "loveriver-zpc-draft",
+  installDir: "/opt/loveriver-zpc-draft",
+  dataDir: "/var/lib/loveriver-zpc-draft",
+  feeDir: "/var/lib/loveriver-zpc-draft/fee-wallets",
+  envFile: "/etc/loveriver-zpc-draft.env",
+  backupDir: "/var/backups/loveriver-zpc-draft",
+  minerKey: "/etc/loveriver-zpc-draft/miner.json",
+  configFile: "chain/zpc-draft.config.json",
+  redisPrefix: "loveriver:ratelimit:zpc-draft",
+  nodeUnit: "loveriver-zpc-draft.service",
+  feeUnit: "loveriver-zpc-draft-fee-burn.service",
+  feeTimer: "loveriver-zpc-draft-fee-burn.timer",
+  p2pPort: 20130,
+  rpcPort: 8575,
+  evmPort: 8576,
+};
+
+const PROFILES_BY_KEY: Readonly<Record<ChainProfileKey, ChainProfile>> = {
+  entangle: ENTANGLE,
+  ember: EMBER,
+  tide: TIDE,
 };
 
 export const CHAIN_PROFILES: Readonly<Record<string, ChainProfile>> = {
-  [ENTANGLE_PROFILE.chainId]: ENTANGLE_PROFILE,
-  [EMBER_PROFILE.chainId]: EMBER_PROFILE,
-  [TIDE_PROFILE.chainId]: TIDE_PROFILE,
+  "loveriver-entangle-1": ENTANGLE,
+  "loveriver-ember-1": EMBER,
+  "loveriver-tide-1": TIDE,
+  "loveriver-entangle-zpc-1": ZPC_DRAFT,
 };
 
-const TEST_CHAIN_PATTERN = /^loveriver-(entangle|ember|tide)-test-[a-z0-9-]+$/;
-/** Local wallet-generation tests use this legacy Entangle-compatible chain ID. */
-const LEGACY_LOCAL_CHAIN_PATTERN = /^drughub-local-\d+$/;
-
-interface ProfileConfig {
-  chainId: string;
-  nativeCoin?: NativeCoinConfig;
-}
-
-function selectedNativeCoin(config: ProfileConfig): NativeCoinConfig {
-  return config.nativeCoin ?? NIGHTOWL_NATIVE_COIN;
-}
-
-/** Returns the compiled profile for a known or test chain ID, or null. */
-export function chainProfile(chainId: string): ChainProfile | null {
-  if (Object.hasOwn(CHAIN_PROFILES, chainId)) return CHAIN_PROFILES[chainId]!;
-  const match = TEST_CHAIN_PATTERN.exec(chainId);
-  if (match) {
-    const key = match[1] as ChainProfileKey;
-    if (key === "entangle") return ENTANGLE_PROFILE;
-    if (key === "ember") return EMBER_PROFILE;
-    if (key === "tide") return TIDE_PROFILE;
+/** Looks up a compiled profile by its key or chain ID. */
+export function chainProfile(idOrKey: string): ChainProfile | undefined {
+  if (Object.hasOwn(PROFILES_BY_KEY, idOrKey)) {
+    return PROFILES_BY_KEY[idOrKey as ChainProfileKey];
   }
-  if (LEGACY_LOCAL_CHAIN_PATTERN.test(chainId)) return ENTANGLE_PROFILE;
-  return null;
+  return Object.hasOwn(CHAIN_PROFILES, idOrKey) ? CHAIN_PROFILES[idOrKey] : undefined;
 }
 
-/** Throws when a loaded config uses an unknown chain ID. */
-export function requireChainProfile(chainId: string): ChainProfile {
-  const profile = chainProfile(chainId);
-  if (!profile) {
-    throw new ChainError(`unknown chain ID ${JSON.stringify(chainId)}`, "config_invalid");
-  }
-  return profile;
-}
+// Local test, rehearsal and wallet scripts run throwaway chains with these IDs.
+// They keep the default NIGHTOWL rules. Every other unknown chain ID fails closed.
+const LOCAL_FALLBACK_CHAIN_IDS = new Set(["drughub-local-1"]);
 
-/** Checks the native coin against the chain profile without changing the coin. */
-export function profileForNativeCoin(profile: ChainProfile, nativeCoin: NativeCoinConfig): ChainProfile {
-  const expected = profile.nativeCoin;
-  if (
-    nativeCoin.symbol !== expected.symbol ||
-    nativeCoin.decimals !== expected.decimals ||
-    nativeCoin.name !== expected.name
-  ) {
-    throw new ChainError(
-      `chain ${profile.chainId} needs native coin ${expected.name} (${expected.symbol}) with ${expected.decimals} decimals`,
-      "config_invalid",
-    );
-  }
-  return profile;
+function usesLocalEntangleFallback(chainId: string): boolean {
+  return (
+    LOCAL_FALLBACK_CHAIN_IDS.has(chainId) ||
+    /^loveriver-entangle-test-[a-z0-9-]+$/.test(chainId) ||
+    /^loveriver-entangle-rehearsal-[a-z0-9-]+$/.test(chainId)
+  );
 }
 
 /**
- * Strict profile resolution for loaded configs. Unknown chain IDs fail closed.
- * Test chain IDs resolve to the matching compiled profile.
+ * Resolves the profile for a loaded chain config. Known profiles use their own
+ * compiled rules. Local test and wallet-script chain IDs use the Entangle
+ * fallback. Any other chain ID, including a mistyped loveriver-* ID, fails.
  */
-export function resolveLoadedProfile(config: ProfileConfig): ChainProfile {
-  const profile = requireChainProfile(config.chainId);
-  return profileForNativeCoin(profile, selectedNativeCoin(config));
-}
-
-/**
- * Runtime profile resolution. Known and test chain IDs use the strict rule.
- * Older unit tests that build a config directly with a custom chain ID still
- * resolve by native coin, so no consensus rule silently changes for them.
- */
-export function resolveChainProfile(config: ProfileConfig): ChainProfile {
-  const known = chainProfile(config.chainId);
-  const nativeCoin = selectedNativeCoin(config);
-  if (known) return profileForNativeCoin(known, nativeCoin);
-  for (const profile of [ENTANGLE_PROFILE, EMBER_PROFILE, TIDE_PROFILE]) {
-    const expected = profile.nativeCoin;
-    if (
-      nativeCoin.symbol === expected.symbol &&
-      nativeCoin.decimals === expected.decimals &&
-      nativeCoin.name === expected.name
-    ) {
-      return profile;
-    }
+export function resolveChainProfile(config: ChainConfig): ChainProfile {
+  const exact = CHAIN_PROFILES[config.chainId];
+  if (exact) return exact;
+  if (usesLocalEntangleFallback(config.chainId)) {
+    return { ...ENTANGLE, chainId: config.chainId, evmChainId: config.evm.chainId };
   }
-  throw new ChainError(`unknown chain ID ${JSON.stringify(config.chainId)}`, "config_invalid");
+  throw new ChainError(
+    `chain id ${JSON.stringify(config.chainId)} has no compiled chain profile; ` +
+      "known chain IDs are loveriver-entangle-1, loveriver-ember-1, loveriver-tide-1 and loveriver-entangle-zpc-1",
+    "unsupported_chain",
+  );
 }

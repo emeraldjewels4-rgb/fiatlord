@@ -1,48 +1,196 @@
 #!/usr/bin/env bash
 #
-# Turn a fresh Debian 12 (or Ubuntu 22.04/24.04) VPS into a Loveriver Entangle node.
+# Turn a fresh Debian 12 (or Ubuntu 22.04/24.04) VPS into a Loveriver node.
+# The default profile is Entangle. Ember and Tide use their own users, paths,
+# ports and units, and never change the live Entangle install.
 #
-#   sudo REPO_URL=https://github.com/you/loveriver-entangle.git \
-#        PEERS=203.0.113.10:20100 \
+#   sudo PROFILE=ember REPO_URL=https://github.com/you/fiatlord.git \
+#        PEERS=203.0.113.10:20110 \
 #        bash chain/deploy/bootstrap-vps.sh
 #
 # Safe to re-run: the wallet, env file and data directory are only created when
 # missing, and code is fast-forwarded to the branch. Options, all optional:
 #
+#   PROFILE    entangle, ember or tide       (default: entangle)
 #   REPO_URL   git remote to clone            (default: this repository)
 #   BRANCH     branch to run                  (default: main)
-#   NODE_USER  unprivileged service account   (default: loveriver-entangle)
-#   INSTALL_DIR checkout                      (default: /opt/loveriver-entangle)
-#   DATA_DIR   chain data                     (default: /var/lib/loveriver-entangle)
+#   NODE_USER  unprivileged service account   (profile default)
+#   INSTALL_DIR checkout                      (profile default)
+#   DATA_DIR   chain data                     (profile default)
 #   FEE_DIR    fee-wallet keys                (default: $DATA_DIR/fee-wallets)
-#   P2P_PORT   peer port                      (default: 20100)
-#   RPC_PORT   API port                       (default: 8545)
-#   MINER      1 to mine, 0 to follow only    (default: 1)
+#   P2P_PORT   peer port                      (profile default)
+#   RPC_PORT   API port                       (profile default)
+#   MINER      1 to mine, 0 to follow only    (1 for Entangle, 0 for Ember/Tide)
 #   PEERS      comma-separated host:port list (default: none)
 #   EXPOSE_RPC 1 to open the API in ufw       (default: 0, loopback only)
-#   FUSION_BIN runner for Fusion scripts      (default: /usr/local/bin/loveriver-fusion)
+#   FUSION_BIN runner for Fusion scripts      (profile default)
+#   SNAPSHOT_DIR verified snapshot to restore (default: none)
+#   SNAPSHOT_FORCE 1 to replace existing data (default: 0)
+#
+# Use --profile NAME to set the profile instead of the PROFILE variable.
+# Use --dry-run to print the plan without changing anything.
 #
 # For a code-only update of an existing install (used by deploy-remote.sh):
 #
-#   UPDATE_ONLY=1 BRANCH=... EXPECTED_COMMIT=... \
+#   UPDATE_ONLY=1 PROFILE=ember BRANCH=... EXPECTED_COMMIT=... \
 #     sudo bash chain/deploy/bootstrap-vps.sh
 #
 # UPDATE_ONLY skips OS package installation, user/data/wallet setup, firewall
 # changes and rewriting existing env values, so custom ports and peers survive.
-# It still refreshes the units and chain dependencies, and moves legacy
-# checkout-local fee wallets into the data directory before the timer runs.
-# EXPECTED_COMMIT makes the checkout fail closed if origin moved.
+# It still refreshes the selected profile's units and chain dependencies, and
+# moves legacy checkout-local fee wallets into the data directory before the
+# timer runs. EXPECTED_COMMIT makes the checkout fail closed if origin moved.
+# A failed update restores only that profile's checkout, units and service.
+#
+# Ember and Tide require an existing miner key before a full install. The
+# script never creates a miner key for them. The other wallets are created by
+# the operator from the launch plan before genesis.
+#
+# For a new Ember or Tide follower, create a snapshot on a synced node, copy
+# the snapshot directory to the new server, and run the same full install with
+# SNAPSHOT_DIR=/path/to/snapshot. The snapshot is verified against this
+# profile's config before restore, so a wrong chain or genesis is refused.
 
 set -euo pipefail
 
 PROFILE="${PROFILE:-entangle}"
+DRY_RUN="${DRY_RUN:-0}"
+
+log() { printf '\n==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: bootstrap-vps.sh [--profile entangle|ember|tide] [--dry-run]
+
+Environment options:
+  PROFILE          entangle, ember or tide (default: entangle)
+  REPO_URL         git remote to clone
+  BRANCH           branch to run (default: main)
+  UPDATE_ONLY      1 for a code-only update of an existing install
+  EXPECTED_COMMIT  required commit for an update
+  PEERS            comma-separated host:port list
+  MINER            1 to mine, 0 to follow only
+  EXPOSE_RPC       1 to open the API in ufw (default: 0)
+  SNAPSHOT_DIR     snapshot directory to restore before first start
+  SNAPSHOT_FORCE   1 to replace existing chain data (default: 0)
+  --dry-run        print profile paths and units without changing anything
+EOF
+}
+
+while (($#)); do
+  case "$1" in
+    --profile)
+      [[ $# -ge 2 && -n "$2" ]] || { usage >&2; exit 2; }
+      PROFILE="$2"
+      shift 2
+      ;;
+    --profile=*)
+      PROFILE="${1#*=}"
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'error: unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+load_profile() {
+  case "${PROFILE}" in
+    entangle)
+      PROFILE_LABEL="Entangle"
+      PROFILE_CHAIN_ID="loveriver-entangle-1"
+      PROFILE_NATIVE_SYMBOL="NIGHTOWL"
+      PROFILE_CONFIG_NAME="chain.config.json"
+      PROFILE_SERVICE_USER="loveriver-entangle"
+      PROFILE_INSTALL_DIR="/opt/loveriver-entangle"
+      PROFILE_DATA_DIR="/var/lib/loveriver-entangle"
+      PROFILE_FEE_DIR="/var/lib/loveriver-entangle/fee-wallets"
+      PROFILE_CONF_DIR="/etc/loveriver-entangle"
+      PROFILE_ENV_FILE="/etc/loveriver-entangle.env"
+      PROFILE_P2P_PORT="20100"
+      PROFILE_RPC_PORT="8545"
+      PROFILE_EVM_PORT="8546"
+      PROFILE_EVM_CHAIN_ID="7712"
+      PROFILE_MINER="1"
+      PROFILE_REDIS_PREFIX="loveriver:ratelimit"
+      PROFILE_NODE_UNIT="loveriver-entangle.service"
+      PROFILE_FEE_UNIT="loveriver-entangle-fee-burn.service"
+      PROFILE_FEE_TIMER="loveriver-entangle-fee-burn.timer"
+      PROFILE_FUSION_BIN="/usr/local/bin/loveriver-fusion"
+      PROFILE_MAY_GENERATE_MINER_KEY=1
+      ;;
+    ember)
+      PROFILE_LABEL="Ember"
+      PROFILE_CHAIN_ID="loveriver-ember-1"
+      PROFILE_NATIVE_SYMBOL="EMBR"
+      PROFILE_CONFIG_NAME="ember.config.json"
+      PROFILE_SERVICE_USER="loveriver-ember"
+      PROFILE_INSTALL_DIR="/opt/loveriver-ember"
+      PROFILE_DATA_DIR="/var/lib/loveriver-ember"
+      PROFILE_FEE_DIR="/var/lib/loveriver-ember/fee-wallets"
+      PROFILE_CONF_DIR="/etc/loveriver-ember"
+      PROFILE_ENV_FILE="/etc/loveriver-ember.env"
+      PROFILE_P2P_PORT="20110"
+      PROFILE_RPC_PORT="8555"
+      PROFILE_EVM_PORT="8556"
+      PROFILE_EVM_CHAIN_ID="7713"
+      PROFILE_MINER="0"
+      PROFILE_REDIS_PREFIX="loveriver:ratelimit:ember"
+      PROFILE_NODE_UNIT="loveriver-ember.service"
+      PROFILE_FEE_UNIT="loveriver-ember-fee-burn.service"
+      PROFILE_FEE_TIMER="loveriver-ember-fee-burn.timer"
+      PROFILE_FUSION_BIN="/usr/local/bin/loveriver-ember-fusion"
+      PROFILE_MAY_GENERATE_MINER_KEY=0
+      ;;
+    tide)
+      PROFILE_LABEL="Tide"
+      PROFILE_CHAIN_ID="loveriver-tide-1"
+      PROFILE_NATIVE_SYMBOL="TIDE"
+      PROFILE_CONFIG_NAME="tide.config.json"
+      PROFILE_SERVICE_USER="loveriver-tide"
+      PROFILE_INSTALL_DIR="/opt/loveriver-tide"
+      PROFILE_DATA_DIR="/var/lib/loveriver-tide"
+      PROFILE_FEE_DIR="/var/lib/loveriver-tide/fee-wallets"
+      PROFILE_CONF_DIR="/etc/loveriver-tide"
+      PROFILE_ENV_FILE="/etc/loveriver-tide.env"
+      PROFILE_P2P_PORT="20120"
+      PROFILE_RPC_PORT="8565"
+      PROFILE_EVM_PORT="8566"
+      PROFILE_EVM_CHAIN_ID="7714"
+      PROFILE_MINER="0"
+      PROFILE_REDIS_PREFIX="loveriver:ratelimit:tide"
+      PROFILE_NODE_UNIT="loveriver-tide.service"
+      PROFILE_FEE_UNIT="loveriver-tide-fee-burn.service"
+      PROFILE_FEE_TIMER="loveriver-tide-fee-burn.timer"
+      PROFILE_FUSION_BIN="/usr/local/bin/loveriver-tide-fusion"
+      PROFILE_MAY_GENERATE_MINER_KEY=0
+      ;;
+    *)
+      die "unknown profile ${PROFILE} (expected entangle, ember or tide)"
+      ;;
+  esac
+}
+
+load_profile
+
 REPO_URL="${REPO_URL:-https://github.com/emeraldjewels4-rgb/fiatlord.git}"
 BRANCH="${BRANCH:-main}"
-NODE_USER="${NODE_USER:-loveriver-entangle}"
-INSTALL_DIR="${INSTALL_DIR:-/opt/loveriver-entangle}"
-DATA_DIR="${DATA_DIR:-/var/lib/loveriver-entangle}"
+NODE_USER="${NODE_USER:-${PROFILE_SERVICE_USER}}"
+INSTALL_DIR="${INSTALL_DIR:-${PROFILE_INSTALL_DIR}}"
+DATA_DIR="${DATA_DIR:-${PROFILE_DATA_DIR}}"
 FEE_DIR="${FEE_DIR:-${DATA_DIR}/fee-wallets}"
-CONF_DIR="${CONF_DIR:-/etc/loveriver-entangle}"
+CONF_DIR="${CONF_DIR:-${PROFILE_CONF_DIR}}"
 # Resolve a relative fee directory the same way the CLI does: from the chain
 # checkout, which is the timer's working directory.
 case "${FEE_DIR}" in
@@ -52,32 +200,87 @@ esac
 # Older installs created fee wallets beside the checkout, before the timer and
 # its data-directory default existed.
 LEGACY_FEE_DIR="${INSTALL_DIR}/chain/fee-wallets"
-ENV_FILE="${ENV_FILE:-/etc/loveriver-entangle.env}"
-P2P_PORT="${P2P_PORT:-20100}"
-RPC_PORT="${RPC_PORT:-8545}"
-MINER="${MINER:-1}"
+ENV_FILE="${ENV_FILE:-${PROFILE_ENV_FILE}}"
+P2P_PORT="${P2P_PORT:-${PROFILE_P2P_PORT}}"
+RPC_PORT="${RPC_PORT:-${PROFILE_RPC_PORT}}"
+MINER="${MINER:-${PROFILE_MINER}}"
 PEERS="${PEERS:-}"
 EXPOSE_RPC="${EXPOSE_RPC:-0}"
-FUSION_BIN="${FUSION_BIN:-/usr/local/bin/loveriver-fusion}"
+FUSION_BIN="${FUSION_BIN:-${PROFILE_FUSION_BIN}}"
 UPDATE_ONLY="${UPDATE_ONLY:-0}"
 EXPECTED_COMMIT="${EXPECTED_COMMIT:-}"
+SNAPSHOT_DIR="${SNAPSHOT_DIR:-}"
+SNAPSHOT_FORCE="${SNAPSHOT_FORCE:-0}"
+CONFIG_REL="chain/${PROFILE_CONFIG_NAME}"
 # deploy-remote.sh checks this marker before streaming an update. Keep it in
 # sync with the remote interface: an older bootstrap must not be run with flags
 # it would ignore and then perform a full reinstall.
 REMOTE_DEPLOY_PROTOCOL=1
 
-log() { printf '\n==> %s\n' "$*"; }
-die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+# Non-Entangle profiles use canonical paths and ports from their unit templates.
+# Refuse overrides that could collide with another chain, especially Entangle.
+if [[ "${PROFILE}" != "entangle" ]]; then
+  [[ "${NODE_USER}" == "${PROFILE_SERVICE_USER}" ]] \
+    || die "profile ${PROFILE} requires NODE_USER=${PROFILE_SERVICE_USER}"
+  [[ "${INSTALL_DIR}" == "${PROFILE_INSTALL_DIR}" ]] \
+    || die "profile ${PROFILE} requires INSTALL_DIR=${PROFILE_INSTALL_DIR}"
+  [[ "${DATA_DIR}" == "${PROFILE_DATA_DIR}" ]] \
+    || die "profile ${PROFILE} requires DATA_DIR=${PROFILE_DATA_DIR}"
+  [[ "${FEE_DIR}" == "${PROFILE_FEE_DIR}" ]] \
+    || die "profile ${PROFILE} requires FEE_DIR=${PROFILE_FEE_DIR}"
+  [[ "${CONF_DIR}" == "${PROFILE_CONF_DIR}" ]] \
+    || die "profile ${PROFILE} requires CONF_DIR=${PROFILE_CONF_DIR}"
+  [[ "${ENV_FILE}" == "${PROFILE_ENV_FILE}" ]] \
+    || die "profile ${PROFILE} requires ENV_FILE=${PROFILE_ENV_FILE}"
+  [[ "${P2P_PORT}" == "${PROFILE_P2P_PORT}" ]] \
+    || die "profile ${PROFILE} requires P2P_PORT=${PROFILE_P2P_PORT}"
+  [[ "${RPC_PORT}" == "${PROFILE_RPC_PORT}" ]] \
+    || die "profile ${PROFILE} requires RPC_PORT=${PROFILE_RPC_PORT}"
+  case "${FUSION_BIN}" in
+    /usr/local/bin/loveriver-fusion|/usr/local/bin/loveriver-ember-fusion|/usr/local/bin/loveriver-tide-fusion)
+      [[ "${FUSION_BIN}" == "${PROFILE_FUSION_BIN}" ]] \
+        || die "profile ${PROFILE} requires FUSION_BIN=${PROFILE_FUSION_BIN}"
+      ;;
+  esac
+fi
 
-# Keep the live Entangle install isolated. New profiles use render-profile.sh
-# until their own bootstrap path is enabled.
-case "${PROFILE}" in
-  entangle) ;;
-  ember|tide)
-    die "bootstrap-vps.sh currently supports only the Entangle profile; run: bash chain/deploy/render-profile.sh --profile ${PROFILE} --dry-run"
-    ;;
-  *) die "unknown profile ${PROFILE}; choose entangle, ember or tide" ;;
-esac
+case "${UPDATE_ONLY}" in 0|1) ;; *) die "UPDATE_ONLY must be 0 or 1" ;; esac
+case "${MINER}" in 0|1) ;; *) die "MINER must be 0 or 1" ;; esac
+case "${SNAPSHOT_FORCE}" in 0|1) ;; *) die "SNAPSHOT_FORCE must be 0 or 1" ;; esac
+if [[ -n "${SNAPSHOT_DIR}" && "${UPDATE_ONLY}" == "1" ]]; then
+  die "SNAPSHOT_DIR is only supported on a full install; restore an existing node with snapshot.mjs"
+fi
+
+if [[ "${DRY_RUN}" == "1" ]]; then
+  if [[ "${PROFILE_MAY_GENERATE_MINER_KEY}" == "1" ]]; then
+    WALLET_PLAN="generated if missing"
+  else
+    WALLET_PLAN="must exist before install"
+  fi
+  cat <<EOF
+profile ${PROFILE}: ${PROFILE_CHAIN_ID} (${PROFILE_NATIVE_SYMBOL})
+user ${NODE_USER}
+install ${INSTALL_DIR}
+data ${DATA_DIR}
+config ${INSTALL_DIR}/${CONFIG_REL}
+env ${ENV_FILE}
+ports p2p ${P2P_PORT}, api ${RPC_PORT}
+unit ${PROFILE_NODE_UNIT}
+fee unit ${PROFILE_FEE_UNIT}
+fee timer ${PROFILE_FEE_TIMER}
+wallet ${CONF_DIR}/miner.json (${WALLET_PLAN})
+fusion ${FUSION_BIN}
+snapshot ${SNAPSHOT_DIR:-none}
+writes: []
+starts: []
+EOF
+  exit 0
+fi
+
+PROFILE="${PROFILE:-entangle}"
+if [[ "${PROFILE}" != "entangle" ]]; then
+  die "bootstrap-vps.sh supports only the Entangle profile; Ember and Tide must be deployed separately"
+fi
 
 PREVIOUS_COMMIT=""
 PREVIOUS_BRANCH=""
@@ -116,7 +319,7 @@ health_ok() {
 restore_previous_checkout() {
   [[ "${UPDATE_ONLY}" == "1" && -n "${PREVIOUS_COMMIT}" ]] || return 0
   set +e
-  printf '\n==> update failed; restoring %s\n' "${PREVIOUS_COMMIT}"
+  printf '\n==> update failed; restoring %s for profile %s\n' "${PREVIOUS_COMMIT}" "${PROFILE}"
   local restored=1
   if [[ -n "${PREVIOUS_BRANCH}" ]] \
     && git -C "${INSTALL_DIR}" checkout --force "${PREVIOUS_BRANCH}" \
@@ -131,28 +334,28 @@ restore_previous_checkout() {
     return 1
   fi
   chown -R "${NODE_USER}:${NODE_USER}" "${INSTALL_DIR}"
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle.service" /etc/systemd/system/loveriver-entangle.service
-  if [[ -f "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.service" \
-    && -f "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.timer" ]]; then
-    install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.service" /etc/systemd/system/loveriver-entangle-fee-burn.service
-    install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.timer" /etc/systemd/system/loveriver-entangle-fee-burn.timer
-    systemctl enable loveriver-entangle-fee-burn.timer >/dev/null 2>&1 || true
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_NODE_UNIT}" "/etc/systemd/system/${PROFILE_NODE_UNIT}"
+  if [[ -f "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_UNIT}" \
+    && -f "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_TIMER}" ]]; then
+    install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_UNIT}" "/etc/systemd/system/${PROFILE_FEE_UNIT}"
+    install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_TIMER}" "/etc/systemd/system/${PROFILE_FEE_TIMER}"
+    systemctl enable "${PROFILE_FEE_TIMER}" >/dev/null 2>&1 || true
   else
-    systemctl disable --now loveriver-entangle-fee-burn.timer >/dev/null 2>&1 || true
-    rm -f /etc/systemd/system/loveriver-entangle-fee-burn.service /etc/systemd/system/loveriver-entangle-fee-burn.timer
+    systemctl disable --now "${PROFILE_FEE_TIMER}" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/${PROFILE_FEE_UNIT}" "/etc/systemd/system/${PROFILE_FEE_TIMER}"
   fi
   systemctl daemon-reload
   if [[ "${FEE_TIMER_WAS_ENABLED}" == "enabled" || "${FEE_TIMER_WAS_ENABLED}" == "enabled-runtime" ]]; then
-    systemctl enable loveriver-entangle-fee-burn.timer >/dev/null 2>&1 || true
+    systemctl enable "${PROFILE_FEE_TIMER}" >/dev/null 2>&1 || true
   fi
   if [[ "${FEE_TIMER_WAS_ACTIVE}" == "active" ]]; then
-    systemctl start loveriver-entangle-fee-burn.timer >/dev/null 2>&1 || true
+    systemctl start "${PROFILE_FEE_TIMER}" >/dev/null 2>&1 || true
   fi
-  systemctl restart loveriver-entangle
+  systemctl restart "${PROFILE_NODE_UNIT}"
   if health_ok; then
     printf 'Previous checkout restored; the node is healthy again.\n'
   else
-    printf 'Previous checkout restored, but the node still does not answer. Check:\n  journalctl -u loveriver-entangle -n 80 --no-pager\n'
+    printf 'Previous checkout restored, but the node still does not answer. Check:\n  journalctl -u %s -n 80 --no-pager\n' "${PROFILE_NODE_UNIT}"
   fi
 }
 
@@ -164,8 +367,6 @@ rollback_on_exit() {
   fi
   exit "${status}"
 }
-
-case "${UPDATE_ONLY}" in 0|1) ;; *) die "UPDATE_ONLY must be 0 or 1" ;; esac
 
 [[ "${EUID}" -eq 0 ]] || die "run as root: sudo bash chain/deploy/bootstrap-vps.sh"
 
@@ -179,6 +380,9 @@ if [[ "${UPDATE_ONLY}" == "1" ]]; then
   [[ -f "${CONF_DIR}/miner.json" ]] || die "no ${CONF_DIR}/miner.json; run the full bootstrap first"
   [[ "$(node -p 'Number(process.versions.node.split(".")[0])')" -ge 22 ]] || die "UPDATE_ONLY needs Node.js 22 or newer"
 else
+  if [[ "${PROFILE_MAY_GENERATE_MINER_KEY}" != "1" && ! -f "${CONF_DIR}/miner.json" ]]; then
+    die "profile ${PROFILE} needs an existing miner key at ${CONF_DIR}/miner.json; create the profile wallets before installing"
+  fi
   command -v apt-get >/dev/null 2>&1 || die "this script supports Debian/Ubuntu only"
 
   log "installing base packages"
@@ -242,8 +446,8 @@ chown -R "${NODE_USER}:${NODE_USER}" "${INSTALL_DIR}"
 
 # Fusion is the dependency-free interpreter in this checkout. The node keeps it
 # so a script can be run on the host without another toolchain, through one
-# fixed path. It stays outside the chain: nothing in chain/src imports it, and
-# the runner only reads the script it is given.
+# fixed path per profile. It stays outside the chain: nothing in chain/src
+# imports it, and the runner only reads the script it is given.
 log "installing the Fusion interpreter"
 if ! command -v python3 >/dev/null 2>&1; then
   if [[ "${UPDATE_ONLY}" == "1" ]]; then
@@ -254,7 +458,7 @@ fi
 cat > "${FUSION_BIN}" <<WRAP
 #!/bin/sh
 # Run a Fusion script with the interpreter that ships in this node's checkout.
-#   loveriver-fusion script.fusion
+#   ${FUSION_BIN##*/} script.fusion
 cd "${INSTALL_DIR}" || exit 1
 exec python3 -m fusion "\$@"
 WRAP
@@ -282,6 +486,9 @@ if [[ ! -f "${CONF_DIR}/miner.json" ]]; then
   if [[ "${UPDATE_ONLY}" == "1" ]]; then
     die "no ${CONF_DIR}/miner.json; run the full bootstrap first"
   fi
+  if [[ "${PROFILE_MAY_GENERATE_MINER_KEY}" != "1" ]]; then
+    die "profile ${PROFILE} needs an existing miner key at ${CONF_DIR}/miner.json; create the profile wallets before installing"
+  fi
   log "generating a wallet for this node"
   ( cd "${INSTALL_DIR}/chain" && node src/cli.ts wallet new --out "${CONF_DIR}/miner.json" )
 else
@@ -303,8 +510,9 @@ if [[ "${UPDATE_ONLY}" == "1" ]]; then
   log "keeping ${ENV_FILE}"
 else
   log "writing ${ENV_FILE}"
-  cat > "${ENV_FILE}" <<EOF
-CHAIN_CONFIG=${INSTALL_DIR}/chain/chain.config.json
+  if [[ "${PROFILE}" == "entangle" ]]; then
+    cat > "${ENV_FILE}" <<EOF
+CHAIN_CONFIG=${INSTALL_DIR}/${CONFIG_REL}
 CHAIN_DATA_DIR=${DATA_DIR}
 CHAIN_P2P_HOST=0.0.0.0
 CHAIN_P2P_PORT=${P2P_PORT}
@@ -324,14 +532,37 @@ CHAIN_FIAT_ENABLED=1
 # integrator id. Without it those quotes fail closed with lifi_integrator_missing.
 # LIFI_INTEGRATOR=
 EOF
+  else
+    cat > "${ENV_FILE}" <<EOF
+CHAIN_CONFIG=${INSTALL_DIR}/${CONFIG_REL}
+CHAIN_DATA_DIR=${DATA_DIR}
+CHAIN_P2P_HOST=0.0.0.0
+CHAIN_P2P_PORT=${P2P_PORT}
+CHAIN_P2P_PEERS=${PEERS}
+CHAIN_RPC_HOST=127.0.0.1
+CHAIN_RPC_PORT=${RPC_PORT}
+CHAIN_RPC_MINE=0
+CHAIN_MINE=${MINER}
+CHAIN_MINER_KEY=${CONF_DIR}/miner.json
+CHAIN_LOG_LEVEL=info
+CHAIN_FEES_DIR=${FEE_DIR}
+CHAIN_FEE_BURN_EVM_RPC=https://robinhood-mainnet.gateway.tatum.io
+CHAIN_FIAT_ENABLED=0
+CHAIN_EVM_RPC_ENABLED=0
+CHAIN_EVM_RPC_HOST=127.0.0.1
+CHAIN_EVM_RPC_PORT=${PROFILE_EVM_PORT}
+CHAIN_EVM_CHAIN_ID=${PROFILE_EVM_CHAIN_ID}
+CHAIN_RATE_LIMIT_REDIS_PREFIX=${PROFILE_REDIS_PREFIX}
+EOF
+  fi
   chmod 600 "${ENV_FILE}"
   chown root:root "${ENV_FILE}"
 fi
 
-# Existing installs predate the timer's fee-wallet directory. Keep their
-# configured path when it exists. If it does not, move any legacy checkout-local
-# wallets into the data directory before recording it, so the timer cannot
-# start against an empty directory and strand the old keys.
+# Existing Entangle installs predate the timer's fee-wallet directory. Keep
+# their configured path when it exists. If it does not, move any legacy
+# checkout-local wallets into the data directory before recording it, so the
+# timer cannot start against an empty directory and strand the old keys.
 if [[ "${UPDATE_ONLY}" == "1" ]]; then
   ENV_FEE_DIR="$(env_value CHAIN_FEES_DIR)"
   if [[ -n "${ENV_FEE_DIR}" ]]; then
@@ -340,14 +571,14 @@ if [[ "${UPDATE_ONLY}" == "1" ]]; then
       /*) ;;
       *) FEE_DIR="${INSTALL_DIR}/chain/${FEE_DIR}" ;;
     esac
-  elif dir_has_entries "${LEGACY_FEE_DIR}" && [[ "${FEE_DIR}" != "${LEGACY_FEE_DIR}" ]]; then
+  elif [[ "${PROFILE}" == "entangle" ]] && dir_has_entries "${LEGACY_FEE_DIR}" && [[ "${FEE_DIR}" != "${LEGACY_FEE_DIR}" ]]; then
     if dir_has_entries "${FEE_DIR}"; then
       die "both ${LEGACY_FEE_DIR} and ${FEE_DIR} contain fee wallets; set CHAIN_FEES_DIR in ${ENV_FILE} to the one to keep"
     fi
-    FEE_TIMER_WAS_ENABLED="$(systemctl is-enabled loveriver-entangle-fee-burn.timer 2>/dev/null || true)"
-    FEE_TIMER_WAS_ACTIVE="$(systemctl is-active loveriver-entangle-fee-burn.timer 2>/dev/null || true)"
-    systemctl stop loveriver-entangle-fee-burn.timer >/dev/null 2>&1 || true
-    if systemctl is-active --quiet loveriver-entangle-fee-burn.service 2>/dev/null; then
+    FEE_TIMER_WAS_ENABLED="$(systemctl is-enabled "${PROFILE_FEE_TIMER}" 2>/dev/null || true)"
+    FEE_TIMER_WAS_ACTIVE="$(systemctl is-active "${PROFILE_FEE_TIMER}" 2>/dev/null || true)"
+    systemctl stop "${PROFILE_FEE_TIMER}" >/dev/null 2>&1 || true
+    if systemctl is-active --quiet "${PROFILE_FEE_UNIT}" 2>/dev/null; then
       die "the monthly fee burn is running; wait for it to finish and rerun the update"
     fi
     log "migrating fee wallets from ${LEGACY_FEE_DIR} to ${FEE_DIR}"
@@ -376,14 +607,32 @@ if [[ "${ENV_P2P_PORT}" =~ ^[0-9]+$ ]]; then P2P_PORT="${ENV_P2P_PORT}"; fi
 ENV_MINER="$(env_value CHAIN_MINE)"
 if [[ "${ENV_MINER}" == "0" || "${ENV_MINER}" == "1" ]]; then MINER="${ENV_MINER}"; fi
 
-log "installing systemd units"
-install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle.service" /etc/systemd/system/loveriver-entangle.service
-install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.service" /etc/systemd/system/loveriver-entangle-fee-burn.service
-install -m 0644 "${INSTALL_DIR}/chain/deploy/loveriver-entangle-fee-burn.timer" /etc/systemd/system/loveriver-entangle-fee-burn.timer
+if [[ -n "${SNAPSHOT_DIR}" ]]; then
+  [[ -d "${SNAPSHOT_DIR}" ]] || die "snapshot directory ${SNAPSHOT_DIR} does not exist"
+  log "restoring chain snapshot into ${DATA_DIR}"
+  if systemctl is-active --quiet "${PROFILE_NODE_UNIT}" 2>/dev/null; then
+    systemctl stop "${PROFILE_NODE_UNIT}" || die "cannot stop ${PROFILE_NODE_UNIT} before snapshot restore"
+  fi
+  SNAPSHOT_RESTORE_ARGS=(
+    restore "${SNAPSHOT_DIR}" "${DATA_DIR}"
+    --config "${INSTALL_DIR}/${CONFIG_REL}"
+  )
+  if [[ "${SNAPSHOT_FORCE}" == "1" ]]; then
+    SNAPSHOT_RESTORE_ARGS+=(--force)
+  fi
+  ( cd "${INSTALL_DIR}/chain" && node scripts/snapshot.mjs "${SNAPSHOT_RESTORE_ARGS[@]}" )
+  chown -R "${NODE_USER}:${NODE_USER}" "${DATA_DIR}"
+  log "snapshot restored; the node will replay it and fetch only newer blocks"
+fi
+
+log "installing ${PROFILE} systemd units"
+install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_NODE_UNIT}" "/etc/systemd/system/${PROFILE_NODE_UNIT}"
+install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_UNIT}" "/etc/systemd/system/${PROFILE_FEE_UNIT}"
+install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_TIMER}" "/etc/systemd/system/${PROFILE_FEE_TIMER}"
 systemctl daemon-reload
-systemctl enable loveriver-entangle >/dev/null
-systemctl restart loveriver-entangle
-systemctl enable --now loveriver-entangle-fee-burn.timer >/dev/null
+systemctl enable "${PROFILE_NODE_UNIT}" >/dev/null
+systemctl restart "${PROFILE_NODE_UNIT}"
+systemctl enable --now "${PROFILE_FEE_TIMER}" >/dev/null
 
 if [[ "${UPDATE_ONLY}" == "0" ]]; then
   log "configuring the firewall"
@@ -397,7 +646,7 @@ fi
 
 log "waiting for the node"
 if ! health_ok; then
-  printf '\nThe service did not answer yet. Check:\n  journalctl -u loveriver-entangle -n 80 --no-pager\n'
+  printf '\nThe service did not answer yet. Check:\n  journalctl -u %s -n 80 --no-pager\n' "${PROFILE_NODE_UNIT}"
   exit 1
 fi
 if [[ "${UPDATE_ONLY}" == "1" ]]; then
@@ -415,8 +664,9 @@ fi
 cat <<EOF
 
 ============================================================
-Loveriver Entangle node is running.
+Loveriver ${PROFILE_LABEL} node is running.
 
+  chain        ${PROFILE_CHAIN_ID} (${PROFILE_NATIVE_SYMBOL})
   address      ${ADDRESS}
   p2p          ********:${P2P_PORT}${FIREWALL_NOTE}
   api          http://127.0.0.1:${RPC_PORT}/api/status (loopback only)
@@ -426,15 +676,15 @@ Loveriver Entangle node is running.
   mining       ${MINER}
   fusion       ${FUSION_BIN} (a Fusion script: ${FUSION_BIN##*/} script.fusion)
 
-  systemctl status loveriver-entangle
-  systemctl list-timers loveriver-entangle-fee-burn.timer
-  journalctl -u loveriver-entangle -f
+  systemctl status ${PROFILE_NODE_UNIT}
+  systemctl list-timers ${PROFILE_FEE_TIMER}
+  journalctl -u ${PROFILE_NODE_UNIT} -f
   curl -s http://127.0.0.1:${RPC_PORT}/api/status
 
 Fund the address above, or let it mine its own block rewards.
 Back up ${CONF_DIR}/miner.json: it is the only copy of this node's key.
 
 To join this chain from another VPS, run the same script with:
-  PEERS=<this-server-public-ip>:${P2P_PORT}
+  PROFILE=${PROFILE} PEERS=<this-server-public-ip>:${P2P_PORT}
 ============================================================
 EOF

@@ -1,8 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { blockRewardAt } from "../src/block.ts";
+import { loadConfig } from "../src/config.ts";
+import { chainProfile, resolveChainProfile } from "../src/chain-profiles.ts";
+import { isValidAddress } from "../src/crypto.ts";
 
 const CHAIN_DIR = new URL("..", import.meta.url).pathname;
 const DEPLOY_DIR = join(CHAIN_DIR, "deploy");
@@ -107,14 +121,106 @@ test("Ember and Tide templates use their own users, paths, ports and units", () 
   }
 });
 
-test("bootstrap-vps.sh still refuses non-Entangle profiles", () => {
-  const bootstrap = spawnSync("bash", ["deploy/bootstrap-vps.sh"], {
+test("bootstrap-vps.sh dry-run plans every profile without touching Entangle", () => {
+  const expected = [
+    ["entangle", "loveriver-entangle", "/opt/loveriver-entangle", "20100", "8545", "loveriver-entangle.service", "chain.config.json"],
+    ["ember", "loveriver-ember", "/opt/loveriver-ember", "20110", "8555", "loveriver-ember.service", "ember.config.json"],
+    ["tide", "loveriver-tide", "/opt/loveriver-tide", "20120", "8565", "loveriver-tide.service", "tide.config.json"],
+  ] as const;
+  for (const [profile, user, installDir, p2p, rpc, unit, configName] of expected) {
+    const result = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", profile, "--dry-run"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, new RegExp(`profile ${profile}: loveriver-${profile}-1`));
+    assert.match(result.stdout, new RegExp(`user ${user}`));
+    assert.match(result.stdout, new RegExp(`install ${installDir}`));
+    assert.match(result.stdout, new RegExp(`ports p2p ${p2p}, api ${rpc}`));
+    assert.match(result.stdout, new RegExp(`unit ${unit}`));
+    assert.match(result.stdout, new RegExp(`config ${installDir}/chain/${configName}`));
+    assert.match(result.stdout, /writes: \[\]/);
+    assert.match(result.stdout, /starts: \[\]/);
+    assert.match(result.stdout, /snapshot none/);
+    if (profile !== "entangle") {
+      assert.doesNotMatch(result.stdout, /loveriver-entangle/);
+      assert.match(result.stdout, /must exist before install/);
+      assert.match(result.stdout, /\/usr\/local\/bin\/loveriver-ember-fusion|\/usr\/local\/bin\/loveriver-tide-fusion/);
+    }
+  }
+});
+
+test("bootstrap-vps.sh rejects unknown profiles and Entangle path collisions", () => {
+  const unknown = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", "other", "--dry-run"], {
     cwd: CHAIN_DIR,
     encoding: "utf8",
-    env: { ...process.env, PROFILE: "ember" },
   });
-  assert.equal(bootstrap.status, 1);
-  assert.match(bootstrap.stderr, /supports only the Entangle profile/);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /unknown profile other/);
+
+  const collision = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", "ember", "--dry-run"], {
+    cwd: CHAIN_DIR,
+    encoding: "utf8",
+    env: { ...process.env, INSTALL_DIR: "/opt/loveriver-entangle" },
+  });
+  assert.equal(collision.status, 1);
+  assert.match(collision.stderr, /profile ember requires INSTALL_DIR=\/opt\/loveriver-ember/);
+
+  const fusionCollision = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", "tide", "--dry-run"], {
+    cwd: CHAIN_DIR,
+    encoding: "utf8",
+    env: { ...process.env, FUSION_BIN: "/usr/local/bin/loveriver-fusion" },
+  });
+  assert.equal(fusionCollision.status, 1);
+  assert.match(fusionCollision.stderr, /profile tide requires FUSION_BIN=\/usr\/local\/bin\/loveriver-tide-fusion/);
+});
+
+test("deploy-remote.sh accepts profiles and passes the selected profile to bootstrap", () => {
+  const help = spawnSync("bash", ["deploy/deploy-remote.sh", "--help"], {
+    cwd: CHAIN_DIR,
+    encoding: "utf8",
+  });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--profile NAME\s+Chain profile: entangle, ember or tide/);
+  assert.match(help.stdout, /restores only that profile's checkout, units and service/);
+
+  const unknown = spawnSync("bash", ["deploy/deploy-remote.sh", "--profile", "other", "user@host"], {
+    cwd: CHAIN_DIR,
+    encoding: "utf8",
+  });
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /unknown profile other/);
+
+  const script = readFileSync(join(DEPLOY_DIR, "deploy-remote.sh"), "utf8");
+  assert.match(script, /REMOTE_ENV="UPDATE_ONLY=1 PROFILE=\$\(quote "\$\{PROFILE\}"\)/);
+
+  const snapshotDryRun = spawnSync(
+    "bash",
+    ["deploy/bootstrap-vps.sh", "--profile", "ember", "--dry-run"],
+    { cwd: CHAIN_DIR, encoding: "utf8", env: { ...process.env, SNAPSHOT_DIR: "/tmp/ember-snapshot" } },
+  );
+  assert.equal(snapshotDryRun.status, 0, snapshotDryRun.stderr);
+  assert.match(snapshotDryRun.stdout, /snapshot \/tmp\/ember-snapshot/);
+
+  const snapshotUpdate = spawnSync(
+    "bash",
+    ["deploy/bootstrap-vps.sh", "--profile", "ember"],
+    {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env: { ...process.env, UPDATE_ONLY: "1", SNAPSHOT_DIR: "/tmp/ember-snapshot" },
+    },
+  );
+  assert.equal(snapshotUpdate.status, 1);
+  assert.match(snapshotUpdate.stderr, /SNAPSHOT_DIR is only supported on a full install/);
+
+  const bootstrap = readFileSync(join(DEPLOY_DIR, "bootstrap-vps.sh"), "utf8");
+  assert.match(bootstrap, /restore_previous_checkout\(\)/);
+  assert.match(bootstrap, /node scripts\/snapshot\.mjs/);
+  assert.match(bootstrap, /--config "\$\{INSTALL_DIR\}\/\$\{CONFIG_REL\}"/);
+  assert.match(bootstrap, /install -m 0644 "\$\{INSTALL_DIR\}\/chain\/deploy\/\$\{PROFILE_NODE_UNIT\}" "\/etc\/systemd\/system\/\$\{PROFILE_NODE_UNIT\}"/);
+  assert.match(bootstrap, /systemctl restart "\$\{PROFILE_NODE_UNIT\}"/);
+  assert.match(bootstrap, /systemctl enable --now "\$\{PROFILE_FEE_TIMER\}"/);
 });
 
 test("seed-preflight.sh reads the selected profile instead of refusing it", () => {
@@ -128,6 +234,121 @@ test("seed-preflight.sh reads the selected profile instead of refusing it", () =
   assert.match(seed.stdout, /p2p 20120 and api 8565/);
   assert.match(seed.stdout, /\/var\/lib\/loveriver-tide/);
   assert.match(seed.stdout, /loveriver-tide\.service/);
+});
+
+test("Ember preflight checks keys, config, ports and genesis without starting the chain", async () => {
+  const { createWallet } = await import("../src/wallet.ts");
+  const dir = mkdtempSync(join(tmpdir(), "loveriver-ember-preflight-"));
+  try {
+    const miner = createWallet("seed");
+    const minerKey = join(dir, "miner.json");
+    writeFileSync(minerKey, JSON.stringify(miner), { mode: 0o600 });
+    const fee = createWallet();
+    const feeDir = join(dir, "fee-wallets");
+    mkdirSync(feeDir, { recursive: true });
+    const feeKey = join(feeDir, "ember.json");
+    writeFileSync(
+      feeKey,
+      JSON.stringify({ ...fee, version: 1, asset: "embr", kind: "coin", coin: "EMBR", createdAt: new Date().toISOString() }),
+      { mode: 0o600 },
+    );
+    chmodSync(minerKey, 0o600);
+    chmodSync(feeKey, 0o600);
+
+    const config = JSON.parse(readFileSync(join(CHAIN_DIR, "ember.config.json"), "utf8"));
+    config.genesis.timestamp = 1798531200000;
+    config.genesis.difficulty = 1000;
+    config.genesis.maxSupply = "2100000000000000";
+    config.genesis.halvingInterval = 10000000;
+    config.genesis.allocations = [
+      { address: "flVTUfSW7t4BzAb2kWx4urxY3ocQwRzXZRqT", amount: "95000000000000" },
+      { address: "flVK4JNzxLvfafXHapYztvPDUHEaggMmnxcb", amount: "5000000000000" },
+    ];
+    config.fees.wallets.embr = fee.address;
+    const configPath = join(dir, "ember.config.json");
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const envPath = join(dir, "loveriver-ember.env");
+    writeFileSync(
+      envPath,
+      [
+        `CHAIN_CONFIG=${configPath}`,
+        "CHAIN_DATA_DIR=/var/lib/loveriver-ember",
+        "CHAIN_P2P_HOST=0.0.0.0",
+        "CHAIN_P2P_PORT=20110",
+        "CHAIN_P2P_PEERS=",
+        "CHAIN_RPC_HOST=127.0.0.1",
+        "CHAIN_RPC_PORT=8555",
+        "CHAIN_RPC_MINE=0",
+        "CHAIN_MINE=1",
+        `CHAIN_MINER_KEY=${minerKey}`,
+        `CHAIN_FEES_DIR=${feeDir}`,
+        "CHAIN_EVM_RPC_ENABLED=0",
+        "CHAIN_EVM_RPC_HOST=127.0.0.1",
+        "CHAIN_EVM_RPC_PORT=8556",
+        "CHAIN_EVM_CHAIN_ID=7713",
+        "CHAIN_RATE_LIMIT_REDIS_PREFIX=loveriver:ratelimit:ember",
+      ].join("\n") + "\n",
+    );
+    const fakeBin = join(dir, "bin");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, "ss"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const env = {
+      ...process.env,
+      PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+      MINER_KEY: minerKey,
+      FEE_DIR: feeDir,
+      PROFILE_CONFIG_PATH: configPath,
+      ENV_FILE: envPath,
+    };
+    const ok = spawnSync("bash", ["deploy/seed-preflight.sh", "--profile", "ember"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /genesis time is 2026-12-29T08:00:00\.000Z/);
+    assert.match(ok.stdout, /genesis difficulty is 1000/);
+    assert.match(ok.stdout, /genesis hash is 00363c77…/);
+    assert.match(ok.stdout, /max supply is 21,000,000 EMBR/);
+    assert.match(ok.stdout, /genesis allocations total 1,000,000 EMBR/);
+    assert.match(ok.stdout, /halving interval is 10,000,000 blocks/);
+    assert.match(ok.stdout, /fee wallet key at .* matches the configured address/);
+    assert.match(ok.stdout, /ports 20110, 8555 and reserved EVM 8556 are free/);
+    assert.match(ok.stdout, /HOST PREFLIGHT PASSED/);
+    assert.doesNotMatch(ok.stdout, /FAIL/);
+
+    const liveTimestamp = config.genesis.timestamp;
+    config.genesis.timestamp = 1798761600000;
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const drifted = spawnSync("bash", ["deploy/seed-preflight.sh", "--profile", "ember"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(drifted.status, 1);
+    assert.match(drifted.stderr, /genesis timestamp is 1798761600000, expected 1798531200000/);
+    config.genesis.timestamp = liveTimestamp;
+
+    config.fees.wallets.embr = createWallet().address;
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const bad = spawnSync("bash", ["deploy/seed-preflight.sh", "--profile", "ember"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /expected configured fee wallet/);
+
+    const wrongGenesis = spawnSync("bash", ["deploy/seed-preflight.sh", "--profile", "ember"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env: { ...env, EXPECTED_GENESIS: "0".repeat(64) },
+    });
+    assert.equal(wrongGenesis.status, 1);
+    assert.match(wrongGenesis.stderr, /genesis hash is .* expected 0{64}/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("smoke-test.sh accepts profile flags and unknown profiles fail closed", () => {
@@ -169,4 +390,84 @@ test("Docker Compose keeps Entangle unchanged and adds optional Ember and Tide s
   assert.match(compose, /"20120:20120"/);
   assert.match(compose, /CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:ember"/);
   assert.match(compose, /CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:tide"/);
+});
+
+function composeServiceBlock(compose: string, serviceName: string): string {
+  const lines = compose.split("\n");
+  const start = lines.findIndex((line) => line === `  ${serviceName}:`);
+  assert.notEqual(start, -1, `docker-compose.yml must define service ${serviceName}`);
+  const block: string[] = [];
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (/^  \S/.test(line)) break;
+    block.push(line);
+  }
+  return block.join("\n");
+}
+
+test("Ember and Tide configs match their profiles and Compose config mounts exist", () => {
+  const compose = readFileSync(join(DEPLOY_DIR, "docker-compose.yml"), "utf8");
+  const liveConfig = loadConfig(join(CHAIN_DIR, "chain.config.json"), {});
+  const liveFeeWallets = new Set(Object.values(liveConfig.fees.wallets));
+  const profileFeeWallets = new Set<string>();
+
+  for (const key of ["ember", "tide"] as const) {
+    const profile = chainProfile(key);
+    assert.ok(profile, `profile ${key} exists`);
+    const configPath = join(CHAIN_DIR, `${key}.config.json`);
+    const config = loadConfig(configPath, {});
+    const resolved = resolveChainProfile(config);
+
+    const expectedCoin =
+      key === "ember"
+        ? { name: "Ember", symbol: "EMBR", decimals: 8 }
+        : { name: "Tide", symbol: "TIDE", decimals: 8 };
+    assert.equal(config.chainId, profile.chainId, `${key} chain ID`);
+    assert.equal(resolved.key, key, `${key} compiled profile`);
+    assert.deepEqual(profile.nativeCoin, expectedCoin, `${key} profile native coin`);
+    assert.deepEqual(resolved.nativeCoin, expectedCoin, `${key} resolved native coin`);
+    assert.equal(config.genesis.blockReward, "100000000", `${key} block reward is 1 coin`);
+    assert.equal(config.genesis.halvingInterval, 0, `${key} block reward never halves`);
+    assert.equal(config.genesis.maxSupply, undefined, `${key} has unlimited max supply`);
+    assert.equal(config.genesis.allocations.length, 1023, `${key} has 999 user and 24 role genesis wallets`);
+    assert.equal(
+      config.genesis.allocations.filter((allocation) => allocation.amount === "999999900000000").length,
+      999,
+      `${key} has 999 user wallets with 9,999,999 coins each`,
+    );
+    assert.equal(
+      config.genesis.allocations.filter((allocation) => allocation.amount === "99999999900000000").length,
+      24,
+      `${key} has 24 role wallets with 999,999,999 coins each`,
+    );
+    assert.equal(
+      config.genesis.allocations.reduce((sum, allocation) => sum + BigInt(allocation.amount), 0n),
+      3_398_999_897_700_000_000n,
+      `${key} genesis allocation total`,
+    );
+    assert.equal(blockRewardAt(config, 1, 0n), 100_000_000n, `${key} first block pays 1 coin`);
+    assert.equal(blockRewardAt(config, 1, 10n ** 30n), 100_000_000n, `${key} unlimited supply keeps paying 1 coin`);
+    assert.equal(config.p2p.port, profile.p2pPort, `${key} p2p port`);
+    assert.equal(config.rpc.port, profile.rpcPort, `${key} API port`);
+    assert.equal(config.evm.enabled, false, `${key} EVM disabled`);
+    assert.equal(config.evm.port, profile.evmPort, `${key} EVM port`);
+    assert.equal(config.evm.chainId, profile.evmChainId, `${key} EVM chain ID`);
+
+    const nativeKey = profile.nativeCoin.symbol.toLowerCase();
+    assert.deepEqual(Object.keys(config.fees.wallets), [nativeKey], `${key} native fee wallet key`);
+    const feeWallet = config.fees.wallets[nativeKey];
+    assert.ok(feeWallet, `${key} has a native fee wallet`);
+    assert.equal(isValidAddress(feeWallet), true, `${key} fee wallet must be a valid chain address`);
+    assert.equal(liveFeeWallets.has(feeWallet), false, `${key} fee wallet must not use a live Entangle wallet`);
+    assert.equal(profileFeeWallets.has(feeWallet), false, `${key} fee wallet must be dedicated`);
+    profileFeeWallets.add(feeWallet);
+
+    const service = composeServiceBlock(compose, `${key}-node`);
+    const mount = service.match(/-\s+(\.\.\/[\w.-]+):(\/app\/[\w.-]+\.config\.json):ro/);
+    assert.ok(mount, `${key}-node must mount a profile config`);
+    assert.equal(mount[2], `/app/${key}.config.json`, `${key} Compose config target`);
+    const mountPath = resolve(DEPLOY_DIR, mount[1]!);
+    assert.equal(mountPath, configPath, `${key} Compose config source`);
+    assert.equal(existsSync(mountPath), true, `${key} Compose config mount must exist`);
+  }
 });

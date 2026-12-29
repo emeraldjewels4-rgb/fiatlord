@@ -15,22 +15,31 @@ These commands print the planned paths, users, ports, files and units. They do
 not write files, install units, start processes or read keys.
 
 ```bash
-bash chain/deploy/render-profile.sh --profile entangle --dry-run
-bash chain/deploy/render-profile.sh --profile ember --preflight
-bash chain/deploy/render-profile.sh --profile tide --preflight --json
+node chain/deploy/profile-render.mjs --profile entangle --dry-run
+node chain/deploy/profile-render.mjs --profile ember --preflight
+node chain/deploy/profile-render.mjs --profile tide --preflight --json
 ```
 
-The Ember and Tide unit and env templates are in `chain/deploy/`. The optional
-Docker Compose services use the `ember` and `tide` Compose profiles and leave the
-live Entangle services unchanged.
+The Ember and Tide config files are `chain/ember.config.json` and
+`chain/tide.config.json`. Their unit and env templates are in `chain/deploy/`.
+The optional Docker Compose services use the `ember` and `tide` Compose profiles
+and leave the live Entangle services unchanged.
 
 ## Safety guards
 
-`bootstrap-vps.sh` and `deploy-remote.sh` still target only Entangle. They
-refuse Ember and Tide with a clear message so a new profile cannot overwrite or
-mix with the live Entangle service. The Windows installer, watchdog and backup
-task also refuse non-Entangle profiles. Windows support remains Entangle-only
-until a profile-aware release lands.
+`bootstrap-vps.sh` and `deploy-remote.sh` accept the `entangle`, `ember` and
+`tide` profiles. Entangle stays the default. Each profile uses its own service
+user, paths, ports, config, env file and systemd units. Use
+`bootstrap-vps.sh --profile <name> --dry-run` to print the selected profile's
+plan without changing anything. Ember and Tide use fixed profile paths and
+ports, require a miner key before a full install, and never change the live
+Entangle install. A new follower can set `SNAPSHOT_DIR` on a full bootstrap to
+restore a snapshot before first start; the script verifies it against the
+profile config and refuses a different chain or genesis. `deploy-remote.sh
+--profile <name>` updates only that profile. If an update fails, it restores
+only that profile's checkout, units and service. The Windows installer,
+watchdog and backup task still refuse non-Entangle profiles. Windows support
+remains Entangle-only until a profile-aware release lands.
 
 `seed-preflight.sh --profile <name>` and `smoke-test.sh --profile <name>` read
 the profile chain ID, native coin, ports, data paths and unit names from
@@ -42,3 +51,26 @@ hash, peer count and a transfer.
 
 No profile render or preflight step deploys a chain, installs a service or
 generates a key.
+
+## Ember preflight
+
+Run this on the Ember host before start. It does not start the chain or change
+the firewall:
+
+```bash
+sudo bash chain/deploy/seed-preflight.sh --profile ember
+```
+
+It checks the checkout and profile, the Ember config and genesis rules (fixed
+timestamp, difficulty at least 1000, 1,000,000 EMBR allocations, 21,000,000 EMBR
+cap, no extra coins), EVM off on reserved port 8556, the env file, the miner key
+and the fee-wallet key against the configured Ember fee wallet, and that ports
+20110, 8555 and 8556 are free. It reads key files only to derive and compare
+public addresses; it never prints private keys. Use `MINER_KEY`, `FEE_DIR`,
+`ENV_FILE` or `PROFILE_CONFIG_PATH` to check non-default paths.
+
+The default expected Ember genesis is pinned to the live chain: timestamp
+`1798531200000` (2026-12-29T08:00:00Z), difficulty `1000`, and hash
+`00363c77…`. A different config fails the check as drift. Override
+`EXPECTED_GENESIS`, `EXPECTED_TIMESTAMP` or `EXPECTED_DIFFICULTY` only for a
+deliberate new-genesis check.

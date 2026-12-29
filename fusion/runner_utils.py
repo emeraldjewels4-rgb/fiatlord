@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CSHARP_RUNNER = "Fusion.Bytecode.CSharp"
+VISUALBASIC_RUNNER = "Fusion.Bytecode.VisualBasic"
 
 
 def _explicit_runner(env_name: str) -> Path | None:
@@ -39,8 +40,9 @@ def find_cpp_runner() -> Path | None:
     ]
     return _first_file(
         [
-            directory / f"fusion-bytecode-cpp{suffix}"
+            directory / f"{name}{suffix}"
             for directory in directories
+            for name in ("fusion-bytecode", "fusion-bytecode-cpp")
             for suffix in (".exe", "")
         ]
     )
@@ -61,6 +63,28 @@ def find_csharp_runner() -> Path | None:
     ]
     return _first_file(
         [directory / f"{CSHARP_RUNNER}{suffix}" for directory in directories for suffix in (".exe", "")]
+    )
+
+
+def find_visualbasic_runner() -> Path | None:
+    """Locate the Visual Basic runner executable.
+
+    Checks an explicit ``FUSION_VISUALBASIC_RUNNER`` environment variable first,
+    then Release and Debug builds under ``fusion/native/managed/VisualBasic``.
+    """
+    explicit = _explicit_runner("FUSION_VISUALBASIC_RUNNER")
+    if explicit is not None:
+        return explicit
+    directories = [
+        ROOT / "fusion" / "native" / "managed" / "VisualBasic" / "bin" / configuration / "net8.0"
+        for configuration in ("Release", "Debug")
+    ]
+    return _first_file(
+        [
+            directory / f"{VISUALBASIC_RUNNER}{suffix}"
+            for directory in directories
+            for suffix in (".exe", "")
+        ]
     )
 
 
