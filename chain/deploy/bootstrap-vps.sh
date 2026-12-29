@@ -24,6 +24,8 @@
 #   PEERS      comma-separated host:port list (default: none)
 #   EXPOSE_RPC 1 to open the API in ufw       (default: 0, loopback only)
 #   FUSION_BIN runner for Fusion scripts      (profile default)
+#   SNAPSHOT_DIR verified snapshot to restore (default: none)
+#   SNAPSHOT_FORCE 1 to replace existing data (default: 0)
 #
 # Use --profile NAME to set the profile instead of the PROFILE variable.
 # Use --dry-run to print the plan without changing anything.
@@ -43,6 +45,11 @@
 # Ember and Tide require an existing miner key before a full install. The
 # script never creates a miner key for them. The other wallets are created by
 # the operator from the launch plan before genesis.
+#
+# For a new Ember or Tide follower, create a snapshot on a synced node, copy
+# the snapshot directory to the new server, and run the same full install with
+# SNAPSHOT_DIR=/path/to/snapshot. The snapshot is verified against this
+# profile's config before restore, so a wrong chain or genesis is refused.
 
 set -euo pipefail
 
@@ -65,6 +72,8 @@ Environment options:
   PEERS            comma-separated host:port list
   MINER            1 to mine, 0 to follow only
   EXPOSE_RPC       1 to open the API in ufw (default: 0)
+  SNAPSHOT_DIR     snapshot directory to restore before first start
+  SNAPSHOT_FORCE   1 to replace existing chain data (default: 0)
   --dry-run        print profile paths and units without changing anything
 EOF
 }
@@ -200,6 +209,8 @@ EXPOSE_RPC="${EXPOSE_RPC:-0}"
 FUSION_BIN="${FUSION_BIN:-${PROFILE_FUSION_BIN}}"
 UPDATE_ONLY="${UPDATE_ONLY:-0}"
 EXPECTED_COMMIT="${EXPECTED_COMMIT:-}"
+SNAPSHOT_DIR="${SNAPSHOT_DIR:-}"
+SNAPSHOT_FORCE="${SNAPSHOT_FORCE:-0}"
 CONFIG_REL="chain/${PROFILE_CONFIG_NAME}"
 # deploy-remote.sh checks this marker before streaming an update. Keep it in
 # sync with the remote interface: an older bootstrap must not be run with flags
@@ -235,6 +246,10 @@ fi
 
 case "${UPDATE_ONLY}" in 0|1) ;; *) die "UPDATE_ONLY must be 0 or 1" ;; esac
 case "${MINER}" in 0|1) ;; *) die "MINER must be 0 or 1" ;; esac
+case "${SNAPSHOT_FORCE}" in 0|1) ;; *) die "SNAPSHOT_FORCE must be 0 or 1" ;; esac
+if [[ -n "${SNAPSHOT_DIR}" && "${UPDATE_ONLY}" == "1" ]]; then
+  die "SNAPSHOT_DIR is only supported on a full install; restore an existing node with snapshot.mjs"
+fi
 
 if [[ "${DRY_RUN}" == "1" ]]; then
   if [[ "${PROFILE_MAY_GENERATE_MINER_KEY}" == "1" ]]; then
@@ -255,6 +270,7 @@ fee unit ${PROFILE_FEE_UNIT}
 fee timer ${PROFILE_FEE_TIMER}
 wallet ${CONF_DIR}/miner.json (${WALLET_PLAN})
 fusion ${FUSION_BIN}
+snapshot ${SNAPSHOT_DIR:-none}
 writes: []
 starts: []
 EOF
@@ -585,6 +601,24 @@ ENV_P2P_PORT="$(env_value CHAIN_P2P_PORT)"
 if [[ "${ENV_P2P_PORT}" =~ ^[0-9]+$ ]]; then P2P_PORT="${ENV_P2P_PORT}"; fi
 ENV_MINER="$(env_value CHAIN_MINE)"
 if [[ "${ENV_MINER}" == "0" || "${ENV_MINER}" == "1" ]]; then MINER="${ENV_MINER}"; fi
+
+if [[ -n "${SNAPSHOT_DIR}" ]]; then
+  [[ -d "${SNAPSHOT_DIR}" ]] || die "snapshot directory ${SNAPSHOT_DIR} does not exist"
+  log "restoring chain snapshot into ${DATA_DIR}"
+  if systemctl is-active --quiet "${PROFILE_NODE_UNIT}" 2>/dev/null; then
+    systemctl stop "${PROFILE_NODE_UNIT}" || die "cannot stop ${PROFILE_NODE_UNIT} before snapshot restore"
+  fi
+  SNAPSHOT_RESTORE_ARGS=(
+    restore "${SNAPSHOT_DIR}" "${DATA_DIR}"
+    --config "${INSTALL_DIR}/${CONFIG_REL}"
+  )
+  if [[ "${SNAPSHOT_FORCE}" == "1" ]]; then
+    SNAPSHOT_RESTORE_ARGS+=(--force)
+  fi
+  ( cd "${INSTALL_DIR}/chain" && node scripts/snapshot.mjs "${SNAPSHOT_RESTORE_ARGS[@]}" )
+  chown -R "${NODE_USER}:${NODE_USER}" "${DATA_DIR}"
+  log "snapshot restored; the node will replay it and fetch only newer blocks"
+fi
 
 log "installing ${PROFILE} systemd units"
 install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_NODE_UNIT}" "/etc/systemd/system/${PROFILE_NODE_UNIT}"

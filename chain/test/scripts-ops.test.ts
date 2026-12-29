@@ -95,6 +95,12 @@ test("snapshot creates, verifies, detects tampering, and restores safely", () =>
     const manifest = JSON.parse(readFileSync(join(snap, "manifest.json"), "utf8"));
     assert.equal(manifest.height, 1);
     assert.equal(manifest.blockCount, 2);
+    assert.match(manifest.genesisHash, /^[0-9a-f]{64}$/);
+    assert.equal(
+      manifest.files.some((entry: { path: string }) => entry.path === "meta/identity.json"),
+      false,
+      "node identity must not be copied into a snapshot",
+    );
 
     const verified = run(process.execPath, [SNAPSHOT, "verify", snap]);
     assert.equal(verified.status, 0, verified.stderr);
@@ -111,7 +117,7 @@ test("snapshot creates, verifies, detects tampering, and restores safely", () =>
     const restore = run(process.execPath, [SNAPSHOT, "restore", snap, restored]);
     assert.equal(restore.status, 0, restore.stderr);
     assert.equal(readFileSync(join(restored, "blocks.jsonl"), "utf8"), readFileSync(join(snap, "blocks.jsonl"), "utf8"));
-    assert.equal(readFileSync(join(restored, "meta", "identity.json"), "utf8"), '{"nodeId":"test"}\n');
+    assert.equal(existsSync(join(restored, "meta", "identity.json")), false, "restored node keeps its own identity");
 
     // A non-empty target is refused without --force.
     const again = run(process.execPath, [SNAPSHOT, "restore", snap, restored]);
@@ -119,6 +125,75 @@ test("snapshot creates, verifies, detects tampering, and restores safely", () =>
     assert.match(again.stderr, /already has chain data/);
     const forced = run(process.execPath, [SNAPSHOT, "restore", snap, restored, "--force"]);
     assert.equal(forced.status, 0, forced.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("snapshot verifies chain and genesis against a profile config", () => {
+  const dir = tempDir();
+  try {
+    const genesisScript = [
+      "const [configPath, configUrl, stateUrl, blockUrl] = process.argv.slice(1);",
+      "const { loadConfig } = await import(configUrl);",
+      "const { State } = await import(stateUrl);",
+      "const { createGenesisBlock } = await import(blockUrl);",
+      "const config = loadConfig(configPath, {});",
+      "const state = State.fromAllocations(config.genesis.allocations, config.genesis.coins ?? [], config.genesis.bridgeAuthority ?? null);",
+      "process.stdout.write(JSON.stringify(createGenesisBlock(config, state)));",
+    ].join(" ");
+    const genesis = run(process.execPath, [
+      "--input-type=module",
+      "-e",
+      genesisScript,
+      join(CHAIN_DIR, "ember.config.json"),
+      new URL("../src/config.ts", import.meta.url).href,
+      new URL("../src/state.ts", import.meta.url).href,
+      new URL("../src/block.ts", import.meta.url).href,
+    ]);
+    assert.equal(genesis.status, 0, genesis.stderr);
+
+    const data = join(dir, "data");
+    mkdirSync(join(data, "meta"), { recursive: true });
+    writeFileSync(join(data, "blocks.jsonl"), `${genesis.stdout}\n`);
+    writeFileSync(join(data, "meta", "identity.json"), '{"nodeId":"seed"}\n');
+    const snap = join(dir, "snap");
+    const created = run(process.execPath, [SNAPSHOT, "create", data, snap]);
+    assert.equal(created.status, 0, created.stderr);
+    const manifest = JSON.parse(readFileSync(join(snap, "manifest.json"), "utf8"));
+    assert.equal(manifest.chainId, "loveriver-ember-1");
+
+    const ember = run(process.execPath, [SNAPSHOT, "verify", snap, "--config", join(CHAIN_DIR, "ember.config.json")]);
+    assert.equal(ember.status, 0, ember.stderr);
+    assert.match(ember.stdout, /chain\s+loveriver-ember-1/);
+
+    const tide = run(process.execPath, [SNAPSHOT, "verify", snap, "--config", join(CHAIN_DIR, "tide.config.json")]);
+    assert.notEqual(tide.status, 0);
+    assert.match(tide.stderr, /does not match config loveriver-tide-1/);
+
+    const target = join(dir, "follower");
+    const wrongRestore = run(process.execPath, [
+      SNAPSHOT,
+      "restore",
+      snap,
+      target,
+      "--config",
+      join(CHAIN_DIR, "tide.config.json"),
+    ]);
+    assert.notEqual(wrongRestore.status, 0);
+    assert.equal(existsSync(join(target, "blocks.jsonl")), false, "a wrong-chain restore must not write data");
+
+    const restore = run(process.execPath, [
+      SNAPSHOT,
+      "restore",
+      snap,
+      target,
+      "--config",
+      join(CHAIN_DIR, "ember.config.json"),
+    ]);
+    assert.equal(restore.status, 0, restore.stderr);
+    assert.equal(existsSync(join(target, "blocks.jsonl")), true);
+    assert.equal(existsSync(join(target, "meta", "identity.json")), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

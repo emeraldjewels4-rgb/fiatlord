@@ -127,6 +127,7 @@ test("bootstrap-vps.sh dry-run plans every profile without touching Entangle", (
     assert.match(result.stdout, new RegExp(`config ${installDir}/chain/${configName}`));
     assert.match(result.stdout, /writes: \[\]/);
     assert.match(result.stdout, /starts: \[\]/);
+    assert.match(result.stdout, /snapshot none/);
     if (profile !== "entangle") {
       assert.doesNotMatch(result.stdout, /loveriver-entangle/);
       assert.match(result.stdout, /must exist before install/);
@@ -179,8 +180,30 @@ test("deploy-remote.sh accepts profiles and passes the selected profile to boots
   const script = readFileSync(join(DEPLOY_DIR, "deploy-remote.sh"), "utf8");
   assert.match(script, /REMOTE_ENV="UPDATE_ONLY=1 PROFILE=\$\(quote "\$\{PROFILE\}"\)/);
 
+  const snapshotDryRun = spawnSync(
+    "bash",
+    ["deploy/bootstrap-vps.sh", "--profile", "ember", "--dry-run"],
+    { cwd: CHAIN_DIR, encoding: "utf8", env: { ...process.env, SNAPSHOT_DIR: "/tmp/ember-snapshot" } },
+  );
+  assert.equal(snapshotDryRun.status, 0, snapshotDryRun.stderr);
+  assert.match(snapshotDryRun.stdout, /snapshot \/tmp\/ember-snapshot/);
+
+  const snapshotUpdate = spawnSync(
+    "bash",
+    ["deploy/bootstrap-vps.sh", "--profile", "ember"],
+    {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env: { ...process.env, UPDATE_ONLY: "1", SNAPSHOT_DIR: "/tmp/ember-snapshot" },
+    },
+  );
+  assert.equal(snapshotUpdate.status, 1);
+  assert.match(snapshotUpdate.stderr, /SNAPSHOT_DIR is only supported on a full install/);
+
   const bootstrap = readFileSync(join(DEPLOY_DIR, "bootstrap-vps.sh"), "utf8");
   assert.match(bootstrap, /restore_previous_checkout\(\)/);
+  assert.match(bootstrap, /node scripts\/snapshot\.mjs/);
+  assert.match(bootstrap, /--config "\$\{INSTALL_DIR\}\/\$\{CONFIG_REL\}"/);
   assert.match(bootstrap, /install -m 0644 "\$\{INSTALL_DIR\}\/chain\/deploy\/\$\{PROFILE_NODE_UNIT\}" "\/etc\/systemd\/system\/\$\{PROFILE_NODE_UNIT\}"/);
   assert.match(bootstrap, /systemctl restart "\$\{PROFILE_NODE_UNIT\}"/);
   assert.match(bootstrap, /systemctl enable --now "\$\{PROFILE_FEE_TIMER\}"/);

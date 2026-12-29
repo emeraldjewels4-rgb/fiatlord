@@ -144,31 +144,51 @@ process.
 ## Fast sync with a snapshot
 
 A new node can start from a snapshot of a synced node instead of downloading
-every block from peers. See `chain/scripts/snapshot.mjs`.
+every block from peers. The same commands work for Entangle, Ember and Tide;
+use that profile's paths. See `chain/scripts/snapshot.mjs`.
 
 On the synced node (stop the node first for an exact cut):
 
 ```bash
-cd /opt/loveriver-entangle/chain
-node scripts/snapshot.mjs create /var/lib/loveriver-entangle /tmp/loveriver-snapshot
-node scripts/snapshot.mjs verify /tmp/loveriver-snapshot
+cd /opt/loveriver-ember/chain
+node scripts/snapshot.mjs create /var/lib/loveriver-ember /tmp/loveriver-ember-snapshot
+node scripts/snapshot.mjs verify /tmp/loveriver-ember-snapshot \
+  --config /opt/loveriver-ember/chain/ember.config.json
 ```
 
-Copy the snapshot directory to the new host. There, with the node stopped:
+Copy the snapshot directory to the new host (for example to
+`/tmp/loveriver-ember-snapshot`). For a new follower, pass it to the full
+bootstrap install. The script verifies the snapshot against that profile's
+config before it restores, and refuses a snapshot from another chain or with a
+different genesis:
 
 ```bash
-sudo systemctl stop loveriver-entangle
-node /opt/loveriver-entangle/chain/scripts/snapshot.mjs verify /tmp/loveriver-snapshot
-sudo node /opt/loveriver-entangle/chain/scripts/snapshot.mjs restore \
-  /tmp/loveriver-snapshot /var/lib/loveriver-entangle --force
-sudo chown -R loveriver-entangle:loveriver-entangle /var/lib/loveriver-entangle
-sudo systemctl start loveriver-entangle
+sudo PROFILE=ember PEERS=<seed-ip>:20110 \
+  SNAPSHOT_DIR=/tmp/loveriver-ember-snapshot \
+  bash chain/deploy/bootstrap-vps.sh
 ```
 
-Restore replaces `blocks.jsonl` and `meta/` in the data directory. It refuses a
-non-empty target unless `--force` is given. Keep the target node's wallet file
-and configuration unchanged. The node still replays blocks through the state
-machine at startup; the snapshot removes the network download, not the replay.
+For an existing node, stop it and restore by hand:
+
+```bash
+sudo systemctl stop loveriver-ember
+sudo node /opt/loveriver-ember/chain/scripts/snapshot.mjs restore \
+  /tmp/loveriver-ember-snapshot /var/lib/loveriver-ember \
+  --config /opt/loveriver-ember/chain/ember.config.json --force
+sudo chown -R loveriver-ember:loveriver-ember /var/lib/loveriver-ember
+sudo systemctl start loveriver-ember
+```
+
+Restore replaces `blocks.jsonl` and `meta/` in the data directory, but it never
+copies `meta/identity.json`; each node keeps its own peer identity. It refuses a
+non-empty target unless `--force` is given (full bootstrap uses
+`SNAPSHOT_FORCE=1` for that). Keep the target node's wallet file and
+configuration unchanged. Pass `--config` to verify the snapshot chain ID and
+genesis before writing any data. The node still replays blocks through the
+state machine at startup; the snapshot removes the network download, not the
+replay. Followers also append validated sync batches to disk in one write and
+apply them to the current tip state instead of replaying from genesis, so live
+catch-up stays fast after the restore.
 
 ## Publish the explorer and EVM RPC with nginx
 
