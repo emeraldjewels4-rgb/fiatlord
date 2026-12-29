@@ -1,8 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { blockRewardAt } from "../src/block.ts";
+import { loadConfig } from "../src/config.ts";
+import { chainProfile, resolveChainProfile } from "../src/chain-profiles.ts";
+import { isValidAddress } from "../src/crypto.ts";
 
 const CHAIN_DIR = new URL("..", import.meta.url).pathname;
 const DEPLOY_DIR = join(CHAIN_DIR, "deploy");
@@ -169,4 +173,84 @@ test("Docker Compose keeps Entangle unchanged and adds optional Ember and Tide s
   assert.match(compose, /"20120:20120"/);
   assert.match(compose, /CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:ember"/);
   assert.match(compose, /CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:tide"/);
+});
+
+function composeServiceBlock(compose: string, serviceName: string): string {
+  const lines = compose.split("\n");
+  const start = lines.findIndex((line) => line === `  ${serviceName}:`);
+  assert.notEqual(start, -1, `docker-compose.yml must define service ${serviceName}`);
+  const block: string[] = [];
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (/^  \S/.test(line)) break;
+    block.push(line);
+  }
+  return block.join("\n");
+}
+
+test("Ember and Tide configs match their profiles and Compose config mounts exist", () => {
+  const compose = readFileSync(join(DEPLOY_DIR, "docker-compose.yml"), "utf8");
+  const liveConfig = loadConfig(join(CHAIN_DIR, "chain.config.json"), {});
+  const liveFeeWallets = new Set(Object.values(liveConfig.fees.wallets));
+  const profileFeeWallets = new Set<string>();
+
+  for (const key of ["ember", "tide"] as const) {
+    const profile = chainProfile(key);
+    assert.ok(profile, `profile ${key} exists`);
+    const configPath = join(CHAIN_DIR, `${key}.config.json`);
+    const config = loadConfig(configPath, {});
+    const resolved = resolveChainProfile(config);
+
+    const expectedCoin =
+      key === "ember"
+        ? { name: "Ember", symbol: "EMBR", decimals: 8 }
+        : { name: "Tide", symbol: "TIDE", decimals: 8 };
+    assert.equal(config.chainId, profile.chainId, `${key} chain ID`);
+    assert.equal(resolved.key, key, `${key} compiled profile`);
+    assert.deepEqual(profile.nativeCoin, expectedCoin, `${key} profile native coin`);
+    assert.deepEqual(resolved.nativeCoin, expectedCoin, `${key} resolved native coin`);
+    assert.equal(config.genesis.blockReward, "100000000", `${key} block reward is 1 coin`);
+    assert.equal(config.genesis.halvingInterval, 0, `${key} block reward never halves`);
+    assert.equal(config.genesis.maxSupply, undefined, `${key} has unlimited max supply`);
+    assert.equal(config.genesis.allocations.length, 1023, `${key} has 999 user and 24 role genesis wallets`);
+    assert.equal(
+      config.genesis.allocations.filter((allocation) => allocation.amount === "999999900000000").length,
+      999,
+      `${key} has 999 user wallets with 9,999,999 coins each`,
+    );
+    assert.equal(
+      config.genesis.allocations.filter((allocation) => allocation.amount === "99999999900000000").length,
+      24,
+      `${key} has 24 role wallets with 999,999,999 coins each`,
+    );
+    assert.equal(
+      config.genesis.allocations.reduce((sum, allocation) => sum + BigInt(allocation.amount), 0n),
+      3_398_999_897_700_000_000n,
+      `${key} genesis allocation total`,
+    );
+    assert.equal(blockRewardAt(config, 1, 0n), 100_000_000n, `${key} first block pays 1 coin`);
+    assert.equal(blockRewardAt(config, 1, 10n ** 30n), 100_000_000n, `${key} unlimited supply keeps paying 1 coin`);
+    assert.equal(config.p2p.port, profile.p2pPort, `${key} p2p port`);
+    assert.equal(config.rpc.port, profile.rpcPort, `${key} API port`);
+    assert.equal(config.evm.enabled, false, `${key} EVM disabled`);
+    assert.equal(config.evm.port, profile.evmPort, `${key} EVM port`);
+    assert.equal(config.evm.chainId, profile.evmChainId, `${key} EVM chain ID`);
+
+    const nativeKey = profile.nativeCoin.symbol.toLowerCase();
+    assert.deepEqual(Object.keys(config.fees.wallets), [nativeKey], `${key} native fee wallet key`);
+    const feeWallet = config.fees.wallets[nativeKey];
+    assert.ok(feeWallet, `${key} has a native fee wallet`);
+    assert.equal(isValidAddress(feeWallet), true, `${key} fee wallet must be a valid chain address`);
+    assert.equal(liveFeeWallets.has(feeWallet), false, `${key} fee wallet must not use a live Entangle wallet`);
+    assert.equal(profileFeeWallets.has(feeWallet), false, `${key} fee wallet must be dedicated`);
+    profileFeeWallets.add(feeWallet);
+
+    const service = composeServiceBlock(compose, `${key}-node`);
+    const mount = service.match(/-\s+(\.\.\/[\w.-]+):(\/app\/[\w.-]+\.config\.json):ro/);
+    assert.ok(mount, `${key}-node must mount a profile config`);
+    assert.equal(mount[2], `/app/${key}.config.json`, `${key} Compose config target`);
+    const mountPath = resolve(DEPLOY_DIR, mount[1]!);
+    assert.equal(mountPath, configPath, `${key} Compose config source`);
+    assert.equal(existsSync(mountPath), true, `${key} Compose config mount must exist`);
+  }
 });

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Interface, Transaction, getAddress, toBeHex } from "ethers";
-import { defaultConfig } from "../src/config.ts";
-import { generateKeyPair } from "../src/crypto.ts";
+import { defaultConfig, loadConfig } from "../src/config.ts";
+import { generateKeyPair, isValidAddress } from "../src/crypto.ts";
 import {
   burnAllFeeWallets,
   burnFeeWallet,
@@ -17,11 +18,13 @@ import {
 } from "../src/fee-wallet.ts";
 import { assetFee, EVM_FEE_BPS, evmFeeBps, feeUnits, feeWalletFor } from "../src/fees.ts";
 import { Mempool } from "../src/mempool.ts";
+import { startNode } from "../src/node.ts";
 import { State } from "../src/state.ts";
 import type { FeePolicy } from "../src/state.ts";
 import { createTransaction } from "../src/tx.ts";
 import type { Block } from "../src/types.ts";
-import { testConfig, tempDir } from "./helpers.ts";
+import { createWallet } from "../src/wallet.ts";
+import { silentLogger, testConfig, tempDir } from "./helpers.ts";
 import { stubNode, type Broadcast } from "./stub-node.ts";
 
 const ZERO = "0".repeat(64);
@@ -355,6 +358,135 @@ test("an invalid burn-address override fails the burn and keeps the key", async 
   assert.equal((await listFeeWallets(config)).length, 1, "the key is not deleted");
 });
 
+test("monthly Ember and Tide fee-wallet burns credit the burn address, keep supply unchanged, and work with unlimited max supply", async () => {
+  for (const { configName, nativeKey, symbol } of [
+    { configName: "ember", nativeKey: "embr", symbol: "EMBR" },
+    { configName: "tide", nativeKey: "tide", symbol: "TIDE" },
+  ] as const) {
+    const config = loadConfig(join(import.meta.dirname, "..", `${configName}.config.json`), {});
+    assert.equal(config.genesis.maxSupply, undefined, `${symbol} has unlimited max supply`);
+    const burnAddress = config.fees.burnAddresses[nativeKey];
+    assert.ok(
+      burnAddress !== undefined && isValidAddress(burnAddress),
+      `${configName} config sets a ${symbol} burn address`,
+    );
+
+    const feeWallet = createWallet();
+    const miner = createWallet();
+    const dataDir = await tempDir();
+    const feesDir = join(dataDir, "fee-wallets");
+    await mkdir(feesDir, { recursive: true });
+    await writeFile(
+      join(feesDir, `${nativeKey}.json`),
+      JSON.stringify({ ...feeWallet, version: 1, asset: nativeKey, kind: "native" }),
+      { mode: 0o600 },
+    );
+
+    // Use a zero block reward so this test isolates the fee transfer. Start
+    // above the old 9,999,999,999 cap to prove the chain is uncapped.
+    const startSupply = 10_000_000_000n * 100_000_000n;
+    config.dataDir = dataDir;
+    config.p2p.host = "127.0.0.1";
+    config.p2p.port = 0;
+    config.p2p.peers = [];
+    config.rpc.host = "127.0.0.1";
+    config.rpc.port = 0;
+    config.rpc.mineEnabled = true;
+    config.mining = { enabled: false, minerKey: miner.privateKey };
+    config.genesis.blockReward = "0";
+    config.genesis.allocations = [{ address: feeWallet.address, amount: startSupply.toString() }];
+    config.genesis.coins = [];
+    config.genesis.difficulty = 2;
+    config.genesis.minDifficulty = 1;
+    config.genesis.timestamp = Date.now() - 3_600_000;
+    config.fees.dir = feesDir;
+    config.fees.wallets = { [nativeKey]: feeWallet.address };
+
+    const node = await startNode({
+      config,
+      mine: false,
+      nodeId: "e3e3e3e3e3e3e3e3",
+      log: silentLogger,
+    });
+    const base = `http://127.0.0.1:${node.ports.rpc}`;
+    try {
+      assert.equal(node.chain.stateView.totalSupply(), startSupply, `${symbol} starts above the old cap`);
+      let results: Awaited<ReturnType<typeof burnAllFeeWallets>> | undefined;
+      const burn = burnAllFeeWallets(config, {
+        rpcUrl: base,
+        waitTimeoutMs: 5_000,
+        pollIntervalMs: 10,
+      }).then((rows) => {
+        results = rows;
+        return rows;
+      });
+
+      // The monthly burn waits for confirmation, so mine once it is in the mempool.
+      const deadline = Date.now() + 5_000;
+      while (node.mempool.size === 0 && results === undefined && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      if (results !== undefined) {
+        assert.fail(`${symbol} burn did not reach the mempool: ${JSON.stringify(results)}`);
+      }
+      assert.equal(node.mempool.size, 1, `${symbol} burn is in the mempool`);
+      const mined = await fetch(`${base}/api/mine`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(mined.status, 200);
+      assert.equal(((await mined.json()) as { mined: boolean }).mined, true);
+
+      const rows = await burn;
+      assert.deepEqual(
+        rows.map((row) => [row.asset, row.ok, row.skipped]),
+        [[nativeKey, true, undefined]],
+      );
+      const result = rows[0]!.result!;
+      const minimumFee = 66_000_000n;
+      const burned = startSupply - minimumFee;
+      assert.equal(result.burnAddress, burnAddress, "the burn uses the configured burn address");
+      assert.equal(result.amount, burned.toString());
+      assert.equal(result.keyDeleted, true, "the key is deleted after confirmation");
+      assert.equal(node.chain.stateView.balance(burnAddress), burned, "the burn address is credited");
+      assert.equal(
+        node.chain.stateView.balance(feeWallet.address),
+        minimumFee,
+        "the minimum fee stays in the fee wallet",
+      );
+      assert.equal(node.chain.stateView.balance(miner.address), 0n, "the block reward is zero in this burn test");
+      assert.equal(node.chain.stateView.totalSupply(), startSupply, "the burn leaves total supply unchanged");
+      assert.ok(node.chain.stateView.totalSupply() > 9_999_999_999n * 100_000_000n, "supply is above the old cap");
+      assert.equal((await listFeeWallets(config)).length, 0, "the burned fee-wallet key is removed");
+
+      const account = await fetch(`${base}/api/account/${encodeURIComponent(burnAddress)}`);
+      assert.equal(account.status, 200);
+      assert.equal(
+        ((await account.json()) as { balance: string }).balance,
+        burned.toString(),
+        "the node reports the credited burn balance",
+      );
+
+      // A later block still has zero block reward in this test, so total supply
+      // stays unchanged after the burn.
+      const nextMined = await fetch(`${base}/api/mine`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(nextMined.status, 200);
+      assert.equal(((await nextMined.json()) as { mined: boolean }).mined, true);
+      assert.equal(node.chain.height, 2);
+      assert.equal(node.chain.stateView.totalSupply(), startSupply, "total supply stays unchanged after another block");
+      assert.equal(node.chain.stateView.balance(burnAddress), burned, "the credited burn balance stays");
+    } finally {
+      await node.stop();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }
+});
+
 test("fee wallets are stored per asset and readable without exposing keys in summaries", async () => {
   const config = await testConfig();
   config.fees.dir = join(await tempDir(), "fee-wallets");
@@ -367,7 +499,7 @@ test("fee wallets are stored per asset and readable without exposing keys in sum
   assert.equal((await readFeeWallet(config, "usdc")).token, evm.token);
 
   const nightowl = await createFeeWallet(config, "NIGHTOWL");
-  assert.equal(nightowl.kind, "nightowl");
+  assert.equal(nightowl.kind, "native");
   assert.equal(nightowl.token, undefined);
   await assert.rejects(
     () => createFeeWallet(config, "nightowl", { token: evm.token }),
