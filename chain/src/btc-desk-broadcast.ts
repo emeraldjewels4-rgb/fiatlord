@@ -8,8 +8,8 @@
  */
 
 import { ChainError } from "./errors.ts";
+import { payoutAttemptMemo } from "./btc-desk-payout-memo.ts";
 
-const PAYOUT_ATTEMPT_MEMO_PREFIX = "nightowl-btc-desk-payout:";
 const HEX64_PATTERN = /^[0-9a-f]{64}$/i;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_BLOCK_BATCH_SIZE = 32;
@@ -187,7 +187,7 @@ export function createRpcPayoutBroadcastLookup(
       if (!Number.isSafeInteger(fromHeight) || fromHeight < 0) {
         throw new ChainError("payout lookup fromHeight must be a non-negative whole number", "bad_config");
       }
-      const memo = `${PAYOUT_ATTEMPT_MEMO_PREFIX}${attemptId.trim()}`;
+      const memo = payoutAttemptMemo(attemptId);
       const status = await readStatus();
       if (fromHeight > status.height) {
         throw lookupError(

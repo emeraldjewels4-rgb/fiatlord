@@ -18,6 +18,10 @@ import { createDataHub } from "./data-hub.ts";
 import { startHubServer } from "./hub-server.ts";
 import { readOperatorSecret } from "./btc-desk.ts";
 import { createRpcPayoutBroadcastLookup } from "./btc-desk-broadcast.ts";
+import {
+  createElectrumRefundTransactionLookup,
+  createRpcPayoutTransactionLookup,
+} from "./btc-desk-tx-verify.ts";
 import { startBtcDeskServer } from "./btc-desk-server.ts";
 import { createBtcDeskOperatorClient } from "./btc-desk-operator.ts";
 import type { ReviewAction } from "./btc-desk-operator.ts";
@@ -243,7 +247,8 @@ Options:
                        order (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
   --payout-key <path>  NIGHTOWL wallet file for real btc-desk-server payouts
                        (or NIGHTOWL_BTC_DESK_PAYOUT_KEY); default is mock. Real
-                       payouts also require --treasury-address.
+                       payouts also require --treasury-address and verify
+                       payout and refund transaction ids on the node.
   --nightowl-rpc <url> NIGHTOWL node RPC for real payout/balance
                        (or NIGHTOWL_RPC_URL; default http://127.0.0.1:8545).
   --treasury-address <a> Treasury address for the payout balance check; required
@@ -1412,6 +1417,14 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     payoutKey !== ""
       ? createRpcPayoutBroadcastLookup({ rpcUrl: nightowlRpc })
       : undefined;
+  const payoutTransactionLookup =
+    payoutKey !== ""
+      ? createRpcPayoutTransactionLookup({ rpcUrl: nightowlRpc })
+      : undefined;
+  const refundTransactionLookup =
+    payoutKey !== ""
+      ? createElectrumRefundTransactionLookup({ env: process.env })
+      : undefined;
   const rawMaxUnits = optionalFlagValue(flags, "max-payout-units");
   let maxPayoutUnitsPerWindow: bigint | undefined;
   if (rawMaxUnits !== undefined) {
@@ -1473,6 +1486,8 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     realPayout: payoutKey !== "",
     ...(treasuryBalance === undefined ? {} : { treasuryBalance }),
     ...(payoutBroadcastLookup === undefined ? {} : { payoutBroadcastLookup }),
+    ...(payoutTransactionLookup === undefined ? {} : { payoutTransactionLookup }),
+    ...(refundTransactionLookup === undefined ? {} : { refundTransactionLookup }),
     ...(maxPayoutUnitsPerWindow === undefined ? {} : { maxPayoutUnitsPerWindow }),
     ...(payoutWindowMs === undefined ? {} : { payoutWindowMs }),
     ...(allowedNightowlAddresses === undefined ? {} : { allowedNightowlAddresses }),

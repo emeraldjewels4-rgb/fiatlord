@@ -73,6 +73,27 @@ test("a crash after a real wallet-send broadcast can be confirmed from the memo 
       realPayout: true,
       treasuryBalance: async () => UNIT,
       payoutBroadcastLookup: lookup,
+      payoutTransactionLookup: {
+        async getTransaction(txid: string) {
+          const sent = broadcast[0];
+          if (sent === undefined) return null;
+          return {
+            txid,
+            inChain: true,
+            confirmations: 1,
+            coin: null,
+            from: sent.from,
+            to: sent.to,
+            amount: sent.amount,
+            memo: sent.memo ?? null,
+          };
+        },
+      },
+      refundTransactionLookup: {
+        async getTransaction() {
+          return null;
+        },
+      },
       newBtcAddress: () => "mockbtc1qcrash1",
       statePath,
       auditPath,

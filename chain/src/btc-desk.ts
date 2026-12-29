@@ -22,6 +22,18 @@ import type {
   ReconciliationReport,
 } from "./btc-desk-audit.ts";
 import type { PayoutBroadcastLookup, PayoutBroadcastScanResult } from "./btc-desk-broadcast.ts";
+import { payoutAttemptMemo } from "./btc-desk-payout-memo.ts";
+import {
+  isValidTransactionId,
+  matchPayoutTransaction,
+  matchRefundTransaction,
+} from "./btc-desk-tx-verify.ts";
+import type {
+  PayoutTransactionLookup,
+  PayoutTxFacts,
+  RefundTransactionLookup,
+  RefundTxFacts,
+} from "./btc-desk-tx-verify.ts";
 import { OperatorAuth } from "./btc-desk-auth.ts";
 import type { OperatorAction, OperatorAuthInput } from "./btc-desk-auth.ts";
 import { acquireStateLock, writeJsonStateFile } from "./btc-desk-state.ts";
@@ -129,6 +141,10 @@ export interface BtcDeskOptions {
   nonceStatePath?: string;
   /** Proof-checking lookup for a pending payout broadcast before retry/startup. */
   payoutBroadcastLookup?: PayoutBroadcastLookup;
+  /** Read-only lookup for a NIGHTOWL payout transaction on manual confirm. */
+  payoutTransactionLookup?: PayoutTransactionLookup;
+  /** Read-only lookup for a Bitcoin refund transaction on manual refund. */
+  refundTransactionLookup?: RefundTransactionLookup;
   /** Optional NIGHTOWL destination allowlist. */
   allowedNightowlAddresses?: string[];
   /** Optional NIGHTOWL unit cap per rolling window. */
@@ -165,6 +181,8 @@ export interface DeskOrderView {
   createdAt: number;
   expiresAt: number;
   btcTxid: string | null;
+  observedBtcTxid: string | null;
+  observedSats: number | null;
   confirmations: number;
   payoutTxid: string | null;
   reorgHold: boolean;
@@ -231,6 +249,8 @@ interface InternalOrder {
   createdAt: number;
   expiresAt: number;
   btcTxid: string | null;
+  observedBtcTxid: string | null;
+  observedSats: number | null;
   confirmations: number;
   payoutTxid: string | null;
   /** True when a reorg dropped a paid order below its confirmations. */
@@ -291,6 +311,8 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
   const createdAt = raw.createdAt;
   const expiresAt = raw.expiresAt;
   const btcTxid = raw.btcTxid;
+  const observedBtcTxidRaw = raw.observedBtcTxid;
+  const observedSatsRaw = raw.observedSats;
   const confirmations = raw.confirmations;
   const payoutTxid = raw.payoutTxid;
   const reorgHoldRaw = raw.reorgHold;
@@ -338,6 +360,20 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
   }
   if (status !== "paid_out" && payoutTxid !== null) {
     throw corruptState(statePath);
+  }
+  let observedBtcTxid: string | null = null;
+  if (observedBtcTxidRaw !== undefined && observedBtcTxidRaw !== null) {
+    if (typeof observedBtcTxidRaw !== "string" || observedBtcTxidRaw.trim() === "") {
+      throw corruptState(statePath);
+    }
+    observedBtcTxid = observedBtcTxidRaw;
+  }
+  let observedSats: number | null = null;
+  if (observedSatsRaw !== undefined && observedSatsRaw !== null) {
+    if (!Number.isSafeInteger(observedSatsRaw) || (observedSatsRaw as number) <= 0) {
+      throw corruptState(statePath);
+    }
+    observedSats = observedSatsRaw as number;
   }
   let reorgHold = false;
   if (reorgHoldRaw !== undefined) {
@@ -433,6 +469,8 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
     createdAt: createdAt as number,
     expiresAt: expiresAt as number,
     btcTxid: btcTxid as string | null,
+    observedBtcTxid,
+    observedSats,
     confirmations: confirmations as number,
     payoutTxid: payoutTxid as string | null,
     reorgHold,
@@ -542,6 +580,8 @@ export class BtcDesk {
   private readonly treasuryBalance: (() => Promise<bigint>) | null;
   private readonly latePaymentReview: boolean;
   private readonly payoutBroadcastLookup: PayoutBroadcastLookup | null;
+  private readonly payoutTransactionLookup: PayoutTransactionLookup | null;
+  private readonly refundTransactionLookup: RefundTransactionLookup | null;
   private readonly allowedNightowlAddresses: ReadonlySet<string> | null;
   private readonly maxPayoutUnitsPerWindow: bigint | null;
   private readonly payoutWindowMs: number;
@@ -648,6 +688,30 @@ export class BtcDesk {
       );
     }
     this.payoutBroadcastLookup = options.payoutBroadcastLookup ?? null;
+
+    if (
+      options.payoutTransactionLookup !== undefined &&
+      (options.payoutTransactionLookup === null ||
+        typeof options.payoutTransactionLookup.getTransaction !== "function")
+    ) {
+      throw new ChainError(
+        "payoutTransactionLookup must provide getTransaction",
+        "bad_config",
+      );
+    }
+    this.payoutTransactionLookup = options.payoutTransactionLookup ?? null;
+
+    if (
+      options.refundTransactionLookup !== undefined &&
+      (options.refundTransactionLookup === null ||
+        typeof options.refundTransactionLookup.getTransaction !== "function")
+    ) {
+      throw new ChainError(
+        "refundTransactionLookup must provide getTransaction",
+        "bad_config",
+      );
+    }
+    this.refundTransactionLookup = options.refundTransactionLookup ?? null;
 
     this.allowedNightowlAddresses = null;
     if (options.allowedNightowlAddresses !== undefined) {
@@ -793,6 +857,8 @@ export class BtcDesk {
       createdAt,
       expiresAt: createdAt + this.quoteTtlMs,
       btcTxid: null,
+      observedBtcTxid: null,
+      observedSats: null,
       confirmations: 0,
       payoutTxid: null,
       reorgHold: false,
@@ -847,8 +913,7 @@ export class BtcDesk {
           payoutAttemptStatus: attempt?.status ?? null,
           payoutAttemptStartedAt: attempt?.startedAt ?? null,
           payoutAttemptTxid: attempt?.txid ?? null,
-          expectedPayoutMemo:
-            attempt === null ? null : `nightowl-btc-desk-payout:${attempt.id}`,
+          expectedPayoutMemo: attempt === null ? null : payoutAttemptMemo(attempt.id),
           reviewResolution: order.reviewResolution,
           reviewReason: order.reviewReason,
           suggestedActions,
@@ -944,6 +1009,162 @@ export class BtcDesk {
     return this.getPayoutControl();
   }
 
+  private failTransactionCheck(
+    orderId: string,
+    action: string,
+    reason: string,
+    txid: string | null,
+    message: string,
+    code: "transaction_lookup_failed" | "transaction_verification_failed",
+  ): never {
+    this.auditRecord("transaction_verification_failed", orderId, {
+      action,
+      reason,
+      ...(txid === null ? {} : { txid }),
+    });
+    throw new ChainError(message, code);
+  }
+
+  private async verifyPayoutForReview(
+    order: InternalOrder,
+    action: string,
+    txidRaw: string,
+  ): Promise<{ txid: string; confirmations: number } | null> {
+    const lookup = this.payoutTransactionLookup;
+    if (lookup === null) return null;
+    if (!isValidTransactionId(txidRaw)) {
+      return this.failTransactionCheck(
+        order.orderId,
+        action,
+        "invalid_txid",
+        null,
+        "NIGHTOWL payout transaction id must be 64 hex characters",
+        "transaction_verification_failed",
+      );
+    }
+    const txid = txidRaw.trim().toLowerCase();
+    let facts: PayoutTxFacts | null;
+    try {
+      facts = await lookup.getTransaction(txid);
+    } catch {
+      return this.failTransactionCheck(
+        order.orderId,
+        action,
+        "lookup_failed",
+        txid,
+        "NIGHTOWL payout transaction lookup failed",
+        "transaction_lookup_failed",
+      );
+    }
+    if (facts === null) {
+      return this.failTransactionCheck(
+        order.orderId,
+        action,
+        "not_found",
+        txid,
+        `NIGHTOWL payout transaction ${txid} was not found`,
+        "transaction_verification_failed",
+      );
+    }
+    const attempt = order.payoutAttempt;
+    if (attempt === null) {
+      throw new ChainError(
+        `order ${order.orderId} has no pending payout to confirm`,
+        "review_not_allowed",
+      );
+    }
+    const result = matchPayoutTransaction(facts, {
+      txid,
+      to: order.nightowlAddress,
+      units: order.nightowlUnits,
+      memo: payoutAttemptMemo(attempt.id),
+    });
+    if (!result.ok) {
+      return this.failTransactionCheck(
+        order.orderId,
+        action,
+        result.reason,
+        txid,
+        result.message,
+        "transaction_verification_failed",
+      );
+    }
+    return { txid, confirmations: result.confirmations };
+  }
+
+  private async verifyRefundForReview(
+    order: InternalOrder,
+    action: string,
+    txidRaw: string,
+  ): Promise<{ txid: string; confirmations: number } | null> {
+    const lookup = this.refundTransactionLookup;
+    if (lookup === null) return null;
+    if (!isValidTransactionId(txidRaw)) {
+      return this.failTransactionCheck(
+        order.orderId,
+        action,
+        "invalid_txid",
+        null,
+        "BTC refund transaction id must be 64 hex characters",
+        "transaction_verification_failed",
+      );
+    }
+    const txid = txidRaw.trim().toLowerCase();
+    const paymentTxid = order.btcTxid ?? order.observedBtcTxid;
+    if (paymentTxid === null || paymentTxid.trim() === "") {
+      return this.failTransactionCheck(
+        order.orderId,
+        action,
+        "no_recorded_payment",
+        txid,
+        "order has no recorded BTC payment to check for this refund",
+        "transaction_verification_failed",
+      );
+    }
+    const paymentSats = BigInt(order.observedSats ?? order.sats);
+    let facts: RefundTxFacts | null;
+    try {
+      facts = await lookup.getTransaction(txid);
+    } catch {
+      return this.failTransactionCheck(
+        order.orderId,
+        action,
+        "lookup_failed",
+        txid,
+        "BTC refund transaction lookup failed",
+        "transaction_lookup_failed",
+      );
+    }
+    if (facts === null) {
+      return this.failTransactionCheck(
+        order.orderId,
+        action,
+        "not_found",
+        txid,
+        `BTC refund transaction ${txid} was not found`,
+        "transaction_verification_failed",
+      );
+    }
+    const result = matchRefundTransaction(facts, {
+      txid,
+      paymentTxid,
+      paymentAddress: order.btcAddress,
+      paymentSats,
+      orderBtcAddress: order.btcAddress,
+    });
+    if (!result.ok) {
+      return this.failTransactionCheck(
+        order.orderId,
+        action,
+        result.reason,
+        txid,
+        result.message,
+        "transaction_verification_failed",
+      );
+    }
+    return { txid, confirmations: result.confirmations };
+  }
+
   async resolveReview(
     orderId: string,
     authorization: string,
@@ -968,6 +1189,7 @@ export class BtcDesk {
     const finish = (
       resolution: string,
       statusChange?: Record<string, unknown>,
+      verification?: { kind: "payout" | "refund"; confirmations: number },
     ): DeskOrderView => {
       order.reviewResolution = resolution;
       order.reviewReason = reason;
@@ -986,6 +1208,7 @@ export class BtcDesk {
         resolution,
         reason,
         ...(txidRaw === "" ? {} : { txid: txidRaw }),
+        ...(verification === undefined ? {} : { verification }),
       });
       return this.view(order);
     };
@@ -1042,17 +1265,23 @@ export class BtcDesk {
         if (txidRaw === "") {
           throw new ChainError("a refund needs a BTC refund transaction id", "bad_request");
         }
+        const verified = await this.verifyRefundForReview(order, input.action, txidRaw);
+        const refundTxid = verified === null ? txidRaw : verified.txid;
         const from = order.status;
         cancelPendingPayout();
-        order.refundTxid = txidRaw;
+        order.refundTxid = refundTxid;
         order.reorgHold = false;
         order.status = "expired";
         order.paidAt = null;
-        return finish("refunded", {
-          from,
-          to: "expired",
-          resolution: "refunded",
-        });
+        return finish(
+          "refunded",
+          {
+            from,
+            to: "expired",
+            resolution: "refunded",
+          },
+          verified === null ? undefined : { kind: "refund", confirmations: verified.confirmations },
+        );
       }
       case "confirm_payout": {
         if (order.status !== "review_required" || order.payoutAttempt === null) {
@@ -1061,19 +1290,25 @@ export class BtcDesk {
         if (txidRaw === "") {
           throw new ChainError("confirming a payout needs a NIGHTOWL transaction id", "bad_request");
         }
-        order.payoutTxid = txidRaw;
+        const verified = await this.verifyPayoutForReview(order, input.action, txidRaw);
+        const payoutTxid = verified === null ? txidRaw : verified.txid;
+        order.payoutTxid = payoutTxid;
         order.payoutAttempt = {
           ...order.payoutAttempt,
           status: "confirmed",
-          txid: txidRaw,
+          txid: payoutTxid,
         };
         order.status = "paid_out";
         order.reorgHold = false;
-        return finish("payout_confirmed", {
-          from: "review_required",
-          to: "paid_out",
-          resolution: "payout_confirmed",
-        });
+        return finish(
+          "payout_confirmed",
+          {
+            from: "review_required",
+            to: "paid_out",
+            resolution: "payout_confirmed",
+          },
+          verified === null ? undefined : { kind: "payout", confirmations: verified.confirmations },
+        );
       }
       case "retry_payout": {
         if (order.status !== "review_required" || order.payoutAttempt === null) {
@@ -1216,6 +1451,10 @@ export class BtcDesk {
       }
       return this.view(order);
     }
+    const observedTxid =
+      typeof observation.txid === "string" ? observation.txid.trim() : "";
+    const validObserved =
+      Number.isSafeInteger(observation.sats) && observation.sats > 0 && observedTxid !== "";
     if (
       !Number.isSafeInteger(observation.sats) ||
       (observation.sats !== order.sats && !approved) ||
@@ -1224,6 +1463,10 @@ export class BtcDesk {
       observation.txid.trim() === ""
     ) {
       if (wasExpired) return this.view(order);
+      if (validObserved) {
+        order.observedBtcTxid = observedTxid;
+        order.observedSats = observation.sats;
+      }
       const reason =
         Number.isSafeInteger(observation.sats) && observation.sats !== order.sats
           ? "wrong_amount"
@@ -1255,6 +1498,10 @@ export class BtcDesk {
     );
     if (reusedTxid) {
       if (wasExpired) return this.view(order);
+      if (validObserved) {
+        order.observedBtcTxid = observedTxid;
+        order.observedSats = observation.sats;
+      }
       order.status = "review_required";
       order.reorgHold = reorgCheck;
       if (reorgCheck) {
@@ -1274,6 +1521,8 @@ export class BtcDesk {
     const confirmations = Number.isInteger(observation.confirmations)
       ? Math.max(0, observation.confirmations)
       : 0;
+    order.observedBtcTxid = txid;
+    order.observedSats = observation.sats;
     order.btcTxid = txid;
     order.confirmations = confirmations;
     if (wasExpired) {
@@ -1749,6 +1998,8 @@ export class BtcDesk {
         createdAt: order.createdAt,
         expiresAt: order.expiresAt,
         btcTxid: order.btcTxid,
+        observedBtcTxid: order.observedBtcTxid,
+        observedSats: order.observedSats,
         confirmations: order.confirmations,
         payoutTxid: order.payoutTxid,
         payoutAttempt: order.payoutAttempt,
@@ -1860,6 +2111,8 @@ export class BtcDesk {
       createdAt: order.createdAt,
       expiresAt: order.expiresAt,
       btcTxid: order.btcTxid,
+      observedBtcTxid: order.observedBtcTxid,
+      observedSats: order.observedSats,
       confirmations: order.confirmations,
       payoutTxid: order.payoutTxid,
       reorgHold: order.reorgHold,

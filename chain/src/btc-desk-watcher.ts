@@ -140,7 +140,7 @@ export function createResilientBtcWatcher(options: ResilientBtcWatcherOptions): 
   return new ResilientBtcWatcher(options);
 }
 
-function rpcUrlsFrom(env: NodeJS.ProcessEnv, override?: string[]): string[] {
+export function bitcoinRpcUrlsFrom(env: NodeJS.ProcessEnv, override?: string[]): string[] {
   if (override !== undefined) {
     if (!Array.isArray(override)) {
       throw new ChainError("rpcUrls must be an array", "bad_config");
@@ -165,7 +165,7 @@ export function createResilientBitcoinWatcher(
   env: NodeJS.ProcessEnv = process.env,
   options: ResilientBitcoinWatcherOptions = {},
 ): BtcWatcher {
-  const urls = rpcUrlsFrom(env, options.rpcUrls);
+  const urls = bitcoinRpcUrlsFrom(env, options.rpcUrls);
   if (urls.length === 0) {
     throw new ChainError("at least one Bitcoin RPC URL is required", "bad_config");
   }

@@ -41,8 +41,9 @@ Optional real payout:
 - `NIGHTOWL_TREASURY_ADDRESS` or `--treasury-address`: address checked for the
   treasury balance before payout. Required with real payout; startup fails if
   it is missing.
-- Real payout also builds a payout broadcast lookup from `NIGHTOWL_RPC_URL`.
-  Startup fails if the lookup is missing.
+- Real payout also builds a payout broadcast lookup and a payout transaction
+  lookup from `NIGHTOWL_RPC_URL`, plus a Bitcoin refund transaction lookup from
+  the Electrum environment. Startup fails if any lookup is missing.
 
 Optional payout limits:
 
@@ -104,6 +105,9 @@ node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0
   previous file is copied to `<state>.bak`.
 - On restart, a `paid` order with a `pending` payout attempt becomes
   `review_required` with `payoutAttemptId` set. Do not edit the file by hand.
+- When a payment is seen for an order, the desk also saves `observedBtcTxid`
+  and `observedSats`. These fields let a refund check find the payment even
+  when the amount was wrong. Old state files load with both fields `null`.
 
 ## Payout safety
 
@@ -122,6 +126,21 @@ the order in `review_required`. The real wallet-send adapter puts
 can find the transaction by memo and match it to the pending order. Use
 `confirm_payout` with the real NIGHTOWL transaction id if the send happened, or
 `retry_payout` if it did not.
+
+In real payout mode, the desk checks the transaction before changing an order:
+
+- `confirm_payout` reads the transaction from the NIGHTOWL node. The id must be
+  64 hex, the transaction must have at least one confirmation, be native
+  NIGHTOWL, pay the order address the exact order units and carry the expected
+  payout memo.
+- `refund` reads the transaction from Electrum. The id must be 64 hex, the
+  transaction must have at least one confirmation, spend the order's recorded
+  BTC payment output and have at least one output outside the order address.
+  The check does not prove the buyer owns the refund destination.
+- A mismatch fails with `transaction_verification_failed` (HTTP 409). A node or
+  Electrum read failure fails with `transaction_lookup_failed` (HTTP 503). A
+  failed check adds one `transaction_verification_failed` audit event and does
+  not change the order. Mock desks without a lookup keep the old behavior.
 
 ## Routes
 
@@ -328,7 +347,9 @@ fails closed if it is corrupt.
   payout, audit log and the memo `nightowl-btc-desk-payout:<attemptId>` on the
   NIGHTOWL transaction. Raise limits only after it succeeds.
 - Check pause and resume, `reconciliation`, and the alert webhook before opening
-  the desk to larger orders.
+  the desk to larger orders. Check that `GET /api/tx/<txid>` on `NIGHTOWL_RPC_URL`
+  and Electrum `blockchain.transaction.get` answer before you rely on
+  `confirm_payout` or `refund`.
 
 ## VPS checklist
 

@@ -425,23 +425,53 @@ test("real payouts require fresh operator auth and a treasury balance check", as
     startBtcDeskServer({ ...base, treasuryBalance: async () => UNIT }),
     /payout broadcast lookup/,
   );
+  const payoutBroadcastLookup = {
+    async headHeight() {
+      return 1;
+    },
+    async scan(_attemptId: string, fromHeight: number) {
+      return {
+        found: false as const,
+        fromHeight,
+        toHeight: 1,
+        headHash: "ab".repeat(32),
+      };
+    },
+  };
+  await expectBadConfig(
+    startBtcDeskServer({
+      ...base,
+      treasuryBalance: async () => UNIT,
+      payoutBroadcastLookup,
+    }),
+    /payout transaction lookup/,
+  );
+  const payoutTransactionLookup = {
+    async getTransaction() {
+      return null;
+    },
+  };
+  await expectBadConfig(
+    startBtcDeskServer({
+      ...base,
+      treasuryBalance: async () => UNIT,
+      payoutBroadcastLookup,
+      payoutTransactionLookup,
+    }),
+    /refund transaction lookup/,
+  );
+  const refundTransactionLookup = {
+    async getTransaction() {
+      return null;
+    },
+  };
 
   const server = await startBtcDeskServer({
     ...base,
     treasuryBalance: async () => UNIT,
-    payoutBroadcastLookup: {
-      async headHeight() {
-        return 1;
-      },
-      async scan(_attemptId, fromHeight) {
-        return {
-          found: false as const,
-          fromHeight,
-          toHeight: 1,
-          headHash: "ab".repeat(32),
-        };
-      },
-    },
+    payoutBroadcastLookup,
+    payoutTransactionLookup,
+    refundTransactionLookup,
   });
   try {
     const baseUrl = `http://127.0.0.1:${server.port}`;

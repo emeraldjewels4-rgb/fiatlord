@@ -929,6 +929,19 @@ Hardening controls:
 - Manual review actions are `approve_payment`, `reject`, `refund`,
   `confirm_payout` and `retry_payout`. Refunds and confirmations record a
   transaction id in the order state.
+- When a transaction lookup is configured, `confirm_payout` checks the
+  NIGHTOWL transaction on the node. It must be 64 hex, confirmed at least once,
+  native NIGHTOWL, pay the order address the exact units and carry the expected
+  payout memo. A mismatch fails with `transaction_verification_failed` (409);
+  a node read failure fails with `transaction_lookup_failed` (503).
+- The Bitcoin refund check reads the transaction from Electrum. It must be 64
+  hex, confirmed at least once, spend the order's recorded BTC payment output
+  and pay at least one output outside the order address. Wrong-amount payments
+  save the observed BTC transaction id and sats on the order for this check.
+  The check does not prove the buyer owns the refund destination. Mock desks
+  without a lookup keep the old behavior.
+- Real payout mode requires both transaction lookups at startup. The CLI builds
+  them from `NIGHTOWL_RPC_URL` and the Bitcoin Electrum environment.
 - `POST /payouts/pause` and `POST /payouts/resume` control all payouts; the
   state survives restarts. `pauseOnReorg` also pauses automatically on a reorg
   hold. `payoutDelayMs` waits after confirmation before payout.

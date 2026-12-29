@@ -20,6 +20,10 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { BtcDesk, readOperatorSecret } from "./btc-desk.ts";
 import type { BtcAddressProvider, BtcWatcher, PayoutNightowl } from "./btc-desk.ts";
 import type { PayoutBroadcastLookup } from "./btc-desk-broadcast.ts";
+import type {
+  PayoutTransactionLookup,
+  RefundTransactionLookup,
+} from "./btc-desk-tx-verify.ts";
 import { BtcDeskAuditLog, createWebhookNotifier } from "./btc-desk-audit.ts";
 import type { BtcDeskEvent } from "./btc-desk-audit.ts";
 import { RateLimiter } from "./btc-desk-auth.ts";
@@ -81,6 +85,10 @@ export interface BtcDeskServerOptions {
   nonceStatePath?: string;
   /** Proof-checking lookup for a pending payout broadcast before retry/startup. */
   payoutBroadcastLookup?: PayoutBroadcastLookup;
+  /** Read-only lookup for a NIGHTOWL payout transaction on manual confirm. */
+  payoutTransactionLookup?: PayoutTransactionLookup;
+  /** Read-only lookup for a Bitcoin refund transaction on manual refund. */
+  refundTransactionLookup?: RefundTransactionLookup;
   /** Optional NIGHTOWL destination allowlist. */
   allowedNightowlAddresses?: string[];
   /** Optional NIGHTOWL unit cap per rolling window. */
@@ -153,6 +161,7 @@ function statusFor(error: unknown): number {
     case "payout_broadcast_found":
     case "payout_limit_exceeded":
     case "payout_address_not_allowed":
+    case "transaction_verification_failed":
     case "reconciliation_mismatch":
       return 409;
     case "rate_limited":
@@ -166,6 +175,7 @@ function statusFor(error: unknown): number {
     case "state_locked":
     case "payout_lookup_uncovered":
     case "payout_lookup_failed":
+    case "transaction_lookup_failed":
       return 503;
     default:
       return 500;
@@ -293,6 +303,18 @@ export async function startBtcDeskServer(
       "bad_config",
     );
   }
+  if (realPayout && options.payoutTransactionLookup === undefined) {
+    throw new ChainError(
+      "real NIGHTOWL payouts require a payout transaction lookup",
+      "bad_config",
+    );
+  }
+  if (realPayout && options.refundTransactionLookup === undefined) {
+    throw new ChainError(
+      "real NIGHTOWL payouts require a refund transaction lookup",
+      "bad_config",
+    );
+  }
   const watchOnlyXpub = (options.watchOnlyXpub ?? env[WATCH_ONLY_XPUB_ENV] ?? "").trim();
   if (options.newBtcAddress !== undefined && watchOnlyXpub !== "") {
     throw new ChainError(
@@ -411,6 +433,8 @@ export async function startBtcDeskServer(
     allowLegacyAuthForTests,
     nonceStatePath,
     payoutBroadcastLookup: options.payoutBroadcastLookup,
+    payoutTransactionLookup: options.payoutTransactionLookup,
+    refundTransactionLookup: options.refundTransactionLookup,
     allowedNightowlAddresses,
     maxPayoutUnitsPerWindow,
     payoutWindowMs,
