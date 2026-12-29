@@ -35,6 +35,7 @@ export async function stubNode(
   broadcast: Broadcast[],
   account: StubAccount = {},
   coinList: readonly StubCoin[] = [{ symbol: "ZPC", decimals: 0 }],
+  onBroadcast?: (tx: Broadcast) => void,
 ) {
   const server = createServer((request, response) => {
     const send = (status: number, body: unknown) => {
@@ -48,7 +49,9 @@ export async function stubNode(
         raw += chunk.toString("utf8");
       });
       request.on("end", () => {
-        broadcast.push(JSON.parse(raw) as Broadcast);
+        const tx = JSON.parse(raw) as Broadcast;
+        broadcast.push(tx);
+        onBroadcast?.(tx);
         send(200, { accepted: true, hash: "ab".repeat(32) });
       });
       return;

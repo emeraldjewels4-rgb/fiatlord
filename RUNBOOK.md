@@ -1653,8 +1653,17 @@ A second patch extended the default network list from 8 to 38: the `Me` array
 now also carries Arbitrum One, Gnosis, Polygon zkEVM, zkSync Era, Linea, Scroll, Mantle, opBNB, Fantom, Celo, Moonbeam, Aurora, Arbitrum Nova, Manta Pacific, Mode, Zora, Taiko, Sei, Berachain, Sonic, Unichain, Fraxtal, Metis, Kaia, Rootstock, Cronos, Kava, BOB, Ink and World Chain, each with its public RPC and
 explorer domain. A third patch lets the shell's network-API form feed extra chains in: `Me` now
 merges `localStorage["loveriver-entangle.customNetworks"]` ahead of the built-in list, so a
-saved feed appears in the selector without a rebuild. The
-patched file is `assets/index-a2639255b3a4.js`, named by the first 12 hex of the sha256 of its
+saved feed appears in the selector without a rebuild. A fourth patch added a
+browser-wallet owner control in the Pool tab to seed the Polygon market with
+AUD only: the connected owner wallet signs `seedDesk(coin, audAmount, 0)`, the
+BTC desk entry receives no coin, and the page never asks for or reads a private
+key. A fifth patch handles coins with no CoinSpot AUD quote: the feed records
+which symbols it actually returned a price for, and the reprice panel, mirror
+desk cards, cross-chain drift card and coin rows judge and reprice only quoted
+desks. The reprice button, success message and panel text state how many desks
+were repriced and name the skipped shipped coins (BNB, DOT and AVAX on the current
+public feed) instead of implying all ten moved. The
+patched file is `assets/index-a20a42d4ad91.js`, named by the first 12 hex of the sha256 of its
 own bytes rather than by Vite's hash -- the file is not a build output, so the
 name says what it is and still matches the bytes. `.github/check_shell_bytes.py`
 and `build/check_site_worker.mjs` name the current bundle: an intended change to
@@ -1663,7 +1672,7 @@ both checks.
 
 | file | bytes | sha256 |
 | --- | --- | --- |
-| `assets/index-a2639255b3a4.js` | 978,619 | `a2639255b3a4de3e0c304bc505f43a2fa142e48896e191d85fad913a9ce5611a` |
+| `assets/index-a20a42d4ad91.js` | 994,134 | `a20a42d4ad91537762f494b423589d1db9420c1b2d7b9c2bad8f274ea3567f2f` |
 | `assets/index-6o21nwvo.css` | 77,158 | `7aad3033abdbff501f4224f4e3431a2a1b2b83630310ec49814b35da70b087a0` |
 
 Do not do those edits by hand. `build/patch_shell.py` applies the patch, renames
@@ -1685,6 +1694,38 @@ The CSS name is the one the shell asked for; the JS name is not. Treat both as
 a pinned snapshot: they are not rebuilt from `build/web/*.php`, so a PHP change
 published through `x10_deploy.py push` does not reach this page until a newer
 bundle can be fetched and staged.
+
+#### Read-only desk check
+
+`node .scripts/check-desk-prices.mjs` reads the ten Base desks with
+`deskOf(address)` and compares each price with CoinSpot's public AUD ticker
+(`last`, or the bid/ask midpoint when `last` is missing). It also reads
+`deskAud()` on the Polygon market and prints the shared AUD float.
+
+The script sends only `eth_chainId` and `eth_call` to the public Base and
+Polygon RPC endpoints. It does not load a wallet, read a private key, or send a
+transaction. It prints one row per shipped coin with the Base desk price,
+CoinSpot price, difference and status:
+
+- `ok` -- within 0.50% of CoinSpot.
+- `stale` -- more than 0.50% from CoinSpot.
+- `no quote` -- CoinSpot returned no AUD quote for that coin (BNB, DOT and AVAX
+  on the current public ticker); no difference is shown.
+
+Run it from the repository root:
+
+```bash
+node .scripts/check-desk-prices.mjs
+BASE_RPC_URL=https://base-rpc.example \
+POLYGON_RPC_URL=https://polygon-rpc.example \
+node .scripts/check-desk-prices.mjs
+```
+
+`--base-rpc`, `--polygon-rpc` and `--coinspot-url` override the endpoints
+without reading `.env`. Exit 0 means every RPC read and the CoinSpot feed
+answered; a price difference does not fail the check. Exit 1 names the failed
+read or feed, and exit 2 is a usage error. The mock-server tests run with
+`node --test .scripts/check-desk-prices.test.mjs`.
 
 #### Browser and PHP suites without root
 
@@ -1761,7 +1802,7 @@ SH
 
 ```bash
 . /tmp/pw-env.sh
-npm run test:web -- --reporter=list            # 5 passed: 3 mining, 2 web9999
+npm run test:web -- --reporter=list            # 9 passed: 4 mining, 2 web9999, 2 pool-seed, 1 quote-gap
 python3.12 -m unittest database.deploy.test_live_origin -v   # Ran 1 test, OK
 python3.12 -m unittest database.deploy.test_live_sse -v      # Ran 2 tests, OK, ~23 s
 ```

@@ -9,7 +9,9 @@
   "scripts": {
     "test:web9999": "playwright test web9999.spec.mjs",
     "test:mining": "playwright test mining.spec.mjs",
-    "test:web": "playwright test web9999.spec.mjs mining.spec.mjs",
+    "test:pool-seed": "playwright test pool-seed.spec.mjs",
+    "test:quote-gap": "playwright test quote-gap.spec.mjs",
+    "test:web": "playwright test web9999.spec.mjs mining.spec.mjs pool-seed.spec.mjs quote-gap.spec.mjs",
     "db:hub:local": "node build/hub_d1_local.mjs migrate",
     "test:hub:local": "node build/hub_d1_local.mjs test",
     "build:worker": "node build/worker-id.mjs --check && esbuild build/site-loveriver-entangle.worker.js --bundle --format=esm --platform=browser --target=es2022 --outfile=build/site-loveriver-entangle.worker.bundle.js",

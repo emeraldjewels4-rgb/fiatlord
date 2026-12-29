@@ -18,6 +18,9 @@
 !/hardhat.config.js
 !/web9999.spec.mjs
 !/mining.spec.mjs
+!/pool-seed.spec.mjs
+!/quote-gap.spec.mjs
+!/dashboard-test-harness.mjs
 !/playwright.config.mjs
 
 # Fee-consolidation source only; wallet records, keys and generated plans stay ignored.
@@ -25,6 +28,8 @@
 !/.scripts/apply-receiving-representations.cjs
 !/.scripts/check-deploy-secrets.cjs
 !/.scripts/check-deploy-secrets.test.cjs
+!/.scripts/check-desk-prices.mjs
+!/.scripts/check-desk-prices.test.mjs
 !/.scripts/readiness.test.cjs
 
 # CI.
@@ -69,7 +74,7 @@
 !/build/web/ads.js
 !/build/web/index.html
 !/build/web/assets/index-6o21nwvo.css
-!/build/web/assets/index-a2639255b3a4.js
+!/build/web/assets/index-a20a42d4ad91.js
 
 # The deployed page served at /. x10_deploy compares this copy with the host and
 # uploads it on push, so a change to the live page starts here as a reviewable

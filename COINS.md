@@ -107,6 +107,22 @@ wallets. EVM quotes and swaps carry a separate fee transfer in the source asset.
 BTC and AUD have no signer or custody here, so their fee addresses can be
 configured for disclosure but cannot be burned by this repository.
 
+## Wallet locations
+
+This map lists key file paths only. Do not put a private key or secret value in
+a document, commit or issue. A fresh clone does not contain these key files.
+Paths are relative to the repo root. On the live VPS, the repo root is
+`/home/administrator/fiatlord`.
+
+| Wallet | Key path | Notes |
+| --- | --- | --- |
+| NIGHTOWL | `chain/keys/generated/users/` (999 JSON files) and `chain/keys/generated/operators/` (9 JSON files) | Generated key files. The live VPS has the same files. The 999 user files do not match the 9,999 live NIGHTOWL or 999 KLDA genesis addresses. |
+| ZPC | `.archives/zpc-draft-keys-2026-12-24.tar.gz` (source files removed) | Local-only archive of the old draft keys: 9,999 JSON files plus `chain/keys/zpc-secret-keys.txt`, with a `.sha256` file beside it. It is ignored by git, mode 600 and not encrypted; keep it private and encrypt it before moving it off this machine. The live VPS has no draft keys. Imported ZPC owners keep their own keys outside the repo (see `chain/docs/imported-zpc-transfer.md`). |
+| KLDA | `.secrets/kloudangel-wallets.json` | Live VPS only. It is the only KLDA-named key file found there. |
+| Fee wallets | `chain/fee-wallets/<asset>.json` (for example `nightowl.json`, `zpc.json` or `klda.json`) | Default `fees.dir` is `./fee-wallets`; set `CHAIN_FEES_DIR` to change it. Systemd service installs use `/var/lib/loveriver-entangle/fee-wallets/`; Windows uses `C:\ProgramData\loveriver-entangle\fee-wallets\`. |
+| Miner wallet | `database/deploy/secrets.env` (`CHAIN_MINER_KEY`, `FAUCET_PRIVATE_KEY`) | Live VPS: both are env values in this file, not separate key files. Systemd service installs use `/etc/loveriver-entangle/miner.json`; Windows uses `C:\ProgramData\loveriver-entangle\miner.json`. `CHAIN_MINER_KEY` can also be a path to a wallet JSON file. |
+| ZipChain wallets | `zipchain/data/reserved_wallets.json` | Premine wallet keys made by `python admin.py gen-reserved`. A block prize wallet is fresh for each block; its key is returned once in the block response and is not saved by the node. |
+
 ## Short version
 
 **NIGHTOWL is the only coin this repository creates**, and Loveriver is the name

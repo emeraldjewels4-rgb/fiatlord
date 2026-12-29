@@ -12,6 +12,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { OPERATOR_SECRET_ENV, signPayoutAuthorization } from "../src/btc-desk.ts";
+import { signOperatorRequest } from "../src/btc-desk-auth.ts";
 import { electrumScripthash } from "../src/bitcoin-address.ts";
 import { generateKeyPair } from "../src/crypto.ts";
 import { UNIT } from "../src/units.ts";
@@ -414,6 +415,39 @@ test("btc-desk-smoke requires an xpub", async () => {
   );
 });
 
+test("btc-desk-server refuses real payout without a treasury address", async () => {
+  const secret = randomBytes(32).toString("hex");
+  const baseEnv = {
+    ...CHILD_ENV,
+    [OPERATOR_SECRET_ENV]: secret,
+    NIGHTOWL_TREASURY_ADDRESS: "",
+  };
+  await assert.rejects(
+    execFileAsync(
+      process.execPath,
+      [
+        "src/cli.ts",
+        "btc-desk-server",
+        "--port",
+        "0",
+        "--btc-address",
+        BTC_ADDRESS,
+        "--payout-key",
+        "treasury.json",
+      ],
+      { cwd: CHAIN_DIR, env: baseEnv },
+    ),
+    (error: unknown) => {
+      const rejected = error as { stderr?: string };
+      assert.match(
+        rejected.stderr ?? "",
+        /--treasury-address or NIGHTOWL_TREASURY_ADDRESS is required/,
+      );
+      return true;
+    },
+  );
+});
+
 test("btc-desk-server starts with the env secret, read-only watcher and mock payout", async () => {
   const secret = randomBytes(32).toString("hex");
   const directory = await mkdtemp(join(tmpdir(), "btc-desk-cli-"));
@@ -494,10 +528,22 @@ test("btc-desk-server starts with the env secret, read-only watcher and mock pay
       "the watcher must not broadcast",
     );
 
-    const auth = signPayoutAuthorization(secret, quote.orderId);
+    const legacy = await fetch(`${base}/orders/${quote.orderId}/payout`, {
+      method: "POST",
+      headers: { "x-operator-signature": signPayoutAuthorization(secret, quote.orderId) },
+    });
+    assert.equal(legacy.status, 401, "legacy payout signatures are rejected by default");
+
+    const timestamp = Date.now();
+    const nonce = "cli-payout-nonce-1";
+    const auth = signOperatorRequest(secret, "payout", quote.orderId, timestamp, nonce);
     const payoutResponse = await fetch(`${base}/orders/${quote.orderId}/payout`, {
       method: "POST",
-      headers: { "x-operator-signature": auth },
+      headers: {
+        "x-operator-signature": auth,
+        "x-operator-timestamp": String(timestamp),
+        "x-operator-nonce": nonce,
+      },
     });
     assert.equal(payoutResponse.status, 200);
     assert.deepEqual(await payoutResponse.json(), {
