@@ -26,11 +26,17 @@ live Entangle services unchanged.
 
 ## Safety guards
 
-`bootstrap-vps.sh` and `deploy-remote.sh` still target only Entangle. They
-refuse Ember and Tide with a clear message so a new profile cannot overwrite or
-mix with the live Entangle service. The Windows installer, watchdog and backup
-task also refuse non-Entangle profiles. Windows support remains Entangle-only
-until a profile-aware release lands.
+`bootstrap-vps.sh` and `deploy-remote.sh` accept the `entangle`, `ember` and
+`tide` profiles. Entangle stays the default. Each profile uses its own service
+user, paths, ports, config, env file and systemd units. Use
+`bootstrap-vps.sh --profile <name> --dry-run` to print the selected profile's
+plan without changing anything. Ember and Tide use fixed profile paths and
+ports, require a miner key before a full install, and never change the live
+Entangle install. `deploy-remote.sh --profile <name>` updates only that
+profile. If an update fails, it restores only that profile's checkout, units
+and service. The Windows installer, watchdog and backup task still refuse
+non-Entangle profiles. Windows support remains Entangle-only until a
+profile-aware release lands.
 
 `seed-preflight.sh --profile <name>` and `smoke-test.sh --profile <name>` read
 the profile chain ID, native coin, ports, data paths and unit names from

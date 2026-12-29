@@ -126,22 +126,26 @@ else
   fail "service unit template deploy/${PROFILE_NODE_UNIT} is missing"
 fi
 if [[ -f "$PROFILE_ENV_FILE" ]]; then
-  env_data="$(sed -n 's/^CHAIN_DATA_DIR=//p' "$PROFILE_ENV_FILE" | tail -n 1)"
-  env_p2p="$(sed -n 's/^CHAIN_P2P_PORT=//p' "$PROFILE_ENV_FILE" | tail -n 1)"
-  env_rpc="$(sed -n 's/^CHAIN_RPC_PORT=//p' "$PROFILE_ENV_FILE" | tail -n 1)"
-  if [[ -n "$env_data" && "$env_data" != "$PROFILE_DATA_DIR" ]]; then
-    fail "${PROFILE_ENV_FILE} sets CHAIN_DATA_DIR=${env_data}, expected ${PROFILE_DATA_DIR}"
-  fi
-  if [[ -n "$env_p2p" && "$env_p2p" != "$PROFILE_P2P_PORT" ]]; then
-    fail "${PROFILE_ENV_FILE} sets CHAIN_P2P_PORT=${env_p2p}, expected ${PROFILE_P2P_PORT}"
-  fi
-  if [[ -n "$env_rpc" && "$env_rpc" != "$PROFILE_RPC_PORT" ]]; then
-    fail "${PROFILE_ENV_FILE} sets CHAIN_RPC_PORT=${env_rpc}, expected ${PROFILE_RPC_PORT}"
-  fi
-  if [[ -z "$env_data" || -z "$env_p2p" || -z "$env_rpc" ]]; then
-    warn "${PROFILE_ENV_FILE} does not set every profile path and port"
+  if [[ ! -r "$PROFILE_ENV_FILE" ]]; then
+    warn "${PROFILE_ENV_FILE} is not readable; run with sudo to check it"
   else
-    pass "${PROFILE_ENV_FILE} matches profile data path and ports"
+    env_data="$(sed -n 's/^CHAIN_DATA_DIR=//p' "$PROFILE_ENV_FILE" | tail -n 1)"
+    env_p2p="$(sed -n 's/^CHAIN_P2P_PORT=//p' "$PROFILE_ENV_FILE" | tail -n 1)"
+    env_rpc="$(sed -n 's/^CHAIN_RPC_PORT=//p' "$PROFILE_ENV_FILE" | tail -n 1)"
+    if [[ -n "$env_data" && "$env_data" != "$PROFILE_DATA_DIR" ]]; then
+      fail "${PROFILE_ENV_FILE} sets CHAIN_DATA_DIR=${env_data}, expected ${PROFILE_DATA_DIR}"
+    fi
+    if [[ -n "$env_p2p" && "$env_p2p" != "$PROFILE_P2P_PORT" ]]; then
+      fail "${PROFILE_ENV_FILE} sets CHAIN_P2P_PORT=${env_p2p}, expected ${PROFILE_P2P_PORT}"
+    fi
+    if [[ -n "$env_rpc" && "$env_rpc" != "$PROFILE_RPC_PORT" ]]; then
+      fail "${PROFILE_ENV_FILE} sets CHAIN_RPC_PORT=${env_rpc}, expected ${PROFILE_RPC_PORT}"
+    fi
+    if [[ -z "$env_data" || -z "$env_p2p" || -z "$env_rpc" ]]; then
+      warn "${PROFILE_ENV_FILE} does not set every profile path and port"
+    else
+      pass "${PROFILE_ENV_FILE} matches profile data path and ports"
+    fi
   fi
 else
   warn "${PROFILE_ENV_FILE} is not installed yet; profile defaults are in use"

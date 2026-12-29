@@ -107,14 +107,83 @@ test("Ember and Tide templates use their own users, paths, ports and units", () 
   }
 });
 
-test("bootstrap-vps.sh still refuses non-Entangle profiles", () => {
-  const bootstrap = spawnSync("bash", ["deploy/bootstrap-vps.sh"], {
+test("bootstrap-vps.sh dry-run plans every profile without touching Entangle", () => {
+  const expected = [
+    ["entangle", "loveriver-entangle", "/opt/loveriver-entangle", "20100", "8545", "loveriver-entangle.service", "chain.config.json"],
+    ["ember", "loveriver-ember", "/opt/loveriver-ember", "20110", "8555", "loveriver-ember.service", "ember.config.json"],
+    ["tide", "loveriver-tide", "/opt/loveriver-tide", "20120", "8565", "loveriver-tide.service", "tide.config.json"],
+  ] as const;
+  for (const [profile, user, installDir, p2p, rpc, unit, configName] of expected) {
+    const result = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", profile, "--dry-run"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, new RegExp(`profile ${profile}: loveriver-${profile}-1`));
+    assert.match(result.stdout, new RegExp(`user ${user}`));
+    assert.match(result.stdout, new RegExp(`install ${installDir}`));
+    assert.match(result.stdout, new RegExp(`ports p2p ${p2p}, api ${rpc}`));
+    assert.match(result.stdout, new RegExp(`unit ${unit}`));
+    assert.match(result.stdout, new RegExp(`config ${installDir}/chain/${configName}`));
+    assert.match(result.stdout, /writes: \[\]/);
+    assert.match(result.stdout, /starts: \[\]/);
+    if (profile !== "entangle") {
+      assert.doesNotMatch(result.stdout, /loveriver-entangle/);
+      assert.match(result.stdout, /must exist before install/);
+      assert.match(result.stdout, /\/usr\/local\/bin\/loveriver-ember-fusion|\/usr\/local\/bin\/loveriver-tide-fusion/);
+    }
+  }
+});
+
+test("bootstrap-vps.sh rejects unknown profiles and Entangle path collisions", () => {
+  const unknown = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", "other", "--dry-run"], {
     cwd: CHAIN_DIR,
     encoding: "utf8",
-    env: { ...process.env, PROFILE: "ember" },
   });
-  assert.equal(bootstrap.status, 1);
-  assert.match(bootstrap.stderr, /supports only the Entangle profile/);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /unknown profile other/);
+
+  const collision = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", "ember", "--dry-run"], {
+    cwd: CHAIN_DIR,
+    encoding: "utf8",
+    env: { ...process.env, INSTALL_DIR: "/opt/loveriver-entangle" },
+  });
+  assert.equal(collision.status, 1);
+  assert.match(collision.stderr, /profile ember requires INSTALL_DIR=\/opt\/loveriver-ember/);
+
+  const fusionCollision = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", "tide", "--dry-run"], {
+    cwd: CHAIN_DIR,
+    encoding: "utf8",
+    env: { ...process.env, FUSION_BIN: "/usr/local/bin/loveriver-fusion" },
+  });
+  assert.equal(fusionCollision.status, 1);
+  assert.match(fusionCollision.stderr, /profile tide requires FUSION_BIN=\/usr\/local\/bin\/loveriver-tide-fusion/);
+});
+
+test("deploy-remote.sh accepts profiles and passes the selected profile to bootstrap", () => {
+  const help = spawnSync("bash", ["deploy/deploy-remote.sh", "--help"], {
+    cwd: CHAIN_DIR,
+    encoding: "utf8",
+  });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--profile NAME\s+Chain profile: entangle, ember or tide/);
+  assert.match(help.stdout, /restores only that profile's checkout, units and service/);
+
+  const unknown = spawnSync("bash", ["deploy/deploy-remote.sh", "--profile", "other", "user@host"], {
+    cwd: CHAIN_DIR,
+    encoding: "utf8",
+  });
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /unknown profile other/);
+
+  const script = readFileSync(join(DEPLOY_DIR, "deploy-remote.sh"), "utf8");
+  assert.match(script, /REMOTE_ENV="UPDATE_ONLY=1 PROFILE=\$\(quote "\$\{PROFILE\}"\)/);
+
+  const bootstrap = readFileSync(join(DEPLOY_DIR, "bootstrap-vps.sh"), "utf8");
+  assert.match(bootstrap, /restore_previous_checkout\(\)/);
+  assert.match(bootstrap, /install -m 0644 "\$\{INSTALL_DIR\}\/chain\/deploy\/\$\{PROFILE_NODE_UNIT\}" "\/etc\/systemd\/system\/\$\{PROFILE_NODE_UNIT\}"/);
+  assert.match(bootstrap, /systemctl restart "\$\{PROFILE_NODE_UNIT\}"/);
+  assert.match(bootstrap, /systemctl enable --now "\$\{PROFILE_FEE_TIMER\}"/);
 });
 
 test("seed-preflight.sh reads the selected profile instead of refusing it", () => {
