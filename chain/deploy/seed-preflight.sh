@@ -17,9 +17,11 @@
 #   bash chain/deploy/seed-preflight.sh --profile ember --post-start
 #
 # Optional overrides: MINER_KEY, FEE_DIR, ENV_FILE, PROFILE_CONFIG_PATH, and
-# EXPECTED_GENESIS, EXPECTED_TIMESTAMP, EXPECTED_DIFFICULTY to pin launch values.
-# For Ember the default check verifies the config and genesis rules, prints the
-# genesis hash, and checks keys, env file and free ports 20110, 8555 and 8556.
+# EXPECTED_GENESIS, EXPECTED_TIMESTAMP, EXPECTED_DIFFICULTY.
+# For Ember the default expected genesis is the live chain: timestamp
+# 1798531200000 (2026-12-29T08:00:00Z), difficulty 1000, hash 00363c77….
+# The check verifies config and genesis rules, keys, env file and free ports
+# 20110, 8555 and 8556 without starting the chain.
 #
 # Run the default preflight before start. Run --post-start only after the node
 # from this checkout is running. The API and mining checks run only in that mode.
@@ -95,6 +97,10 @@ if [[ "$PROFILE" == "entangle" ]]; then
   EXPECTED_GENESIS="${EXPECTED_GENESIS:-0000014a08bee4bd20aaf5cfe7691ad8318418e5ea2a7d63fa0e5ac32c020ce7}"
   EXPECTED_TIMESTAMP="${EXPECTED_TIMESTAMP:-1797076800000}"
   EXPECTED_DIFFICULTY="${EXPECTED_DIFFICULTY:-4000000}"
+elif [[ "$PROFILE" == "ember" ]]; then
+  EXPECTED_GENESIS="${EXPECTED_GENESIS:-00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c}"
+  EXPECTED_TIMESTAMP="${EXPECTED_TIMESTAMP:-1798531200000}"
+  EXPECTED_DIFFICULTY="${EXPECTED_DIFFICULTY:-1000}"
 fi
 
 MINER_KEY="${MINER_KEY:-$PROFILE_MINER_KEY}"
@@ -334,7 +340,7 @@ if [[ -n "$GENESIS_JSON" ]]; then
     decimals="$(json_value decimals)"
     max_supply="$(json_value maxSupply)"
     allocation_total="$(json_value allocationTotal)"
-    allocation_counts="$(node -e 'const v = JSON.parse(process.argv[1]); const counts = {}; for (const a of v.allocations) counts[a.amount] = (counts[a.amount] ?? 0) + 1; process.stdout.write(JSON.stringify(counts));' "$GENESIS_JSON")"
+    allocation_amounts="$(node -e 'const v = JSON.parse(process.argv[1]); process.stdout.write(JSON.stringify(v.allocations.map((a) => a.amount).sort()))' "$GENESIS_JSON")"
     extra_coins="$(node -e 'const v = JSON.parse(process.argv[1]); process.stdout.write(String(v.extraCoins.length))' "$GENESIS_JSON")"
     local_p2p_host="$(json_value p2pH)"
     local_rpc_host="$(json_value rpcHost)"
@@ -352,15 +358,15 @@ if [[ -n "$GENESIS_JSON" ]]; then
 
     [[ "$native_name" == "Ember" ]] && pass "native coin name is Ember" || fail "native coin name is ${native_name}, expected Ember"
     [[ "$decimals" == "8" ]] && pass "native coin decimals are 8" || fail "native coin decimals are ${decimals}, expected 8"
-    [[ -z "$max_supply" ]] && pass "max supply is unlimited" || fail "max supply is ${max_supply}, expected unlimited"
-    [[ "$allocation_total" == "3398999897700000000" ]] && pass "genesis allocations total 33,989,998,977 EMBR" || fail "genesis allocations total ${allocation_total}, expected 3398999897700000000"
-    [[ "$allocation_counts" == '{"999999900000000":999,"99999999900000000":24}' ]] && pass "genesis allocations are 999 user wallets of 9,999,999 EMBR and 24 role wallets of 999,999,999 EMBR" || fail "genesis allocation amounts are ${allocation_counts}, expected 999 wallets of 999999900000000 and 24 wallets of 99999999900000000"
+    [[ "$max_supply" == "2100000000000000" ]] && pass "max supply is 21,000,000 EMBR" || fail "max supply is ${max_supply}, expected 2100000000000000"
+    [[ "$allocation_total" == "100000000000000" ]] && pass "genesis allocations total 1,000,000 EMBR" || fail "genesis allocations total ${allocation_total}, expected 100000000000000"
+    [[ "$allocation_amounts" == '["5000000000000","95000000000000"]' ]] && pass "genesis allocations are 950,000 and 50,000 EMBR" || fail "genesis allocation amounts are ${allocation_amounts}, expected 95000000000000 and 5000000000000"
     [[ "$extra_coins" == "0" ]] && pass "no extra genesis coins" || fail "Ember must have no extra genesis coins, found ${extra_coins}"
     [[ "$(json_value blockReward)" == "100000000" ]] && pass "block reward is 1 EMBR" || fail "block reward is $(json_value blockReward), expected 100000000"
     [[ "$(json_value blockTimeMs)" == "15000" ]] && pass "block time target is 15 seconds" || fail "block time is $(json_value blockTimeMs), expected 15000 ms"
     [[ "$(json_value retargetInterval)" == "20" ]] && pass "difficulty retarget interval is 20 blocks" || fail "retarget interval is $(json_value retargetInterval), expected 20"
     [[ "$(json_value minDifficulty)" == "1000" ]] && pass "minimum difficulty is 1000" || fail "minimum difficulty is $(json_value minDifficulty), expected 1000"
-    [[ "$(json_value halvingInterval)" == "0" ]] && pass "block reward does not halve" || fail "halving interval is $(json_value halvingInterval), expected 0"
+    [[ "$(json_value halvingInterval)" == "10000000" ]] && pass "halving interval is 10,000,000 blocks" || fail "halving interval is $(json_value halvingInterval), expected 10000000"
     [[ "$local_p2p_host" == "0.0.0.0" ]] && pass "config p2p host is 0.0.0.0" || fail "config p2p host is ${local_p2p_host}, expected 0.0.0.0"
     [[ "$local_rpc_host" == "127.0.0.1" ]] && pass "config API host is loopback 127.0.0.1" || fail "config API host is ${local_rpc_host}, expected 127.0.0.1"
     [[ "$rpc_mine" == "false" ]] && pass "config RPC mining is off" || fail "config rpc.mineEnabled is ${rpc_mine}, expected false"

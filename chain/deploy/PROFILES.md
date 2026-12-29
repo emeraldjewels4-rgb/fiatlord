@@ -62,12 +62,15 @@ sudo bash chain/deploy/seed-preflight.sh --profile ember
 ```
 
 It checks the checkout and profile, the Ember config and genesis rules (fixed
-timestamp, difficulty at least 1000, unlimited supply, 999 user wallets of
-9,999,999 EMBR and 24 role wallets of 999,999,999 EMBR, no extra coins, 1 EMBR
-block reward without halving), prints the genesis hash, EVM off on reserved port
-8556, the env file, the miner key and the fee-wallet key against the configured
-Ember fee wallet, and that ports 20110, 8555 and 8556 are free. It reads key files only to
-derive and compare public addresses; it never prints private keys. Use
-`MINER_KEY`, `FEE_DIR`, `ENV_FILE` or `PROFILE_CONFIG_PATH` to check non-default
-paths. Set `EXPECTED_GENESIS`, `EXPECTED_TIMESTAMP` and `EXPECTED_DIFFICULTY` to
-require recorded launch values.
+timestamp, difficulty at least 1000, 1,000,000 EMBR allocations, 21,000,000 EMBR
+cap, no extra coins), EVM off on reserved port 8556, the env file, the miner key
+and the fee-wallet key against the configured Ember fee wallet, and that ports
+20110, 8555 and 8556 are free. It reads key files only to derive and compare
+public addresses; it never prints private keys. Use `MINER_KEY`, `FEE_DIR`,
+`ENV_FILE` or `PROFILE_CONFIG_PATH` to check non-default paths.
+
+The default expected Ember genesis is pinned to the live chain: timestamp
+`1798531200000` (2026-12-29T08:00:00Z), difficulty `1000`, and hash
+`00363c77…`. A different config fails the check as drift. Override
+`EXPECTED_GENESIS`, `EXPECTED_TIMESTAMP` or `EXPECTED_DIFFICULTY` only for a
+deliberate new-genesis check.
