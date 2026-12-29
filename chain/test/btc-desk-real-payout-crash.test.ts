@@ -46,6 +46,19 @@ test("a crash after a real wallet-send broadcast can be confirmed from the memo 
   });
   const secret = randomBytes(32).toString("hex");
   const watcher = new MockBtcWatcher();
+  const lookup = {
+    async headHeight(): Promise<number> {
+      return 1;
+    },
+    async scan(_attemptId: string, fromHeight: number) {
+      return {
+        found: false as const,
+        fromHeight,
+        toHeight: 1,
+        headHash: "ab".repeat(32),
+      };
+    },
+  };
 
   const startDesk = async () => {
     const options: BtcDeskServerOptions = {
@@ -59,6 +72,28 @@ test("a crash after a real wallet-send broadcast can be confirmed from the memo 
       payout: createCliNightowlPayout({ keyPath, rpcUrl: node.base }),
       realPayout: true,
       treasuryBalance: async () => UNIT,
+      payoutBroadcastLookup: lookup,
+      payoutTransactionLookup: {
+        async getTransaction(txid: string) {
+          const sent = broadcast[0];
+          if (sent === undefined) return null;
+          return {
+            txid,
+            inChain: true,
+            confirmations: 1,
+            coin: null,
+            from: sent.from,
+            to: sent.to,
+            amount: sent.amount,
+            memo: sent.memo ?? null,
+          };
+        },
+      },
+      refundTransactionLookup: {
+        async getTransaction() {
+          return null;
+        },
+      },
       newBtcAddress: () => "mockbtc1qcrash1",
       statePath,
       auditPath,
@@ -78,6 +113,7 @@ test("a crash after a real wallet-send broadcast can be confirmed from the memo 
       body: JSON.stringify({
         nightowlAddress: generateKeyPair().address,
         nightowlUnits: UNIT.toString(),
+        buyerBtcRefundAddress: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
       }),
     });
     assert.equal(quoteResponse.status, 200);
@@ -115,6 +151,7 @@ test("a crash after a real wallet-send broadcast can be confirmed from the memo 
       startedAt: START,
       status: "pending",
       txid: null,
+      startHeight: 1,
     });
 
     await first.server.stop();

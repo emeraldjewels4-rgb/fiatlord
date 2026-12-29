@@ -10,21 +10,13 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ChainError } from "./errors.ts";
 import { formatAmount } from "./units.ts";
+import { payoutAttemptMemo } from "./btc-desk-payout-memo.ts";
+
+export { payoutAttemptMemo };
 
 const CHAIN_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
-const MAX_MEMO_BYTES = 256;
-const PAYOUT_ATTEMPT_MEMO_PREFIX = "nightowl-btc-desk-payout:";
-
-export function payoutAttemptMemo(attemptId: string): string {
-  const value = nonEmpty(attemptId, "attemptId");
-  const memo = `${PAYOUT_ATTEMPT_MEMO_PREFIX}${value}`;
-  if (Buffer.byteLength(memo, "utf8") > MAX_MEMO_BYTES) {
-    throw new ChainError(`payout attempt memo exceeds ${MAX_MEMO_BYTES} bytes`, "bad_config");
-  }
-  return memo;
-}
 
 export interface PayoutInstruction {
   orderId: string;

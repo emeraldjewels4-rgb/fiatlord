@@ -421,8 +421,58 @@ test("real payouts require fresh operator auth and a treasury balance check", as
     startBtcDeskServer({ ...base, treasuryBalance: async () => UNIT, allowLegacyAuthForTests: true }),
     /fresh operator auth/,
   );
+  await expectBadConfig(
+    startBtcDeskServer({ ...base, treasuryBalance: async () => UNIT }),
+    /payout broadcast lookup/,
+  );
+  const payoutBroadcastLookup = {
+    async headHeight() {
+      return 1;
+    },
+    async scan(_attemptId: string, fromHeight: number) {
+      return {
+        found: false as const,
+        fromHeight,
+        toHeight: 1,
+        headHash: "ab".repeat(32),
+      };
+    },
+  };
+  await expectBadConfig(
+    startBtcDeskServer({
+      ...base,
+      treasuryBalance: async () => UNIT,
+      payoutBroadcastLookup,
+    }),
+    /payout transaction lookup/,
+  );
+  const payoutTransactionLookup = {
+    async getTransaction() {
+      return null;
+    },
+  };
+  await expectBadConfig(
+    startBtcDeskServer({
+      ...base,
+      treasuryBalance: async () => UNIT,
+      payoutBroadcastLookup,
+      payoutTransactionLookup,
+    }),
+    /refund transaction lookup/,
+  );
+  const refundTransactionLookup = {
+    async getTransaction() {
+      return null;
+    },
+  };
 
-  const server = await startBtcDeskServer({ ...base, treasuryBalance: async () => UNIT });
+  const server = await startBtcDeskServer({
+    ...base,
+    treasuryBalance: async () => UNIT,
+    payoutBroadcastLookup,
+    payoutTransactionLookup,
+    refundTransactionLookup,
+  });
   try {
     const baseUrl = `http://127.0.0.1:${server.port}`;
     const legacy = await postJson(
@@ -437,6 +487,45 @@ test("real payouts require fresh operator auth and a treasury balance check", as
   } finally {
     await server.stop();
   }
+});
+
+test("server reads payout allowlist and limit env and rejects bad limit values", async () => {
+  const secret = randomBytes(32).toString("hex");
+  const allowed = generateKeyPair().address;
+  const other = generateKeyPair().address;
+  const env = await startEnv({
+    secret,
+    rateLimit: false,
+    env: {
+      [OPERATOR_SECRET_ENV]: secret,
+      NIGHTOWL_BTC_DESK_ALLOWED_NIGHTOWL_ADDRESSES: allowed,
+      NIGHTOWL_BTC_DESK_MAX_PAYOUT_UNITS: UNIT.toString(),
+      NIGHTOWL_BTC_DESK_PAYOUT_WINDOW_MS: "60000",
+    },
+  });
+  try {
+    const blocked = await postJson(`${env.base}/quote`, {
+      nightowlAddress: other,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(blocked.status, 400);
+    assert.equal(((await blocked.json()) as { code: string }).code, "address_not_allowed");
+    const ok = await postJson(`${env.base}/quote`, {
+      nightowlAddress: allowed,
+      nightowlUnits: UNIT.toString(),
+    });
+    assert.equal(ok.status, 200);
+  } finally {
+    await env.server.stop();
+  }
+
+  await assert.rejects(
+    startEnv({
+      secret,
+      env: { [OPERATOR_SECRET_ENV]: secret, NIGHTOWL_BTC_DESK_MAX_PAYOUT_UNITS: "0" },
+    }),
+    (error: unknown) => error instanceof ChainError && error.code === "bad_config",
+  );
 });
 
 test("operator routes require timestamp and nonce headers by default", async () => {

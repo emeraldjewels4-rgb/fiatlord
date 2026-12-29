@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { electrumScripthash } from "../src/bitcoin-address.ts";
+import {
+  electrumScripthash,
+  normalizeMainnetBitcoinAddress,
+  sameBitcoinAddress,
+} from "../src/bitcoin-address.ts";
 
 interface AddressVector {
   type: string;
@@ -104,4 +108,27 @@ test("rejects malformed addresses before any lookup", () => {
   for (const [address, error] of cases) {
     assert.throws(() => electrumScripthash(address), error, address);
   }
+});
+
+test("normalizes mainnet addresses and rejects scripthashes for buyer refunds", () => {
+  const bech32 = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+  assert.equal(normalizeMainnetBitcoinAddress(`  ${bech32.toUpperCase()}\n`), bech32);
+  assert.equal(
+    normalizeMainnetBitcoinAddress("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"),
+    "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+  );
+  assert.throws(
+    () => normalizeMainnetBitcoinAddress("8b01df4e368ea28f8dc0423bcf7a4923e3a12d307c875e47a0cfbf90b5c39161"),
+    /not a raw scripthash/,
+  );
+  assert.throws(
+    () => normalizeMainnetBitcoinAddress("mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"),
+    /not mainnet/,
+  );
+  assert.throws(() => normalizeMainnetBitcoinAddress("not-an-address"), /invalid Bitcoin address/);
+  assert.equal(sameBitcoinAddress(bech32.toUpperCase(), bech32), true);
+  assert.equal(
+    sameBitcoinAddress("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", "1a1zp1ep5qgefi2dmptftl5slmv7divfna"),
+    false,
+  );
 });

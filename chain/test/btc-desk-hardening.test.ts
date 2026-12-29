@@ -171,7 +171,7 @@ test("a pending payout attempt becomes a review hold and can be confirmed or ret
   assert.equal(restarted.calls.length, 0);
 
   const confirm = freshAuth(secret, "review", paid.orderId, "confirm-payout-1");
-  const resolved = restarted.desk.resolveReview(
+  const resolved = await restarted.desk.resolveReview(
     paid.orderId,
     confirm.authorization,
     { action: "confirm_payout", reason: "checked NIGHTOWL chain", txid: "nightowl-manual-tx" },
@@ -202,7 +202,7 @@ test("a pending payout attempt becomes a review hold and can be confirmed or ret
   await writeFile(secondPath, `${JSON.stringify(secondStored, null, 2)}\n`);
   const retryEnv = makeEnv({ operatorSecret: secondEnv.secret, statePath: secondPath, start: START, watcher: secondEnv.watcher });
   const retryAuth = freshAuth(secondEnv.secret, "review", secondPaid.orderId, "retry-payout-1");
-  const retried = retryEnv.desk.resolveReview(
+  const retried = await retryEnv.desk.resolveReview(
     secondPaid.orderId,
     retryAuth.authorization,
     { action: "retry_payout", reason: "previous attempt failed before send" },
@@ -262,7 +262,7 @@ test("a crash hold cannot be approved twice and clears on reject or refund", asy
     assert.equal(restarted.calls.length, 0);
 
     const auth = freshAuth(secret, "review", paid.orderId, `resolve-${action}`);
-    const resolved = restarted.desk.resolveReview(
+    const resolved = await restarted.desk.resolveReview(
       paid.orderId,
       auth.authorization,
       action === "refund"
@@ -337,7 +337,7 @@ test("manual review can refund or approve a wrong-amount order", async () => {
   });
   assert.equal((await env.desk.checkPayment(refundOrder.orderId)).status, "review_required");
   const refundAuth = freshAuth(env.secret, "review", refundOrder.orderId, "refund-nonce-1");
-  const refunded = env.desk.resolveReview(
+  const refunded = await env.desk.resolveReview(
     refundOrder.orderId,
     refundAuth.authorization,
     { action: "refund", reason: "buyer underpaid", txid: "btc-refund-1" },
@@ -374,7 +374,7 @@ test("manual review can refund or approve a wrong-amount order", async () => {
     /transaction id/,
   );
   const approveAuth2 = freshAuth(env.secret, "review", approveOrder.orderId, "approve-nonce-2");
-  const approved = env.desk.resolveReview(
+  const approved = await env.desk.resolveReview(
     approveOrder.orderId,
     approveAuth2.authorization,
     { action: "approve_payment", reason: "operator checked payment", txid: "btc-manual-1" },
@@ -525,7 +525,7 @@ test("late payment review keeps an expired exact payment for the operator", asyn
   assert.equal(late.status, "review_required");
   assert.equal(late.btcTxid, "btc-late-1");
   const auth = freshAuth(env.secret, "review", order.orderId, "late-approve-1", env.now());
-  const approved = env.desk.resolveReview(
+  const approved = await env.desk.resolveReview(
     order.orderId,
     auth.authorization,
     { action: "approve_payment", reason: "late payment matched" },
@@ -551,7 +551,7 @@ test("a reorg after manual approval moves the order back to a review hold", asyn
   assert.equal((await env.desk.checkPayment(order.orderId)).status, "review_required");
 
   const approve = freshAuth(env.secret, "review", order.orderId, "late-approve-reorg-1", env.now());
-  const approved = env.desk.resolveReview(
+  const approved = await env.desk.resolveReview(
     order.orderId,
     approve.authorization,
     { action: "approve_payment", reason: "late payment matched" },
@@ -647,7 +647,7 @@ test("audit log, backup file and reconciliation report capture the order trail",
   });
   assert.equal((await env.desk.checkPayment(refundOrder.orderId)).status, "review_required");
   const review = freshAuth(env.secret, "review", refundOrder.orderId, "reject-nonce-1");
-  env.desk.resolveReview(
+  await env.desk.resolveReview(
     refundOrder.orderId,
     review.authorization,
     { action: "reject", reason: "not enough BTC" },

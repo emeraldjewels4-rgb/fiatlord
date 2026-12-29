@@ -55,6 +55,33 @@ export function electrumScripthash(value: string): string {
   return bytesToHex(digest);
 }
 
+/**
+ * Validate a standard mainnet Bitcoin address and return its canonical form.
+ * Bech32 addresses are lowercased; base58check addresses keep their case.
+ * Raw Electrum scripthashes and non-mainnet addresses are rejected.
+ */
+export function normalizeMainnetBitcoinAddress(value: string): string {
+  if (typeof value !== "string") {
+    throw new ChainError("a Bitcoin address is required", "bad_request");
+  }
+  const subject = value.trim();
+  if (subject.length === 0) {
+    throw new ChainError("a Bitcoin address is required", "bad_request");
+  }
+  if (SCRIPTHASH_PATTERN.test(subject)) {
+    throw new ChainError("a Bitcoin address is required, not a raw scripthash", "bad_request");
+  }
+  scriptPubKeyForAddress(subject);
+  return subject.toLowerCase().startsWith("bc1") ? subject.toLowerCase() : subject;
+}
+
+/** Compare two mainnet addresses, ignoring case for bech32 addresses. */
+export function sameBitcoinAddress(left: string, right: string): boolean {
+  if (left === right) return true;
+  const lowerLeft = left.toLowerCase();
+  return lowerLeft.startsWith("bc1") && lowerLeft === right.toLowerCase();
+}
+
 /** The output script an address commits to, as bytes. */
 function scriptPubKeyForAddress(address: string): Uint8Array {
   const lower = address.toLowerCase();
