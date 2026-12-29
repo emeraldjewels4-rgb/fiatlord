@@ -17,9 +17,11 @@
 #   bash chain/deploy/seed-preflight.sh --profile ember --post-start
 #
 # Optional overrides: MINER_KEY, FEE_DIR, ENV_FILE, PROFILE_CONFIG_PATH, and
-# EXPECTED_GENESIS, EXPECTED_TIMESTAMP, EXPECTED_DIFFICULTY to pin launch values.
-# For Ember the default check verifies the config and genesis rules, prints the
-# genesis hash, and checks keys, env file and free ports 20110, 8555 and 8556.
+# EXPECTED_GENESIS, EXPECTED_TIMESTAMP, EXPECTED_DIFFICULTY.
+# For Ember the default expected genesis is the live chain: timestamp
+# 1798531200000 (2026-12-29T08:00:00Z), difficulty 1000, hash 00363c77….
+# The check verifies config and genesis rules, keys, env file and free ports
+# 20110, 8555 and 8556 without starting the chain.
 #
 # Run the default preflight before start. Run --post-start only after the node
 # from this checkout is running. The API and mining checks run only in that mode.
@@ -95,6 +97,10 @@ if [[ "$PROFILE" == "entangle" ]]; then
   EXPECTED_GENESIS="${EXPECTED_GENESIS:-0000014a08bee4bd20aaf5cfe7691ad8318418e5ea2a7d63fa0e5ac32c020ce7}"
   EXPECTED_TIMESTAMP="${EXPECTED_TIMESTAMP:-1797076800000}"
   EXPECTED_DIFFICULTY="${EXPECTED_DIFFICULTY:-4000000}"
+elif [[ "$PROFILE" == "ember" ]]; then
+  EXPECTED_GENESIS="${EXPECTED_GENESIS:-00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c}"
+  EXPECTED_TIMESTAMP="${EXPECTED_TIMESTAMP:-1798531200000}"
+  EXPECTED_DIFFICULTY="${EXPECTED_DIFFICULTY:-1000}"
 fi
 
 MINER_KEY="${MINER_KEY:-$PROFILE_MINER_KEY}"

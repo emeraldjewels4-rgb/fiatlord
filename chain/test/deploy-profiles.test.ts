@@ -251,6 +251,12 @@ test("Ember preflight checks keys, config, ports and genesis without starting th
     chmodSync(feeKey, 0o600);
 
     const config = JSON.parse(readFileSync(join(CHAIN_DIR, "ember.config.json"), "utf8"));
+    config.genesis.timestamp = 1798531200000;
+    config.genesis.difficulty = 1000;
+    config.genesis.allocations = [
+      { address: "flVTUfSW7t4BzAb2kWx4urxY3ocQwRzXZRqT", amount: "95000000000000" },
+      { address: "flVK4JNzxLvfafXHapYztvPDUHEaggMmnxcb", amount: "5000000000000" },
+    ];
     config.fees.wallets.embr = fee.address;
     const configPath = join(dir, "ember.config.json");
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
@@ -293,11 +299,25 @@ test("Ember preflight checks keys, config, ports and genesis without starting th
       env,
     });
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-    assert.match(ok.stdout, /genesis hash is 00110811…/);
+    assert.match(ok.stdout, /genesis time is 2026-12-29T08:00:00\.000Z/);
+    assert.match(ok.stdout, /genesis difficulty is 1000/);
+    assert.match(ok.stdout, /genesis hash is 00363c77…/);
     assert.match(ok.stdout, /fee wallet key at .* matches the configured address/);
     assert.match(ok.stdout, /ports 20110, 8555 and reserved EVM 8556 are free/);
     assert.match(ok.stdout, /HOST PREFLIGHT PASSED/);
     assert.doesNotMatch(ok.stdout, /FAIL/);
+
+    const liveTimestamp = config.genesis.timestamp;
+    config.genesis.timestamp = 1798761600000;
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const drifted = spawnSync("bash", ["deploy/seed-preflight.sh", "--profile", "ember"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(drifted.status, 1);
+    assert.match(drifted.stderr, /genesis timestamp is 1798761600000, expected 1798531200000/);
+    config.genesis.timestamp = liveTimestamp;
 
     config.fees.wallets.embr = createWallet().address;
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
