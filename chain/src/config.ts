@@ -57,6 +57,8 @@ export interface GenesisConfig {
   allocations: GenesisAllocation[];
   /** Extra native coins issued at genesis, for example ZPC. */
   coins?: GenesisCoinConfig[];
+  /** Address allowed to sign bridge mint transactions; null disables minting. */
+  bridgeAuthority?: string | null;
 }
 
 export interface P2PConfig {
@@ -417,9 +419,11 @@ export function loadConfig(
   // venue list does not have to carry the old, now-unused URL fields. The
   // fallback is built from the same fields validation just checked.
   validateConfig(merged);
+  const profileKey = resolveChainProfile(merged).key;
   if (
-    (merged.fiat.venues as unknown) === undefined ||
-    (Array.isArray(merged.fiat.venues) && merged.fiat.venues.length === 0)
+    profileKey === "entangle" &&
+    ((merged.fiat.venues as unknown) === undefined ||
+      (Array.isArray(merged.fiat.venues) && merged.fiat.venues.length === 0))
   ) {
     merged.fiat.venues = defaultFiatVenues(merged.fiat);
   }
@@ -772,7 +776,7 @@ export function validateConfig(config: ChainConfig): void {
       if (
         typeof coin.symbol !== "string" ||
         !COIN_SYMBOL_PATTERN.test(coin.symbol) ||
-        coin.symbol === NATIVE_SYMBOL
+        coin.symbol === profile.nativeCoin.symbol
       ) {
         fail(`genesis coin has an invalid symbol ${JSON.stringify(coin.symbol)}`);
       }
@@ -812,6 +816,12 @@ export function validateConfig(config: ChainConfig): void {
         if (max <= 0n) fail(`genesis coin ${coin.symbol} maxSupply must be positive`);
         if (allocated > max) fail(`genesis coin ${coin.symbol} allocations exceed its maxSupply`);
       }
+    }
+  }
+
+  if (genesis.bridgeAuthority !== undefined && genesis.bridgeAuthority !== null) {
+    if (typeof genesis.bridgeAuthority !== "string" || !isValidAddress(genesis.bridgeAuthority)) {
+      fail("genesis.bridgeAuthority must be a valid address or null");
     }
   }
 

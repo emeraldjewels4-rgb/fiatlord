@@ -28,7 +28,7 @@ import type { SplitFeePolicy } from "./state.ts";
 
 const MINER_BPS = 0;
 const TREASURY_BPS = 10_000;
-const NEW_CHAIN_POLICY_TAG = "loveriver-fee-split-v1";
+const NEW_CHAIN_POLICY_TAG = "native-fee-split-v1";
 
 function lookupFeeWallet(
   wallets: Readonly<Record<string, string>>,
@@ -124,7 +124,7 @@ function newChainFeePolicyHash(
     treasuryBps: TREASURY_BPS,
     treasury,
     feeAsset: "transfer-coin",
-    feeSplit: "minimum-to-native-fee-wallet-excess-to-coin-wallet",
+    feeSplit: "native-fee-to-native-wallet",
     coinMinimumFees: minimums,
     coinFeeWallets: sortedStrings(coinFeeWallets),
   };
@@ -158,6 +158,7 @@ export function feePolicyForProfile(
   const { coinMinimumFees, coinFeeWallets } = coinPolicyMaps(coins, feeWallets);
   return {
     mode: "split",
+    nativeSymbol: profile.nativeCoin.symbol,
     minimumFee: minimumFeeForProfile(profile),
     minerBps: MINER_BPS,
     treasuryBps: TREASURY_BPS,

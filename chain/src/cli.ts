@@ -846,8 +846,8 @@ async function walletSend(flags: Map<string, string>): Promise<void> {
   };
   const tx =
     ethPrivateKey === null
-      ? createTransaction(transfer, wallet!.privateKey)
-      : createSecp256k1Transaction(transfer, ethPrivateKey);
+      ? createTransaction(transfer, wallet!.privateKey, nativeSymbol)
+      : createSecp256k1Transaction(transfer, ethPrivateKey, nativeSymbol);
   const accepted = await rpcPost<{ accepted: boolean; hash: string }>(base, "/api/tx", tx);
 
   const lines = [

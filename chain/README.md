@@ -1484,6 +1484,15 @@ installs and starts the node unit and the monthly fee-burn timer, installs the
 Fusion runner, opens 20100/tcp, and prints the node's address. Re-running it
 updates the code and keeps the wallet, fee-wallet keys and chain data.
 
+Use `PROFILE=ember` or `PROFILE=tide` (or `--profile`) to install another
+profile on its own paths, ports, user and units. Ember and Tide do not touch
+the Entangle service. They require an existing miner key at their config path
+before a full install, and they never generate one. Preview a plan with:
+
+```bash
+bash chain/deploy/bootstrap-vps.sh --profile ember --dry-run
+```
+
 ### Fusion on the node
 
 The bootstrap puts the [Fusion](../fusion/README.md) interpreter that ships in
@@ -1515,22 +1524,25 @@ need a login to the VPS:
 
 ```bash
 ./chain/deploy/deploy-remote.sh root@203.0.113.10
+./chain/deploy/deploy-remote.sh --profile ember root@203.0.113.10
 ```
 
 Run it from a clean checkout. It pushes the current branch to `origin`, checks
 that the remote branch points at that exact commit, then streams the
 `deploy/bootstrap-vps.sh` from that commit over SSH in update-only mode. The
 server fetches the commit, reinstalls the node and fee-burn systemd units,
-restarts the node, enables the monthly timer and waits for `/health`. The
-wallet, existing fee-wallet keys, existing env values, chain data, service user
-and firewall are left alone, so custom peers and ports survive a deploy. If an
-older install has no `CHAIN_FEES_DIR` and still stores keys in
+restarts the selected profile's node, enables its monthly timer and waits for
+`/health`. The wallet, existing fee-wallet keys, existing env values, chain
+data, service user and firewall are left alone, so custom peers and ports
+survive a deploy. Pass `--profile ember` or `--profile tide` to update that
+profile only; it does not touch Entangle. If an older Entangle install has no
+`CHAIN_FEES_DIR` and still stores keys in
 `/opt/loveriver-entangle/chain/fee-wallets`, the update moves that directory to
 `/var/lib/loveriver-entangle/fee-wallets` and records it before enabling the
-timer. If the unit install,
-restart or health check fails, the bootstrap restores the previous commit and
-units, restarts, and health-checks that instead. The first install still uses
-the bootstrap command above.
+timer. If the unit install, restart or health check fails, the bootstrap
+restores the selected profile's previous commit and units, restarts it, and
+health-checks that instead. The first install still uses the bootstrap command
+above.
 
 Use `--branch NAME` to deploy another branch, `--identity FILE` and `--port` for
 SSH, and `--no-sudo` when the SSH login is root. `--no-push` requires the branch

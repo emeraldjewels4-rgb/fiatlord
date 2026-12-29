@@ -10,6 +10,8 @@ export interface ExplorerOptions {
   chainId: string;
   version: string;
   evmForkHeight: number;
+  profile?: { key: string; nativeCoin: { name: string; symbol: string; decimals: number }; explorerBasePath?: string };
+  nativeCoin?: { name: string; symbol: string; decimals: number };
 }
 
 /**

@@ -4,7 +4,6 @@ runner, and malformed bytecode must always be rejected as a VM error."""
 from __future__ import annotations
 
 import io
-import os
 import random
 import re
 import struct
@@ -14,9 +13,44 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from fusion.bytecode import compile_source
+from fusion.bytecode import (
+    ADD,
+    CALL,
+    CONCAT,
+    HALT,
+    INDEX_GET,
+    INDEX_SET,
+    INPUT,
+    INT_TO_STR,
+    LEN,
+    LOAD_GLOBAL,
+    LOAD_U16,
+    NEW_ARRAY,
+    NEW_OBJECT,
+    POP,
+    PRINT,
+    PUSH_I32,
+    PUSH_NULL,
+    PUSH_STR,
+    RET,
+    STORE_GLOBAL,
+    STORE_U16,
+    STR_AT,
+    STR_LEN,
+    STR_SLICE,
+    STR_TO_INT,
+    compile_source,
+)
 from fusion.interpreter import run_source
+from fusion.runner_utils import (
+    find_cpp_runner,
+    find_csharp_runner,
+    find_visualbasic_runner,
+    require_runner,
+    runner_env,
+)
 from fusion.vm import FusionVMError, run_bytecode
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,6 +65,226 @@ def raw_fus2(code: bytes, lines: list[tuple[int, int]] | None = None) -> bytes:
         out.extend(struct.pack("<II", offset, line))
     out.extend(code)
     return bytes(out)
+
+
+def u16_op(opcode: int, operand: int) -> bytes:
+    return bytes([opcode]) + struct.pack("<H", operand)
+
+
+def push_int(value: int) -> bytes:
+    return bytes([PUSH_I32]) + struct.pack("<i", value)
+
+
+def push_str(value: str) -> bytes:
+    data = value.encode("utf-8")
+    return bytes([PUSH_STR]) + struct.pack("<H", len(data)) + data
+
+
+def call(target: int, argc: int = 0) -> bytes:
+    return bytes([CALL]) + struct.pack("<i", target) + bytes([argc])
+
+
+def op(opcode: int) -> bytes:
+    return bytes([opcode])
+
+
+def build_globals_program() -> bytes:
+    def main(target: int) -> bytes:
+        return b"".join(
+            [
+                push_int(10),
+                u16_op(STORE_GLOBAL, 0),
+                push_str("global"),
+                u16_op(STORE_GLOBAL, 1),
+                call(target),
+                op(POP),
+                u16_op(LOAD_GLOBAL, 0),
+                op(PRINT),
+                u16_op(LOAD_GLOBAL, 1),
+                op(PRINT),
+                op(HALT),
+            ]
+        )
+
+    placeholder = main(0)
+    code = main(len(placeholder))
+    function = b"".join(
+        [
+            u16_op(LOAD_GLOBAL, 0),
+            push_int(5),
+            op(ADD),
+            u16_op(STORE_GLOBAL, 0),
+            u16_op(LOAD_GLOBAL, 0),
+            op(RET),
+        ]
+    )
+    return raw_fus2(code + function)
+
+
+OPCODE_CASES: dict[str, tuple[bytes, str, str]] = {
+    "arrays": (
+        raw_fus2(
+            b"".join(
+                [
+                    push_int(10),
+                    push_int(20),
+                    push_int(30),
+                    u16_op(NEW_ARRAY, 3),
+                    u16_op(STORE_U16, 0),
+                    u16_op(LOAD_U16, 0),
+                    op(PRINT),
+                    u16_op(LOAD_U16, 0),
+                    push_int(1),
+                    op(INDEX_GET),
+                    op(PRINT),
+                    u16_op(LOAD_U16, 0),
+                    push_int(1),
+                    push_int(99),
+                    op(INDEX_SET),
+                    op(POP),
+                    u16_op(LOAD_U16, 0),
+                    push_int(1),
+                    op(INDEX_GET),
+                    op(PRINT),
+                    u16_op(LOAD_U16, 0),
+                    op(LEN),
+                    op(PRINT),
+                    op(HALT),
+                ]
+            )
+        ),
+        "",
+        "[10, 20, 30]\n20\n99\n3\n",
+    ),
+    "objects": (
+        raw_fus2(
+            b"".join(
+                [
+                    push_str("name"),
+                    push_str("fusion"),
+                    push_str("count"),
+                    push_int(2),
+                    push_str("empty"),
+                    op(PUSH_NULL),
+                    u16_op(NEW_OBJECT, 3),
+                    u16_op(STORE_U16, 0),
+                    u16_op(LOAD_U16, 0),
+                    op(PRINT),
+                    u16_op(LOAD_U16, 0),
+                    push_str("count"),
+                    op(INDEX_GET),
+                    op(PRINT),
+                    u16_op(LOAD_U16, 0),
+                    push_str("count"),
+                    push_int(7),
+                    op(INDEX_SET),
+                    op(POP),
+                    u16_op(LOAD_U16, 0),
+                    push_str("count"),
+                    op(INDEX_GET),
+                    op(PRINT),
+                    u16_op(LOAD_U16, 0),
+                    op(LEN),
+                    op(PRINT),
+                    op(HALT),
+                ]
+            )
+        ),
+        "",
+        '{"name": fusion, "count": 2, "empty": null}\n2\n7\n3\n',
+    ),
+    "input": (
+        raw_fus2(
+            b"".join(
+                [
+                    push_str("name? "),
+                    op(INPUT),
+                    u16_op(STORE_U16, 0),
+                    u16_op(LOAD_U16, 0),
+                    op(PRINT),
+                    push_str(""),
+                    op(INPUT),
+                    u16_op(STORE_U16, 1),
+                    u16_op(LOAD_U16, 1),
+                    op(PRINT),
+                    op(HALT),
+                ]
+            )
+        ),
+        "fusion\n",
+        "name? fusion\nnull\n",
+    ),
+    "globals": (
+        build_globals_program(),
+        "",
+        "15\nglobal\n",
+    ),
+    "strings": (
+        raw_fus2(
+            b"".join(
+                [
+                    push_str("héllo"),
+                    op(STR_LEN),
+                    op(PRINT),
+                    push_str("héllo"),
+                    push_int(1),
+                    op(STR_AT),
+                    op(PRINT),
+                    push_str("héllo"),
+                    push_int(1),
+                    push_int(4),
+                    op(STR_SLICE),
+                    op(PRINT),
+                    push_str("fus"),
+                    push_str("ion"),
+                    op(CONCAT),
+                    op(PRINT),
+                    push_int(-42),
+                    op(INT_TO_STR),
+                    op(PRINT),
+                    push_str(" 12 "),
+                    op(STR_TO_INT),
+                    op(PRINT),
+                    push_str("¹²³"),
+                    op(STR_TO_INT),
+                    op(PRINT),
+                    push_str("abc"),
+                    op(LEN),
+                    op(PRINT),
+                    op(HALT),
+                ]
+            )
+        ),
+        "",
+        "5\né\néll\nfusion\n-42\n12\n123\n3\n",
+    ),
+    "unicode-strings": (
+        raw_fus2(
+            b"".join(
+                [
+                    push_str("a😀b"),
+                    op(STR_LEN),
+                    op(PRINT),
+                    push_str("a😀b"),
+                    push_int(1),
+                    op(STR_AT),
+                    op(PRINT),
+                    push_str("a😀b"),
+                    push_int(1),
+                    push_int(2),
+                    op(STR_SLICE),
+                    op(PRINT),
+                    push_str("⁰¹²³⁴⁵⁶⁷⁸⁹"),
+                    op(STR_TO_INT),
+                    op(PRINT),
+                    op(HALT),
+                ]
+            )
+        ),
+        "",
+        "3\n😀\n😀\n123456789\n",
+    ),
+}
 
 CASES = {
     "arithmetic": "let x = 6\nprint(x * 7)\n",
@@ -86,61 +340,15 @@ CASES = {
 }
 
 
-def find_cpp_runner() -> Path | None:
-    explicit = os.environ.get("FUSION_CPP_RUNNER")
-    candidates = [Path(explicit)] if explicit else []
-    candidates += [
-        ROOT / "build" / "fusion-bytecode-cpp.exe",
-        ROOT / "build" / "native" / "fusion-bytecode-cpp.exe",
-        ROOT / "fusion" / "native" / "cpp" / "build" / "fusion-bytecode-cpp.exe",
-    ]
-    return next((path for path in candidates if path.is_file()), None)
-
-
-def find_csharp_runner() -> Path | None:
-    explicit = os.environ.get("FUSION_CSHARP_RUNNER")
-    candidates = [Path(explicit)] if explicit else []
-    for configuration in ("Debug", "Release"):
-        candidates.append(
-            ROOT
-            / "fusion"
-            / "native"
-            / "managed"
-            / "CSharp"
-            / "bin"
-            / configuration
-            / "net8.0"
-            / "Fusion.Bytecode.CSharp.exe"
-        )
-    return next((path for path in candidates if path.is_file()), None)
-
-
-def find_visualbasic_runner() -> Path | None:
-    explicit = os.environ.get("FUSION_VISUALBASIC_RUNNER")
-    candidates = [Path(explicit)] if explicit else []
-    for configuration in ("Debug", "Release"):
-        candidates.append(
-            ROOT
-            / "fusion"
-            / "native"
-            / "managed"
-            / "VisualBasic"
-            / "bin"
-            / configuration
-            / "net8.0"
-            / "Fusion.Bytecode.VisualBasic.exe"
-        )
-    return next((path for path in candidates if path.is_file()), None)
-
-
 def bun() -> str | None:
     return shutil.which("bun")
 
 
 class RoundTripTest(unittest.TestCase):
-    def run_python(self, data: bytes) -> str:
+    def run_python(self, data: bytes, stdin: str = "") -> str:
         output = io.StringIO()
-        run_bytecode(data, output=output)
+        with patch("sys.stdin", io.StringIO(stdin)):
+            run_bytecode(data, output=output)
         return output.getvalue()
 
     def test_every_case_matches_the_python_vm(self) -> None:
@@ -148,73 +356,68 @@ class RoundTripTest(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(self.run_python(compile_source(source)), self.reference(source))
 
+    def test_opcode_cases_match_the_expected_output(self) -> None:
+        for name, (data, stdin, expected) in OPCODE_CASES.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.run_python(data, stdin), expected)
+
     def reference(self, source: str) -> str:
         output = io.StringIO()
         run_source(source, output=output)
         return output.getvalue()
 
-    def test_bun_runner_matches_the_python_vm(self) -> None:
-        runner = bun()
-        if runner is None:
-            self.skipTest("bun is not available")
+    def assert_runner_matches(self, command_for) -> None:
         with TemporaryDirectory() as directory:
             for name, source in CASES.items():
                 with self.subTest(case=name):
                     path = Path(directory) / f"{name}.fbc"
                     path.write_bytes(compile_source(source))
                     completed = subprocess.run(
-                        [runner, str(ROOT / "fusion" / "js" / "fus1-vm.ts"), str(path)],
+                        command_for(path),
                         capture_output=True,
-                        text=True,
+                        input="",
+                        encoding="utf-8",
                         check=False,
+                        env=runner_env(),
                     )
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     self.assertEqual(completed.stdout, self.reference(source))
+            for name, (data, stdin, expected) in OPCODE_CASES.items():
+                with self.subTest(case=f"opcode-{name}"):
+                    path = Path(directory) / f"opcode-{name}.fbc"
+                    path.write_bytes(data)
+                    completed = subprocess.run(
+                        command_for(path),
+                        capture_output=True,
+                        input=stdin,
+                        encoding="utf-8",
+                        check=False,
+                        env=runner_env(),
+                    )
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertEqual(completed.stdout, expected)
+
+    def test_bun_runner_matches_the_python_vm(self) -> None:
+        runner = bun()
+        require_runner(runner is not None, "bun is not available")
+        self.assert_runner_matches(
+            lambda path: [runner, str(ROOT / "fusion" / "js" / "fus1-vm.ts"), str(path)]
+        )
 
     def test_cpp_runner_matches_the_python_vm(self) -> None:
         runner = find_cpp_runner()
-        if runner is None:
-            self.skipTest("the C++ runner is not built")
-        with TemporaryDirectory() as directory:
-            for name, source in CASES.items():
-                with self.subTest(case=name):
-                    path = Path(directory) / f"{name}.fbc"
-                    path.write_bytes(compile_source(source))
-                    completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False
-                    )
-                    self.assertEqual(completed.returncode, 0, completed.stderr)
-                    self.assertEqual(completed.stdout, self.reference(source))
+        require_runner(runner is not None, "the C++ runner is not built")
+        self.assert_runner_matches(lambda path: [str(runner), str(path)])
 
     def test_csharp_runner_matches_the_python_vm(self) -> None:
         runner = find_csharp_runner()
-        if runner is None:
-            self.skipTest("the C# runner is not built")
-        with TemporaryDirectory() as directory:
-            for name, source in CASES.items():
-                with self.subTest(case=name):
-                    path = Path(directory) / f"{name}.fbc"
-                    path.write_bytes(compile_source(source))
-                    completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False
-                    )
-                    self.assertEqual(completed.returncode, 0, completed.stderr)
-                    self.assertEqual(completed.stdout, self.reference(source))
+        require_runner(runner is not None, "the C# runner is not built")
+        self.assert_runner_matches(lambda path: [str(runner), str(path)])
 
     def test_visualbasic_runner_matches_the_python_vm(self) -> None:
         runner = find_visualbasic_runner()
-        if runner is None:
-            self.skipTest("the Visual Basic runner is not built")
-        with TemporaryDirectory() as directory:
-            for name, source in CASES.items():
-                with self.subTest(case=name):
-                    path = Path(directory) / f"{name}.fbc"
-                    path.write_bytes(compile_source(source))
-                    completed = subprocess.run(
-                        [str(runner), str(path)], capture_output=True, text=True, check=False
-                    )
-                    self.assertEqual(completed.returncode, 0, completed.stderr)
-                    self.assertEqual(completed.stdout, self.reference(source))
+        require_runner(runner is not None, "the Visual Basic runner is not built")
+        self.assert_runner_matches(lambda path: [str(runner), str(path)])
 
 
 class PropertyTest(unittest.TestCase):

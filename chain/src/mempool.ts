@@ -79,7 +79,7 @@ export class Mempool {
 
     // Later nonces are accepted so a wallet can send two transfers quickly;
     // selection still runs a sender's queue in order from its next nonce.
-    validateTransaction(tx, state, { allowFutureNonce: true, ...options });
+    validateTransaction(tx, state, { allowFutureNonce: true, bridgeAuthority: state.bridgeAuthority, ...options });
     this.releaseConflicts(tx);
 
     if (this.entries.size >= this.maxTransactions) {
@@ -346,24 +346,37 @@ export class Mempool {
         let coinCost = 0n;
         let coinSymbol: string | null = null;
         if (head.coin !== undefined) {
-          if (!state.hasCoin(head.coin)) {
-            queue.transactions.length = 0;
-            continue;
+          if (head.bridge === "mint") {
+            // Bridge mint creates new coins; the sender (bridge authority)
+            // pays only the NIGHTOWL fee, not the coin amount. No coin balance
+            // is required and no coin is debited from the sender.
+            if (!state.hasCoin(head.coin)) {
+              queue.transactions.length = 0;
+              continue;
+            }
+            cost = split ? 0n : fee + surcharge;
+            coinCost = 0n;
+            coinSymbol = null;
+          } else {
+            if (!state.hasCoin(head.coin)) {
+              queue.transactions.length = 0;
+              continue;
+            }
+            let coinRemaining = queue.coinRemaining.get(head.coin);
+            if (coinRemaining === undefined) {
+              coinRemaining = state.coinBalance(head.coin, queue.sender);
+              queue.coinRemaining.set(head.coin, coinRemaining);
+            }
+            const coinNeeded = split ? headAmount + fee : headAmount;
+            if (coinNeeded > coinRemaining) {
+              queue.transactions.length = 0;
+              continue;
+            }
+            // Post-fork the fee is in the coin itself; legacy fees stay NIGHTOWL.
+            cost = split ? 0n : fee + surcharge;
+            coinCost = coinNeeded;
+            coinSymbol = head.coin;
           }
-          let coinRemaining = queue.coinRemaining.get(head.coin);
-          if (coinRemaining === undefined) {
-            coinRemaining = state.coinBalance(head.coin, queue.sender);
-            queue.coinRemaining.set(head.coin, coinRemaining);
-          }
-          const coinNeeded = split ? headAmount + fee : headAmount;
-          if (coinNeeded > coinRemaining) {
-            queue.transactions.length = 0;
-            continue;
-          }
-          // Post-fork the fee is in the coin itself; legacy fees stay NIGHTOWL.
-          cost = split ? 0n : fee + surcharge;
-          coinCost = coinNeeded;
-          coinSymbol = head.coin;
         } else {
           cost = headAmount + fee + surcharge;
         }
