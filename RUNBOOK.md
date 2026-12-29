@@ -1802,7 +1802,7 @@ SH
 
 ```bash
 . /tmp/pw-env.sh
-npm run test:web -- --reporter=list            # 8 passed: 4 mining, 2 web9999, 2 pool-seed
+npm run test:web -- --reporter=list            # 9 passed: 4 mining, 2 web9999, 2 pool-seed, 1 quote-gap
 python3.12 -m unittest database.deploy.test_live_origin -v   # Ran 1 test, OK
 python3.12 -m unittest database.deploy.test_live_sse -v      # Ran 2 tests, OK, ~23 s
 ```

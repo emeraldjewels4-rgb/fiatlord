@@ -19,6 +19,8 @@
 !/web9999.spec.mjs
 !/mining.spec.mjs
 !/pool-seed.spec.mjs
+!/quote-gap.spec.mjs
+!/dashboard-test-harness.mjs
 !/playwright.config.mjs
 
 # Fee-consolidation source only; wallet records, keys and generated plans stay ignored.
