@@ -91,6 +91,7 @@ function normalizeDigits(value: string): string | null {
   for (const char of value) {
     const mapped = UNICODE_DIGITS[char];
     if (mapped !== undefined) out += mapped;
+    else if (char >= "0" && char <= "9") out += char;
     else if (/\p{Nd}/u.test(char)) return null;
     else out += char;
   }
