@@ -2,7 +2,7 @@
 """Patch the saved JS bundle and carry the change through every place that pins it.
 
 `build/web/assets/index-<12 hex>.js` is not a build output: it is a saved copy of
-the live site that has been patched by hand three times (see "Where
+the live site that has been patched by hand several times (see "Where
 build/web/assets came from" in RUNBOOK.md). Its name is the first 12 hex of the
 sha256 of its own bytes, and five other files state that name or those bytes:
 

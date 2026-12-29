@@ -18,6 +18,7 @@
 !/hardhat.config.js
 !/web9999.spec.mjs
 !/mining.spec.mjs
+!/pool-seed.spec.mjs
 !/playwright.config.mjs
 
 # Fee-consolidation source only; wallet records, keys and generated plans stay ignored.
@@ -69,7 +70,7 @@
 !/build/web/ads.js
 !/build/web/index.html
 !/build/web/assets/index-6o21nwvo.css
-!/build/web/assets/index-a2639255b3a4.js
+!/build/web/assets/index-a20a42d4ad91.js
 
 # The deployed page served at /. x10_deploy compares this copy with the host and
 # uploads it on push, so a change to the live page starts here as a reviewable
