@@ -70,6 +70,51 @@ services:
       - "20102:20100"
       - "8547:8545"
 
+  # Optional Ember node. Start it explicitly with `--profile ember` after the
+  # launch config exists at chain/ember.config.json. The live Entangle services
+  # above stay unchanged and do not start this service.
+  ember:
+    <<: *node
+    profiles: ["ember"]
+    container_name: loveriver-ember-node
+    command: ["node"]
+    environment:
+      CHAIN_CONFIG: "/app/ember.config.json"
+      CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
+      CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:ember"
+      CHAIN_RPC_HOST: "127.0.0.1"
+      CHAIN_RPC_MINE: "0"
+      CHAIN_P2P_PORT: "20110"
+      CHAIN_RPC_PORT: "8555"
+    volumes:
+      - ember-data:/data
+      - ../ember.config.json:/app/ember.config.json:ro
+      - ./keys/ember-miner.json:/run/secrets/miner.json:ro
+    ports:
+      - "20110:20110"
+
+  # Optional Tide node. Start it explicitly with `--profile tide` after the
+  # launch config exists at chain/tide.config.json.
+  tide:
+    <<: *node
+    profiles: ["tide"]
+    container_name: loveriver-tide-node
+    command: ["node"]
+    environment:
+      CHAIN_CONFIG: "/app/tide.config.json"
+      CHAIN_RATE_LIMIT_REDIS_URL: "redis://redis:6379/0"
+      CHAIN_RATE_LIMIT_REDIS_PREFIX: "loveriver:ratelimit:tide"
+      CHAIN_RPC_HOST: "127.0.0.1"
+      CHAIN_RPC_MINE: "0"
+      CHAIN_P2P_PORT: "20120"
+      CHAIN_RPC_PORT: "8565"
+    volumes:
+      - tide-data:/data
+      - ../tide.config.json:/app/tide.config.json:ro
+      - ./keys/tide-miner.json:/run/secrets/miner.json:ro
+    ports:
+      - "20120:20120"
+
   redis:
     image: redis:7-alpine
     container_name: loveriver-entangle-redis
@@ -92,3 +137,5 @@ volumes:
   node1-data:
   node2-data:
   node3-data:
+  ember-data:
+  tide-data:

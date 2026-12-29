@@ -94,6 +94,8 @@
 [CmdletBinding()]
 param(
   [string]$Branch = "main",
+  # Windows support is Entangle-only until a profile-aware release lands.
+  [string]$Profile = "entangle",
   [string]$SourceRoot = "",
   [string]$InstallDir = "C:\loveriver-entangle",
   [string]$DataDir = "C:\ProgramData\loveriver-entangle",
@@ -114,6 +116,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($Profile -ne "entangle") {
+  throw "Windows install supports only the Entangle profile (loveriver-entangle-1). Refusing profile '$Profile'. Use the Linux profile renderer for Ember or Tide."
+}
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $TaskName = "LoveriverEntangle"

@@ -14,10 +14,14 @@
 param(
   [switch]$LibraryOnly,
   [switch]$SetPassphrase,
-  [switch]$PassphraseStdin
+  [switch]$PassphraseStdin,
+  [string]$Profile = "entangle"
 )
 
 $ErrorActionPreference = "Stop"
+if ($Profile -ne "entangle") {
+  throw "The Windows backup task supports only the Entangle profile (loveriver-entangle-1). Refusing profile '$Profile'."
+}
 
 $script:dataDir = "__DATA_DIR__"
 $script:chainDir = "__CHAIN_DIR__"

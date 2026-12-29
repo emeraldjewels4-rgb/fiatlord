@@ -22,6 +22,8 @@ const EMPTY_ACCOUNT: Account = { balance: 0n, nonce: 0 };
 export interface LegacyFeePolicy {
   mode?: "legacy";
   wallet: string;
+  /** Native coin symbol for error messages; absent keeps NIGHTOWL. */
+  nativeSymbol?: string;
   surcharge: bigint;
   activationHeight: number;
   /** Transfers to this address are removed from supply and pay no surcharge. */
@@ -35,7 +37,9 @@ export interface LegacyFeePolicy {
  */
 export interface SplitFeePolicy {
   mode: "split";
-  /** Minimum fee for a native NIGHTOWL transfer. */
+  /** Native coin symbol for error messages; absent keeps NIGHTOWL. */
+  nativeSymbol?: string;
+  /** Minimum fee for a native transfer. */
   minimumFee: bigint;
   minerBps: number;
   treasuryBps: number;
@@ -367,7 +371,10 @@ export class State {
    * anything it has not already applied.
    */
   applyTx(tx: SignedTx, feePolicy?: FeePolicy | null): void {
-    validateTransaction(tx, this, { feeInCoin: feePolicy?.mode === "split" });
+    validateTransaction(tx, this, {
+      feeInCoin: feePolicy?.mode === "split",
+      nativeSymbol: feePolicy?.nativeSymbol,
+    });
     if (feePolicy?.mode === "split") {
       this.executeSplit(tx, feePolicy);
       return;
@@ -477,7 +484,7 @@ export class State {
     const amount = BigInt(tx.amount);
     const fee = BigInt(tx.fee);
     const coin = tx.coin;
-    const asset = coin ?? NATIVE_SYMBOL;
+    const asset = coin ?? policy.nativeSymbol ?? NATIVE_SYMBOL;
     const minimum = minimumFeeForTransaction(tx, policy);
     if (fee < minimum) {
       throw new ChainError(
@@ -545,7 +552,7 @@ export class State {
       let minerFees = 0n;
       let treasury = 0n;
       for (const tx of block.transactions) {
-        validateTransaction(tx, next, { feeInCoin: true });
+        validateTransaction(tx, next, { feeInCoin: true, nativeSymbol: feePolicy.nativeSymbol });
         const paid = next.executeSplit(tx, feePolicy);
         fees += paid.fee;
         minerFees += paid.miner;
@@ -572,7 +579,7 @@ export class State {
       feePolicy && block.header.height >= feePolicy.activationHeight ? feePolicy : null;
 
     for (const tx of block.transactions) {
-      validateTransaction(tx, next);
+      validateTransaction(tx, next, { nativeSymbol: feePolicy?.nativeSymbol });
       const burning = active?.burnAddress !== undefined && tx.to === active.burnAddress;
       const paid = next.execute(
         tx,

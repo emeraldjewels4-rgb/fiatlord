@@ -5,10 +5,14 @@
 # Exit codes: 0 = healthy or a restart was handled; 1 = a fault that needs
 # attention (chain mismatch, restart limit, low disk, failed cleanup/restart).
 param(
-  [switch]$LibraryOnly
+  [switch]$LibraryOnly,
+  [string]$Profile = "entangle"
 )
 
 $ErrorActionPreference = "Continue"
+if ($Profile -ne "entangle") {
+  throw "The Windows watchdog supports only the Entangle profile (loveriver-entangle-1). Refusing profile '$Profile'."
+}
 $DataDir = "__DATA_DIR__"
 $RpcPort = __RPC_PORT__
 $P2pPort = __P2P_PORT__

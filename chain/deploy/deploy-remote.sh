@@ -28,6 +28,7 @@ Usage:
 
 Options:
   --branch NAME       Branch to deploy (default: the checked-out branch)
+  --profile NAME      Chain profile (default: entangle; only entangle is supported)
   --identity FILE     SSH private key (or use ssh-agent/ssh config)
   --port PORT         SSH port
   --ssh-option OPT    Extra ssh -o option; repeat for more than one
@@ -53,6 +54,7 @@ BOOTSTRAP_PATH="chain/deploy/bootstrap-vps.sh"
 BOOTSTRAP_CONTENT=""
 
 BRANCH=""
+PROFILE="entangle"
 HOST=""
 SSH_IDENTITY=""
 SSH_PORT=""
@@ -70,6 +72,11 @@ while (($#)); do
     --branch)
       [[ $# -ge 2 && -n "$2" ]] || die "--branch needs a value"
       BRANCH="$2"
+      shift 2
+      ;;
+    --profile)
+      [[ $# -ge 2 && -n "$2" ]] || die "--profile needs a value"
+      PROFILE="$2"
       shift 2
       ;;
     --identity)
@@ -119,6 +126,13 @@ done
 
 [[ -n "${HOST}" ]] || { usage >&2; exit 2; }
 [[ "${HOST}" != -* ]] || die "host must be user@hostname, not an option"
+case "${PROFILE}" in
+  entangle) ;;
+  ember|tide)
+    die "deploy-remote.sh supports only the Entangle profile; render ${PROFILE} without changing anything: bash chain/deploy/render-profile.sh --profile ${PROFILE} --dry-run"
+    ;;
+  *) die "unknown profile ${PROFILE}; choose entangle, ember or tide" ;;
+esac
 
 git -C "${ROOT}" remote get-url origin >/dev/null 2>&1 \
   || die "no git remote named origin"
@@ -174,7 +188,7 @@ if ((${#SSH_OPTIONS[@]} > 0)); then
 fi
 
 quote() { printf '%q' "$1"; }
-REMOTE_ENV="UPDATE_ONLY=1 BRANCH=$(quote "${BRANCH}") EXPECTED_COMMIT=$(quote "${COMMIT}")"
+REMOTE_ENV="UPDATE_ONLY=1 BRANCH=$(quote "${BRANCH}") EXPECTED_COMMIT=$(quote "${COMMIT}") PROFILE=$(quote "${PROFILE}")"
 REMOTE_COMMAND="env ${REMOTE_ENV} bash -s"
 if [[ "${NO_SUDO}" == "0" ]]; then
   REMOTE_COMMAND="sudo ${REMOTE_COMMAND}"

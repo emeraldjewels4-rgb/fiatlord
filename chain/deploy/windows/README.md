@@ -1,5 +1,13 @@
 # Windows Server install
 
+## Entangle only
+
+The current Windows installer, watchdog and backup task support **only** the
+Entangle profile (`loveriver-entangle-1`). They refuse Ember, Tide or any other
+profile with a clear error before installing or changing anything. Use the
+Linux profile templates and `chain/deploy/render-profile.sh` for Ember and Tide
+until a profile-aware Windows release lands.
+
 Run the NIGHTOWL node on Windows Server 2019, 2022 or 2025. The node runs as an
 at-startup scheduled task under `SYSTEM`. No Docker and no WSL are needed.
 

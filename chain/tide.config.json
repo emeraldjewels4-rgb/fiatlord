@@ -1,0 +1,74 @@
+{
+  "chainId": "loveriver-tide-1",
+  "nativeCoin": {
+    "name": "Tide",
+    "symbol": "TIDE",
+    "decimals": 8
+  },
+  "dataDir": "./data",
+  "genesis": {
+    "timestamp": 1798531200000,
+    "difficulty": 1000,
+    "blockReward": "100000000",
+    "blockTimeMs": 15000,
+    "retargetInterval": 20,
+    "minDifficulty": 1000,
+    "halvingInterval": 10000000,
+    "maxSupply": "2100000000000000",
+    "allocations": [
+      {
+        "address": "flVQF3Ff2L7QSvqswQRVKtNZgM92uKmNQ95j",
+        "amount": "95000000000000"
+      },
+      {
+        "address": "flVT7tB9buyypd9y1cWbX76T2yJ2nXo4u62E",
+        "amount": "5000000000000"
+      }
+    ]
+  },
+  "p2p": {
+    "host": "0.0.0.0",
+    "port": 20120,
+    "peers": [],
+    "maxPeers": 32,
+    "deny": []
+  },
+  "rpc": {
+    "host": "127.0.0.1",
+    "port": 8565,
+    "mineEnabled": false,
+    "faucetPrivateKey": null
+  },
+  "evm": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 8566,
+    "chainId": 7714,
+    "gasPrice": "32000000000000"
+  },
+  "mining": {
+    "enabled": false,
+    "minerKey": null
+  },
+  "mempool": {
+    "maxTransactions": 5000,
+    "maxBlockTransactions": 500
+  },
+  "fees": {
+    "enabled": true,
+    "dir": "/var/lib/loveriver-tide/fee-wallets",
+    "wallets": {
+      "tide": "flVE3mtXDQtChgYydEyGyhLYbQ3eaj84ghnG"
+    },
+    "burnAddresses": {
+      "tide": "flVJE1Pb8BJVbHbs9oYjw7DaLHJRbjNQB6rK"
+    }
+  },
+  "fiat": {
+    "enabled": false,
+    "base": "AUD",
+    "spreadBps": 50,
+    "maxAgeMs": 120000,
+    "venues": []
+  }
+}

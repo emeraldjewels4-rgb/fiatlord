@@ -37,7 +37,7 @@ export interface IndexedTx {
   amount: string;
   /** chain units, decimal string */
   fee: string;
-  /** coin symbol, or null for the native NIGHTOWL coin */
+  /** coin symbol, or null for the chain's native coin */
   coin: string | null;
   /** native transactions only: the signed transaction */
   tx?: SignedTx;
@@ -97,11 +97,13 @@ export class TxIndex {
   private indexedHash = "";
   private loaded = false;
   private readonly expectedChainId: bigint;
+  private readonly nativeSymbol: string;
 
   constructor(chain: Chain, path: string) {
     this.chain = chain;
     this.path = path;
     this.expectedChainId = BigInt(chain.config.evm.chainId);
+    this.nativeSymbol = chain.profile?.nativeCoin?.symbol ?? chain.config.nativeCoin?.symbol ?? "NIGHTOWL";
   }
 
   /** Index height after the last sync. */
@@ -181,7 +183,7 @@ export class TxIndex {
       to: entry.to,
       amount: entry.amount,
       fee: entry.fee,
-      coin: entry.coin,
+      coin: entry.coin ?? this.nativeSymbol,
       direction,
       tx,
     };

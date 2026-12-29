@@ -13,13 +13,15 @@ import { EMPTY_MERKLE_ROOT, isValidAddress, merkleRoot, sha256Hex, ZERO_HASH } f
 import { canonicalJson, isJsonObject } from "./encoding.ts";
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import { resolveChainProfile } from "./chain-profiles.ts";
 import {
-  blockVersionAt,
-  NIGHTOWL_BLOCK_VERSION,
-  NIGHTOWL_EVM_BLOCK_VERSION,
-  NIGHTOWL_LEGACY_BLOCK_VERSION,
-  nightowlFeePolicyHash,
-} from "./nightowl-fork.ts";
+  blockVersionForProfile,
+  EVM_BLOCK_VERSION,
+  LEGACY_BLOCK_VERSION,
+  minimumFeeForProfile,
+  splitFeePolicyHash,
+  SPLIT_BLOCK_VERSION,
+} from "./fee-policy.ts";
 import { validateEvmTransfer } from "./evm-tx.ts";
 import { configuredFeeWalletFor } from "./fees.ts";
 import type { State } from "./state.ts";
@@ -236,12 +238,7 @@ function requireInteger(value: unknown, name: string, min: number, max: number):
 }
 
 export function createGenesisBlock(config: ChainConfig, state: State): Block {
-  if (blockVersionAt(0) !== BLOCK_VERSION) {
-    throw new ChainError(
-      "the NIGHTOWL fork cannot start at genesis; it must preserve pre-fork history",
-      "bad_fork_height",
-    );
-  }
+  // Genesis is version 1 on every profile; split rules start at block 1.
   const header: BlockHeader = {
     version: BLOCK_VERSION,
     chainId: config.chainId,
@@ -280,7 +277,11 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
   const parent = history[history.length - 1];
   if (!parent) throw new ChainError("validateBlock needs the parent in history", "bad_chain");
 
-  const expectedVersion = blockVersionAt(header.height);
+  const profile = resolveChainProfile(config);
+  const expectedVersion = blockVersionForProfile(profile, header.height);
+  if (header.chainId !== config.chainId) {
+    throw new ChainError(`block is for chain ${header.chainId}, not ${config.chainId}`, "wrong_chain");
+  }
   if (header.version !== expectedVersion) {
     throw new ChainError(
       `block at height ${header.height} must use version ${expectedVersion}, not ${header.version}`,
@@ -288,7 +289,13 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
     );
   }
   const evmRaws = block.evmTransactions ?? [];
-  if (header.version === NIGHTOWL_LEGACY_BLOCK_VERSION) {
+  if (profile.evmStartHeight === null && (header.version === EVM_BLOCK_VERSION || evmRaws.length > 0)) {
+    throw new ChainError(
+      `EVM transfers are not allowed on chain ${config.chainId}`,
+      "bad_evm_transaction",
+    );
+  }
+  if (header.version === LEGACY_BLOCK_VERSION) {
     if (header.feePolicyHash !== undefined) {
       throw new ChainError(
         "a version-1 block cannot carry a fee policy hash",
@@ -301,18 +308,17 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
         "bad_evm_transaction",
       );
     }
-  } else if (
-    header.version === NIGHTOWL_BLOCK_VERSION ||
-    header.version === NIGHTOWL_EVM_BLOCK_VERSION
-  ) {
-    const treasury = configuredFeeWalletFor(config.fees, "nightowl");
+  } else if (header.version === SPLIT_BLOCK_VERSION || header.version === EVM_BLOCK_VERSION) {
+    const nativeSymbol = profile.nativeCoin.symbol;
+    const treasury = configuredFeeWalletFor(config.fees, nativeSymbol);
     if (!treasury) {
       throw new ChainError(
-        "the NIGHTOWL fee treasury is not configured",
+        `the ${nativeSymbol} fee treasury is not configured`,
         "missing_fee_treasury",
       );
     }
-    const expectedHash = nightowlFeePolicyHash(
+    const expectedHash = splitFeePolicyHash(
+      profile,
       treasury,
       config.genesis.coins ?? [],
       config.fees.wallets,
@@ -323,15 +329,12 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
         "bad_fee_policy_hash",
       );
     }
-    if (header.version === NIGHTOWL_BLOCK_VERSION && evmRaws.length > 0) {
+    if (header.version === SPLIT_BLOCK_VERSION && evmRaws.length > 0) {
       throw new ChainError(
         "only a version-3 block can carry an EVM transfer",
         "bad_evm_transaction",
       );
     }
-  }
-  if (header.chainId !== config.chainId) {
-    throw new ChainError(`block is for chain ${header.chainId}, not ${config.chainId}`, "wrong_chain");
   }
   if (header.height !== parent.header.height + 1) {
     throw new ChainError(`block height ${header.height} does not follow ${parent.header.height}`, "bad_height");
@@ -382,6 +385,8 @@ export function validateBlock(block: Block, history: readonly Block[], config: C
     const transfer = validateEvmTransfer(raw, {
       chainId: BigInt(config.evm.chainId),
       nextHeight: header.height,
+      nativeSymbol: profile.nativeCoin.symbol,
+      minimumFee: minimumFeeForProfile(profile),
     });
     evmHashes.push(transfer.hash);
   }
