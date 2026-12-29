@@ -242,6 +242,10 @@ Options:
   --treasury-address <a> Treasury address for the payout balance check; required
                        with real payout (or NIGHTOWL_TREASURY_ADDRESS).
   --audit <path>       Append-only audit file (or NIGHTOWL_BTC_DESK_AUDIT_PATH).
+  --heartbeat-url <url> Dead-man heartbeat URL for btc-desk-server
+                       (or NIGHTOWL_BTC_DESK_HEARTBEAT_URL).
+  --heartbeat-interval-ms <ms> Heartbeat interval (default 30000; or
+                       NIGHTOWL_BTC_DESK_HEARTBEAT_INTERVAL_MS).
   --address-index <p>  Durable xpub address index (or NIGHTOWL_BTC_DESK_BTC_ADDRESS_INDEX).
   --fusion             Emit upgrade plan as Fusion instead of JSON (use --out for a file).
   --help               Show this help.
@@ -300,6 +304,7 @@ Environment:
   NIGHTOWL_BTC_DESK_RATE_LIMIT, NIGHTOWL_BTC_DESK_RATE_WINDOW_MS,
   NIGHTOWL_BTC_DESK_AUDIT_PATH, NIGHTOWL_BTC_DESK_ALERT_WEBHOOK, NIGHTOWL_BTC_DESK_NONCE_STATE_PATH,
   NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS, NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS,
+  NIGHTOWL_BTC_DESK_HEARTBEAT_URL, NIGHTOWL_BTC_DESK_HEARTBEAT_INTERVAL_MS,
   NIGHTOWL_BTC_DESK_PAYOUT_DELAY_MS,
   NIGHTOWL_BTC_DESK_PAUSE_ON_REORG, NIGHTOWL_BTC_DESK_LATE_PAYMENT_REVIEW,
   NIGHTOWL_BTC_DESK_BTC_ADDRESS_INDEX,
@@ -1406,6 +1411,11 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
       : undefined;
   const monitorEnv = process.env.NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS?.trim();
   const pauseEnv = process.env.NIGHTOWL_BTC_DESK_PAUSE_ON_REORG?.trim();
+  const heartbeatUrl = optionalFlagValue(flags, "heartbeat-url");
+  const heartbeatIntervalMs = optionalMsFlag(flags, "heartbeat-interval-ms");
+  if (heartbeatIntervalMs !== undefined && heartbeatIntervalMs <= 0) {
+    throw new ChainError("--heartbeat-interval-ms must be a positive whole number", "bad_flag");
+  }
   const server = await startBtcDeskServer({
     host,
     port,
@@ -1423,6 +1433,8 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     pauseOnReorg: pauseEnv === undefined ? true : pauseEnv === "1",
     realPayout: payoutKey !== "",
     ...(treasuryBalance === undefined ? {} : { treasuryBalance }),
+    ...(heartbeatUrl === undefined ? {} : { heartbeatUrl }),
+    ...(heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs }),
   });
   const log = loggerFor("cli");
   const addressLines =

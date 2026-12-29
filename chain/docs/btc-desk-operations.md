@@ -202,6 +202,48 @@ hand. Use `recover` to confirm a payout that was sent (with its NIGHTOWL txid)
 or retry a failed pre-send attempt. Keep the CSV export and its checks with the
 daily reconciliation record.
 
+## Dead-man heartbeat and outside audit head anchor
+
+Set `NIGHTOWL_BTC_DESK_HEARTBEAT_URL` (or `--heartbeat-url`) on
+`btc-desk-server`. Optional `NIGHTOWL_BTC_DESK_HEARTBEAT_INTERVAL_MS` or
+`--heartbeat-interval-ms` sets the interval; the default is 30000 ms. The desk
+POSTs this JSON on each interval:
+
+```json
+{
+  "service": "nightowl-btc-desk",
+  "status": "ok",
+  "at": 1700000000000,
+  "paused": false,
+  "openHolds": 1,
+  "audit": { "seq": 42, "mac": "..." },
+  "auditOk": true
+}
+```
+
+The payload has no order addresses, transaction ids, URLs or secrets. The URL
+is never logged. If the audit log is corrupt, the desk sends `auditOk: false`
+and the last valid head. A failed send records audit event `heartbeat_failed`
+with the generic message `heartbeat send failed`. The timer stops with the
+server.
+
+The outside monitor must keep its anchor file on another host, away from the
+desk and audit log. `BtcDeskAuditAnchor` in `src/btc-desk-heartbeat.ts` stores
+the last accepted `{ seq, mac }` and alerts on:
+
+- `anchor_not_confirmed`: a first heartbeat arrives before a baseline is set.
+- `audit_not_ok`: the heartbeat says `auditOk: false`, or a verify result fails.
+- `audit_seq_regressed`: `seq` goes down, for example after a deleted tail event.
+- `audit_mac_changed`: the same `seq` has a different `mac`.
+- `heartbeat_timeout`: no valid heartbeat arrives within `maxSilenceMs`.
+- `heartbeat_invalid`: the payload or operator head is malformed.
+
+Set the first baseline only from a valid `GET /audit/verify` result with
+`acceptVerifyResult(result)` or from explicit operator confirmation with
+`confirmAnchor({ seq, mac })`. Then call `receive(payload)` for each heartbeat
+and `checkTimeout()` on a timer. The anchor file is checked on startup and
+fails closed if it is corrupt.
+
 ## Incidents
 
 ### Reorg below confirmations

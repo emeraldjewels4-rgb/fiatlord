@@ -28,6 +28,12 @@ import {
 } from "./btc-desk-monitor.ts";
 import type { BtcDeskMonitor, MonitorEvent } from "./btc-desk-monitor.ts";
 import {
+  DEFAULT_HEARTBEAT_INTERVAL_MS,
+  startBtcDeskHeartbeat,
+  validateHeartbeatUrl,
+} from "./btc-desk-heartbeat.ts";
+import type { BtcDeskHeartbeat } from "./btc-desk-heartbeat.ts";
+import {
   createWatchOnlyAddressProvider,
   WATCH_ONLY_XPUB_ENV,
 } from "./bitcoin-watch-only.ts";
@@ -81,6 +87,10 @@ export interface BtcDeskServerOptions {
   monitorConcurrency?: number;
   pendingPayoutAlertMs?: number;
   onMonitorEvent?: (event: MonitorEvent) => void | Promise<void>;
+  /** Optional dead-man heartbeat URL; sends counts and the audit head only. */
+  heartbeatUrl?: string;
+  heartbeatIntervalMs?: number;
+  heartbeatFetch?: typeof fetch;
   payoutDelayMs?: number;
   pauseOnReorg?: boolean;
   treasuryBalance?: () => Promise<bigint>;
@@ -343,6 +353,24 @@ export async function startBtcDeskServer(
       "NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS",
       DEFAULT_PENDING_PAYOUT_ALERT_MS,
     );
+  const rawHeartbeatUrl =
+    options.heartbeatUrl ?? (env.NIGHTOWL_BTC_DESK_HEARTBEAT_URL?.trim() || undefined);
+  const heartbeatUrl =
+    rawHeartbeatUrl === undefined || rawHeartbeatUrl.trim() === ""
+      ? undefined
+      : validateHeartbeatUrl(rawHeartbeatUrl);
+  const heartbeatIntervalMs =
+    options.heartbeatIntervalMs ??
+    envWholeNumber(env, "NIGHTOWL_BTC_DESK_HEARTBEAT_INTERVAL_MS", DEFAULT_HEARTBEAT_INTERVAL_MS);
+  if (
+    heartbeatUrl !== undefined &&
+    (!Number.isSafeInteger(heartbeatIntervalMs) || heartbeatIntervalMs <= 0)
+  ) {
+    throw new ChainError(
+      "heartbeatIntervalMs must be a positive whole number",
+      "bad_config",
+    );
+  }
   const rateLimitConfig =
     options.rateLimit === false
       ? null
@@ -689,11 +717,24 @@ export async function startBtcDeskServer(
       onEvent: monitorEvent,
     });
   }
+  let heartbeat: BtcDeskHeartbeat | null = null;
+  if (heartbeatUrl !== undefined) {
+    heartbeat = startBtcDeskHeartbeat({
+      url: heartbeatUrl,
+      intervalMs: heartbeatIntervalMs,
+      fetchImpl: options.heartbeatFetch,
+      now: options.now,
+      desk,
+      auditLog,
+    });
+  }
 
   return {
     port: actualPort,
     desk,
     async stop(): Promise<void> {
+      heartbeat?.stop();
+      heartbeat = null;
       monitor?.stop();
       monitor = null;
       server.closeAllConnections();

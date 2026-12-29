@@ -931,6 +931,13 @@ Hardening controls:
   returns CSV with total checks and fails with `reconciliation_mismatch` (409)
   if rows and report disagree. `GET /holds` lists review and reorg holds with
   the expected payout memo and suggested recovery actions.
+- Optional dead-man heartbeat: set `NIGHTOWL_BTC_DESK_HEARTBEAT_URL` (or
+  `--heartbeat-url`) and `NIGHTOWL_BTC_DESK_HEARTBEAT_INTERVAL_MS` (default
+  30000). The desk POSTs counts and the audit head (`seq`, `mac`, `auditOk`) on
+  each interval. A failed send records `heartbeat_failed` with a generic
+  message. The outside monitor keeps the last accepted head away from the desk
+  host, starting from a valid `GET /audit/verify` result or operator
+  confirmation, so a deleted tail event alerts as a lower `seq`.
 - Operator requests for payout, review, pause, resume and report require
   `x-operator-timestamp` and `x-operator-nonce` plus a fresh signature by
   default; legacy static payout signatures are rejected. Used nonces are saved
