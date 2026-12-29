@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { generateKeyPair } from "../src/crypto.ts";
 import { State } from "../src/state.ts";
 import { createTransaction } from "../src/tx.ts";
 
-const wallet = JSON.parse(readFileSync("keys/bridge.json", "utf8"));
+const wallet = generateKeyPair();
 const bridgeAddr = wallet.address;
 
 test("bridge mint credits coin", () => {
