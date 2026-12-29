@@ -996,3 +996,82 @@ test("operator client second-approval headers gate a large HTTP payout", async (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("operator client second-approval headers gate a large HTTP refund", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "btc-desk-second-approval-refund-http-"));
+  const statePath = join(dir, "orders.json");
+  const watcher = new ArrayWatcher();
+  const server = await startBtcDeskServer({
+    host: "127.0.0.1",
+    port: 0,
+    env: { NIGHTOWL_BTC_DESK_OPERATOR_SECRET: SECRET },
+    priceSatsPerNightowl: 100_000n,
+    maxSatsPerOrder: 1_000_000,
+    watcher,
+    payout: async () => ({ txid: PAYOUT_TXID }),
+    statePath,
+    approverSecret: APPROVER_SECRET,
+    dualApprovalRefundSats: 50_000,
+    now: () => START,
+    rateLimit: false,
+  });
+  const baseUrl = `http://127.0.0.1:${server.port}`;
+  let nonceCounter = 0;
+  const makeClient = (approverSecret?: string) => {
+    return createBtcDeskOperatorClient({
+      baseUrl,
+      secret: SECRET,
+      ...(approverSecret === undefined ? {} : { approverSecret }),
+      now: () => START,
+      nonce: () => `e2e-refund-approval-nonce-${++nonceCounter}`,
+    });
+  };
+  try {
+    const quoteResponse = await fetch(`${baseUrl}/quote`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        nightowlAddress: generateKeyPair().address,
+        nightowlUnits: UNIT.toString(),
+        buyerBtcRefundAddress: BUYER_ADDRESS,
+      }),
+    });
+    assert.equal(quoteResponse.status, 200);
+    const order = (await quoteResponse.json()) as { orderId: string; btcAddress: string; sats: number };
+    watcher.record({
+      txid: PAYMENT_TXID_2,
+      address: order.btcAddress,
+      sats: order.sats - 1,
+      confirmations: 3,
+    });
+    const reviewResponse = await fetch(`${baseUrl}/orders/${order.orderId}`);
+    assert.equal(((await reviewResponse.json()) as { status: string }).status, "review_required");
+
+    const refundInput = { reason: "buyer underpaid", txid: REFUND_TXID };
+    const missingApproval = makeClient();
+    await expectChainError(
+      () => missingApproval.refund(order.orderId, refundInput),
+      "second_approval_required",
+    );
+    assert.equal(server.desk.getOrder(order.orderId).status, "review_required");
+
+    const wrongApproval = makeClient("wrong-approver-secret-000000000000000000000000");
+    await expectChainError(
+      () => wrongApproval.refund(order.orderId, refundInput),
+      "invalid_second_approval",
+    );
+    assert.equal(server.desk.getOrder(order.orderId).status, "review_required");
+    assert.equal(server.desk.getOrder(order.orderId).reviewResolution, null);
+
+    const approvedClient = makeClient(APPROVER_SECRET);
+    const result = await approvedClient.refund(order.orderId, refundInput);
+    assert.equal(result.status, "expired");
+    assert.equal(result.reviewResolution, "refunded");
+    assert.equal(result.refundTxid, REFUND_TXID);
+    assert.equal(server.desk.getOrder(order.orderId).status, "expired");
+    assert.equal(server.desk.getOrder(order.orderId).reviewResolution, "refunded");
+  } finally {
+    await server.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
