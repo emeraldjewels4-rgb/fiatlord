@@ -584,12 +584,19 @@ class Interpreter:
             self.output.flush()
             return None
 
-        def do_input(args: list[Any]) -> str:
-            need("input", args, 0)
+        def do_input(args: list[Any]) -> Any:
+            need("input", args, 0, 1)
+            if args:
+                self.output.write(format_value(args[0]))
+                self.output.flush()
             line = self.input.readline()
             if not line:
-                raise FusionRuntimeError("input() ran out of input")
-            return line.rstrip("\n")
+                return None
+            if line.endswith("\n"):
+                line = line[:-1]
+            if line.endswith("\r"):
+                line = line[:-1]
+            return line
 
         def do_len(args: list[Any]) -> int:
             need("len", args, 1)

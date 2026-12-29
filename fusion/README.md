@@ -38,9 +38,9 @@ fusion fusion/examples/hello.fusion
 The interpreter stays dependency-free. A bytecode subset can be compiled to
 the versioned FUS2 format, including `if`/`elif`/`else`, `while`, `for ... in
 range(...)`, `break`, `continue`, comparisons, compound assignments, `def`
-functions with `return`, `CALL`/`RET`/`CALL_INDIRECT` frames, strings and
-i32-only `abs`/`min`/`max`. The polyglot emitters accept the narrower
-straight-line subset below.
+functions with `return`, `CALL`/`RET`/`CALL_INDIRECT` frames, strings, `null`,
+top-level globals, `len`/`str`/`slice`/`input`, and i32-only `abs`/`min`/`max`.
+The polyglot emitters accept the narrower straight-line subset below.
 
 ```bash
 python -m fusion fusion/examples/polyglot.fusion --emit-bytecode build/polyglot.fbc
@@ -266,6 +266,7 @@ defined.
 | `upper`, `lower`, `trim` | string helpers |
 | `abs`, `min`, `max`, `sum`, `sqrt`, `floor`, `ceil` | numeric helpers |
 | `slice(value, start[, end])` | substring or sub-list |
+| `input([prompt])` | read a line of text from standard input; returns `null` at end of input and `""` for an empty line |
 
 ## Solidarity glossary
 
@@ -306,9 +307,9 @@ This is an interpreter for experiments, not a production language:
 - no garbage-collection concerns beyond Python's own
 - interpreter runtime errors carry no line numbers; bytecode errors do
 - recursion depth and `range()` size are bounded only by Python
-- bytecode supports only i32 values, UTF-8 strings, `abs`/`min`/`max`, and
-  `for ... in range(...)`; arrays, objects, closures and float math stay in
-  the interpreter
+- bytecode supports i32 values, UTF-8 strings, `null`, top-level globals,
+  `len`/`str`/`slice`/`input`, `abs`/`min`/`max`, and `for ... in range(...)`;
+  arrays, objects, closures and float math stay in the interpreter
 - there is no WebAssembly target and no self-hosting milestone yet
 - the language server publishes syntax diagnostics only; completion, hover and
   go-to-definition are not implemented
