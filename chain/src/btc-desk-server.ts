@@ -6,6 +6,9 @@
  *   POST /quote                    { nightowlAddress, nightowlUnits }
  *   GET  /orders/:orderId          order status, refreshing the read-only BTC watcher
  *   POST /orders/:orderId/payout   requires x-operator-signature HMAC
+ *   GET  /audit/verify             operator-only audit chain head and verification
+ *   GET  /holds                    operator-only review and reorg holds
+ *   GET  /reconciliation/export    operator-only CSV reconciliation export
  *
  * The operator secret is read from NIGHTOWL_BTC_DESK_OPERATOR_SECRET at start.
  * There is no built-in secret and no key file. The payout function and BTC
@@ -127,6 +130,7 @@ function statusFor(error: unknown): number {
     case "payout_delay_active":
     case "treasury_balance_low":
     case "review_not_allowed":
+    case "reconciliation_mismatch":
       return 409;
     case "rate_limited":
       return 429;
@@ -203,6 +207,19 @@ function envList(env: NodeJS.ProcessEnv, name: string): string[] {
   return raw.split(",").map((item) => item.trim()).filter((item) => item !== "");
 }
 
+function parseTimeParam(url: URL, name: string): number | undefined {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw === "") return undefined;
+  if (!/^\d+$/.test(raw)) {
+    throw new ChainError(`${name} must be a whole millisecond timestamp`, "bad_request");
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new ChainError(`${name} is too large`, "bad_request");
+  }
+  return value;
+}
+
 function decodeOrderId(raw: string): string {
   try {
     return decodeURIComponent(raw);
@@ -275,9 +292,17 @@ export async function startBtcDeskServer(
     const notifier = createWebhookNotifier({ url: webhookUrl, fetchImpl: options.webhookFetch });
     onAuditEvent = (event) => notifier(event);
   }
+  const previousOperatorSecrets =
+    options.previousOperatorSecrets ?? envList(env, "NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS");
   const auditLog =
     options.auditLog ??
-    new BtcDeskAuditLog({ path: auditPath, onEvent: onAuditEvent, now: options.now });
+    new BtcDeskAuditLog({
+      path: auditPath,
+      onEvent: onAuditEvent,
+      now: options.now,
+      secret: operatorSecret,
+      previousSecrets: previousOperatorSecrets,
+    });
 
   const payoutDelayMs = options.payoutDelayMs ?? envWholeNumber(env, "NIGHTOWL_BTC_DESK_PAYOUT_DELAY_MS", 0);
   const nonceStatePath =
@@ -401,6 +426,10 @@ export async function startBtcDeskServer(
             "POST /payouts/resume": "Operator-only resume for payouts.",
             "GET /payouts/status": "Read whether payouts are paused.",
             "GET /reconciliation": "Operator-only reconciliation totals; supports from and to query times.",
+            "GET /reconciliation/export":
+              "Operator-only CSV reconciliation export; requires format=csv and supports from and to query times.",
+            "GET /audit/verify": "Operator-only audit chain verification and current head.",
+            "GET /holds": "Operator-only view of review and reorg holds with suggested recovery actions.",
           },
         });
         return;
@@ -463,6 +492,75 @@ export async function startBtcDeskServer(
         return;
       }
 
+      if (path === "/audit/verify") {
+        if (method !== "GET") {
+          json(response, 405, { error: "method not allowed", code: "bad_request" });
+          return;
+        }
+        desk.authorizeOperator(
+          "report",
+          "audit-log",
+          headerValue(request, "x-operator-signature"),
+          operatorMeta(request),
+        );
+        json(response, 200, desk.verifyAudit());
+        return;
+      }
+
+      if (path === "/holds") {
+        if (method !== "GET") {
+          json(response, 405, { error: "method not allowed", code: "bad_request" });
+          return;
+        }
+        desk.authorizeOperator(
+          "report",
+          "holds",
+          headerValue(request, "x-operator-signature"),
+          operatorMeta(request),
+        );
+        json(response, 200, { holds: desk.listHolds() });
+        return;
+      }
+
+      if (path === "/reconciliation/export") {
+        if (method !== "GET") {
+          json(response, 405, { error: "method not allowed", code: "bad_request" });
+          return;
+        }
+        if (url.searchParams.get("format") !== "csv") {
+          throw new ChainError("format=csv is required", "bad_request");
+        }
+        desk.authorizeOperator(
+          "report",
+          "reconciliation",
+          headerValue(request, "x-operator-signature"),
+          operatorMeta(request),
+        );
+        const from = parseTimeParam(url, "from");
+        const to = parseTimeParam(url, "to");
+        const exported = desk.reconciliationExport({
+          ...(from === undefined ? {} : { from }),
+          ...(to === undefined ? {} : { to }),
+        });
+        if (!exported.checks.ok) {
+          throw new ChainError(
+            `reconciliation totals do not match: ${exported.checks.mismatches.join("; ")}`,
+            "reconciliation_mismatch",
+          );
+        }
+        const filename = `btc-desk-reconciliation-${from ?? "start"}-${to ?? "latest"}.csv`;
+        const body = Buffer.from(exported.csv, "utf8");
+        response.writeHead(200, {
+          "content-type": "text/csv; charset=utf-8",
+          "content-length": String(body.length),
+          "content-disposition": `attachment; filename="${filename}"`,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
+        response.end(body);
+        return;
+      }
+
       if (path === "/reconciliation") {
         if (method !== "GET") {
           json(response, 405, { error: "method not allowed", code: "bad_request" });
@@ -474,20 +572,8 @@ export async function startBtcDeskServer(
           headerValue(request, "x-operator-signature"),
           operatorMeta(request),
         );
-        const parseTime = (name: string): number | undefined => {
-          const raw = url.searchParams.get(name);
-          if (raw === null || raw === "") return undefined;
-          if (!/^\d+$/.test(raw)) {
-            throw new ChainError(`${name} must be a whole millisecond timestamp`, "bad_request");
-          }
-          const value = Number(raw);
-          if (!Number.isSafeInteger(value)) {
-            throw new ChainError(`${name} is too large`, "bad_request");
-          }
-          return value;
-        };
-        const from = parseTime("from");
-        const to = parseTime("to");
+        const from = parseTimeParam(url, "from");
+        const to = parseTimeParam(url, "to");
         json(
           response,
           200,

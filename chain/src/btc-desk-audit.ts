@@ -3,23 +3,93 @@
  * for the NIGHTOWL BTC desk.
  *
  * Events hold public order data and operator actions only. Never put secrets,
- * signatures or private keys in an event.
+ * signatures or private keys in an event. New events carry a sequence and an
+ * HMAC chain MAC keyed by a key derived from the operator secret.
  */
 
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+
+const AUDIT_KEY_DOMAIN = "nightowl-btc-desk/audit-key";
+const ZERO_MAC = "0".repeat(64);
+const HEX64_PATTERN = /^[0-9a-f]{64}$/i;
 
 export interface BtcDeskEvent {
   at: number;
   type: string;
   orderId: string | null;
   details?: Record<string, unknown>;
+  seq?: number;
+  mac?: string;
+}
+
+export interface AuditHead {
+  seq: number;
+  mac: string;
+}
+
+export interface AuditVerifyResult {
+  ok: boolean;
+  events: BtcDeskEvent[];
+  hashedEvents: number;
+  head: AuditHead;
+  error?: string;
 }
 
 export interface BtcDeskAuditLogOptions {
   path?: string;
   onEvent?: (event: BtcDeskEvent) => void | Promise<void>;
   now?: () => number;
+  /** Operator secret used to derive the audit MAC key. */
+  secret: string;
+  /** Previous operator secrets accepted during key rotation. */
+  previousSecrets?: string[];
+}
+
+export interface AuditVerifyOptions {
+  secret: string;
+  previousSecrets?: string[];
+}
+
+function requireSecret(secret: unknown, label: string): string {
+  if (typeof secret !== "string" || secret.trim() === "") {
+    throw new Error(`${label} is required`);
+  }
+  return secret;
+}
+
+function auditKey(secret: string): string {
+  return createHmac("sha256", secret).update(AUDIT_KEY_DOMAIN).digest("hex");
+}
+
+function auditMac(key: string, canonical: string): string {
+  return createHmac("sha256", key).update(canonical).digest("hex");
+}
+
+function auditCanonical(
+  prevMac: string,
+  seq: number,
+  at: number,
+  type: string,
+  orderId: string | null,
+  details: Record<string, unknown> | undefined,
+): string {
+  return JSON.stringify({
+    prevMac,
+    seq,
+    at,
+    type,
+    orderId,
+    details: details ?? null,
+  });
+}
+
+function safeHexEqual(expected: string, actual: string): boolean {
+  if (!HEX64_PATTERN.test(expected) || !HEX64_PATTERN.test(actual)) return false;
+  const left = Buffer.from(expected, "hex");
+  const right = Buffer.from(actual, "hex");
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 function parseEventLine(line: string): BtcDeskEvent | null {
@@ -39,11 +109,26 @@ function parseEventLine(line: string): BtcDeskEvent | null {
       return null;
     }
   }
+  let seq: number | undefined;
+  let mac: string | undefined;
+  if (raw.seq !== undefined || raw.mac !== undefined) {
+    if (
+      !Number.isSafeInteger(raw.seq) ||
+      (raw.seq as number) < 1 ||
+      typeof raw.mac !== "string" ||
+      !HEX64_PATTERN.test(raw.mac)
+    ) {
+      return null;
+    }
+    seq = raw.seq as number;
+    mac = raw.mac.toLowerCase();
+  }
   return {
     at: raw.at,
     type: raw.type,
     orderId: raw.orderId as string | null,
     ...(raw.details === undefined ? {} : { details: raw.details as Record<string, unknown> }),
+    ...(seq === undefined ? {} : { seq, ...(mac === undefined ? {} : { mac }) }),
   };
 }
 
@@ -64,23 +149,130 @@ export function readAuditEvents(path: string): BtcDeskEvent[] {
   return events;
 }
 
+/**
+ * Verify the keyed audit chain from start to end. Old unhashed lines are
+ * accepted only before the first keyed event. A wrong MAC, wrong sequence,
+ * missing MAC after the chain starts or malformed line fails closed.
+ */
+export function verifyAuditLog(
+  path: string,
+  options: AuditVerifyOptions,
+): AuditVerifyResult {
+  const secret = requireSecret(options?.secret, "audit secret");
+  const previous = (options.previousSecrets ?? []).map((value) =>
+    requireSecret(value, "previous audit secret"),
+  );
+  const keys = [secret, ...previous].map((value) => auditKey(value));
+  const empty: AuditVerifyResult = {
+    ok: true,
+    events: [],
+    hashedEvents: 0,
+    head: { seq: 0, mac: ZERO_MAC },
+  };
+  if (!existsSync(path)) return empty;
+
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return { ...empty, ok: false, error: "audit log cannot be read" };
+  }
+
+  const events: BtcDeskEvent[] = [];
+  let hashedEvents = 0;
+  let chainStarted = false;
+  let lastSeq = 0;
+  let lastMac = ZERO_MAC;
+  let lineNumber = 0;
+
+  const fail = (error: string): AuditVerifyResult => ({
+    ok: false,
+    events,
+    hashedEvents,
+    head: { seq: lastSeq, mac: lastMac },
+    error,
+  });
+
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    lineNumber += 1;
+    const event = parseEventLine(line);
+    if (event === null) return fail(`audit log line ${lineNumber} is malformed`);
+    if (event.seq === undefined || event.mac === undefined) {
+      if (chainStarted) {
+        return fail(`audit event after the keyed chain has no sequence or MAC`);
+      }
+      events.push(event);
+      continue;
+    }
+    const expectedSeq = chainStarted ? lastSeq + 1 : 1;
+    if (event.seq !== expectedSeq) {
+      return fail(`audit sequence expected ${expectedSeq}, found ${event.seq}`);
+    }
+    const canonical = auditCanonical(
+      lastMac,
+      event.seq,
+      event.at,
+      event.type,
+      event.orderId,
+      event.details,
+    );
+    const valid = keys.some((key) => safeHexEqual(auditMac(key, canonical), event.mac!));
+    if (!valid) return fail(`audit event ${event.seq} has a bad MAC`);
+    chainStarted = true;
+    lastSeq = event.seq;
+    lastMac = event.mac;
+    events.push(event);
+    hashedEvents += 1;
+  }
+
+  return {
+    ok: true,
+    events,
+    hashedEvents,
+    head: { seq: lastSeq, mac: lastMac },
+  };
+}
+
 export class BtcDeskAuditLog {
   private readonly path: string | null;
   private readonly onEvent: ((event: BtcDeskEvent) => void | Promise<void>) | null;
   private readonly clock: () => number;
+  private readonly secret: string;
+  private readonly previousSecrets: string[];
+  private lastSeq = 0;
+  private lastMac = ZERO_MAC;
 
-  constructor(options: BtcDeskAuditLogOptions = {}) {
+  constructor(options: BtcDeskAuditLogOptions) {
     this.path = options.path?.trim() ? options.path.trim() : null;
     this.onEvent = options.onEvent ?? null;
     this.clock = options.now ?? (() => Date.now());
+    this.secret = requireSecret(options.secret, "audit secret");
+    this.previousSecrets = (options.previousSecrets ?? []).map((value) =>
+      requireSecret(value, "previous audit secret"),
+    );
+    if (this.path !== null && existsSync(this.path)) {
+      for (const event of readAuditEvents(this.path)) {
+        if (event.seq !== undefined && event.mac !== undefined) {
+          this.lastSeq = event.seq;
+          this.lastMac = event.mac;
+        }
+      }
+    }
   }
 
   record(type: string, orderId: string | null, details?: Record<string, unknown>): BtcDeskEvent {
+    const seq = this.lastSeq + 1;
+    const at = this.clock();
+    const canonical = auditCanonical(this.lastMac, seq, at, type, orderId, details);
+    const mac = auditMac(auditKey(this.secret), canonical);
     const event: BtcDeskEvent = {
-      at: this.clock(),
+      at,
       type,
       orderId,
       ...(details === undefined ? {} : { details }),
+      seq,
+      mac,
     };
     if (this.path !== null) {
       mkdirSync(dirname(this.path), { recursive: true });
@@ -89,6 +281,8 @@ export class BtcDeskAuditLog {
         mode: 0o600,
       });
     }
+    this.lastSeq = seq;
+    this.lastMac = mac;
     if (this.onEvent !== null) {
       try {
         const result = this.onEvent(event);
@@ -104,6 +298,26 @@ export class BtcDeskAuditLog {
 
   readEvents(): BtcDeskEvent[] {
     return this.path === null ? [] : readAuditEvents(this.path);
+  }
+
+  verify(): AuditVerifyResult {
+    if (this.path === null) {
+      return {
+        ok: true,
+        events: [],
+        hashedEvents: 0,
+        head: { seq: this.lastSeq, mac: this.lastMac },
+      };
+    }
+    return verifyAuditLog(this.path, {
+      secret: this.secret,
+      previousSecrets: this.previousSecrets,
+    });
+  }
+
+  head(): AuditHead & { ok: boolean } {
+    const result = this.verify();
+    return { seq: result.head.seq, mac: result.head.mac, ok: result.ok };
   }
 }
 
@@ -158,6 +372,7 @@ export interface ReconciliationInputOrder {
   refundTxid?: string | null;
   reorgHold?: boolean;
   createdAt?: number;
+  paidAt?: number | null;
 }
 
 export interface ReconciliationReport {
@@ -266,5 +481,104 @@ export function buildReconciliationReport(
     refunds,
     payouts,
     events: selectedEvents.length,
+  };
+}
+
+export interface ReconciliationExportChecks {
+  ok: boolean;
+  mismatches: string[];
+}
+
+export interface ReconciliationExport {
+  report: ReconciliationReport;
+  csv: string;
+  checks: ReconciliationExportChecks;
+}
+
+const CSV_COLUMNS = [
+  "orderId",
+  "status",
+  "createdAt",
+  "paidAt",
+  "btcTxid",
+  "sats",
+  "nightowlUnits",
+  "payoutTxid",
+  "refundTxid",
+  "reorgHold",
+] as const;
+
+function csvValue(value: string | number | boolean | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  const text = String(value);
+  if (/[",\r\n]/.test(text)) return `"${text.replaceAll("\"", "\"\"")}"`;
+  return text;
+}
+
+/**
+ * Build a CSV export and check its row totals against the reconciliation
+ * report. A mismatch returns ok false with named mismatches.
+ */
+export function buildReconciliationExport(
+  orders: ReconciliationInputOrder[],
+  events: BtcDeskEvent[] = [],
+  options: ReconciliationOptions = {},
+): ReconciliationExport {
+  const report = buildReconciliationReport(orders, events, options);
+  const selectedOrders = orders.filter((order) =>
+    inRange(order.createdAt, report.from, report.to, true),
+  );
+  const lines: string[] = [CSV_COLUMNS.join(",")];
+  let rowSatsPaidOut = 0;
+  let rowUnitsPaidOut = 0n;
+  let rowPayouts = 0;
+  let rowRefunds = 0;
+  for (const order of selectedOrders) {
+    lines.push(
+      [
+        order.orderId,
+        order.status,
+        order.createdAt ?? "",
+        order.paidAt ?? "",
+        order.btcTxid ?? "",
+        order.sats,
+        order.nightowlUnits,
+        order.payoutTxid ?? "",
+        order.refundTxid ?? "",
+        order.reorgHold === true ? "true" : "false",
+      ]
+        .map(csvValue)
+        .join(","),
+    );
+    if (order.status === "paid_out") {
+      rowSatsPaidOut += order.sats;
+      rowUnitsPaidOut += BigInt(order.nightowlUnits);
+      if (order.payoutTxid !== null && order.payoutTxid.trim() !== "") rowPayouts += 1;
+    }
+    if (order.refundTxid !== undefined && order.refundTxid !== null && order.refundTxid.trim() !== "") {
+      rowRefunds += 1;
+    }
+  }
+
+  const mismatches: string[] = [];
+  if (rowSatsPaidOut !== report.satsPaidOut) {
+    mismatches.push(`satsPaidOut report ${report.satsPaidOut} rows ${rowSatsPaidOut}`);
+  }
+  if (rowUnitsPaidOut.toString() !== report.nightowlUnitsPaidOut) {
+    mismatches.push(
+      `nightowlUnitsPaidOut report ${report.nightowlUnitsPaidOut} rows ${rowUnitsPaidOut.toString()}`,
+    );
+  }
+  if (rowPayouts !== report.payouts) {
+    mismatches.push(`payouts report ${report.payouts} rows ${rowPayouts}`);
+  }
+  if (rowRefunds !== report.refunds) {
+    mismatches.push(`refunds report ${report.refunds} rows ${rowRefunds}`);
+  }
+
+  return {
+    report,
+    csv: `${lines.join("\n")}\n`,
+    checks: { ok: mismatches.length === 0, mismatches },
   };
 }

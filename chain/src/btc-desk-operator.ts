@@ -34,6 +34,12 @@ export interface ReconciliationQuery {
   to?: number;
 }
 
+export interface ReconciliationExportResponse {
+  filename: string;
+  contentType: string;
+  csv: string;
+}
+
 export type DeskResponse = Record<string, unknown>;
 
 export interface BtcDeskOperatorClient {
@@ -43,6 +49,9 @@ export interface BtcDeskOperatorClient {
   pause(reason: string): Promise<DeskResponse>;
   resume(): Promise<DeskResponse>;
   reconciliation(query?: ReconciliationQuery): Promise<DeskResponse>;
+  verifyAudit(): Promise<DeskResponse>;
+  holds(): Promise<DeskResponse>;
+  exportReconciliation(query?: ReconciliationQuery): Promise<ReconciliationExportResponse>;
 }
 
 function nonEmpty(value: unknown, name: string): string {
@@ -81,18 +90,19 @@ export function createBtcDeskOperatorClient(
   const clock = options.now ?? (() => Date.now());
   const newNonce = options.nonce ?? (() => randomBytes(16).toString("hex"));
 
-  const call = async (
+  const signedRequest = async (
     method: "GET" | "POST",
     path: string,
     action: OperatorAction,
     signedId: string,
-    body?: unknown,
-    query?: Record<string, string>,
-  ): Promise<DeskResponse> => {
+    body: unknown,
+    query: Record<string, string> | undefined,
+    accept: string,
+  ): Promise<Response> => {
     const timestamp = clock();
     const nonce = newNonce();
     const headers: Record<string, string> = {
-      accept: "application/json",
+      accept,
       "x-operator-signature": signOperatorRequest(secret, action, signedId, timestamp, nonce),
       "x-operator-timestamp": String(timestamp),
       "x-operator-nonce": nonce,
@@ -103,9 +113,8 @@ export function createBtcDeskOperatorClient(
     for (const [key, value] of Object.entries(query ?? {})) params.set(key, value);
     const suffix = params.toString() === "" ? "" : `?${params.toString()}`;
 
-    let response: Response;
     try {
-      response = await fetchImpl(`${baseUrl}${path}${suffix}`, {
+      return await fetchImpl(`${baseUrl}${path}${suffix}`, {
         method,
         headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -116,6 +125,49 @@ export function createBtcDeskOperatorClient(
         "desk_unreachable",
       );
     }
+  };
+
+  const errorFromText = (text: string, status: number): ChainError => {
+    let parsed: unknown;
+    if (text.trim() !== "") {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = undefined;
+      }
+    }
+    const record =
+      typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    const message =
+      typeof record.error === "string" && record.error.trim() !== ""
+        ? record.error
+        : `BTC desk request failed with HTTP ${status}`;
+    const code =
+      typeof record.code === "string" && record.code.trim() !== ""
+        ? record.code
+        : "desk_error";
+    return new ChainError(message, code);
+  };
+
+  const call = async (
+    method: "GET" | "POST",
+    path: string,
+    action: OperatorAction,
+    signedId: string,
+    body?: unknown,
+    query?: Record<string, string>,
+  ): Promise<DeskResponse> => {
+    const response = await signedRequest(
+      method,
+      path,
+      action,
+      signedId,
+      body,
+      query,
+      "application/json",
+    );
 
     let parsed: unknown;
     const text = await response.text();
@@ -130,19 +182,7 @@ export function createBtcDeskOperatorClient(
     }
 
     if (!response.ok) {
-      const record =
-        typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-          ? (parsed as Record<string, unknown>)
-          : {};
-      const message =
-        typeof record.error === "string" && record.error.trim() !== ""
-          ? record.error
-          : `BTC desk request failed with HTTP ${response.status}`;
-      const code =
-        typeof record.code === "string" && record.code.trim() !== ""
-          ? record.code
-          : "desk_error";
-      throw new ChainError(message, code);
+      throw errorFromText(text, response.status);
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       throw new ChainError("BTC desk returned an invalid JSON body", "bad_desk_response");
@@ -197,6 +237,42 @@ export function createBtcDeskOperatorClient(
       if (from !== undefined) params.from = String(from);
       if (to !== undefined) params.to = String(to);
       return await call("GET", "/reconciliation", "report", "reconciliation", undefined, params);
+    },
+
+    async verifyAudit() {
+      return await call("GET", "/audit/verify", "report", "audit-log");
+    },
+
+    async holds() {
+      return await call("GET", "/holds", "report", "holds");
+    },
+
+    async exportReconciliation(query = {}) {
+      const from = wholeTime(query.from, "from");
+      const to = wholeTime(query.to, "to");
+      const params: Record<string, string> = { format: "csv" };
+      if (from !== undefined) params.from = String(from);
+      if (to !== undefined) params.to = String(to);
+      const response = await signedRequest(
+        "GET",
+        "/reconciliation/export",
+        "report",
+        "reconciliation",
+        undefined,
+        params,
+        "text/csv",
+      );
+      const text = await response.text();
+      if (!response.ok) {
+        throw errorFromText(text, response.status);
+      }
+      const disposition = response.headers.get("content-disposition") ?? "";
+      const match = /filename="([^"]+)"/.exec(disposition);
+      return {
+        filename: match?.[1] ?? "btc-desk-reconciliation.csv",
+        contentType: response.headers.get("content-type") ?? "text/csv",
+        csv: text,
+      };
     },
   };
 }

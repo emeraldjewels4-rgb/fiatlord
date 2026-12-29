@@ -114,6 +114,13 @@ can find the transaction by memo and match it to the pending order. Use
 - `GET /payouts/status`: current pause state.
 - `GET /reconciliation`: operator report; optional `from` and `to` query values
   in milliseconds.
+- `GET /reconciliation/export?format=csv`: operator CSV export; optional `from`
+  and `to` in milliseconds. Returns `text/csv` with an attachment filename. If
+  rows and report totals differ, returns `reconciliation_mismatch` (HTTP 409).
+- `GET /audit/verify`: operator audit chain check; returns `{ ok, events,
+  hashedEvents, error?, head }`.
+- `GET /holds`: operator view of review and reorg holds, with the payout attempt,
+  expected payout memo and suggested recovery actions.
 - `GET /health`: process liveness only.
 
 ## Operator CLI
@@ -130,13 +137,21 @@ node src/cli.ts btc-desk-operator review <orderId> --action confirm_payout --rea
 node src/cli.ts btc-desk-operator refund <orderId> --reason "buyer underpaid" --txid <btcTxid>
 node src/cli.ts btc-desk-operator pause --reason "maintenance"
 node src/cli.ts btc-desk-operator resume
+node src/cli.ts btc-desk-operator holds
+node src/cli.ts btc-desk-operator recover <orderId> --action confirm_payout --reason "matched broadcast memo" --txid <nightowlTxid>
+node src/cli.ts btc-desk-operator recover <orderId> --action retry_payout --reason "not broadcast"
+node src/cli.ts btc-desk-operator verify-audit
 node src/cli.ts btc-desk-operator reconciliation
 node src/cli.ts btc-desk-operator reconciliation --from-ms 1700000000000 --to-ms 1700086400000
+node src/cli.ts btc-desk-operator reconciliation --format csv --out reconciliation.csv
 ```
 
 The `review` action values are `approve_payment`, `reject`, `refund`,
 `confirm_payout` and `retry_payout`. `refund` is a shortcut for the `refund`
-review action and requires `--txid`. Reconciliation times are milliseconds.
+review action and requires `--txid`. `recover` accepts only `confirm_payout` or
+`retry_payout` and wraps `review`, so it follows the same review rules.
+Reconciliation times are milliseconds. CSV export prints to stdout
+without `--out`, or writes the file and prints file details with `--out`.
 
 ## Operator signatures
 
@@ -156,8 +171,9 @@ x-operator-nonce = unique value, 8-200 characters, no spaces
 ```
 
 Actions: `payout`, `review`, `pause`, `resume`, `report`. For pause, resume and
-report the target name is `payout-control` or `reconciliation` as used by the
-server. Fresh requests are valid for 5 minutes; nonces are kept for 10 minutes.
+report the target name is `payout-control`, `reconciliation`, `holds` or
+`audit-log` as used by the server. Fresh requests are valid for 5 minutes;
+nonces are kept for 10 minutes.
 Legacy static payout signatures are rejected unless a test explicitly sets
 `allowLegacyAuthForTests: true`.
 
@@ -171,6 +187,20 @@ the result with the audit log.
 Audit events include order creation, status changes, reorg holds, watcher
 failures, payout start/confirm/fail, review actions, pause/resume and monitor
 changes. Keep the audit file and backups on a separate disk or off-box copy.
+
+New audit events have `seq` and `mac`. The MAC key is derived from the operator
+secret with `HMAC-SHA256(secret, "nightowl-btc-desk/audit-key")`; no secret is
+written to the log. `GET /audit/verify` or `verify-audit` checks the chain and
+returns the head `{ seq, mac, ok }`. Save the head outside the server or log
+disk at each check so a deleted tail event is detected when `seq` goes down or
+the same `seq` has a new `mac`. Old unhashed lines are valid only before the
+first keyed event. During secret rotation, previous secrets accept old events;
+the current secret signs new events.
+
+`GET /holds` shows orders in review or reorg hold without reading state files by
+hand. Use `recover` to confirm a payout that was sent (with its NIGHTOWL txid)
+or retry a failed pre-send attempt. Keep the CSV export and its checks with the
+daily reconciliation record.
 
 ## Incidents
 

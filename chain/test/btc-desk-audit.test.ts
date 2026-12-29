@@ -18,6 +18,7 @@ test("audit log appends JSON lines and reads back valid events", async () => {
   const seen: BtcDeskEvent[] = [];
   const log = new BtcDeskAuditLog({
     path,
+    secret: "test-audit-secret",
     now: () => now++,
     onEvent: (event) => {
       seen.push(event);
@@ -29,12 +30,13 @@ test("audit log appends JSON lines and reads back valid events", async () => {
 
   const events = log.readEvents();
   assert.equal(events.length, 2);
-  assert.deepEqual(events[0], {
-    at: 1000,
-    type: "order_created",
-    orderId: "order-1",
-    details: { sats: 100_000 },
-  });
+  assert.equal(events[0]?.at, 1000);
+  assert.equal(events[0]?.type, "order_created");
+  assert.equal(events[0]?.orderId, "order-1");
+  assert.deepEqual(events[0]?.details, { sats: 100_000 });
+  assert.equal(events[0]?.seq, 1);
+  assert.match(events[0]?.mac ?? "", /^[0-9a-f]{64}$/);
+  assert.equal(events[1]?.seq, 2);
   assert.equal(events[1]?.type, "status_changed");
   assert.deepEqual(seen, events);
   assert.deepEqual(readAuditEvents(path), events);
@@ -70,6 +72,7 @@ test("audit log ignores malformed lines and bad alert callbacks", async () => {
   let syncCalls = 0;
   let asyncCalls = 0;
   const syncLog = new BtcDeskAuditLog({
+    secret: "test-audit-secret",
     onEvent: () => {
       syncCalls += 1;
       throw new Error("sync alert failure");
@@ -79,6 +82,7 @@ test("audit log ignores malformed lines and bad alert callbacks", async () => {
   assert.equal(syncCalls, 1);
 
   const asyncLog = new BtcDeskAuditLog({
+    secret: "test-audit-secret",
     onEvent: async () => {
       asyncCalls += 1;
       throw new Error("async alert failure");

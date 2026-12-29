@@ -12,8 +12,15 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isValidAddress } from "./crypto.ts";
-import { BtcDeskAuditLog, buildReconciliationReport } from "./btc-desk-audit.ts";
-import type { BtcDeskEvent, ReconciliationOptions, ReconciliationReport } from "./btc-desk-audit.ts";
+import { BtcDeskAuditLog, buildReconciliationExport, buildReconciliationReport } from "./btc-desk-audit.ts";
+import type {
+  AuditVerifyResult,
+  BtcDeskEvent,
+  ReconciliationExport,
+  ReconciliationInputOrder,
+  ReconciliationOptions,
+  ReconciliationReport,
+} from "./btc-desk-audit.ts";
 import { OperatorAuth } from "./btc-desk-auth.ts";
 import type { OperatorAction, OperatorAuthInput } from "./btc-desk-auth.ts";
 import { acquireStateLock, writeJsonStateFile } from "./btc-desk-state.ts";
@@ -167,6 +174,22 @@ export interface PayoutResult {
   status: "paid_out";
   txid: string;
   alreadyPaid: boolean;
+}
+
+export interface DeskHoldView {
+  orderId: string;
+  status: DeskOrderStatus;
+  reorgHold: boolean;
+  btcTxid: string | null;
+  payoutTxid: string | null;
+  payoutAttemptId: string | null;
+  payoutAttemptStatus: "pending" | "failed" | "confirmed" | null;
+  payoutAttemptStartedAt: number | null;
+  payoutAttemptTxid: string | null;
+  expectedPayoutMemo: string | null;
+  reviewResolution: string | null;
+  reviewReason: string | null;
+  suggestedActions: ReviewAction[];
 }
 
 interface PayoutAttempt {
@@ -513,13 +536,6 @@ export class BtcDesk {
     if (typeof this.clock !== "function") {
       throw new ChainError("the desk clock must be a function", "bad_config");
     }
-    this.audit =
-      options.auditLog ??
-      new BtcDeskAuditLog({
-        path: options.auditPath,
-        onEvent: options.onAuditEvent,
-        now: this.clock,
-      });
     const previousOperatorSecrets = options.previousOperatorSecrets ?? [];
     if (
       !Array.isArray(previousOperatorSecrets) ||
@@ -527,6 +543,15 @@ export class BtcDesk {
     ) {
       throw new ChainError("previousOperatorSecrets must be an array of strings", "bad_config");
     }
+    this.audit =
+      options.auditLog ??
+      new BtcDeskAuditLog({
+        path: options.auditPath,
+        onEvent: options.onAuditEvent,
+        now: this.clock,
+        secret: this.operatorSecret,
+        previousSecrets: previousOperatorSecrets,
+      });
     this.operatorAuth = new OperatorAuth({
       secret: this.operatorSecret,
       previousSecrets: previousOperatorSecrets,
@@ -687,6 +712,40 @@ export class BtcDesk {
     return [...this.orders.values()].map((order) => this.view(order));
   }
 
+  listHolds(): DeskHoldView[] {
+    return [...this.orders.values()]
+      .filter((order) => order.status === "review_required" || order.reorgHold)
+      .map((order) => {
+        const attempt = order.payoutAttempt;
+        const suggestedActions: ReviewAction[] = [];
+        if (order.status === "review_required") {
+          if (attempt !== null) {
+            suggestedActions.push("confirm_payout", "retry_payout");
+          }
+          if (attempt?.status !== "pending") {
+            suggestedActions.push("approve_payment");
+          }
+          suggestedActions.push("reject", "refund");
+        }
+        return {
+          orderId: order.orderId,
+          status: order.status,
+          reorgHold: order.reorgHold,
+          btcTxid: order.btcTxid,
+          payoutTxid: order.payoutTxid,
+          payoutAttemptId: attempt?.id ?? null,
+          payoutAttemptStatus: attempt?.status ?? null,
+          payoutAttemptStartedAt: attempt?.startedAt ?? null,
+          payoutAttemptTxid: attempt?.txid ?? null,
+          expectedPayoutMemo:
+            attempt === null ? null : `nightowl-btc-desk-payout:${attempt.id}`,
+          reviewResolution: order.reviewResolution,
+          reviewReason: order.reviewReason,
+          suggestedActions,
+        };
+      });
+  }
+
   getPayoutControl(): PayoutControlView {
     return {
       paused: this.payoutPaused !== null,
@@ -699,8 +758,20 @@ export class BtcDesk {
     return this.audit.readEvents();
   }
 
+  verifyAudit(): AuditVerifyResult {
+    return this.audit.verify();
+  }
+
   reconciliationReport(options: ReconciliationOptions = {}): ReconciliationReport {
-    const orders = [...this.orders.values()].map((order) => ({
+    return buildReconciliationReport(this.reconciliationOrders(), this.audit.readEvents(), options);
+  }
+
+  reconciliationExport(options: ReconciliationOptions = {}): ReconciliationExport {
+    return buildReconciliationExport(this.reconciliationOrders(), this.audit.readEvents(), options);
+  }
+
+  private reconciliationOrders(): ReconciliationInputOrder[] {
+    return [...this.orders.values()].map((order) => ({
       orderId: order.orderId,
       status: order.status,
       sats: order.sats,
@@ -710,8 +781,8 @@ export class BtcDesk {
       refundTxid: order.refundTxid,
       reorgHold: order.reorgHold,
       createdAt: order.createdAt,
+      paidAt: order.paidAt,
     }));
-    return buildReconciliationReport(orders, this.audit.readEvents(), options);
   }
 
   authorizeOperator(

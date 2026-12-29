@@ -230,6 +230,8 @@ Options:
   --txid <txid>        BTC transaction id for btc-desk-operator review or refund.
   --from-ms <ms>       Start time in milliseconds for btc-desk-operator reconciliation.
   --to-ms <ms>         End time in milliseconds for btc-desk-operator reconciliation.
+  --format <json|csv> Output format for btc-desk-operator reconciliation (default json).
+  --out <file>         Write btc-desk-operator reconciliation CSV to this file.
   --btc-address <addr> Fixed watch-only mainnet Bitcoin address for one btc-desk-server
                        order (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
   --payout-key <path>  NIGHTOWL wallet file for real btc-desk-server payouts
@@ -269,7 +271,10 @@ BTC desk operator (uses NIGHTOWL_BTC_DESK_OPERATOR_SECRET):
   btc-desk-operator refund <orderId> --reason <text> --txid <btcTxid>
   btc-desk-operator pause --reason <text>
   btc-desk-operator resume
-  btc-desk-operator reconciliation [--from-ms <ms>] [--to-ms <ms>]
+  btc-desk-operator holds
+  btc-desk-operator recover <orderId> --action confirm_payout|retry_payout --reason <text> [--txid <txid>]
+  btc-desk-operator verify-audit
+  btc-desk-operator reconciliation [--from-ms <ms>] [--to-ms <ms>] [--format json|csv] [--out <file>]
 
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
@@ -1438,7 +1443,8 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
         : "payout           real NIGHTOWL via wallet send",
       ...addressLines,
       "endpoints        POST /quote, GET /orders/:orderId, POST /orders/:orderId/payout",
-      "                 POST /orders/:orderId/review, POST /payouts/pause|resume, GET /payouts/status, GET /reconciliation",
+      "                 POST /orders/:orderId/review, POST /payouts/pause|resume, GET /payouts/status",
+      "                 GET /reconciliation, GET /reconciliation/export, GET /audit/verify, GET /holds",
       `price            ${MOCK_DESK_PRICE_SATS} sats per NIGHTOWL (mock)`,
       `max order        ${MOCK_DESK_MAX_SATS} sats`,
       `state            ${statePath}`,
@@ -1478,11 +1484,14 @@ async function runBtcDeskOperator(
     "refund",
     "pause",
     "resume",
+    "holds",
+    "recover",
+    "verify-audit",
     "reconciliation",
   ]);
   if (action === undefined || !known.has(action)) {
     throw new ChainError(
-      "usage: btc-desk-operator payout|review|refund|pause|resume|reconciliation ...",
+      "usage: btc-desk-operator payout|review|refund|pause|resume|holds|recover|verify-audit|reconciliation ...",
       "bad_command",
     );
   }
@@ -1528,13 +1537,59 @@ async function runBtcDeskOperator(
     case "resume":
       result = await client.resume();
       break;
+    case "holds":
+      result = await client.holds();
+      break;
+    case "verify-audit":
+      result = await client.verifyAudit();
+      break;
+    case "recover": {
+      const orderId = requirePositional(positional[1], "order id");
+      const recoverAction = requireFlag(flags, "action");
+      if (recoverAction !== "confirm_payout" && recoverAction !== "retry_payout") {
+        throw new ChainError(
+          "--action for recover must be confirm_payout or retry_payout",
+          "bad_flag",
+        );
+      }
+      const reason = requireFlag(flags, "reason");
+      const txid = optionalFlagValue(flags, "txid");
+      result = await client.review(orderId, {
+        action: recoverAction,
+        reason,
+        ...(txid === undefined ? {} : { txid }),
+      });
+      break;
+    }
     case "reconciliation": {
       const from = optionalMsFlag(flags, "from-ms");
       const to = optionalMsFlag(flags, "to-ms");
-      result = await client.reconciliation({
+      const format = optionalFlagValue(flags, "format") ?? "json";
+      if (format === "json") {
+        result = await client.reconciliation({
+          ...(from === undefined ? {} : { from }),
+          ...(to === undefined ? {} : { to }),
+        });
+        break;
+      }
+      if (format !== "csv") {
+        throw new ChainError("--format must be json or csv", "bad_flag");
+      }
+      const exported = await client.exportReconciliation({
         ...(from === undefined ? {} : { from }),
         ...(to === undefined ? {} : { to }),
       });
+      const out = optionalFlagValue(flags, "out");
+      if (out === undefined || out.trim() === "") {
+        process.stdout.write(exported.csv);
+        return;
+      }
+      await writeFile(out, exported.csv, "utf8");
+      result = {
+        file: out,
+        filename: exported.filename,
+        bytes: Buffer.byteLength(exported.csv, "utf8"),
+      };
       break;
     }
   }
