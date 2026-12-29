@@ -302,6 +302,7 @@ ${EXPLORER_HELPERS}
   .truncate { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
   #detail { margin-bottom: 24px; }
   #detail .panel { padding: 18px; }
+  #detail .panel h2 { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
   #detail pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-family: var(--mono); font-size: 13px; color: var(--text); }
   #detail .error { color: var(--red); }
 ${walletCss}  footer { color: var(--muted); font-size: 12px; margin-top: 30px; font-family: var(--mono); }
