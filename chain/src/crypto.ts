@@ -16,8 +16,10 @@ import {
   sign as signBytes,
   verify as verifyBytes,
 } from "node:crypto";
-import type { KeyObject } from "node:crypto";
+
 import { ChainError } from "./errors.ts";
+
+import type { KeyObject } from "node:crypto";
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const BASE58_INDEX = new Map<string, number>(

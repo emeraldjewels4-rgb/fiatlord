@@ -26,10 +26,11 @@ import {
   signSecp256k1Message,
   verifySecp256k1Message,
 } from "./secp256k1.ts";
-import type { State } from "./state.ts";
 import { COIN_SYMBOL_PATTERN, NATIVE_SYMBOL } from "./types.ts";
-import type { SignedTx, Tx } from "./types.ts";
 import { isUnitString, parseUnits } from "./units.ts";
+
+import type { State } from "./state.ts";
+import type { SignedTx, Tx } from "./types.ts";
 
 export const TX_VERSION = 1;
 export const MAX_MEMO_BYTES = 256;
@@ -48,6 +49,7 @@ export function unsignedTx(tx: Tx | SignedTx): Record<string, unknown> {
     timestamp: tx.timestamp,
     ...(memo === undefined ? {} : { memo }),
     ...(tx.coin === undefined ? {} : { coin: tx.coin }),
+    ...(tx.bridge === undefined ? {} : { bridge: tx.bridge }),
     ...(tx.scheme === undefined ? {} : { scheme: tx.scheme }),
   };
 }
@@ -72,6 +74,8 @@ export interface TransferInput {
    * network fee is NIGHTOWL; from the fork the fee is paid in this same coin.
    */
   coin?: string;
+  /** Bridge operation: "mint" (bridge authority only) or "burn". */
+  bridge?: "mint" | "burn";
 }
 
 /** Build and sign a transfer for the key's own address. */
@@ -85,6 +89,12 @@ export function createTransaction(input: TransferInput, privateKey: string): Sig
   if (input.coin !== undefined && (!COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === NATIVE_SYMBOL)) {
     throw new ChainError(`invalid coin ${JSON.stringify(input.coin)}`, "bad_coin");
   }
+  if (input.bridge !== undefined && input.bridge !== "mint" && input.bridge !== "burn") {
+    throw new ChainError(`invalid bridge ${JSON.stringify(input.bridge)}`, "bad_bridge");
+  }
+  if (input.bridge !== undefined && input.coin === undefined) {
+    throw new ChainError("bridge operation requires a coin", "bad_bridge");
+  }
 
   const tx: Tx = {
     version: TX_VERSION,
@@ -97,6 +107,7 @@ export function createTransaction(input: TransferInput, privateKey: string): Sig
   };
   if (input.memo) tx.memo = input.memo;
   if (input.coin !== undefined) tx.coin = input.coin;
+  if (input.bridge !== undefined) tx.bridge = input.bridge;
 
   return signTransaction(tx, privateKey);
 }
@@ -116,6 +127,12 @@ export function createSecp256k1Transaction(input: TransferInput, privateKeyHex: 
   if (input.coin !== undefined && (!COIN_SYMBOL_PATTERN.test(input.coin) || input.coin === NATIVE_SYMBOL)) {
     throw new ChainError(`invalid coin ${JSON.stringify(input.coin)}`, "bad_coin");
   }
+  if (input.bridge !== undefined && input.bridge !== "mint" && input.bridge !== "burn") {
+    throw new ChainError(`invalid bridge ${JSON.stringify(input.bridge)}`, "bad_bridge");
+  }
+  if (input.bridge !== undefined && input.coin === undefined) {
+    throw new ChainError("bridge operation requires a coin", "bad_bridge");
+  }
 
   const tx: Tx = {
     version: TX_VERSION,
@@ -129,6 +146,7 @@ export function createSecp256k1Transaction(input: TransferInput, privateKeyHex: 
   };
   if (input.memo) tx.memo = input.memo;
   if (input.coin !== undefined) tx.coin = input.coin;
+  if (input.bridge !== undefined) tx.bridge = input.bridge;
 
   const signature = signSecp256k1Message(txSigningPayload(tx), privateKeyHex);
   return { ...unsignedTx(tx), publicKey, signature } as SignedTx;
@@ -209,6 +227,17 @@ export function parseSignedTx(input: unknown): SignedTx {
     coin = input.coin;
   }
 
+  let bridge: "mint" | "burn" | undefined;
+  if (input.bridge !== undefined) {
+    if (input.bridge !== "mint" && input.bridge !== "burn") {
+      throw new ChainError("transaction.bridge must be \"mint\" or \"burn\"", "bad_bridge");
+    }
+    bridge = input.bridge;
+    if (coin === undefined) {
+      throw new ChainError("transaction.bridge requires a coin", "bad_bridge");
+    }
+  }
+
   let scheme: "secp256k1" | undefined;
   if (input.scheme !== undefined) {
     if (input.scheme !== "secp256k1") {
@@ -254,6 +283,7 @@ export function parseSignedTx(input: unknown): SignedTx {
   };
   if (memo !== undefined) tx.memo = memo;
   if (coin !== undefined) tx.coin = coin;
+  if (bridge !== undefined) tx.bridge = bridge;
   if (scheme !== undefined) tx.scheme = scheme;
   return tx;
 }
@@ -263,6 +293,8 @@ export interface TxValidationOptions {
   allowFutureNonce?: boolean;
   /** from the fee fork a coin transfer pays its fee out of the coin balance */
   feeInCoin?: boolean;
+  /** bridge authority address; required to validate bridge mint transactions */
+  bridgeAuthority?: string | null;
 }
 
 /** Checks a parsed transaction against the state it would execute on. */
@@ -288,6 +320,51 @@ export function validateTransaction(tx: SignedTx, state: State, options: TxValid
       `transaction nonce ${tx.nonce} does not match account nonce ${expectedNonce}`,
       "bad_nonce",
     );
+  }
+
+  if (tx.bridge === "mint") {
+    if (tx.coin === undefined) {
+      throw new ChainError("bridge mint requires a coin", "bad_bridge");
+    }
+    if (!state.hasCoin(tx.coin)) {
+      throw new ChainError(`unknown coin ${tx.coin}`, "unknown_coin");
+    }
+    if (options.bridgeAuthority === null || options.bridgeAuthority === undefined || tx.from !== options.bridgeAuthority) {
+      throw new ChainError("only the bridge authority may mint", "bad_bridge_authority");
+    }
+    const nativeBalance = state.balance(tx.from);
+    if (nativeBalance < fee) {
+      throw new ChainError(
+        `insufficient funds for the NIGHTOWL fee: balance ${nativeBalance} < ${fee}`,
+        "insufficient_funds",
+      );
+    }
+    return;
+  }
+
+  if (tx.bridge === "burn") {
+    if (tx.coin === undefined) {
+      throw new ChainError("bridge burn requires a coin", "bad_bridge");
+    }
+    if (!state.hasCoin(tx.coin)) {
+      throw new ChainError(`unknown coin ${tx.coin}`, "unknown_coin");
+    }
+    const needed = amount;
+    const coinBalance = state.coinBalance(tx.coin, tx.from);
+    if (coinBalance < needed) {
+      throw new ChainError(
+        `insufficient ${tx.coin} funds: balance ${coinBalance} < ${needed}`,
+        "insufficient_funds",
+      );
+    }
+    const nativeBalance = state.balance(tx.from);
+    if (nativeBalance < fee) {
+      throw new ChainError(
+        `insufficient funds for the NIGHTOWL fee: balance ${nativeBalance} < ${fee}`,
+        "insufficient_funds",
+      );
+    }
+    return;
   }
 
   if (tx.coin !== undefined) {

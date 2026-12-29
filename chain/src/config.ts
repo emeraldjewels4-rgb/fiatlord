@@ -56,6 +56,8 @@ export interface GenesisConfig {
   allocations: GenesisAllocation[];
   /** Extra native coins issued at genesis, for example ZPC. */
   coins?: GenesisCoinConfig[];
+  /** Address allowed to sign bridge mint transactions; null disables minting. */
+  bridgeAuthority?: string | null;
 }
 
 export interface P2PConfig {
@@ -810,6 +812,12 @@ export function validateConfig(config: ChainConfig): void {
         if (max <= 0n) fail(`genesis coin ${coin.symbol} maxSupply must be positive`);
         if (allocated > max) fail(`genesis coin ${coin.symbol} allocations exceed its maxSupply`);
       }
+    }
+  }
+
+  if (genesis.bridgeAuthority !== undefined && genesis.bridgeAuthority !== null) {
+    if (typeof genesis.bridgeAuthority !== "string" || !isValidAddress(genesis.bridgeAuthority)) {
+      fail("genesis.bridgeAuthority must be a valid address or null");
     }
   }
 

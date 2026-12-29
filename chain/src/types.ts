@@ -19,6 +19,7 @@ export interface Tx {
   memo?: string;
   /** Genesis coin symbol, e.g. "ZPC". Absent means the native NIGHTOWL coin. */
   coin?: string;
+  bridge?: "mint" | "burn";
   /**
    * Signature scheme. Absent means ed25519 (unchanged from earlier versions).
    * "secp256k1" lets an EVM-style owner sign with its 0x key (personal_sign).

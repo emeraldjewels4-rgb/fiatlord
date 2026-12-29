@@ -123,7 +123,7 @@ export class Chain {
   // bootstrapping
 
   private async bootstrapGenesis(): Promise<void> {
-    const state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []);
+    const state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? [], this.config.genesis.bridgeAuthority ?? null);
     const genesis = createGenesisBlock(this.config, state);
 
     this.blocks = [genesis];
@@ -153,7 +153,7 @@ export class Chain {
       );
     }
 
-    const expectedRoot = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []).root();
+    const expectedRoot = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? [], this.config.genesis.bridgeAuthority ?? null).root();
     const expectedHeader =
       genesis.header.timestamp === this.config.genesis.timestamp &&
       genesis.header.difficulty === this.config.genesis.difficulty &&
@@ -170,7 +170,7 @@ export class Chain {
       throw new ChainError("block store: genesis block fails its own proof of work", "corrupt_store");
     }
 
-    let state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []);
+    let state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? [], this.config.genesis.bridgeAuthority ?? null);
     const history: Block[] = [];
     let work = 0n;
 
@@ -395,7 +395,7 @@ export class Chain {
     if (height < 0 || height > this.height) {
       throw new ChainError(`no state at height ${height}`, "bad_height");
     }
-    let state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? []);
+    let state = State.fromAllocations(this.config.genesis.allocations, this.config.genesis.coins ?? [], this.config.genesis.bridgeAuthority ?? null);
     for (let index = 1; index <= height; index += 1) {
       const block = this.blocks[index]!;
       state = state.applyBlock(

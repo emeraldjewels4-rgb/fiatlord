@@ -10,6 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { canonicalInteger } from "./encoding.ts";
+import type { Hash } from "node:crypto";
 import { ChainError } from "./errors.ts";
 import type { EvmTransfer } from "./evm-tx.ts";
 import { validateTransaction } from "./tx.ts";
@@ -203,6 +204,11 @@ interface RootCache {
   chunks: string[];
   index: Map<string, number>;
   coinSymbols: RootCoinSymbol[];
+  /** SHA-256 state just before each chunk, for incremental root hashing. */
+  checkpoints: Hash[];
+  /** First chunk invalidated since the last root, or Infinity when clean. */
+  firstDirtyChunk: number;
+  hash: string | undefined;
 }
 
 const ROOT_CHUNK_ENTRIES = 128;
@@ -211,19 +217,9 @@ function rootEntry(address: string, account: Account, coinText: string): string 
   return `[${JSON.stringify(address)},"${account.balance.toString()}",${canonicalInteger(account.nonce)}${coinText}]`;
 }
 
-/** Hashes the same bytes as `sha256Hex("[" + entries.join(",") + "]")` without one large join. */
-function rootHash(chunks: readonly string[]): string {
-  const hash = createHash("sha256");
-  hash.update("[");
-  for (let index = 0; index < chunks.length; index += 1) {
-    if (index > 0) hash.update(",");
-    hash.update(chunks[index]!);
-  }
-  hash.update("]");
-  return hash.digest("hex");
-}
-
 export class State {
+  /** Bridge authority address; only this address may sign bridge mint transactions. */
+  readonly bridgeAuthority: string | null;
   /**
    * Balances and nonces by address. Read through `get`, write through `credit`
    * and `applyTx`; the map is exposed so readers such as the API can count or
@@ -243,7 +239,9 @@ export class State {
   constructor(
     accounts?: Map<string, Account>,
     coinBalances?: Map<string, Map<string, bigint>>,
+    bridgeAuthority: string | null = null,
   ) {
+    this.bridgeAuthority = bridgeAuthority;
     this.rootDirty = new Set();
     this.trackedAccounts = new TrackedAccounts(
       (address) => this.markRootAddress(address),
@@ -267,8 +265,9 @@ export class State {
   static fromAllocations(
     allocations: readonly { address: string; amount: string }[],
     coins: readonly CoinSupplyGenesis[] = [],
+    bridgeAuthority: string | null = null,
   ): State {
-    const state = new State();
+    const state = new State(undefined, undefined, bridgeAuthority);
     for (const allocation of allocations) {
       state.credit(allocation.address, BigInt(allocation.amount));
     }
@@ -286,7 +285,7 @@ export class State {
 
   /** Every write below stores a fresh account object; coin maps are copied here. */
   clone(): State {
-    return new State(this.accounts, this.coinBalances);
+    return new State(this.accounts, this.coinBalances, this.bridgeAuthority);
   }
 
   get(address: string): Account {
@@ -367,7 +366,7 @@ export class State {
    * anything it has not already applied.
    */
   applyTx(tx: SignedTx, feePolicy?: FeePolicy | null): void {
-    validateTransaction(tx, this, { feeInCoin: feePolicy?.mode === "split" });
+    validateTransaction(tx, this, { feeInCoin: feePolicy?.mode === "split", bridgeAuthority: this.bridgeAuthority });
     if (feePolicy?.mode === "split") {
       this.executeSplit(tx, feePolicy);
       return;
@@ -434,6 +433,41 @@ export class State {
     const amount = BigInt(tx.amount);
     const fee = BigInt(tx.fee);
     const coin = tx.coin;
+
+    if (tx.bridge === "mint" && coin !== undefined) {
+      // Mint: credit coin to recipient; fee in NIGHTOWL paid by bridge authority.
+      const nextBalance = sender.balance - fee - surcharge;
+      if (nextBalance < 0n) {
+        throw new ChainError(
+          `insufficient funds: ${tx.from} cannot pay ${fee}`,
+          "insufficient_funds",
+        );
+      }
+      this.accounts.set(tx.from, { balance: nextBalance, nonce: sender.nonce + 1 });
+      this.creditCoin(coin, tx.to, amount);
+      return { fee, surcharge };
+    }
+
+    if (tx.bridge === "burn" && coin !== undefined) {
+      // Burn: destroy coin from sender; fee in NIGHTOWL paid by sender.
+      const coinBalance = this.coinBalance(coin, tx.from);
+      if (coinBalance < amount) {
+        throw new ChainError(
+          `insufficient ${coin} funds: balance ${coinBalance} < ${amount}`,
+          "insufficient_funds",
+        );
+      }
+      const nextBalance = sender.balance - fee - surcharge;
+      if (nextBalance < 0n) {
+        throw new ChainError(
+          `insufficient funds: ${tx.from} cannot pay ${fee}`,
+          "insufficient_funds",
+        );
+      }
+      this.accounts.set(tx.from, { balance: nextBalance, nonce: sender.nonce + 1 });
+      this.debitCoin(coin, tx.from, amount);
+      return { fee, surcharge };
+    }
     const nativeAmount = coin === undefined ? amount : 0n;
     const nextBalance = sender.balance - nativeAmount - fee - surcharge;
     if (nextBalance < 0n) {
@@ -477,6 +511,53 @@ export class State {
     const amount = BigInt(tx.amount);
     const fee = BigInt(tx.fee);
     const coin = tx.coin;
+
+    if (tx.bridge === "mint" && coin !== undefined) {
+      if (fee < policy.minimumFee) {
+        throw new ChainError(
+          `transaction fee ${fee} is below the ${policy.minimumFee} minimum`,
+          "fee_below_minimum",
+        );
+      }
+      const nextBalance = sender.balance - fee;
+      if (nextBalance < 0n) {
+        throw new ChainError(
+          `insufficient funds: ${tx.from} cannot pay ${fee}`,
+          "insufficient_funds",
+        );
+      }
+      this.accounts.set(tx.from, { balance: nextBalance, nonce: sender.nonce + 1 });
+      this.creditCoin(coin, tx.to, amount);
+      if (fee > 0n) this.credit(policy.treasury, fee);
+      return { fee, miner: 0n, treasury: fee };
+    }
+
+    if (tx.bridge === "burn" && coin !== undefined) {
+      if (fee < policy.minimumFee) {
+        throw new ChainError(
+          `transaction fee ${fee} is below the ${policy.minimumFee} minimum`,
+          "fee_below_minimum",
+        );
+      }
+      const coinBalance = this.coinBalance(coin, tx.from);
+      if (coinBalance < amount) {
+        throw new ChainError(
+          `insufficient ${coin} funds: balance ${coinBalance} < ${amount}`,
+          "insufficient_funds",
+        );
+      }
+      const nextBalance = sender.balance - fee;
+      if (nextBalance < 0n) {
+        throw new ChainError(
+          `insufficient funds: ${tx.from} cannot pay ${fee}`,
+          "insufficient_funds",
+        );
+      }
+      this.accounts.set(tx.from, { balance: nextBalance, nonce: sender.nonce + 1 });
+      this.debitCoin(coin, tx.from, amount);
+      if (fee > 0n) this.credit(policy.treasury, fee);
+      return { fee, miner: 0n, treasury: fee };
+    }
     const asset = coin ?? NATIVE_SYMBOL;
     const minimum = minimumFeeForTransaction(tx, policy);
     if (fee < minimum) {
@@ -545,7 +626,7 @@ export class State {
       let minerFees = 0n;
       let treasury = 0n;
       for (const tx of block.transactions) {
-        validateTransaction(tx, next, { feeInCoin: true });
+        validateTransaction(tx, next, { feeInCoin: true, bridgeAuthority: next.bridgeAuthority });
         const paid = next.executeSplit(tx, feePolicy);
         fees += paid.fee;
         minerFees += paid.miner;
@@ -572,7 +653,7 @@ export class State {
       feePolicy && block.header.height >= feePolicy.activationHeight ? feePolicy : null;
 
     for (const tx of block.transactions) {
-      validateTransaction(tx, next);
+      validateTransaction(tx, next, { bridgeAuthority: next.bridgeAuthority });
       const burning = active?.burnAddress !== undefined && tx.to === active.burnAddress;
       const paid = next.execute(
         tx,
@@ -598,7 +679,61 @@ export class State {
     this.rootCache = cache;
     for (const address of this.rootDirty) this.updateRootEntry(cache, address);
     this.rootDirty.clear();
-    return rootHash(cache.chunks);
+    if (cache.hash !== undefined && cache.firstDirtyChunk === Number.POSITIVE_INFINITY) {
+      return cache.hash;
+    }
+    return this.hashRootCache(cache);
+  }
+
+  /**
+   * Hashes the same bytes as `sha256Hex("[" + entries.join(",") + "]")`.
+   * Reuses the saved SHA-256 state before the first changed chunk, so a block
+   * that changes one account does not rehash the unchanged sorted prefix.
+   */
+  private hashRootCache(cache: RootCache): string {
+    const chunks = cache.chunks;
+    let start = cache.firstDirtyChunk;
+    if (!Number.isFinite(start) || start < 0 || start >= chunks.length) start = 0;
+
+    let hash: Hash;
+    const checkpoints: Hash[] = [];
+    if (start > 0) {
+      const saved = cache.checkpoints[start];
+      if (saved === undefined) {
+        start = 0;
+        hash = createHash("sha256");
+        hash.update("[");
+      } else {
+        hash = saved.copy();
+        for (let index = 0; index <= start; index += 1) {
+          checkpoints[index] = cache.checkpoints[index]!;
+        }
+      }
+    } else {
+      hash = createHash("sha256");
+      hash.update("[");
+    }
+    if (chunks.length > 0 && start === 0) checkpoints[0] = hash.copy();
+
+    for (let index = start; index < chunks.length; index += 1) {
+      hash.update(chunks[index]!);
+      if (index + 1 < chunks.length) {
+        hash.update(",");
+        checkpoints[index + 1] = hash.copy();
+      }
+    }
+    hash.update("]");
+    const digest = hash.digest("hex");
+    checkpoints.length = chunks.length;
+    cache.checkpoints = checkpoints;
+    cache.firstDirtyChunk = Number.POSITIVE_INFINITY;
+    cache.hash = digest;
+    return digest;
+  }
+
+  private markRootChunk(cache: RootCache, chunkIndex: number): void {
+    if (chunkIndex < cache.firstDirtyChunk) cache.firstDirtyChunk = chunkIndex;
+    cache.hash = undefined;
   }
 
   private markRootAddress(address: string): void {
@@ -642,6 +777,9 @@ export class State {
       chunks: [],
       index: new Map(),
       coinSymbols,
+      checkpoints: [],
+      firstDirtyChunk: 0,
+      hash: undefined,
     };
     let previous: string | undefined;
     for (const address of addresses) {
@@ -683,6 +821,7 @@ export class State {
       if (hit === undefined) return;
       const position = cache.index.get(address);
       if (position === undefined) return;
+      this.markRootChunk(cache, Math.floor(position / ROOT_CHUNK_ENTRIES));
       cache.ordered.splice(position, 1);
       cache.strings.splice(position, 1);
       cache.entries.delete(address);
@@ -707,6 +846,7 @@ export class State {
     if (existingPosition !== undefined) {
       cache.strings[existingPosition] = entry;
       const chunkIndex = Math.floor(existingPosition / ROOT_CHUNK_ENTRIES);
+      this.markRootChunk(cache, chunkIndex);
       const chunkStart = chunkIndex * ROOT_CHUNK_ENTRIES;
       cache.chunks[chunkIndex] = cache.strings.slice(chunkStart, chunkStart + ROOT_CHUNK_ENTRIES).join(",");
       cache.entries.set(address, { balance: account.balance, nonce: account.nonce, coinText });
@@ -722,6 +862,7 @@ export class State {
       else high = middle;
     }
     const position = low;
+    this.markRootChunk(cache, Math.floor(position / ROOT_CHUNK_ENTRIES));
     cache.ordered.splice(position, 0, address);
     cache.strings.splice(position, 0, entry);
     cache.entries.set(address, { balance: account.balance, nonce: account.nonce, coinText });
