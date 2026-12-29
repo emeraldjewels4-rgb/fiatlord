@@ -8,7 +8,8 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { writeJsonStateFile } from "./btc-desk-state.ts";
+import { acquireStateLock, writeJsonStateFile } from "./btc-desk-state.ts";
+import type { StateLockHandle } from "./btc-desk-state.ts";
 import { ChainError } from "./errors.ts";
 
 export type OperatorAction = "payout" | "review" | "pause" | "resume" | "report";
@@ -124,6 +125,8 @@ export class OperatorAuth {
   private readonly replayWindowMs: number;
   private readonly nonceStatePath?: string;
   private readonly seenNonces = new Map<string, number>();
+  private lockHandle: StateLockHandle | null = null;
+  private lastNonceUpdatedAt = 0;
 
   constructor(options: OperatorAuthOptions) {
     const current = validateSecret(options?.secret, "operator secret");
@@ -156,8 +159,20 @@ export class OperatorAuth {
         throw new ChainError("nonceStatePath must not be empty", "bad_config");
       }
       this.nonceStatePath = rawNoncePath.trim();
-      this.loadReplayCache(this.nonceStatePath);
+      this.lockHandle = acquireStateLock(this.nonceStatePath);
+      try {
+        this.loadReplayCache(this.nonceStatePath);
+      } catch (error) {
+        this.close();
+        throw error;
+      }
     }
+  }
+
+  /** Release the nonce cache lock. */
+  close(): void {
+    this.lockHandle?.release();
+    this.lockHandle = null;
   }
 
   verify(action: OperatorAction, orderId: string, input: OperatorAuthInput): boolean {
@@ -195,6 +210,12 @@ export class OperatorAuth {
 
     const now = this.clock();
     if (Math.abs(now - timestamp) > this.maxSkewMs) return false;
+    if (now < this.lastNonceUpdatedAt) {
+      throw new ChainError(
+        "operator nonce clock moved earlier than the saved nonce state",
+        "clock_rollback",
+      );
+    }
 
     const matches = this.secrets.some((secret) =>
       safeHexEqual(signOperatorRequest(secret, action, orderId, timestamp, nonce), signature),
@@ -205,7 +226,8 @@ export class OperatorAuth {
     if (this.seenNonces.has(nonce)) return false;
     this.seenNonces.set(nonce, now + this.replayWindowMs);
     try {
-      this.saveReplayCache();
+      this.saveReplayCache(now);
+      this.lastNonceUpdatedAt = now;
     } catch (error) {
       this.seenNonces.delete(nonce);
       throw error;
@@ -244,13 +266,29 @@ export class OperatorAuth {
       );
     }
     const raw = parsed as Record<string, unknown>;
-    if (raw.version !== 1 || !Array.isArray(raw.nonces)) {
+    if ((raw.version !== 1 && raw.version !== 2) || !Array.isArray(raw.nonces)) {
       throw new ChainError(
         `operator nonce state ${JSON.stringify(path)} is corrupt`,
         "state_corrupt",
       );
     }
     const now = this.clock();
+    if (raw.version === 2) {
+      if (!Number.isSafeInteger(raw.updatedAt) || (raw.updatedAt as number) < 0) {
+        throw new ChainError(
+          `operator nonce state ${JSON.stringify(path)} is corrupt`,
+          "state_corrupt",
+        );
+      }
+      const updatedAt = raw.updatedAt as number;
+      if (now < updatedAt) {
+        throw new ChainError(
+          `operator nonce clock is earlier than the saved time ${updatedAt}`,
+          "clock_rollback",
+        );
+      }
+      this.lastNonceUpdatedAt = updatedAt;
+    }
     for (const entry of raw.nonces) {
       if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
         throw new ChainError(
@@ -276,13 +314,17 @@ export class OperatorAuth {
     }
   }
 
-  private saveReplayCache(): void {
+  private saveReplayCache(now: number): void {
     if (this.nonceStatePath === undefined) return;
     const nonces = [...this.seenNonces.entries()].map(([nonce, expiresAt]) => ({
       nonce,
       expiresAt,
     }));
-    writeJsonStateFile(this.nonceStatePath, { version: 1, nonces }, { backup: false });
+    writeJsonStateFile(
+      this.nonceStatePath,
+      { version: 2, updatedAt: now, nonces },
+      { backup: false },
+    );
   }
 }
 

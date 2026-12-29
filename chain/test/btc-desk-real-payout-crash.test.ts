@@ -46,6 +46,19 @@ test("a crash after a real wallet-send broadcast can be confirmed from the memo 
   });
   const secret = randomBytes(32).toString("hex");
   const watcher = new MockBtcWatcher();
+  const lookup = {
+    async headHeight(): Promise<number> {
+      return 1;
+    },
+    async scan(_attemptId: string, fromHeight: number) {
+      return {
+        found: false as const,
+        fromHeight,
+        toHeight: 1,
+        headHash: "ab".repeat(32),
+      };
+    },
+  };
 
   const startDesk = async () => {
     const options: BtcDeskServerOptions = {
@@ -59,6 +72,7 @@ test("a crash after a real wallet-send broadcast can be confirmed from the memo 
       payout: createCliNightowlPayout({ keyPath, rpcUrl: node.base }),
       realPayout: true,
       treasuryBalance: async () => UNIT,
+      payoutBroadcastLookup: lookup,
       newBtcAddress: () => "mockbtc1qcrash1",
       statePath,
       auditPath,
@@ -115,6 +129,7 @@ test("a crash after a real wallet-send broadcast can be confirmed from the memo 
       startedAt: START,
       status: "pending",
       txid: null,
+      startHeight: 1,
     });
 
     await first.server.stop();

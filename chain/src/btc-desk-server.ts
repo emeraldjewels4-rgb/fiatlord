@@ -19,6 +19,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { BtcDesk, readOperatorSecret } from "./btc-desk.ts";
 import type { BtcAddressProvider, BtcWatcher, PayoutNightowl } from "./btc-desk.ts";
+import type { PayoutBroadcastLookup } from "./btc-desk-broadcast.ts";
 import { BtcDeskAuditLog, createWebhookNotifier } from "./btc-desk-audit.ts";
 import type { BtcDeskEvent } from "./btc-desk-audit.ts";
 import { RateLimiter } from "./btc-desk-auth.ts";
@@ -78,6 +79,14 @@ export interface BtcDeskServerOptions {
   allowLegacyAuthForTests?: boolean;
   /** Optional JSON file that keeps fresh-auth nonces across restarts. */
   nonceStatePath?: string;
+  /** Proof-checking lookup for a pending payout broadcast before retry/startup. */
+  payoutBroadcastLookup?: PayoutBroadcastLookup;
+  /** Optional NIGHTOWL destination allowlist. */
+  allowedNightowlAddresses?: string[];
+  /** Optional NIGHTOWL unit cap per rolling window. */
+  maxPayoutUnitsPerWindow?: bigint;
+  /** Rolling window for the payout cap. */
+  payoutWindowMs?: number;
   auditPath?: string;
   auditLog?: BtcDeskAuditLog;
   onAuditEvent?: (event: BtcDeskEvent) => void | Promise<void>;
@@ -125,6 +134,7 @@ function statusFor(error: unknown): number {
   switch (errorCode(error)) {
     case "bad_request":
     case "bad_address":
+    case "address_not_allowed":
     case "bad_amount":
     case "below_dust":
     case "over_limit":
@@ -140,6 +150,9 @@ function statusFor(error: unknown): number {
     case "payout_delay_active":
     case "treasury_balance_low":
     case "review_not_allowed":
+    case "payout_broadcast_found":
+    case "payout_limit_exceeded":
+    case "payout_address_not_allowed":
     case "reconciliation_mismatch":
       return 409;
     case "rate_limited":
@@ -151,6 +164,8 @@ function statusFor(error: unknown): number {
     case "watcher_timeout":
     case "treasury_balance_failed":
     case "state_locked":
+    case "payout_lookup_uncovered":
+    case "payout_lookup_failed":
       return 503;
     default:
       return 500;
@@ -217,6 +232,15 @@ function envList(env: NodeJS.ProcessEnv, name: string): string[] {
   return raw.split(",").map((item) => item.trim()).filter((item) => item !== "");
 }
 
+function envPositiveBigInt(env: NodeJS.ProcessEnv, name: string): bigint | undefined {
+  const raw = env[name]?.trim();
+  if (!raw) return undefined;
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new ChainError(`${name} must be a positive whole number`, "bad_config");
+  }
+  return BigInt(raw);
+}
+
 function parseTimeParam(url: URL, name: string): number | undefined {
   const raw = url.searchParams.get(name);
   if (raw === null || raw === "") return undefined;
@@ -260,6 +284,12 @@ export async function startBtcDeskServer(
   if (realPayout && options.treasuryBalance === undefined) {
     throw new ChainError(
       "real NIGHTOWL payouts require a treasury balance check",
+      "bad_config",
+    );
+  }
+  if (realPayout && options.payoutBroadcastLookup === undefined) {
+    throw new ChainError(
+      "real NIGHTOWL payouts require a payout broadcast lookup",
       "bad_config",
     );
   }
@@ -319,31 +349,6 @@ export async function startBtcDeskServer(
     options.nonceStatePath ??
     (env.NIGHTOWL_BTC_DESK_NONCE_STATE_PATH?.trim() || undefined) ??
     (options.statePath === undefined ? undefined : `${options.statePath}.nonces.json`);
-  const desk = new BtcDesk({
-    operatorSecret,
-    priceSatsPerNightowl: options.priceSatsPerNightowl,
-    maxSatsPerOrder: options.maxSatsPerOrder,
-    watcher: options.watcher,
-    payout: options.payout,
-    minConfirmations: options.minConfirmations,
-    quoteTtlMs: options.quoteTtlMs,
-    now: options.now,
-    newOrderId: options.newOrderId,
-    newBtcAddress,
-    statePath: options.statePath,
-    previousOperatorSecrets:
-      options.previousOperatorSecrets ?? envList(env, "NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS"),
-    allowLegacyAuthForTests,
-    nonceStatePath,
-    auditLog,
-    payoutDelayMs,
-    pauseOnReorg:
-      options.pauseOnReorg ?? env.NIGHTOWL_BTC_DESK_PAUSE_ON_REORG === "1",
-    treasuryBalance: options.treasuryBalance,
-    latePaymentReview:
-      options.latePaymentReview ?? env.NIGHTOWL_BTC_DESK_LATE_PAYMENT_REVIEW === "1",
-  });
-
   const monitorIntervalMs =
     options.monitorIntervalMs ?? envWholeNumber(env, "NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS", 0);
   const pendingPayoutAlertMs =
@@ -379,6 +384,50 @@ export async function startBtcDeskServer(
           windowMs: envWholeNumber(env, "NIGHTOWL_BTC_DESK_RATE_WINDOW_MS", 60_000),
         });
   const rateLimiter = rateLimitConfig === null ? null : new RateLimiter(rateLimitConfig);
+  const allowedEnv = envList(env, "NIGHTOWL_BTC_DESK_ALLOWED_NIGHTOWL_ADDRESSES");
+  const allowedNightowlAddresses =
+    options.allowedNightowlAddresses ?? (allowedEnv.length > 0 ? allowedEnv : undefined);
+  const maxPayoutUnitsPerWindow =
+    options.maxPayoutUnitsPerWindow ??
+    envPositiveBigInt(env, "NIGHTOWL_BTC_DESK_MAX_PAYOUT_UNITS");
+  const payoutWindowMs =
+    options.payoutWindowMs ??
+    (env.NIGHTOWL_BTC_DESK_PAYOUT_WINDOW_MS?.trim()
+      ? envWholeNumber(env, "NIGHTOWL_BTC_DESK_PAYOUT_WINDOW_MS", 1)
+      : undefined);
+  const desk = new BtcDesk({
+    operatorSecret,
+    priceSatsPerNightowl: options.priceSatsPerNightowl,
+    maxSatsPerOrder: options.maxSatsPerOrder,
+    watcher: options.watcher,
+    payout: options.payout,
+    minConfirmations: options.minConfirmations,
+    quoteTtlMs: options.quoteTtlMs,
+    now: options.now,
+    newOrderId: options.newOrderId,
+    newBtcAddress,
+    statePath: options.statePath,
+    previousOperatorSecrets,
+    allowLegacyAuthForTests,
+    nonceStatePath,
+    payoutBroadcastLookup: options.payoutBroadcastLookup,
+    allowedNightowlAddresses,
+    maxPayoutUnitsPerWindow,
+    payoutWindowMs,
+    auditLog,
+    payoutDelayMs,
+    pauseOnReorg:
+      options.pauseOnReorg ?? env.NIGHTOWL_BTC_DESK_PAUSE_ON_REORG === "1",
+    treasuryBalance: options.treasuryBalance,
+    latePaymentReview:
+      options.latePaymentReview ?? env.NIGHTOWL_BTC_DESK_LATE_PAYMENT_REVIEW === "1",
+  });
+  try {
+    await desk.reconcileStartup();
+  } catch (error) {
+    desk.close();
+    throw error;
+  }
   const monitorEvent = async (event: MonitorEvent): Promise<void> => {
     const auditType =
       event.type === "status_changed"
@@ -645,7 +694,7 @@ export async function startBtcDeskServer(
           reason: body.reason as string,
           ...(typeof body.txid === "string" ? { txid: body.txid } : {}),
         };
-        const result = desk.resolveReview(
+        const result = await desk.resolveReview(
           orderId,
           headerValue(request, "x-operator-signature"),
           reviewInput,

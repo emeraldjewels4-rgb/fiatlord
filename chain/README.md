@@ -909,9 +909,23 @@ keys in the environment, never in the repo or the order file.
 Hardening controls:
 - State writes use a lock file (`state_locked`), a unique temp file, fsync and a
   `.bak` copy. The lock is released on server stop.
-- Payout saves a pending attempt before sending NIGHTOWL. A crash leaves the
-  order in `review_required` with `payoutAttemptId`; the operator resolves it by
-  `confirm_payout` or `retry_payout` instead of paying twice.
+- Payout saves a pending attempt with the node height before sending NIGHTOWL.
+  A crash leaves the order in `review_required` with `payoutAttemptId`; the
+  operator resolves it by `confirm_payout` or `retry_payout` instead of paying
+  twice.
+- Real payouts require a broadcast lookup. Before `retry_payout`, and at
+  startup for recovered holds, the desk scans every block from the saved start
+  height to the head plus the mempool. A found memo blocks with
+  `payout_broadcast_found`; a scan without full proof blocks with
+  `payout_lookup_uncovered`.
+- Startup also checks the treasury balance against pending hold units and
+  fails closed on failure or a short balance.
+- Fresh-auth nonces are locked and saved with an update time. A clock rollback
+  fails with `clock_rollback`.
+- Optional payout limits: `--allowed-nightowl-addresses` or
+  `NIGHTOWL_BTC_DESK_ALLOWED_NIGHTOWL_ADDRESSES`,
+  `--max-payout-units` or `NIGHTOWL_BTC_DESK_MAX_PAYOUT_UNITS`, and
+  `--payout-window-ms` or `NIGHTOWL_BTC_DESK_PAYOUT_WINDOW_MS`.
 - Manual review actions are `approve_payment`, `reject`, `refund`,
   `confirm_payout` and `retry_payout`. Refunds and confirmations record a
   transaction id in the order state.

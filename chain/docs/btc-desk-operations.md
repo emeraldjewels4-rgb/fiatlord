@@ -41,6 +41,18 @@ Optional real payout:
 - `NIGHTOWL_TREASURY_ADDRESS` or `--treasury-address`: address checked for the
   treasury balance before payout. Required with real payout; startup fails if
   it is missing.
+- Real payout also builds a payout broadcast lookup from `NIGHTOWL_RPC_URL`.
+  Startup fails if the lookup is missing.
+
+Optional payout limits:
+
+- `NIGHTOWL_BTC_DESK_ALLOWED_NIGHTOWL_ADDRESSES` or
+  `--allowed-nightowl-addresses`: comma-separated NIGHTOWL destination
+  allowlist. Other addresses fail with `address_not_allowed`.
+- `NIGHTOWL_BTC_DESK_MAX_PAYOUT_UNITS` or `--max-payout-units`: NIGHTOWL
+  base-unit cap per rolling window.
+- `NIGHTOWL_BTC_DESK_PAYOUT_WINDOW_MS` or `--payout-window-ms`: window size,
+  default 24 hours.
 
 Security settings:
 
@@ -77,7 +89,17 @@ node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0
   `state_locked`; a stale lock is removed. The lock is released on server stop.
 - Fresh-auth nonces are saved to `<state>.nonces.json` (or
   `NIGHTOWL_BTC_DESK_NONCE_STATE_PATH`) until the replay window ends, so a
-  captured request cannot be replayed after a restart.
+  captured request cannot be replayed after a restart. The nonce file has its
+  own lock and a saved update time; a clock rollback fails with
+  `clock_rollback`.
+- Real payouts save the node height before broadcast. `retry_payout` scans every
+  block from that height to the current head plus the mempool. A found memo
+  fails with `payout_broadcast_found`; no proof of full coverage fails with
+  `payout_lookup_uncovered`.
+- Startup reconciliation scans recovered pending holds, records a found txid,
+  and checks the treasury balance against pending hold units. These checks fail
+  closed with `startup_reconciliation_failed`, `startup_treasury_failed` or
+  `startup_treasury_short`.
 - Every write goes to a unique temp file, is fsynced, then renamed. The
   previous file is copied to `<state>.bak`.
 - On restart, a `paid` order with a `pending` payout attempt becomes

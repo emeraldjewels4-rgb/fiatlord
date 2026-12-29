@@ -17,6 +17,7 @@ import { createBlinkClient } from "./blink.ts";
 import { createDataHub } from "./data-hub.ts";
 import { startHubServer } from "./hub-server.ts";
 import { readOperatorSecret } from "./btc-desk.ts";
+import { createRpcPayoutBroadcastLookup } from "./btc-desk-broadcast.ts";
 import { startBtcDeskServer } from "./btc-desk-server.ts";
 import { createBtcDeskOperatorClient } from "./btc-desk-operator.ts";
 import type { ReviewAction } from "./btc-desk-operator.ts";
@@ -233,6 +234,12 @@ Options:
   --format <json|csv> Output format for btc-desk-operator reconciliation (default json).
   --out <file>         Write btc-desk-operator reconciliation CSV to this file.
   --btc-address <addr> Fixed watch-only mainnet Bitcoin address for one btc-desk-server
+  --max-payout-units <n>  NIGHTOWL base-unit cap per payout window for btc-desk-server
+                       (or NIGHTOWL_BTC_DESK_MAX_PAYOUT_UNITS).
+  --payout-window-ms <ms> Rolling window for btc-desk-server payout cap (default 24h).
+  --allowed-nightowl-addresses <a,b>
+                       Comma-separated NIGHTOWL payout destination allowlist for
+                       btc-desk-server (or NIGHTOWL_BTC_DESK_ALLOWED_NIGHTOWL_ADDRESSES).
                        order (or NIGHTOWL_BTC_DESK_BTC_ADDRESS).
   --payout-key <path>  NIGHTOWL wallet file for real btc-desk-server payouts
                        (or NIGHTOWL_BTC_DESK_PAYOUT_KEY); default is mock. Real
@@ -308,7 +315,9 @@ Environment:
   NIGHTOWL_BTC_DESK_PAYOUT_DELAY_MS,
   NIGHTOWL_BTC_DESK_PAUSE_ON_REORG, NIGHTOWL_BTC_DESK_LATE_PAYMENT_REVIEW,
   NIGHTOWL_BTC_DESK_BTC_ADDRESS_INDEX,
-  NIGHTOWL_BTC_DESK_PAYOUT_KEY, NIGHTOWL_RPC_URL, NIGHTOWL_TREASURY_ADDRESS (optional real payout)
+  NIGHTOWL_BTC_DESK_PAYOUT_KEY, NIGHTOWL_RPC_URL, NIGHTOWL_TREASURY_ADDRESS (optional real payout),
+  NIGHTOWL_BTC_DESK_MAX_PAYOUT_UNITS, NIGHTOWL_BTC_DESK_PAYOUT_WINDOW_MS,
+  NIGHTOWL_BTC_DESK_ALLOWED_NIGHTOWL_ADDRESSES (optional payout limits)
 `;
 
 interface ParsedArgs {
@@ -1399,6 +1408,36 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     payoutKey !== ""
       ? createRpcTreasuryBalance({ rpcUrl: nightowlRpc, address: treasuryAddress })
       : undefined;
+  const payoutBroadcastLookup =
+    payoutKey !== ""
+      ? createRpcPayoutBroadcastLookup({ rpcUrl: nightowlRpc })
+      : undefined;
+  const rawMaxUnits = optionalFlagValue(flags, "max-payout-units");
+  let maxPayoutUnitsPerWindow: bigint | undefined;
+  if (rawMaxUnits !== undefined) {
+    if (!/^[1-9]\d*$/.test(rawMaxUnits.trim())) {
+      throw new ChainError("--max-payout-units must be a positive whole number", "bad_flag");
+    }
+    maxPayoutUnitsPerWindow = BigInt(rawMaxUnits.trim());
+  }
+  const payoutWindowMs = optionalMsFlag(flags, "payout-window-ms");
+  if (payoutWindowMs !== undefined && payoutWindowMs <= 0) {
+    throw new ChainError("--payout-window-ms must be a positive whole number", "bad_flag");
+  }
+  const rawAllowed = optionalFlagValue(flags, "allowed-nightowl-addresses");
+  let allowedNightowlAddresses: string[] | undefined;
+  if (rawAllowed !== undefined) {
+    allowedNightowlAddresses = rawAllowed
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item !== "");
+    if (allowedNightowlAddresses.length === 0) {
+      throw new ChainError(
+        "--allowed-nightowl-addresses requires at least one address",
+        "bad_flag",
+      );
+    }
+  }
   const auditPath =
     optionalFlagValue(flags, "audit") ??
     process.env.NIGHTOWL_BTC_DESK_AUDIT_PATH ??
@@ -1433,6 +1472,10 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     pauseOnReorg: pauseEnv === undefined ? true : pauseEnv === "1",
     realPayout: payoutKey !== "",
     ...(treasuryBalance === undefined ? {} : { treasuryBalance }),
+    ...(payoutBroadcastLookup === undefined ? {} : { payoutBroadcastLookup }),
+    ...(maxPayoutUnitsPerWindow === undefined ? {} : { maxPayoutUnitsPerWindow }),
+    ...(payoutWindowMs === undefined ? {} : { payoutWindowMs }),
+    ...(allowedNightowlAddresses === undefined ? {} : { allowedNightowlAddresses }),
     ...(heartbeatUrl === undefined ? {} : { heartbeatUrl }),
     ...(heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs }),
   });

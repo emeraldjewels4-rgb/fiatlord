@@ -21,6 +21,7 @@ import type {
   ReconciliationOptions,
   ReconciliationReport,
 } from "./btc-desk-audit.ts";
+import type { PayoutBroadcastLookup, PayoutBroadcastScanResult } from "./btc-desk-broadcast.ts";
 import { OperatorAuth } from "./btc-desk-auth.ts";
 import type { OperatorAction, OperatorAuthInput } from "./btc-desk-auth.ts";
 import { acquireStateLock, writeJsonStateFile } from "./btc-desk-state.ts";
@@ -34,7 +35,9 @@ export const OPERATOR_SECRET_ENV = "NIGHTOWL_BTC_DESK_OPERATOR_SECRET";
 const MIN_OPERATOR_SECRET_LENGTH = 32;
 const DEFAULT_CONFIRMATIONS = 3;
 const DEFAULT_QUOTE_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_PAYOUT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SAT_PER_BTC = 100_000_000;
+const HEX64_PATTERN = /^[0-9a-f]{64}$/i;
 const PAYOUT_DOMAIN = "nightowl-btc-desk/payout";
 const WHOLE_UNITS_PATTERN = /^(0|[1-9]\d*)$/;
 const STATE_VERSION = 1;
@@ -124,6 +127,16 @@ export interface BtcDeskOptions {
   allowLegacyAuthForTests?: boolean;
   /** Optional JSON file that keeps fresh-auth nonces across restarts. */
   nonceStatePath?: string;
+  /** Proof-checking lookup for a pending payout broadcast before retry/startup. */
+  payoutBroadcastLookup?: PayoutBroadcastLookup;
+  /** Optional NIGHTOWL destination allowlist. */
+  allowedNightowlAddresses?: string[];
+  /** Optional NIGHTOWL unit cap per rolling window. */
+  maxPayoutUnitsPerWindow?: bigint;
+  /** Rolling window for the payout cap. Defaults to 24 hours. */
+  payoutWindowMs?: number;
+  /** Injectable state writer for tests; defaults to writeJsonStateFile. */
+  stateWriter?: (statePath: string, payload: unknown, options?: { backup?: boolean }) => void;
   /** Append-only audit log file. No secrets or signatures are written. */
   auditPath?: string;
   /** Optional injected audit log; takes priority over auditPath. */
@@ -197,6 +210,7 @@ interface PayoutAttempt {
   startedAt: number;
   status: "pending" | "failed" | "confirmed";
   txid: string | null;
+  startHeight: number | null;
 }
 
 interface PayoutPause {
@@ -345,6 +359,7 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
     }
     const attempt = payoutAttemptRaw as Record<string, unknown>;
     const attemptTxid = attempt.txid;
+    const attemptStartHeight = attempt.startHeight;
     if (
       typeof attempt.id !== "string" ||
       attempt.id.trim() === "" ||
@@ -353,7 +368,10 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
       (attempt.status !== "pending" &&
         attempt.status !== "failed" &&
         attempt.status !== "confirmed") ||
-      (attemptTxid !== null && (typeof attemptTxid !== "string" || attemptTxid.trim() === ""))
+      (attemptTxid !== null && (typeof attemptTxid !== "string" || attemptTxid.trim() === "")) ||
+      (attemptStartHeight !== undefined &&
+        attemptStartHeight !== null &&
+        (!Number.isSafeInteger(attemptStartHeight) || (attemptStartHeight as number) < 0))
     ) {
       throw corruptState(statePath);
     }
@@ -365,6 +383,10 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
       startedAt: attempt.startedAt as number,
       status: attempt.status,
       txid: attemptTxid as string | null,
+      startHeight:
+        attemptStartHeight === undefined || attemptStartHeight === null
+          ? null
+          : (attemptStartHeight as number),
     };
   }
 
@@ -519,10 +541,21 @@ export class BtcDesk {
   private readonly pauseOnReorg: boolean;
   private readonly treasuryBalance: (() => Promise<bigint>) | null;
   private readonly latePaymentReview: boolean;
+  private readonly payoutBroadcastLookup: PayoutBroadcastLookup | null;
+  private readonly allowedNightowlAddresses: ReadonlySet<string> | null;
+  private readonly maxPayoutUnitsPerWindow: bigint | null;
+  private readonly payoutWindowMs: number;
+  private readonly stateWriter: (
+    statePath: string,
+    payload: unknown,
+    options?: { backup?: boolean },
+  ) => void;
   private readonly orders = new Map<string, InternalOrder>();
   private readonly inFlightPayouts = new Map<string, Promise<PayoutResult>>();
+  private readonly inFlightUnits = new Map<string, bigint>();
   private readonly reservedUnits = new Map<string, bigint>();
   private payoutPaused: PayoutPause | null = null;
+  private startupReconciled = false;
 
   constructor(options: BtcDeskOptions) {
     if (typeof options.operatorSecret !== "string" || options.operatorSecret.trim() === "") {
@@ -552,13 +585,6 @@ export class BtcDesk {
         secret: this.operatorSecret,
         previousSecrets: previousOperatorSecrets,
       });
-    this.operatorAuth = new OperatorAuth({
-      secret: this.operatorSecret,
-      previousSecrets: previousOperatorSecrets,
-      now: this.clock,
-      allowLegacyAuthForTests: options.allowLegacyAuthForTests === true,
-      nonceStatePath: options.nonceStatePath,
-    });
 
     if (typeof options.priceSatsPerNightowl !== "bigint" || options.priceSatsPerNightowl <= 0n) {
       throw new ChainError("priceSatsPerNightowl must be a positive whole number of sats", "bad_config");
@@ -609,6 +635,68 @@ export class BtcDesk {
     }
     this.treasuryBalance = options.treasuryBalance ?? null;
     this.latePaymentReview = options.latePaymentReview === true;
+
+    if (
+      options.payoutBroadcastLookup !== undefined &&
+      (options.payoutBroadcastLookup === null ||
+        typeof options.payoutBroadcastLookup.headHeight !== "function" ||
+        typeof options.payoutBroadcastLookup.scan !== "function")
+    ) {
+      throw new ChainError(
+        "payoutBroadcastLookup must provide headHeight and scan",
+        "bad_config",
+      );
+    }
+    this.payoutBroadcastLookup = options.payoutBroadcastLookup ?? null;
+
+    this.allowedNightowlAddresses = null;
+    if (options.allowedNightowlAddresses !== undefined) {
+      if (
+        !Array.isArray(options.allowedNightowlAddresses) ||
+        options.allowedNightowlAddresses.length === 0
+      ) {
+        throw new ChainError(
+          "allowedNightowlAddresses must be a non-empty array",
+          "bad_config",
+        );
+      }
+      const allowed = new Set<string>();
+      for (const address of options.allowedNightowlAddresses) {
+        if (typeof address !== "string" || !isValidAddress(address)) {
+          throw new ChainError(
+            "allowedNightowlAddresses contains an invalid NIGHTOWL address",
+            "bad_config",
+          );
+        }
+        allowed.add(address);
+      }
+      this.allowedNightowlAddresses = allowed;
+    }
+
+    const payoutWindowMs = options.payoutWindowMs ?? DEFAULT_PAYOUT_WINDOW_MS;
+    if (!Number.isSafeInteger(payoutWindowMs) || payoutWindowMs <= 0) {
+      throw new ChainError("payoutWindowMs must be a positive whole number", "bad_config");
+    }
+    this.payoutWindowMs = payoutWindowMs;
+    if (options.maxPayoutUnitsPerWindow !== undefined) {
+      if (
+        typeof options.maxPayoutUnitsPerWindow !== "bigint" ||
+        options.maxPayoutUnitsPerWindow <= 0n
+      ) {
+        throw new ChainError(
+          "maxPayoutUnitsPerWindow must be a positive whole number of base units",
+          "bad_config",
+        );
+      }
+      this.maxPayoutUnitsPerWindow = options.maxPayoutUnitsPerWindow;
+    } else {
+      this.maxPayoutUnitsPerWindow = null;
+    }
+
+    if (options.stateWriter !== undefined && typeof options.stateWriter !== "function") {
+      throw new ChainError("stateWriter must be a function", "bad_config");
+    }
+    this.stateWriter = options.stateWriter ?? writeJsonStateFile;
     this.stateBackup = options.stateBackup !== false;
 
     if (options.statePath !== undefined && options.statePath.trim() === "") {
@@ -620,6 +708,13 @@ export class BtcDesk {
       useLock && this.statePath !== null ? acquireStateLock(this.statePath) : null;
     try {
       this.loadState();
+      this.operatorAuth = new OperatorAuth({
+        secret: this.operatorSecret,
+        previousSecrets: previousOperatorSecrets,
+        now: this.clock,
+        allowLegacyAuthForTests: options.allowLegacyAuthForTests === true,
+        nonceStatePath: options.nonceStatePath,
+      });
     } catch (error) {
       this.stateLockHandle?.release();
       this.stateLockHandle = null;
@@ -629,6 +724,7 @@ export class BtcDesk {
 
   /** Release the state lock and stop any resources owned by this desk. */
   close(): void {
+    this.operatorAuth.close();
     this.stateLockHandle?.release();
     this.stateLockHandle = null;
   }
@@ -636,6 +732,15 @@ export class BtcDesk {
   createOrder(input: { nightowlAddress: string; nightowlUnits: bigint | string }): DeskOrderView {
     if (!isValidAddress(input.nightowlAddress)) {
       throw new ChainError("invalid NIGHTOWL address", "bad_address");
+    }
+    if (
+      this.allowedNightowlAddresses !== null &&
+      !this.allowedNightowlAddresses.has(input.nightowlAddress)
+    ) {
+      throw new ChainError(
+        "NIGHTOWL address is not on the desk allowlist",
+        "address_not_allowed",
+      );
     }
     const nightowlUnits = parseNightowlUnits(input.nightowlUnits);
     const satsBig =
@@ -699,7 +804,12 @@ export class BtcDesk {
       reviewResolvedAt: null,
     };
     this.orders.set(orderId, order);
-    this.saveState();
+    try {
+      this.saveState();
+    } catch (error) {
+      this.orders.delete(orderId);
+      throw error;
+    }
     this.auditRecord("order_created", orderId, { sats, btcAddress });
     return this.view(order);
   }
@@ -808,26 +918,38 @@ export class BtcDesk {
     if (typeof reason !== "string" || reason.trim() === "" || reason.trim().length > 500) {
       throw new ChainError("a pause reason of 1-500 characters is required", "bad_request");
     }
+    const previous = this.payoutPaused;
     this.payoutPaused = { reason: reason.trim(), at: this.clock() };
-    this.saveState();
+    try {
+      this.saveState();
+    } catch (error) {
+      this.payoutPaused = previous;
+      throw error;
+    }
     this.auditRecord("payouts_paused", null, { reason: this.payoutPaused.reason });
     return this.getPayoutControl();
   }
 
   resumePayouts(authorization: string, meta: OperatorAuthMeta = {}): PayoutControlView {
     this.authorizeOperator("resume", "payout-control", authorization, meta);
+    const previous = this.payoutPaused;
     this.payoutPaused = null;
-    this.saveState();
+    try {
+      this.saveState();
+    } catch (error) {
+      this.payoutPaused = previous;
+      throw error;
+    }
     this.auditRecord("payouts_resumed", null);
     return this.getPayoutControl();
   }
 
-  resolveReview(
+  async resolveReview(
     orderId: string,
     authorization: string,
     input: ReviewInput,
     meta: OperatorAuthMeta = {},
-  ): DeskOrderView {
+  ): Promise<DeskOrderView> {
     this.authorizeOperator("review", orderId, authorization, meta);
     const order = this.requireOrder(orderId);
     if (typeof input !== "object" || input === null) {
@@ -842,11 +964,23 @@ export class BtcDesk {
     const reason = input.reason.trim();
     const txidRaw = typeof input.txid === "string" ? input.txid.trim() : "";
     const now = this.clock();
-    const finish = (resolution: string): DeskOrderView => {
+    const snapshot = cloneOrder(order);
+    const finish = (
+      resolution: string,
+      statusChange?: Record<string, unknown>,
+    ): DeskOrderView => {
       order.reviewResolution = resolution;
       order.reviewReason = reason;
       order.reviewResolvedAt = now;
-      this.saveState();
+      try {
+        this.saveState();
+      } catch (error) {
+        Object.assign(order, snapshot);
+        throw error;
+      }
+      if (statusChange !== undefined) {
+        this.auditRecord("order_status_changed", orderId, statusChange);
+      }
       this.auditRecord("review_resolved", orderId, {
         action: input.action,
         resolution,
@@ -880,12 +1014,11 @@ export class BtcDesk {
         order.reorgHold = false;
         order.paidAt = now;
         order.status = "paid";
-        this.auditRecord("order_status_changed", orderId, {
+        return finish("approved", {
           from: "review_required",
           to: "paid",
           resolution: "approved",
         });
-        return finish("approved");
       }
       case "reject": {
         if (order.status !== "review_required" && order.status !== "expired") {
@@ -896,12 +1029,11 @@ export class BtcDesk {
         order.reorgHold = false;
         order.status = "expired";
         order.paidAt = null;
-        this.auditRecord("order_status_changed", orderId, {
+        return finish("rejected", {
           from,
           to: "expired",
           resolution: "rejected",
         });
-        return finish("rejected");
       }
       case "refund": {
         if (order.status !== "review_required" && order.status !== "expired" && order.status !== "paid") {
@@ -916,12 +1048,11 @@ export class BtcDesk {
         order.reorgHold = false;
         order.status = "expired";
         order.paidAt = null;
-        this.auditRecord("order_status_changed", orderId, {
+        return finish("refunded", {
           from,
           to: "expired",
           resolution: "refunded",
         });
-        return finish("refunded");
       }
       case "confirm_payout": {
         if (order.status !== "review_required" || order.payoutAttempt === null) {
@@ -938,17 +1069,17 @@ export class BtcDesk {
         };
         order.status = "paid_out";
         order.reorgHold = false;
-        this.auditRecord("order_status_changed", orderId, {
+        return finish("payout_confirmed", {
           from: "review_required",
           to: "paid_out",
           resolution: "payout_confirmed",
         });
-        return finish("payout_confirmed");
       }
       case "retry_payout": {
         if (order.status !== "review_required" || order.payoutAttempt === null) {
           throw new ChainError(`order ${orderId} has no pending payout to retry`, "review_not_allowed");
         }
+        await this.assertRetryBroadcastClear(orderId, order);
         order.payoutAttempt = {
           ...order.payoutAttempt,
           status: "failed",
@@ -957,14 +1088,78 @@ export class BtcDesk {
         order.reorgHold = false;
         order.paidAt = now;
         order.status = "paid";
-        this.auditRecord("order_status_changed", orderId, {
+        return finish("payout_retried", {
           from: "review_required",
           to: "paid",
           resolution: "payout_retried",
         });
-        return finish("payout_retried");
       }
     }
+  }
+
+  /**
+   * Startup checks that need async node reads. Call before listening or after
+   * constructing a desk directly. Checks fail closed when configured.
+   */
+  async reconcileStartup(): Promise<void> {
+    if (this.startupReconciled) return;
+    const pendingAttempts = [...this.orders.values()].filter(
+      (order) => order.payoutAttempt?.status === "pending",
+    );
+    if (this.payoutBroadcastLookup !== null) {
+      let changed = false;
+      for (const order of pendingAttempts) {
+        const attempt = order.payoutAttempt!;
+        const fromHeight = attempt.startHeight ?? 0;
+        let result: PayoutBroadcastScanResult;
+        try {
+          result = await this.scanBroadcastProof(attempt.id, fromHeight);
+        } catch (error) {
+          throw new ChainError(
+            `startup reconciliation failed for order ${order.orderId}: ${error instanceof Error ? error.message : String(error)}`,
+            "startup_reconciliation_failed",
+          );
+        }
+        if (result.found) {
+          if (attempt.txid !== result.txid) {
+            attempt.txid = result.txid;
+            changed = true;
+            this.auditRecord("startup_broadcast_found", order.orderId, {
+              attemptId: attempt.id,
+              txid: result.txid,
+            });
+          }
+        }
+      }
+      if (changed) this.saveState();
+    }
+    if (this.treasuryBalance !== null) {
+      let balance: bigint;
+      try {
+        balance = await this.treasuryBalance();
+      } catch (error) {
+        this.auditRecord("startup_treasury_failed", null, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw new ChainError(
+          `startup treasury balance check failed: ${error instanceof Error ? error.message : String(error)}`,
+          "startup_treasury_failed",
+        );
+      }
+      let needed = 0n;
+      for (const order of pendingAttempts) needed += order.nightowlUnits;
+      if (balance < needed) {
+        this.auditRecord("startup_treasury_short", null, {
+          balance: balance.toString(),
+          needed: needed.toString(),
+        });
+        throw new ChainError(
+          `startup treasury has ${balance} NIGHTOWL base units; pending holds need ${needed}`,
+          "startup_treasury_short",
+        );
+      }
+    }
+    this.startupReconciled = true;
   }
 
   async checkPayment(orderId: string): Promise<DeskOrderView> {
@@ -1141,6 +1336,15 @@ export class BtcDesk {
         alreadyPaid: true,
       };
     }
+    if (
+      this.allowedNightowlAddresses !== null &&
+      !this.allowedNightowlAddresses.has(order.nightowlAddress)
+    ) {
+      throw new ChainError(
+        "NIGHTOWL address is not on the desk allowlist",
+        "payout_address_not_allowed",
+      );
+    }
     const pauseBefore = this.currentPayoutPause();
     if (pauseBefore !== null) {
       throw new ChainError(`payouts are paused: ${pauseBefore.reason}`, "payout_paused");
@@ -1182,10 +1386,12 @@ export class BtcDesk {
     }
 
     const run = (async () => {
-      await this.reserveTreasury(current);
+      this.inFlightUnits.set(current.orderId, current.nightowlUnits);
       try {
+        await this.reserveTreasury(current);
         return await this.performPayout(current);
       } finally {
+        this.inFlightUnits.delete(current.orderId);
         this.reservedUnits.delete(current.orderId);
       }
     })();
@@ -1229,16 +1435,158 @@ export class BtcDesk {
     this.reservedUnits.set(order.orderId, order.nightowlUnits);
   }
 
+  private assertPayoutLimit(order: InternalOrder): void {
+    const cap = this.maxPayoutUnitsPerWindow;
+    if (cap === null) return;
+    const cutoff = this.clock() - this.payoutWindowMs;
+    let used = 0n;
+    const counted = new Set<string>();
+    for (const other of this.orders.values()) {
+      const attempt = other.payoutAttempt;
+      if (!attempt) continue;
+      if (attempt.status !== "pending" && attempt.status !== "confirmed") continue;
+      if (attempt.startedAt <= cutoff) continue;
+      counted.add(other.orderId);
+      used += other.nightowlUnits;
+    }
+    for (const [orderId, units] of this.inFlightUnits) {
+      if (counted.has(orderId)) continue;
+      used += units;
+    }
+    if (used > cap) {
+      this.auditRecord("payout_limit_exceeded", order.orderId, {
+        used: used.toString(),
+        cap: cap.toString(),
+        windowMs: this.payoutWindowMs,
+      });
+      throw new ChainError(
+        `payout of ${order.nightowlUnits} NIGHTOWL units would exceed the ${cap} unit window limit`,
+        "payout_limit_exceeded",
+      );
+    }
+  }
+
+  private async assertRetryBroadcastClear(orderId: string, order: InternalOrder): Promise<void> {
+    if (this.payoutBroadcastLookup === null) return;
+    const attempt = order.payoutAttempt;
+    if (attempt === null || attempt.status !== "pending") return;
+    const fromHeight = attempt.startHeight ?? 0;
+    let result: PayoutBroadcastScanResult;
+    try {
+      result = await this.scanBroadcastProof(attempt.id, fromHeight);
+    } catch (error) {
+      this.auditRecord("payout_retry_blocked", orderId, {
+        attemptId: attempt.id,
+        reason: "coverage_unproven",
+      });
+      throw new ChainError(
+        `payout broadcast lookup did not prove coverage for order ${orderId}: ${error instanceof Error ? error.message : String(error)}`,
+        "payout_lookup_uncovered",
+      );
+    }
+    if (result.found) {
+      this.auditRecord("payout_retry_blocked", orderId, {
+        attemptId: attempt.id,
+        reason: "broadcast_found",
+        txid: result.txid,
+      });
+      throw new ChainError(
+        `payout attempt for order ${orderId} was broadcast as ${result.txid}; use confirm_payout`,
+        "payout_broadcast_found",
+      );
+    }
+  }
+
+  private async scanBroadcastProof(
+    attemptId: string,
+    fromHeight: number,
+  ): Promise<PayoutBroadcastScanResult> {
+    const lookup = this.payoutBroadcastLookup;
+    if (lookup === null) {
+      throw new ChainError("payout broadcast lookup is not configured", "payout_lookup_uncovered");
+    }
+    let result: PayoutBroadcastScanResult;
+    try {
+      result = await lookup.scan(attemptId, fromHeight);
+    } catch (error) {
+      throw new ChainError(
+        `payout broadcast lookup failed: ${error instanceof Error ? error.message : String(error)}`,
+        "payout_lookup_uncovered",
+      );
+    }
+    if (result.found) {
+      const txid = typeof result.txid === "string" ? result.txid.trim() : "";
+      if (txid === "") {
+        throw new ChainError(
+          "payout broadcast lookup returned an empty transaction id",
+          "payout_lookup_uncovered",
+        );
+      }
+      return { found: true, txid };
+    }
+    let head: number;
+    try {
+      head = await lookup.headHeight();
+    } catch (error) {
+      throw new ChainError(
+        `payout broadcast lookup failed to read the head: ${error instanceof Error ? error.message : String(error)}`,
+        "payout_lookup_uncovered",
+      );
+    }
+    if (
+      !Number.isSafeInteger(result.fromHeight) ||
+      result.fromHeight < 0 ||
+      result.fromHeight > fromHeight ||
+      !Number.isSafeInteger(result.toHeight) ||
+      result.toHeight < result.fromHeight ||
+      result.toHeight < head ||
+      typeof result.headHash !== "string" ||
+      !HEX64_PATTERN.test(result.headHash)
+    ) {
+      throw new ChainError(
+        "payout broadcast lookup did not prove block coverage",
+        "payout_lookup_uncovered",
+      );
+    }
+    return result;
+  }
+
   private async performPayout(order: InternalOrder): Promise<PayoutResult> {
+    this.assertPayoutLimit(order);
+    let startHeight: number | null = null;
+    if (this.payoutBroadcastLookup !== null) {
+      try {
+        const height = await this.payoutBroadcastLookup.headHeight();
+        if (!Number.isSafeInteger(height) || height < 0) {
+          throw new Error("invalid node height");
+        }
+        startHeight = height;
+      } catch (error) {
+        this.auditRecord("payout_lookup_failed", order.orderId, {
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        throw new ChainError(
+          `payout broadcast lookup failed before send for order ${order.orderId}`,
+          "payout_lookup_failed",
+        );
+      }
+    }
     const attempt: PayoutAttempt = {
       id: randomBytes(12).toString("hex"),
       startedAt: this.clock(),
       status: "pending",
       txid: null,
+      startHeight,
     };
+    const previousAttempt = order.payoutAttempt;
     order.payoutAttempt = attempt;
     // Save the pending payout before sending NIGHTOWL. A crash leaves a hold.
-    this.saveState();
+    try {
+      this.saveState();
+    } catch (error) {
+      order.payoutAttempt = previousAttempt;
+      throw error;
+    }
     this.auditRecord("payout_started", order.orderId, { attemptId: attempt.id });
 
     let receipt: PayoutReceipt;
@@ -1255,7 +1603,14 @@ export class BtcDesk {
       attempt.status = "failed";
       attempt.txid = null;
       order.payoutAttempt = attempt;
-      this.saveState();
+      try {
+        this.saveState();
+      } catch (error) {
+        order.payoutAttempt = { ...attempt, status: "pending", txid: null };
+        order.status = "review_required";
+        order.paidAt = null;
+        throw error;
+      }
       this.auditRecord("payout_failed", order.orderId, { attemptId: attempt.id });
       throw new ChainError(
         `NIGHTOWL payout failed for order ${order.orderId}`,
@@ -1266,7 +1621,14 @@ export class BtcDesk {
       attempt.status = "failed";
       attempt.txid = null;
       order.payoutAttempt = attempt;
-      this.saveState();
+      try {
+        this.saveState();
+      } catch (error) {
+        order.payoutAttempt = { ...attempt, status: "pending", txid: null };
+        order.status = "review_required";
+        order.paidAt = null;
+        throw error;
+      }
       this.auditRecord("payout_failed", order.orderId, {
         attemptId: attempt.id,
         reason: "bad_payout_receipt",
@@ -1278,7 +1640,7 @@ export class BtcDesk {
     }
     const txid = receipt.txid.trim();
 
-    const previous = { ...order };
+    const previous = cloneOrder(order);
     order.payoutTxid = txid;
     order.status = "paid_out";
     order.reorgHold = false;
@@ -1396,7 +1758,7 @@ export class BtcDesk {
         reviewResolvedAt: order.reviewResolvedAt,
       })),
     };
-    writeJsonStateFile(statePath, payload, { backup: this.stateBackup });
+    this.stateWriter(statePath, payload, { backup: this.stateBackup });
   }
 
   private verifyOperatorAuthorization(
@@ -1509,6 +1871,13 @@ export class BtcDesk {
       reviewResolution: order.reviewResolution,
     };
   }
+}
+
+function cloneOrder(order: InternalOrder): InternalOrder {
+  return {
+    ...order,
+    payoutAttempt: order.payoutAttempt === null ? null : { ...order.payoutAttempt },
+  };
 }
 
 function txidSet(value: string): string[] {
