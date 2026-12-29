@@ -494,7 +494,8 @@ export class Chain {
     }
 
     const history = this.blocks.slice(Math.max(0, forkHeight + 1 - this.historySize), forkHeight + 1);
-    let state = this.stateAt(forkHeight);
+    const extendsTip = forkHeight === this.height;
+    let state = extendsTip ? this.state.clone() : this.stateAt(forkHeight);
 
     for (const block of candidate) {
       this.assertTransactionCap(block);
@@ -504,6 +505,7 @@ export class Chain {
         blockRewardAt(this.config, block.header.height, state.totalSupply()),
         this.feePolicyAt(block.header.height),
         this.evmTransfersOf(block),
+        { inPlace: true },
       );
       if (applied.state.root() !== block.header.stateRoot) {
         throw new ChainError(`block ${block.header.height} has a state root that does not match its transactions`, "bad_state_root");
@@ -512,6 +514,19 @@ export class Chain {
       state = applied.state;
       history.push(block);
       if (history.length > this.historySize) history.shift();
+    }
+
+    if (extendsTip) {
+      await this.store.appendMany(candidate);
+      let work = this.totalWork;
+      for (const block of candidate) {
+        this.blocks.push(block);
+        work += headerWork(block.header.difficulty);
+        this.cumulativeWork.push(work);
+        this.indexBlock(block, this.blocks.length - 1);
+      }
+      this.state = state;
+      return { adopted: true, height: this.height, added: candidate.length, removed: 0 };
     }
 
     const removed = this.blocks.length - (forkHeight + 1);

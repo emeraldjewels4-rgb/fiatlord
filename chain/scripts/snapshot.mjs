@@ -11,14 +11,17 @@
 //
 // Usage:
 //   node scripts/snapshot.mjs create  <dataDir> <snapshotDir> [--force]
-//   node scripts/snapshot.mjs verify  <snapshotDir>
-//   node scripts/snapshot.mjs restore <snapshotDir> <dataDir> [--force]
+//   node scripts/snapshot.mjs verify  <snapshotDir> [--config <path>]
+//   node scripts/snapshot.mjs restore <snapshotDir> <dataDir> [--config <path>] [--force]
 //
 // Snapshot creation reads blocks.jsonl without locking. If the last line is a
 // partial append (the node is writing), that unfinished line is dropped and the
 // snapshot stops at the previous complete block. For a strict cut, stop the node
 // (or the container) before create/restore. Restore never overwrites a
-// non-empty data directory unless --force is given.
+// non-empty data directory unless --force is given. The node identity file
+// (meta/identity.json) is node-local and is never copied by a snapshot.
+// Pass --config to verify that the snapshot belongs to the chain and genesis in
+// that config before restoring it.
 
 import { createHash } from "node:crypto";
 import {
@@ -36,6 +39,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 
 const FORMAT = "loveriver-chain-snapshot";
 const VERSION = 1;
+const IDENTITY_FILE = "identity.json";
 
 function fail(message) {
   console.error(`error: ${message}`);
@@ -45,12 +49,12 @@ function fail(message) {
 function usage() {
   console.log(`Usage:
   node scripts/snapshot.mjs create  <dataDir> <snapshotDir> [--force]
-  node scripts/snapshot.mjs verify  <snapshotDir>
-  node scripts/snapshot.mjs restore <snapshotDir> <dataDir> [--force]
+  node scripts/snapshot.mjs verify  <snapshotDir> [--config <path>]
+  node scripts/snapshot.mjs restore <snapshotDir> <dataDir> [--config <path>] [--force]
 
-A snapshot holds blocks.jsonl, meta/ and manifest.json (height, head, SHA-256).
-Stop the node first for a strict snapshot. Restore refuses a non-empty target
-unless --force is given.`);
+A snapshot holds blocks.jsonl, meta/ (without identity.json) and manifest.json
+(height, head, genesis, chainId, SHA-256). Stop the node first for a strict
+snapshot. Restore refuses a non-empty target unless --force is given.`);
 }
 
 function sha256(bytes) {
@@ -105,6 +109,24 @@ async function blockHashOf(header) {
   return module.blockHash(header);
 }
 
+async function expectedGenesis(configPath) {
+  const { loadConfig } = await import("../src/config.ts");
+  const { State } = await import("../src/state.ts");
+  const { createGenesisBlock, blockHash } = await import("../src/block.ts");
+  const config = loadConfig(configPath, {});
+  const state = State.fromAllocations(
+    config.genesis.allocations,
+    config.genesis.coins ?? [],
+    config.genesis.bridgeAuthority ?? null,
+  );
+  const genesis = createGenesisBlock(config, state);
+  return { chainId: config.chainId, genesisHash: blockHash(genesis.header) };
+}
+
+function isIdentityFile(rel) {
+  return rel.split(sep).join("/") === IDENTITY_FILE;
+}
+
 function listFiles(root) {
   const files = [];
   function walk(directory) {
@@ -130,9 +152,13 @@ async function create(dataDir, snapshotDir, force) {
     if (!statSync(target).isDirectory()) fail(`${target} exists and is not a directory`);
   }
   const { blocks, bytes } = readBlocks(join(source, "blocks.jsonl"));
+  const first = blocks[0];
   const last = blocks[blocks.length - 1];
+  if (first.header.height !== 0) fail("blocks.jsonl does not start at genesis height 0");
   const height = last.header.height;
   const head = await blockHashOf(last.header);
+  const genesisHash = await blockHashOf(first.header);
+  const chainId = typeof first.header.chainId === "string" ? first.header.chainId : null;
 
   rmSync(target, { recursive: true, force: true });
   mkdirSync(target, { recursive: true });
@@ -142,8 +168,9 @@ async function create(dataDir, snapshotDir, force) {
   const metaTarget = join(target, "meta");
   if (existsSync(metaSource)) mkdirSync(metaTarget, { recursive: true });
   for (const file of listFiles(metaSource)) {
-    const rel = relative(source, file);
-    const destination = join(target, rel);
+    const rel = relative(metaSource, file);
+    if (isIdentityFile(rel)) continue;
+    const destination = join(metaTarget, rel);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(file, destination);
   }
@@ -160,6 +187,8 @@ async function create(dataDir, snapshotDir, force) {
     format: FORMAT,
     version: VERSION,
     createdAt: new Date().toISOString(),
+    chainId,
+    genesisHash,
     height,
     head,
     blockCount: blocks.length,
@@ -167,12 +196,14 @@ async function create(dataDir, snapshotDir, force) {
   };
   writeFileSync(join(target, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o644 });
   console.log(`snapshot created ${target}`);
+  console.log(`chain   ${chainId ?? "unknown"}`);
+  console.log(`genesis ${genesisHash}`);
   console.log(`height  ${height}`);
   console.log(`head    ${head}`);
   console.log(`blocks  ${blocks.length}`);
 }
 
-async function verify(snapshotDir) {
+async function verify(snapshotDir, configPath) {
   const root = resolve(snapshotDir);
   const manifestPath = join(root, "manifest.json");
   if (!existsSync(manifestPath)) fail(`no manifest.json in ${root}`);
@@ -196,23 +227,49 @@ async function verify(snapshotDir) {
     if (sha256(content) !== entry.sha256) fail(`${entry.path}: checksum mismatch`);
   }
   const { blocks } = readBlocks(join(root, "blocks.jsonl"));
+  const first = blocks[0];
   const last = blocks[blocks.length - 1];
+  if (first.header.height !== 0) fail("blocks.jsonl does not start at genesis height 0");
   const height = last.header.height;
   const head = await blockHashOf(last.header);
+  const genesisHash = await blockHashOf(first.header);
   if (blocks.length !== manifest.blockCount) fail(`manifest blockCount ${manifest.blockCount} != ${blocks.length}`);
   if (height !== manifest.height) fail(`manifest height ${manifest.height} != ${height}`);
   if (head !== manifest.head) fail(`manifest head ${manifest.head} != ${head}`);
+  if (manifest.genesisHash !== undefined && manifest.genesisHash !== genesisHash) {
+    fail(`manifest genesisHash ${manifest.genesisHash} != ${genesisHash}`);
+  }
+  if (manifest.chainId !== undefined && manifest.chainId !== null && manifest.chainId !== first.header.chainId) {
+    fail(`manifest chainId ${manifest.chainId} != ${first.header.chainId}`);
+  }
+  if (configPath) {
+    const expected = await expectedGenesis(configPath);
+    if (manifest.chainId !== expected.chainId || first.header.chainId !== expected.chainId) {
+      fail(
+        `snapshot chain ${manifest.chainId ?? "unknown"} does not match config ${expected.chainId}` +
+          (manifest.chainId === undefined ? " (recreate the snapshot with the current tool)" : ""),
+      );
+    }
+    if (manifest.genesisHash !== expected.genesisHash || genesisHash !== expected.genesisHash) {
+      fail(
+        `snapshot genesis ${manifest.genesisHash ?? "unknown"} does not match config ${expected.genesisHash}` +
+          (manifest.genesisHash === undefined ? " (recreate the snapshot with the current tool)" : ""),
+      );
+    }
+  }
   console.log(`snapshot ok ${root}`);
+  console.log(`chain   ${manifest.chainId ?? "unknown"}`);
+  console.log(`genesis ${genesisHash}`);
   console.log(`height  ${height}`);
   console.log(`head    ${head}`);
   console.log(`blocks  ${blocks.length}`);
   return manifest;
 }
 
-async function restore(snapshotDir, dataDir, force) {
+async function restore(snapshotDir, dataDir, force, configPath) {
   const root = resolve(snapshotDir);
   const target = resolve(dataDir);
-  await verify(root);
+  await verify(root, configPath);
   const blocksTarget = join(target, "blocks.jsonl");
   const metaTarget = join(target, "meta");
   const nonEmpty = existsSync(blocksTarget) || (existsSync(metaTarget) && readdirSync(metaTarget).length > 0);
@@ -228,6 +285,7 @@ async function restore(snapshotDir, dataDir, force) {
     mkdirSync(metaTarget, { recursive: true });
     for (const file of listFiles(metaSource)) {
       const rel = relative(metaSource, file);
+      if (isIdentityFile(rel)) continue;
       const destination = join(metaTarget, rel);
       mkdirSync(dirname(destination), { recursive: true });
       const tmp = `${destination}.snapshot.tmp`;
@@ -241,7 +299,24 @@ async function restore(snapshotDir, dataDir, force) {
 
 const args = process.argv.slice(2);
 const force = args.includes("--force");
-const positional = args.filter((arg) => !arg.startsWith("--"));
+const positional = [];
+let configPath;
+for (let index = 0; index < args.length; index += 1) {
+  const arg = args[index];
+  if (arg === "--force" || arg === "--help" || arg === "-h") continue;
+  if (arg === "--config") {
+    if (index + 1 >= args.length) fail("--config needs a path");
+    configPath = args[++index];
+    continue;
+  }
+  if (arg.startsWith("--config=")) {
+    configPath = arg.slice("--config=".length);
+    if (!configPath) fail("--config needs a path");
+    continue;
+  }
+  if (arg.startsWith("-")) fail(`unknown option ${arg}`);
+  positional.push(arg);
+}
 const command = positional.shift();
 
 try {
@@ -250,10 +325,10 @@ try {
     await create(positional[0], positional[1], force);
   } else if (command === "verify") {
     if (positional.length !== 1) fail("verify needs <snapshotDir>");
-    await verify(positional[0]);
+    await verify(positional[0], configPath);
   } else if (command === "restore") {
     if (positional.length !== 2) fail("restore needs <snapshotDir> <dataDir>");
-    await restore(positional[0], positional[1], force);
+    await restore(positional[0], positional[1], force, configPath);
   } else if (command === undefined || command === "help" || args.includes("--help")) {
     usage();
     process.exit(command === undefined ? 1 : 0);
@@ -263,4 +338,3 @@ try {
 } catch (error) {
   fail(error?.message ?? String(error));
 }
-

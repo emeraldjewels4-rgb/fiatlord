@@ -1757,8 +1757,10 @@ running under systemd. The config file is also polled for changes.
   three-minute chain replay waits up to five minutes for `/health` instead of
   failing.
 - Chain snapshot: `node chain/scripts/snapshot.mjs create <dataDir> <outDir>`,
-  then `verify` or `restore <snapshotDir> <dataDir>`. Restore refuses non-empty
-  data unless `--force` is given.
+  then `verify` or `restore <snapshotDir> <dataDir>`. Pass `--config <path>` to
+  verify chain ID and genesis before restore. Restore refuses non-empty data
+  unless `--force` is given and never copies `meta/identity.json`. A new
+  follower can use `SNAPSHOT_DIR=<snapshotDir>` with `bootstrap-vps.sh`.
 - Backup: `chain/scripts/backup.sh` archives a verified snapshot, the faucet
   audit log and faucet state with a `.sha256` file, keeps the newest 7 by
   default (`--keep N`), and is scheduled in `chain/scripts/crontab.example`.

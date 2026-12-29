@@ -77,7 +77,17 @@ export class BlockStore {
   }
 
   async append(block: Block): Promise<void> {
-    await appendFile(this.blocksPath, `${JSON.stringify(block)}\n`, "utf8");
+    await this.appendMany([block]);
+  }
+
+  /** Appends a validated batch in one write; used when a peer sync extends the tip. */
+  async appendMany(blocks: readonly Block[]): Promise<void> {
+    if (blocks.length === 0) return;
+    await appendFile(
+      this.blocksPath,
+      blocks.map((block) => `${JSON.stringify(block)}\n`).join(""),
+      "utf8",
+    );
   }
 
   /** Replaces the whole chain file atomically; used after a reorg. */
