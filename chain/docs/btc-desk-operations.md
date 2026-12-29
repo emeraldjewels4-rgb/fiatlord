@@ -108,6 +108,9 @@ node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0
 - When a payment is seen for an order, the desk also saves `observedBtcTxid`
   and `observedSats`. These fields let a refund check find the payment even
   when the amount was wrong. Old state files load with both fields `null`.
+- `POST /quote` can store an optional `buyerBtcRefundAddress`: a valid mainnet
+  Bitcoin address that differs from the order address. The order view returns
+  it, and old state files load with the field `null`.
 
 ## Payout safety
 
@@ -134,9 +137,12 @@ In real payout mode, the desk checks the transaction before changing an order:
   NIGHTOWL, pay the order address the exact order units and carry the expected
   payout memo.
 - `refund` reads the transaction from Electrum. The id must be 64 hex, the
-  transaction must have at least one confirmation, spend the order's recorded
-  BTC payment output and have at least one output outside the order address.
-  The check does not prove the buyer owns the refund destination.
+  transaction must have at least one confirmation and spend the order's
+  recorded BTC payment output. If the order stores `buyerBtcRefundAddress`, a
+  positive output must pay that exact address (`wrong_refund_destination`
+  otherwise). Without a stored address, at least one output must be outside
+  the order address. The check ties the refund to the buyer address recorded at
+  quote time.
 - A mismatch fails with `transaction_verification_failed` (HTTP 409). A node or
   Electrum read failure fails with `transaction_lookup_failed` (HTTP 503). A
   failed check adds one `transaction_verification_failed` audit event and does
@@ -144,7 +150,9 @@ In real payout mode, the desk checks the transaction before changing an order:
 
 ## Routes
 
-- `POST /quote`: `{ nightowlAddress, nightowlUnits }`.
+- `POST /quote`: `{ nightowlAddress, nightowlUnits, buyerBtcRefundAddress? }`.
+  `buyerBtcRefundAddress` is an optional mainnet Bitcoin address that must
+  differ from the order address.
 - `GET /orders/:orderId`: refresh payment status.
 - `POST /orders/:orderId/payout`: operator payout.
 - `POST /orders/:orderId/review`: operator action `{ action, reason, txid? }`.

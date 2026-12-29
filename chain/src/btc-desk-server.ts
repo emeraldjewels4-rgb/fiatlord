@@ -3,7 +3,7 @@
  *
  * Routes:
  *   GET  /health
- *   POST /quote                    { nightowlAddress, nightowlUnits }
+ *   POST /quote                    { nightowlAddress, nightowlUnits, buyerBtcRefundAddress? }
  *   GET  /orders/:orderId          order status, refreshing the read-only BTC watcher
  *   POST /orders/:orderId/payout   requires x-operator-signature HMAC
  *   GET  /audit/verify             operator-only audit chain head and verification
@@ -517,7 +517,7 @@ export async function startBtcDeskServer(
           endpoints: {
             "GET /health": "Liveness.",
             "POST /quote":
-              "Create a NIGHTOWL quote and BTC order from JSON { nightowlAddress, nightowlUnits }.",
+              "Create a NIGHTOWL quote and BTC order from JSON { nightowlAddress, nightowlUnits, buyerBtcRefundAddress? }.",
             "GET /orders/:orderId": "Read order status and refresh the read-only BTC payment check.",
             "POST /orders/:orderId/payout":
               "Operator-only payout. Send x-operator-signature: HMAC-SHA256 hex of nightowl-btc-desk/payout:<orderId>.",
@@ -548,6 +548,9 @@ export async function startBtcDeskServer(
         const order = desk.createOrder({
           nightowlAddress: body.nightowlAddress as string,
           nightowlUnits: body.nightowlUnits as string | bigint,
+          ...(body.buyerBtcRefundAddress === undefined
+            ? {}
+            : { buyerBtcRefundAddress: body.buyerBtcRefundAddress as string | null }),
         });
         json(response, 200, order);
         return;

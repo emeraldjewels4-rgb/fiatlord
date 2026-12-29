@@ -934,12 +934,16 @@ Hardening controls:
   native NIGHTOWL, pay the order address the exact units and carry the expected
   payout memo. A mismatch fails with `transaction_verification_failed` (409);
   a node read failure fails with `transaction_lookup_failed` (503).
+- `POST /quote` accepts an optional `buyerBtcRefundAddress`: a valid mainnet
+  Bitcoin address that differs from the order address. The order view and saved
+  state keep it, and old state files load it as `null`.
 - The Bitcoin refund check reads the transaction from Electrum. It must be 64
-  hex, confirmed at least once, spend the order's recorded BTC payment output
-  and pay at least one output outside the order address. Wrong-amount payments
-  save the observed BTC transaction id and sats on the order for this check.
-  The check does not prove the buyer owns the refund destination. Mock desks
-  without a lookup keep the old behavior.
+  hex, confirmed at least once and spend the order's recorded BTC payment
+  output. When the order stores `buyerBtcRefundAddress`, a positive output must
+  pay that address (`wrong_refund_destination` otherwise). Without a stored
+  address, at least one output must be outside the order address. Wrong-amount
+  payments save the observed BTC transaction id and sats on the order for this
+  check. Mock desks without a lookup keep the old behavior.
 - Real payout mode requires both transaction lookups at startup. The CLI builds
   them from `NIGHTOWL_RPC_URL` and the Bitcoin Electrum environment.
 - `POST /payouts/pause` and `POST /payouts/resume` control all payouts; the

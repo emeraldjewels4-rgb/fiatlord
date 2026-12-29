@@ -12,6 +12,10 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isValidAddress } from "./crypto.ts";
+import {
+  normalizeMainnetBitcoinAddress,
+  sameBitcoinAddress,
+} from "./bitcoin-address.ts";
 import { BtcDeskAuditLog, buildReconciliationExport, buildReconciliationReport } from "./btc-desk-audit.ts";
 import type {
   AuditVerifyResult,
@@ -176,6 +180,7 @@ export interface DeskOrderView {
   sats: number;
   amountBtc: string;
   btcAddress: string;
+  buyerBtcRefundAddress: string | null;
   bip21: string;
   requiredConfirmations: number;
   createdAt: number;
@@ -244,6 +249,7 @@ interface InternalOrder {
   sats: number;
   amountBtc: string;
   btcAddress: string;
+  buyerBtcRefundAddress: string | null;
   bip21: string;
   requiredConfirmations: number;
   createdAt: number;
@@ -306,6 +312,7 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
   const sats = raw.sats;
   const amountBtc = raw.amountBtc;
   const btcAddress = raw.btcAddress;
+  const buyerBtcRefundAddressRaw = raw.buyerBtcRefundAddress;
   const bip21 = raw.bip21;
   const requiredConfirmations = raw.requiredConfirmations;
   const createdAt = raw.createdAt;
@@ -339,6 +346,26 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
   if (!Number.isSafeInteger(sats) || (sats as number) <= 0) throw corruptState(statePath);
   if (typeof amountBtc !== "string" || amountBtc === "") throw corruptState(statePath);
   if (typeof btcAddress !== "string" || btcAddress === "") throw corruptState(statePath);
+  let buyerBtcRefundAddress: string | null = null;
+  if (buyerBtcRefundAddressRaw !== undefined && buyerBtcRefundAddressRaw !== null) {
+    if (
+      typeof buyerBtcRefundAddressRaw !== "string" ||
+      buyerBtcRefundAddressRaw.trim() === ""
+    ) {
+      throw corruptState(statePath);
+    }
+    try {
+      buyerBtcRefundAddress = normalizeMainnetBitcoinAddress(buyerBtcRefundAddressRaw);
+    } catch {
+      throw corruptState(statePath);
+    }
+  }
+  if (
+    buyerBtcRefundAddress !== null &&
+    sameBitcoinAddress(btcAddress, buyerBtcRefundAddress)
+  ) {
+    throw corruptState(statePath);
+  }
   if (typeof bip21 !== "string" || bip21 === "") throw corruptState(statePath);
   if (!Number.isInteger(requiredConfirmations) || (requiredConfirmations as number) < 1) {
     throw corruptState(statePath);
@@ -464,6 +491,7 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
     sats: sats as number,
     amountBtc,
     btcAddress,
+    buyerBtcRefundAddress,
     bip21,
     requiredConfirmations: requiredConfirmations as number,
     createdAt: createdAt as number,
@@ -793,7 +821,11 @@ export class BtcDesk {
     this.stateLockHandle = null;
   }
 
-  createOrder(input: { nightowlAddress: string; nightowlUnits: bigint | string }): DeskOrderView {
+  createOrder(input: {
+    nightowlAddress: string;
+    nightowlUnits: bigint | string;
+    buyerBtcRefundAddress?: string | null;
+  }): DeskOrderView {
     if (!isValidAddress(input.nightowlAddress)) {
       throw new ChainError("invalid NIGHTOWL address", "bad_address");
     }
@@ -805,6 +837,17 @@ export class BtcDesk {
         "NIGHTOWL address is not on the desk allowlist",
         "address_not_allowed",
       );
+    }
+    let buyerBtcRefundAddress: string | null = null;
+    if (input.buyerBtcRefundAddress !== undefined && input.buyerBtcRefundAddress !== null) {
+      if (typeof input.buyerBtcRefundAddress !== "string") {
+        throw new ChainError("invalid buyer BTC refund address", "bad_address");
+      }
+      try {
+        buyerBtcRefundAddress = normalizeMainnetBitcoinAddress(input.buyerBtcRefundAddress);
+      } catch {
+        throw new ChainError("invalid buyer BTC refund address", "bad_address");
+      }
     }
     const nightowlUnits = parseNightowlUnits(input.nightowlUnits);
     const satsBig =
@@ -841,6 +884,15 @@ export class BtcDesk {
         "duplicate_btc_address",
       );
     }
+    if (
+      buyerBtcRefundAddress !== null &&
+      sameBitcoinAddress(btcAddress, buyerBtcRefundAddress)
+    ) {
+      throw new ChainError(
+        "buyer BTC refund address must differ from the order BTC address",
+        "bad_address",
+      );
+    }
 
     const createdAt = this.clock();
     const amountBtc = formatBtc(sats);
@@ -852,6 +904,7 @@ export class BtcDesk {
       sats,
       amountBtc,
       btcAddress,
+      buyerBtcRefundAddress,
       bip21: `bitcoin:${btcAddress}?amount=${amountBtc}`,
       requiredConfirmations: this.minConfirmations,
       createdAt,
@@ -1151,6 +1204,7 @@ export class BtcDesk {
       paymentAddress: order.btcAddress,
       paymentSats,
       orderBtcAddress: order.btcAddress,
+      buyerRefundAddress: order.buyerBtcRefundAddress,
     });
     if (!result.ok) {
       return this.failTransactionCheck(
@@ -1993,6 +2047,7 @@ export class BtcDesk {
         sats: order.sats,
         amountBtc: order.amountBtc,
         btcAddress: order.btcAddress,
+        buyerBtcRefundAddress: order.buyerBtcRefundAddress,
         bip21: order.bip21,
         requiredConfirmations: order.requiredConfirmations,
         createdAt: order.createdAt,
@@ -2106,6 +2161,7 @@ export class BtcDesk {
       sats: order.sats,
       amountBtc: order.amountBtc,
       btcAddress: order.btcAddress,
+      buyerBtcRefundAddress: order.buyerBtcRefundAddress,
       bip21: order.bip21,
       requiredConfirmations: order.requiredConfirmations,
       createdAt: order.createdAt,

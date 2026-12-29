@@ -8,6 +8,7 @@
  */
 
 import { ChainError } from "./errors.ts";
+import { sameBitcoinAddress } from "./bitcoin-address.ts";
 import { createElectrumClient } from "./electrs.ts";
 import type { ElectrumClientOptions } from "./electrs.ts";
 import { bitcoinRpcUrlsFrom } from "./btc-desk-watcher.ts";
@@ -88,6 +89,8 @@ export interface ExpectedRefundTransaction {
   paymentAddress: string;
   paymentSats: bigint;
   orderBtcAddress: string;
+  /** When set, a positive output must pay this exact buyer refund address. */
+  buyerRefundAddress?: string | null;
 }
 
 export type TransactionCheckResult =
@@ -523,12 +526,40 @@ export function matchRefundTransaction(
       message: "BTC refund transaction does not spend this order's payment",
     };
   }
+  const buyerRefundAddress =
+    typeof expected.buyerRefundAddress === "string"
+      ? expected.buyerRefundAddress.trim()
+      : "";
+  if (buyerRefundAddress !== "") {
+    if (sameBitcoinAddress(buyerRefundAddress, expected.orderBtcAddress)) {
+      return {
+        ok: false,
+        reason: "wrong_refund_destination",
+        message: "BTC refund address must differ from the order address",
+      };
+    }
+    const paysBuyer = facts.outputs.some(
+      (output) =>
+        output.sats > 0n &&
+        output.address !== null &&
+        output.address !== "" &&
+        sameBitcoinAddress(output.address, buyerRefundAddress),
+    );
+    if (!paysBuyer) {
+      return {
+        ok: false,
+        reason: "wrong_refund_destination",
+        message: "BTC refund transaction does not pay the buyer refund address",
+      };
+    }
+    return { ok: true, confirmations: facts.confirmations };
+  }
   const hasExternalOutput = facts.outputs.some(
     (output) =>
       output.sats > 0n &&
       output.address !== null &&
       output.address !== "" &&
-      output.address !== expected.orderBtcAddress,
+      !sameBitcoinAddress(output.address, expected.orderBtcAddress),
   );
   if (!hasExternalOutput) {
     return {

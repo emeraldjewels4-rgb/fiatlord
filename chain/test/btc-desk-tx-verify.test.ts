@@ -32,6 +32,10 @@ const START = 1_700_000_000_000;
 const BTC_TXID = "be".repeat(32);
 const PAYOUT_TXID = "ab".repeat(32);
 const REFUND_TXID = "cd".repeat(32);
+const BTC_REFUND_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+const OTHER_BTC_ADDRESS = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+const TESTNET_BTC_ADDRESS = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn";
+const RAW_SCRIPTHASH = "8b01df4e368ea28f8dc0423bcf7a4923e3a12d307c875e47a0cfbf90b5c39161";
 
 function auth(
   secret: string,
@@ -601,6 +605,261 @@ test("refund checks the recorded BTC payment and keeps failed orders unchanged",
   }
 });
 
+test("orders store an optional buyer BTC refund address and reject bad addresses", async () => {
+  const directory = await tempDir();
+  const statePath = join(directory, "orders.json");
+  const secret = randomBytes(32).toString("hex");
+  let nextOrder = 0;
+  const createDesk = () =>
+    new BtcDesk({
+      operatorSecret: secret,
+      priceSatsPerNightowl: PRICE,
+      maxSatsPerOrder: MAX_SATS,
+      watcher: new MockBtcWatcher(),
+      payout: async () => ({ txid: PAYOUT_TXID }),
+      now: () => START,
+      newOrderId: () => `order-buyer-${++nextOrder}`,
+      newBtcAddress: () => `mockbtc1qbuyer${nextOrder}`,
+      statePath,
+    });
+  const nightowlAddress = generateKeyPair().address;
+  const desk = createDesk();
+  try {
+    const withBuyer = desk.createOrder({
+      nightowlAddress,
+      nightowlUnits: UNIT,
+      buyerBtcRefundAddress: `  ${BTC_REFUND_ADDRESS.toUpperCase()}\n`,
+    });
+    assert.equal(withBuyer.buyerBtcRefundAddress, BTC_REFUND_ADDRESS);
+    const withoutBuyer = desk.createOrder({ nightowlAddress, nightowlUnits: UNIT });
+    assert.equal(withoutBuyer.buyerBtcRefundAddress, null);
+    const saved = JSON.parse(await readFile(statePath, "utf8")) as {
+      orders: Array<Record<string, unknown>>;
+    };
+    assert.equal(saved.orders[0]!.buyerBtcRefundAddress, BTC_REFUND_ADDRESS);
+    assert.equal(saved.orders[1]!.buyerBtcRefundAddress, null);
+
+    for (const bad of ["", "not-an-address", TESTNET_BTC_ADDRESS, RAW_SCRIPTHASH, 42]) {
+      await expectChainError(
+        () =>
+          desk.createOrder({
+            nightowlAddress,
+            nightowlUnits: UNIT,
+            buyerBtcRefundAddress: bad as string,
+          }),
+        "bad_address",
+        /invalid buyer BTC refund address/,
+      );
+    }
+    assert.equal(desk.listOrders().length, 2);
+  } finally {
+    desk.close();
+  }
+
+  const saved = JSON.parse(await readFile(statePath, "utf8")) as {
+    orders: Array<Record<string, unknown>>;
+  };
+  delete saved.orders[1]!.buyerBtcRefundAddress;
+  await writeFile(statePath, JSON.stringify(saved));
+  const reopened = createDesk();
+  try {
+    assert.equal(reopened.getOrder("order-buyer-2").buyerBtcRefundAddress, null);
+  } finally {
+    reopened.close();
+  }
+
+  saved.orders[0]!.buyerBtcRefundAddress = "not-an-address";
+  await writeFile(statePath, JSON.stringify(saved));
+  assert.throws(
+    () => createDesk(),
+    (error: unknown) => error instanceof ChainError && error.code === "state_corrupt",
+  );
+
+  const sameAddressDesk = new BtcDesk({
+    operatorSecret: secret,
+    priceSatsPerNightowl: PRICE,
+    maxSatsPerOrder: MAX_SATS,
+    watcher: new MockBtcWatcher(),
+    payout: async () => ({ txid: PAYOUT_TXID }),
+    now: () => START,
+    newOrderId: () => "order-same-address",
+    newBtcAddress: () => BTC_REFUND_ADDRESS,
+    statePath: join(directory, "same-address.json"),
+  });
+  try {
+    await expectChainError(
+      () =>
+        sameAddressDesk.createOrder({
+          nightowlAddress: generateKeyPair().address,
+          nightowlUnits: UNIT,
+          buyerBtcRefundAddress: BTC_REFUND_ADDRESS.toUpperCase(),
+        }),
+      "bad_address",
+      /must differ from the order BTC address/,
+    );
+  } finally {
+    sameAddressDesk.close();
+  }
+});
+
+test("refund must pay the stored buyer BTC refund address", async () => {
+  let facts: RefundTxFacts | null = null;
+  const lookup: RefundTransactionLookup = {
+    async getTransaction() {
+      return facts;
+    },
+  };
+  const env = await makeRefundDesk(lookup);
+  try {
+    const order = env.desk.createOrder({
+      nightowlAddress: env.nightowlAddress,
+      nightowlUnits: UNIT,
+      buyerBtcRefundAddress: BTC_REFUND_ADDRESS,
+    });
+    const observedSats = order.sats - 1;
+    env.watcher.record({
+      txid: BTC_TXID,
+      address: order.btcAddress,
+      sats: observedSats,
+      confirmations: 3,
+    });
+    const reviewed = await env.desk.checkPayment(order.orderId);
+    assert.equal(reviewed.status, "review_required");
+    const base: RefundTxFacts = {
+      txid: REFUND_TXID,
+      confirmations: 2,
+      inputs: [
+        {
+          txid: BTC_TXID,
+          vout: 0,
+          address: order.btcAddress,
+          sats: BigInt(observedSats),
+        },
+      ],
+      outputs: [{ address: BTC_REFUND_ADDRESS, sats: BigInt(observedSats - 1_000) }],
+    };
+    const initialState = await readFile(env.statePath, "utf8");
+    const fail = async (
+      index: number,
+      badFacts: RefundTxFacts,
+      message: RegExp,
+    ): Promise<void> => {
+      facts = badFacts;
+      const review = auth(env.secret, "review", order.orderId, `buyer-refund-fail-${index}`);
+      await expectChainError(
+        () =>
+          env.desk.resolveReview(
+            order.orderId,
+            review.authorization,
+            { action: "refund", reason: "refund buyer", txid: REFUND_TXID },
+            review.meta,
+          ),
+        "transaction_verification_failed",
+        message,
+      );
+      const view = env.desk.getOrder(order.orderId);
+      assert.equal(view.status, "review_required");
+      assert.equal(view.refundTxid, null);
+      assert.equal(await readFile(env.statePath, "utf8"), initialState);
+      const events = failureEvents(env.desk);
+      assert.equal(events.at(-1)?.action, "refund");
+      assert.equal(events.at(-1)?.reason, "wrong_refund_destination");
+    };
+
+    await fail(
+      1,
+      {
+        ...base,
+        outputs: [{ address: OTHER_BTC_ADDRESS, sats: BigInt(observedSats - 1_000) }],
+      },
+      /does not pay the buyer refund address/,
+    );
+    await fail(
+      2,
+      { ...base, outputs: [{ address: BTC_REFUND_ADDRESS, sats: 0n }] },
+      /does not pay the buyer refund address/,
+    );
+    await fail(
+      3,
+      { ...base, outputs: [{ address: order.btcAddress, sats: BigInt(observedSats - 1_000) }] },
+      /does not pay the buyer refund address/,
+    );
+
+    facts = base;
+    const review = auth(env.secret, "review", order.orderId, "buyer-refund-ok-1");
+    const result = await env.desk.resolveReview(
+      order.orderId,
+      review.authorization,
+      { action: "refund", reason: "sent to buyer", txid: REFUND_TXID.toUpperCase() },
+      review.meta,
+    );
+    assert.equal(result.status, "expired");
+    assert.equal(result.refundTxid, REFUND_TXID);
+    assert.equal(result.reviewResolution, "refunded");
+    const resolved = env.desk
+      .readAuditEvents()
+      .find(
+        (event) =>
+          event.type === "review_resolved" &&
+          (event.details as { action?: string } | undefined)?.action === "refund",
+      );
+    assert.deepEqual(
+      (resolved?.details as { verification?: unknown } | undefined)?.verification,
+      { kind: "refund", confirmations: 2 },
+    );
+  } finally {
+    env.desk.close();
+  }
+});
+
+test("refund matching requires the buyer address when one is stored", () => {
+  const orderAddress = "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g";
+  const facts: RefundTxFacts = {
+    txid: REFUND_TXID,
+    confirmations: 1,
+    inputs: [{ txid: BTC_TXID, vout: 0, address: orderAddress, sats: 100_000n }],
+    outputs: [{ address: BTC_REFUND_ADDRESS, sats: 50_000n }],
+  };
+  const expected = {
+    txid: REFUND_TXID,
+    paymentTxid: BTC_TXID,
+    paymentAddress: orderAddress,
+    paymentSats: 100_000n,
+    orderBtcAddress: orderAddress,
+    buyerRefundAddress: BTC_REFUND_ADDRESS,
+  };
+  assert.deepEqual(matchRefundTransaction(facts, expected), { ok: true, confirmations: 1 });
+  assert.deepEqual(
+    matchRefundTransaction(
+      { ...facts, outputs: [{ address: OTHER_BTC_ADDRESS, sats: 50_000n }] },
+      expected,
+    ),
+    {
+      ok: false,
+      reason: "wrong_refund_destination",
+      message: "BTC refund transaction does not pay the buyer refund address",
+    },
+  );
+  assert.equal(
+    matchRefundTransaction(
+      { ...facts, outputs: [{ address: BTC_REFUND_ADDRESS, sats: 0n }] },
+      expected,
+    ).ok,
+    false,
+  );
+  assert.equal(
+    matchRefundTransaction(
+      { ...facts, outputs: [{ address: BTC_REFUND_ADDRESS.toUpperCase(), sats: 50_000n }] },
+      expected,
+    ).ok,
+    true,
+  );
+  assert.equal(
+    matchRefundTransaction(facts, { ...expected, buyerRefundAddress: orderAddress }).ok,
+    false,
+  );
+});
+
 test("refund without a recorded BTC payment fails before lookup", async () => {
   let lookupCalls = 0;
   const lookup: RefundTransactionLookup = {
@@ -778,16 +1037,34 @@ test("server maps transaction check failures to 409 and 503", async () => {
   });
   try {
     const base = `http://127.0.0.1:${server.port}`;
+    const badQuoteResponse = await fetch(`${base}/quote`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        nightowlAddress: generateKeyPair().address,
+        nightowlUnits: UNIT.toString(),
+        buyerBtcRefundAddress: TESTNET_BTC_ADDRESS,
+      }),
+    });
+    assert.equal(badQuoteResponse.status, 400);
+    assert.equal(((await badQuoteResponse.json()) as { code: string }).code, "bad_address");
     const quoteResponse = await fetch(`${base}/quote`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         nightowlAddress: generateKeyPair().address,
         nightowlUnits: UNIT.toString(),
+        buyerBtcRefundAddress: BTC_REFUND_ADDRESS,
       }),
     });
     assert.equal(quoteResponse.status, 200);
-    const quote = (await quoteResponse.json()) as { orderId: string; btcAddress: string; sats: number };
+    const quote = (await quoteResponse.json()) as {
+      orderId: string;
+      btcAddress: string;
+      sats: number;
+      buyerBtcRefundAddress: string | null;
+    };
+    assert.equal(quote.buyerBtcRefundAddress, BTC_REFUND_ADDRESS);
     watcher.record({
       txid: BTC_TXID,
       address: quote.btcAddress,
