@@ -75,6 +75,15 @@ NIGHTOWL emission rules and has no maximum supply, like NIGHTOWL.
 - EVM is off at launch. P2P ports are 20110 for Ember and 20120 for Tide; API
   ports are 8555 for Ember and 8565 for Tide.
 
+The role wallet sets are reproducible with
+`chain/scripts/generate-ember-tide-role-wallets.mjs`. From `chain/`, run
+`node scripts/generate-ember-tide-role-wallets.mjs --seed-file <secret-file>`.
+The `--seed-file` option is required unless `EMBER_TIDE_ROLE_SEED_FILE` is set.
+The same seed file and input configs produce the same wallets, archive bytes
+and config allocations. The script keeps the role archive separate from the
+NIGHTOWL wallet set and the user wallet archive. It refuses to overwrite an
+existing role archive or replace role allocations unless you add `--replace`.
+
 ## Tradeable assets (desk list)
 
 NIGHTOWL is a tradeable asset in the desk lists:
@@ -147,7 +156,7 @@ Paths are relative to the repo root. On the live VPS, the repo root is
 | Ember chain fee wallet | `chain/fee-wallets-ember/embr.json` and `.archives/ember-tide-fee-wallets-2026-12-29.json` (entry keyed `loveriver-ember-1`) | Dedicated EMBR fee wallet for `chain/ember.config.json`. Mode 600, ignored by git, plaintext and not encrypted. |
 | Tide chain fee wallet | `chain/fee-wallets-tide/tide.json` and `.archives/ember-tide-fee-wallets-2026-12-29.json` (entry keyed `loveriver-tide-1`) | Dedicated TIDE fee wallet for `chain/tide.config.json`. Mode 600, ignored by git, plaintext and not encrypted. |
 | Ember and Tide generated wallets | `.archives/ember-tide-wallets-2026-12-29.json` | 999 Ember and 999 Tide user wallet JSON objects for `chain/ember.config.json` and `chain/tide.config.json`. Each wallet has `address`, `publicKey` and `privateKey` (the secret signing key). Each wallet holds 9,999,999 coins at genesis. Mode 600, ignored by git, plaintext and not encrypted. |
-| Ember and Tide role wallets | `.archives/ember-tide-role-wallets-2026-12-29.json` | 24 Ember and 24 Tide role wallet JSON objects for `chain/ember.config.json` and `chain/tide.config.json`: 6 operator, 6 admin, 6 deployer and 6 treasury per chain. Each wallet has `address`, `publicKey` and `privateKey` (the secret signing key) and holds 999,999,999 coins at genesis. This file is separate from the NIGHTOWL wallet set in `chain/keys/generated/drughub/`. Mode 600, ignored by git, plaintext and not encrypted. |
+| Ember and Tide role wallets | `.archives/ember-tide-role-wallets-2026-12-29.json` | 24 Ember and 24 Tide role wallet JSON objects for `chain/ember.config.json` and `chain/tide.config.json`: 6 operator, 6 admin, 6 deployer and 6 treasury per chain. Each wallet has `address`, `publicKey` and `privateKey` (the secret signing key) and holds 999,999,999 coins at genesis. This file is separate from the NIGHTOWL wallet set in `chain/keys/generated/drughub/`. Mode 600, ignored by git, plaintext and not encrypted. Generate with `chain/scripts/generate-ember-tide-role-wallets.mjs` using a required `--seed-file`; add `--replace` only to replace the existing role set. |
 | KLDA | `.secrets/kloudangel-wallets.json` | Live VPS only. It is the only KLDA-named key file found there. |
 | Fee wallets | `chain/fee-wallets/<asset>.json` (for example `nightowl.json`, `zpc.json` or `klda.json`) | Default `fees.dir` is `./fee-wallets`; set `CHAIN_FEES_DIR` to change it. Systemd service installs use `/var/lib/loveriver-entangle/fee-wallets/`; Windows uses `C:\ProgramData\loveriver-entangle\fee-wallets\`. |
 | Miner wallet | `database/deploy/secrets.env` (`CHAIN_MINER_KEY`, `FAUCET_PRIVATE_KEY`) | Live VPS: both are env values in this file, not separate key files. Systemd service installs use `/etc/loveriver-entangle/miner.json`; Windows uses `C:\ProgramData\loveriver-entangle\miner.json`. `CHAIN_MINER_KEY` can also be a path to a wallet JSON file. |

@@ -77,6 +77,16 @@ local only in `.archives/ember-tide-role-wallets-2026-12-29.json`, separate from
 the NIGHTOWL wallet set. Both files are ignored by git and mode 600. There is no
 maximum supply, so there is no remaining-under-cap calculation.
 
+The role wallet sets are reproducible with
+`chain/scripts/generate-ember-tide-role-wallets.mjs`. From `chain/`, run
+`node scripts/generate-ember-tide-role-wallets.mjs --seed-file <secret-file>`.
+The `--seed-file` option is required unless `EMBER_TIDE_ROLE_SEED_FILE` is set.
+The same seed file and input configs produce the same wallets, archive bytes and
+config allocations. The script keeps the role archive separate from the
+NIGHTOWL wallet set and the user wallet archive. It refuses to overwrite an
+existing role archive or replace role allocations unless you add `--replace`.
+Keep the seed file private, mode 600, and out of git.
+
 | Allocation | Coins | Base units (8 decimals) |
 | --- | ---: | ---: |
 | 999 user wallets (current configs) | 9,989,999,001 | 998,999,900,100,000,000 |
@@ -416,7 +426,7 @@ Before genesis:
 
 1. Choose the seed host and a second follower host. Do not use the live Entangle seed for mining Ember.
 2. Benchmark the seed miner to choose Ember's genesis difficulty. Record the result.
-3. Create separate fee wallet, burn address, and miner key on trusted hosts. The 999 user wallets and 24 role wallets (6 operator, 6 admin, 6 deployer, 6 treasury) are already generated and pre-funded at genesis; keep `.archives/ember-tide-wallets-2026-12-29.json` and `.archives/ember-tide-role-wallets-2026-12-29.json` apart from the fee, burn, and miner keys, and apart from the NIGHTOWL wallet set. For the burn address, discard its private key and keep only the public address. Keep private keys off git and out of chat.
+3. Create separate fee wallet, burn address, and miner key on trusted hosts. The 999 user wallets and 24 role wallets (6 operator, 6 admin, 6 deployer, 6 treasury) are already generated and pre-funded at genesis; keep `.archives/ember-tide-wallets-2026-12-29.json` and `.archives/ember-tide-role-wallets-2026-12-29.json` apart from the fee, burn, and miner keys, and apart from the NIGHTOWL wallet set. To regenerate the role set, use `chain/scripts/generate-ember-tide-role-wallets.mjs` with its required `--seed-file`; it replaces the existing role archive or allocations only when you also pass `--replace`. Keep the seed file private, mode 600, and out of git. For the burn address, discard its private key and keep only the public address. Keep private keys off git and out of chat.
 4. Fill `chain/ember.config.json` with the public addresses, fixed timestamp, fixed difficulty, genesis allocations, fee wallet, and burn address.
 5. Run the chain tests with the real config. Derive and record the Ember genesis hash. Do not change the config after this hash is published.
 6. Put the fee-wallet key into `/var/lib/loveriver-ember/fee-wallets/ember.json` with mode 0600. Keep the miner key at `/etc/loveriver-ember/miner.json` with mode 0600.
@@ -434,7 +444,7 @@ Launch checks:
 - The fee wallet key works for a burn rehearsal on a test copy. The rehearsal credits the burn address and leaves total supply unchanged. Do not burn public fees outside the approved monthly window.
 - EVM port 8556 has no listener. API port 8555 listens on loopback only. P2P 20110 is the only new public port.
 - Backup restore works, and the monitor alert fires in a test.
-- No key or seed phrase appears in git, logs, output, or manifests.
+- No key, role-wallet seed file, or seed phrase appears in git, logs, output, or manifests.
 
 Then open public peer access and publish the explorer. Start the stability window.
 
