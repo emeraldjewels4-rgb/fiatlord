@@ -23,6 +23,9 @@ services:
     environment:
       CHAIN_MINE: ${CHAIN_MINE:-0}
       CHAIN_MINER_KEY: ${CHAIN_MINER_KEY:-}
+      # The live chain history was mined with the legacy fee switch off; keep it
+      # off until the compiled fee fork at block 172,800.
+      CHAIN_FEES_ENABLED: ${CHAIN_FEES_ENABLED:-0}
       FAUCET_PRIVATE_KEY: ${FAUCET_PRIVATE_KEY:-}
       CHAIN_EVM_RPC_ENABLED: ${CHAIN_EVM_RPC_ENABLED:-1}
       CHAIN_EVM_RPC_HOST: ${CHAIN_EVM_RPC_HOST:-0.0.0.0}
@@ -47,6 +50,7 @@ services:
     environment:
       CHAIN_MINE: "0"
       CHAIN_MINER_KEY: ""
+      CHAIN_FEES_ENABLED: ${CHAIN_FEES_ENABLED:-0}
       FAUCET_PRIVATE_KEY: ""
       CHAIN_EVM_RPC_ENABLED: ${CHAIN_EVM_RPC_ENABLED:-1}
       CHAIN_EVM_RPC_HOST: ${CHAIN_EVM_RPC_HOST:-0.0.0.0}
