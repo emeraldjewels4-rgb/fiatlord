@@ -50,3 +50,22 @@ hash, peer count and a transfer.
 
 No profile render or preflight step deploys a chain, installs a service or
 generates a key.
+
+## Ember preflight
+
+Run this on the Ember host before start. It does not start the chain or change
+the firewall:
+
+```bash
+sudo bash chain/deploy/seed-preflight.sh --profile ember
+```
+
+It checks the checkout and profile, the Ember config and genesis rules (fixed
+timestamp, difficulty at least 1000, 1,000,000 EMBR allocations, 21,000,000 EMBR
+cap, no extra coins), prints the genesis hash, EVM off on reserved port 8556, the
+env file, the miner key and the fee-wallet key against the configured Ember fee
+wallet, and that ports 20110, 8555 and 8556 are free. It reads key files only to
+derive and compare public addresses; it never prints private keys. Use
+`MINER_KEY`, `FEE_DIR`, `ENV_FILE` or `PROFILE_CONFIG_PATH` to check non-default
+paths. Set `EXPECTED_GENESIS`, `EXPECTED_TIMESTAMP` and `EXPECTED_DIFFICULTY` to
+require recorded launch values.

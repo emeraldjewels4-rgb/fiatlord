@@ -1,7 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const CHAIN_DIR = new URL("..", import.meta.url).pathname;
@@ -220,6 +229,96 @@ test("seed-preflight.sh reads the selected profile instead of refusing it", () =
   assert.match(seed.stdout, /p2p 20120 and api 8565/);
   assert.match(seed.stdout, /\/var\/lib\/loveriver-tide/);
   assert.match(seed.stdout, /loveriver-tide\.service/);
+});
+
+test("Ember preflight checks keys, config, ports and genesis without starting the chain", async () => {
+  const { createWallet } = await import("../src/wallet.ts");
+  const dir = mkdtempSync(join(tmpdir(), "loveriver-ember-preflight-"));
+  try {
+    const miner = createWallet("seed");
+    const minerKey = join(dir, "miner.json");
+    writeFileSync(minerKey, JSON.stringify(miner), { mode: 0o600 });
+    const fee = createWallet();
+    const feeDir = join(dir, "fee-wallets");
+    mkdirSync(feeDir, { recursive: true });
+    const feeKey = join(feeDir, "ember.json");
+    writeFileSync(
+      feeKey,
+      JSON.stringify({ ...fee, version: 1, asset: "embr", kind: "coin", coin: "EMBR", createdAt: new Date().toISOString() }),
+      { mode: 0o600 },
+    );
+    chmodSync(minerKey, 0o600);
+    chmodSync(feeKey, 0o600);
+
+    const config = JSON.parse(readFileSync(join(CHAIN_DIR, "ember.config.json"), "utf8"));
+    config.fees.wallets.embr = fee.address;
+    const configPath = join(dir, "ember.config.json");
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const envPath = join(dir, "loveriver-ember.env");
+    writeFileSync(
+      envPath,
+      [
+        `CHAIN_CONFIG=${configPath}`,
+        "CHAIN_DATA_DIR=/var/lib/loveriver-ember",
+        "CHAIN_P2P_HOST=0.0.0.0",
+        "CHAIN_P2P_PORT=20110",
+        "CHAIN_P2P_PEERS=",
+        "CHAIN_RPC_HOST=127.0.0.1",
+        "CHAIN_RPC_PORT=8555",
+        "CHAIN_RPC_MINE=0",
+        "CHAIN_MINE=1",
+        `CHAIN_MINER_KEY=${minerKey}`,
+        `CHAIN_FEES_DIR=${feeDir}`,
+        "CHAIN_EVM_RPC_ENABLED=0",
+        "CHAIN_EVM_RPC_HOST=127.0.0.1",
+        "CHAIN_EVM_RPC_PORT=8556",
+        "CHAIN_EVM_CHAIN_ID=7713",
+        "CHAIN_RATE_LIMIT_REDIS_PREFIX=loveriver:ratelimit:ember",
+      ].join("\n") + "\n",
+    );
+    const fakeBin = join(dir, "bin");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, "ss"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const env = {
+      ...process.env,
+      PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+      MINER_KEY: minerKey,
+      FEE_DIR: feeDir,
+      PROFILE_CONFIG_PATH: configPath,
+      ENV_FILE: envPath,
+    };
+    const ok = spawnSync("bash", ["deploy/seed-preflight.sh", "--profile", "ember"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /genesis hash is 00110811…/);
+    assert.match(ok.stdout, /fee wallet key at .* matches the configured address/);
+    assert.match(ok.stdout, /ports 20110, 8555 and reserved EVM 8556 are free/);
+    assert.match(ok.stdout, /HOST PREFLIGHT PASSED/);
+    assert.doesNotMatch(ok.stdout, /FAIL/);
+
+    config.fees.wallets.embr = createWallet().address;
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const bad = spawnSync("bash", ["deploy/seed-preflight.sh", "--profile", "ember"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /expected configured fee wallet/);
+
+    const wrongGenesis = spawnSync("bash", ["deploy/seed-preflight.sh", "--profile", "ember"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env: { ...env, EXPECTED_GENESIS: "0".repeat(64) },
+    });
+    assert.equal(wrongGenesis.status, 1);
+    assert.match(wrongGenesis.stderr, /genesis hash is .* expected 0{64}/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("smoke-test.sh accepts profile flags and unknown profiles fail closed", () => {
