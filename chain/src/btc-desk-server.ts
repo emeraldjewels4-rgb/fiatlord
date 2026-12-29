@@ -15,6 +15,7 @@
  * watcher are injected, so this server never sends real BTC or NIGHTOWL.
  */
 
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { BtcDesk, readOperatorSecret } from "./btc-desk.ts";
@@ -518,7 +519,6 @@ export async function startBtcDeskServer(
   const latePaymentGraceMs =
     options.latePaymentGraceMs ??
     envOptionalWholeNumber(env, "NIGHTOWL_BTC_DESK_LATE_PAYMENT_GRACE_MS");
-  const openOrdersByClient = new Map<string, Set<string>>();
   const desk = new BtcDesk({
     operatorSecret,
     priceSatsPerNightowl: options.priceSatsPerNightowl,
@@ -552,6 +552,7 @@ export async function startBtcDeskServer(
     priceMaxAgeMs,
     maxOpenOrders,
     maxOpenOrderSats,
+    maxOpenOrdersPerClient,
     archivePath,
     readOnlySecret,
     payoutSecret,
@@ -705,30 +706,9 @@ export async function startBtcDeskServer(
             : typeof body.idempotencyKey === "string"
               ? body.idempotencyKey
               : undefined;
-        const clientKey = request.socket.remoteAddress ?? "unknown";
-        const existingIdempotent =
-          idempotencyKeyRaw === undefined
-            ? null
-            : desk.findOrderIdByIdempotencyKey(idempotencyKeyRaw);
-        if (maxOpenOrdersPerClient !== null && existingIdempotent === null) {
-          const statuses = new Map(
-            desk.listOrders().map((existing) => [existing.orderId, existing.status]),
-          );
-          const ids = openOrdersByClient.get(clientKey) ?? new Set<string>();
-          for (const id of [...ids]) {
-            const status = statuses.get(id);
-            if (status === undefined || status === "expired" || status === "paid_out") {
-              ids.delete(id);
-            }
-          }
-          if (ids.size >= maxOpenOrdersPerClient) {
-            throw new ChainError(
-              `client already has ${ids.size} open orders (limit ${maxOpenOrdersPerClient})`,
-              "order_limit_exceeded",
-            );
-          }
-          openOrdersByClient.set(clientKey, ids);
-        }
+        const clientKey = createHash("sha256")
+          .update(`nightowl-btc-desk-client:${request.socket.remoteAddress ?? "unknown"}`)
+          .digest("hex");
         const order = desk.createOrder({
           nightowlAddress: body.nightowlAddress as string,
           nightowlUnits: body.nightowlUnits as string | bigint,
@@ -736,17 +716,8 @@ export async function startBtcDeskServer(
             ? {}
             : { buyerBtcRefundAddress: body.buyerBtcRefundAddress as string | null }),
           ...(idempotencyKeyRaw === undefined ? {} : { idempotencyKey: idempotencyKeyRaw }),
+          clientKey,
         });
-        if (
-          maxOpenOrdersPerClient !== null &&
-          existingIdempotent === null &&
-          order.status !== "expired" &&
-          order.status !== "paid_out"
-        ) {
-          const ids = openOrdersByClient.get(clientKey) ?? new Set<string>();
-          ids.add(order.orderId);
-          openOrdersByClient.set(clientKey, ids);
-        }
         json(response, 200, order);
         return;
       }

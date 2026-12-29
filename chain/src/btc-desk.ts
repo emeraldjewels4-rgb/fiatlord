@@ -186,6 +186,8 @@ export interface BtcDeskOptions {
   maxOpenOrders?: number | null;
   /** Global cap on sats locked in non-closed orders. */
   maxOpenOrderSats?: number | null;
+  /** Cap on non-closed orders for one client key. */
+  maxOpenOrdersPerClient?: number | null;
   /** JSON lines file for archived closed orders. Defaults to <statePath>.archive.jsonl. */
   archivePath?: string;
   /** Optional read-only role key. */
@@ -329,6 +331,7 @@ interface InternalOrder {
   reviewResolvedAt: number | null;
   paymentFirstSeenAt: number | null;
   idempotencyKey: string | null;
+  clientKey: string | null;
 }
 
 export const REVIEW_ACTIONS = new Set<ReviewAction>([
@@ -564,6 +567,19 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
     }
     idempotencyKey = idempotencyKeyRaw;
   }
+  let clientKey: string | null = null;
+  const clientKeyRaw = raw.clientKey;
+  if (clientKeyRaw !== undefined && clientKeyRaw !== null) {
+    if (
+      typeof clientKeyRaw !== "string" ||
+      clientKeyRaw.trim() === "" ||
+      clientKeyRaw.length > 200 ||
+      /\s/.test(clientKeyRaw)
+    ) {
+      throw corruptState(statePath);
+    }
+    clientKey = clientKeyRaw;
+  }
 
   return {
     orderId,
@@ -592,6 +608,7 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
     reviewResolvedAt,
     paymentFirstSeenAt,
     idempotencyKey,
+    clientKey,
   };
 }
 
@@ -680,6 +697,7 @@ export class BtcDesk {
   private readonly maxSatsPerOrder: number;
   private readonly maxOpenOrders: number | null;
   private readonly maxOpenOrderSats: number | null;
+  private readonly maxOpenOrdersPerClient: number | null;
   private readonly archivePath: string | null;
   private readonly dualApprovalNightowlUnits: bigint | null;
   private readonly dualApprovalRefundSats: number | null;
@@ -794,6 +812,17 @@ export class BtcDesk {
       this.maxOpenOrderSats = options.maxOpenOrderSats;
     } else {
       this.maxOpenOrderSats = null;
+    }
+    if (options.maxOpenOrdersPerClient !== undefined && options.maxOpenOrdersPerClient !== null) {
+      if (
+        !Number.isSafeInteger(options.maxOpenOrdersPerClient) ||
+        options.maxOpenOrdersPerClient <= 0
+      ) {
+        throw new ChainError("maxOpenOrdersPerClient must be a positive whole number", "bad_config");
+      }
+      this.maxOpenOrdersPerClient = options.maxOpenOrdersPerClient;
+    } else {
+      this.maxOpenOrdersPerClient = null;
     }
     if (options.archivePath !== undefined) {
       if (typeof options.archivePath !== "string" || options.archivePath.trim() === "") {
@@ -1022,6 +1051,7 @@ export class BtcDesk {
     nightowlUnits: bigint | string;
     buyerBtcRefundAddress?: string | null;
     idempotencyKey?: string | null;
+    clientKey?: string | null;
   }): DeskOrderView {
     if (!isValidAddress(input.nightowlAddress)) {
       throw new ChainError("invalid NIGHTOWL address", "bad_address");
@@ -1058,6 +1088,18 @@ export class BtcDesk {
       }
       idempotencyKey = input.idempotencyKey.trim();
     }
+    let clientKey: string | null = null;
+    if (input.clientKey !== undefined && input.clientKey !== null) {
+      if (
+        typeof input.clientKey !== "string" ||
+        input.clientKey.trim() === "" ||
+        input.clientKey.trim().length > 200 ||
+        /\s/.test(input.clientKey.trim())
+      ) {
+        throw new ChainError("clientKey must be 1-200 characters without spaces", "bad_request");
+      }
+      clientKey = input.clientKey.trim();
+    }
     const nightowlUnits = parseNightowlUnits(input.nightowlUnits);
     if (idempotencyKey !== null) {
       const existing = [...this.orders.values()].find(
@@ -1067,7 +1109,8 @@ export class BtcDesk {
         if (
           existing.nightowlAddress !== input.nightowlAddress ||
           existing.nightowlUnits !== nightowlUnits ||
-          existing.buyerBtcRefundAddress !== buyerBtcRefundAddress
+          existing.buyerBtcRefundAddress !== buyerBtcRefundAddress ||
+          existing.clientKey !== clientKey
         ) {
           throw new ChainError(
             "idempotencyKey was already used with different order details",
@@ -1118,6 +1161,15 @@ export class BtcDesk {
       if (openSats + sats > this.maxOpenOrderSats) {
         throw new ChainError(
           `open orders would lock ${openSats + sats} sats (limit ${this.maxOpenOrderSats})`,
+          "order_limit_exceeded",
+        );
+      }
+    }
+    if (this.maxOpenOrdersPerClient !== null && clientKey !== null) {
+      const clientOpenOrders = openOrders.filter((order) => order.clientKey === clientKey).length;
+      if (clientOpenOrders >= this.maxOpenOrdersPerClient) {
+        throw new ChainError(
+          `client already has ${clientOpenOrders} open orders (limit ${this.maxOpenOrdersPerClient})`,
           "order_limit_exceeded",
         );
       }
@@ -1192,6 +1244,7 @@ export class BtcDesk {
       reviewResolvedAt: null,
       paymentFirstSeenAt: null,
       idempotencyKey,
+      clientKey,
     };
     this.orders.set(orderId, order);
     try {
@@ -2742,6 +2795,7 @@ export class BtcDesk {
         reviewResolvedAt: order.reviewResolvedAt,
         paymentFirstSeenAt: order.paymentFirstSeenAt,
         idempotencyKey: order.idempotencyKey,
+        clientKey: order.clientKey,
       })),
     };
     this.stateWriter(statePath, payload, { backup: this.stateBackup });

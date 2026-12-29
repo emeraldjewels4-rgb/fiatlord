@@ -89,9 +89,10 @@ Security settings:
 - Order bounds: `NIGHTOWL_BTC_DESK_MAX_OPEN_ORDERS`,
   `NIGHTOWL_BTC_DESK_MAX_OPEN_ORDER_SATS` and
   `NIGHTOWL_BTC_DESK_MAX_OPEN_ORDERS_PER_CLIENT` reject excess quotes with
-  `order_limit_exceeded`. `Idempotency-Key` or `idempotencyKey` on `POST /quote`
-  returns the same order for a retry; different details fail with
-  `idempotency_conflict`.
+  `order_limit_exceeded`. The per-client cap stores a hash of the client
+  address on each order, so the cap survives server restarts.
+  `Idempotency-Key` or `idempotencyKey` on `POST /quote` returns the same order
+  for a retry; different details fail with `idempotency_conflict`.
 - Refund fee limit: `NIGHTOWL_BTC_DESK_MAX_REFUND_FEE_SATS` (default 10000).
 - Late payment grace: `NIGHTOWL_BTC_DESK_LATE_PAYMENT_GRACE_MS` (default 120000)
   keeps a payment first seen before expiry eligible; `NIGHTOWL_BTC_DESK_LATE_PAYMENT_REVIEW=1`
@@ -117,8 +118,9 @@ node src/cli.ts btc-desk-smoke --btc-xpub zpub... --index 0
 ## State, lock and backups
 
 - The state file holds public order fields only: amounts, addresses, statuses,
-  transaction ids, payout attempt metadata and review notes. It never holds
-  the operator secret or request signatures.
+  transaction ids, payout attempt metadata, review notes and a hashed client
+  key for the per-client open-order cap. It never holds the operator secret or
+  request signatures.
 - The desk holds `<state>.lock`. A second process with a live owner fails with
   `state_locked`; a stale lock is removed. The lock is released on server stop.
 - Fresh-auth nonces are saved to `<state>.nonces.json` (or

@@ -20,6 +20,7 @@ import type {
   RefundTxFacts,
 } from "../src/btc-desk-tx-verify.ts";
 import { startBtcDeskServer } from "../src/btc-desk-server.ts";
+import { createBtcDeskOperatorClient } from "../src/btc-desk-operator.ts";
 
 const START = 1_700_000_000_000;
 const SECRET = "followup-operator-secret-000000000000000000000000";
@@ -861,6 +862,135 @@ test("HTTP routes expose status, price, idempotent quotes, per-client caps, reco
     assert.equal(archive.status, 200);
     assert.equal(((await archive.json()) as { archived: number }).archived, 1);
     assert.match(readFileSync(`${statePath}.archive.jsonl`, "utf8"), new RegExp(order.orderId));
+  } finally {
+    await server.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("per-client open-order cap persists across server restarts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "btc-desk-client-cap-restart-"));
+  const statePath = join(dir, "orders.json");
+  const current = START;
+  const startServer = () =>
+    startBtcDeskServer({
+      host: "127.0.0.1",
+      port: 0,
+      env: { NIGHTOWL_BTC_DESK_OPERATOR_SECRET: SECRET },
+      priceSatsPerNightowl: 100_000n,
+      maxSatsPerOrder: 1_000_000,
+      watcher: new ArrayWatcher(),
+      payout: async () => ({ txid: PAYOUT_TXID }),
+      statePath,
+      maxOpenOrdersPerClient: 1,
+      now: () => current,
+      rateLimit: false,
+    });
+  const quoteBody = JSON.stringify({
+    nightowlAddress: generateKeyPair().address,
+    nightowlUnits: UNIT.toString(),
+    buyerBtcRefundAddress: BUYER_ADDRESS,
+  });
+  let first: Awaited<ReturnType<typeof startServer>> | undefined;
+  let second: Awaited<ReturnType<typeof startServer>> | undefined;
+  try {
+    first = await startServer();
+    const firstQuote = await fetch(`http://127.0.0.1:${first.port}/quote`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "restart-key-1" },
+      body: quoteBody,
+    });
+    assert.equal(firstQuote.status, 200);
+    const firstOrder = (await firstQuote.json()) as { orderId: string };
+    await first.stop();
+    first = undefined;
+
+    second = await startServer();
+    const limitedQuote = await fetch(`http://127.0.0.1:${second.port}/quote`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "restart-key-2" },
+      body: quoteBody,
+    });
+    assert.equal(limitedQuote.status, 409);
+    assert.equal(((await limitedQuote.json()) as { code: string }).code, "order_limit_exceeded");
+    assert.equal(second.desk.getOrder(firstOrder.orderId).status, "awaiting_payment");
+    assert.equal(second.desk.listOrders().length, 1);
+  } finally {
+    await first?.stop();
+    await second?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("operator client second-approval headers gate a large HTTP payout", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "btc-desk-second-approval-http-"));
+  const statePath = join(dir, "orders.json");
+  const watcher = new ArrayWatcher();
+  const payoutCalls: string[] = [];
+  const server = await startBtcDeskServer({
+    host: "127.0.0.1",
+    port: 0,
+    env: { NIGHTOWL_BTC_DESK_OPERATOR_SECRET: SECRET },
+    priceSatsPerNightowl: 100_000n,
+    maxSatsPerOrder: 1_000_000,
+    watcher,
+    payout: async (instruction) => {
+      payoutCalls.push(instruction.orderId);
+      return { txid: PAYOUT_TXID };
+    },
+    statePath,
+    approverSecret: APPROVER_SECRET,
+    dualApprovalNightowlUnits: UNIT,
+    now: () => START,
+    rateLimit: false,
+  });
+  const baseUrl = `http://127.0.0.1:${server.port}`;
+  let nonceCounter = 0;
+  const makeClient = (approverSecret?: string) => {
+    return createBtcDeskOperatorClient({
+      baseUrl,
+      secret: SECRET,
+      ...(approverSecret === undefined ? {} : { approverSecret }),
+      now: () => START,
+      nonce: () => `e2e-approval-nonce-${++nonceCounter}`,
+    });
+  };
+  try {
+    const quoteResponse = await fetch(`${baseUrl}/quote`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        nightowlAddress: generateKeyPair().address,
+        nightowlUnits: UNIT.toString(),
+        buyerBtcRefundAddress: BUYER_ADDRESS,
+      }),
+    });
+    assert.equal(quoteResponse.status, 200);
+    const order = (await quoteResponse.json()) as { orderId: string; btcAddress: string; sats: number };
+    watcher.record({
+      txid: PAYMENT_TXID_1,
+      address: order.btcAddress,
+      sats: order.sats,
+      confirmations: 3,
+    });
+    const paidResponse = await fetch(`${baseUrl}/orders/${order.orderId}`);
+    assert.equal(((await paidResponse.json()) as { status: string }).status, "paid");
+
+    const missingApproval = makeClient();
+    await expectChainError(() => missingApproval.payout(order.orderId), "second_approval_required");
+    assert.equal(payoutCalls.length, 0);
+
+    const wrongApproval = makeClient("wrong-approver-secret-000000000000000000000000");
+    await expectChainError(() => wrongApproval.payout(order.orderId), "invalid_second_approval");
+    assert.equal(payoutCalls.length, 0);
+    assert.equal(server.desk.getOrder(order.orderId).status, "paid");
+
+    const approvedClient = makeClient(APPROVER_SECRET);
+    const result = await approvedClient.payout(order.orderId);
+    assert.equal(result.status, "paid_out");
+    assert.equal(result.txid, PAYOUT_TXID);
+    assert.equal(payoutCalls.length, 1);
+    assert.equal(server.desk.getOrder(order.orderId).status, "paid_out");
   } finally {
     await server.stop();
     rmSync(dir, { recursive: true, force: true });
