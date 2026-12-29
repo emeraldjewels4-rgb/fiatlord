@@ -1695,6 +1695,38 @@ a pinned snapshot: they are not rebuilt from `build/web/*.php`, so a PHP change
 published through `x10_deploy.py push` does not reach this page until a newer
 bundle can be fetched and staged.
 
+#### Read-only desk check
+
+`node .scripts/check-desk-prices.mjs` reads the ten Base desks with
+`deskOf(address)` and compares each price with CoinSpot's public AUD ticker
+(`last`, or the bid/ask midpoint when `last` is missing). It also reads
+`deskAud()` on the Polygon market and prints the shared AUD float.
+
+The script sends only `eth_chainId` and `eth_call` to the public Base and
+Polygon RPC endpoints. It does not load a wallet, read a private key, or send a
+transaction. It prints one row per shipped coin with the Base desk price,
+CoinSpot price, difference and status:
+
+- `ok` -- within 0.50% of CoinSpot.
+- `stale` -- more than 0.50% from CoinSpot.
+- `no quote` -- CoinSpot returned no AUD quote for that coin (BNB, DOT and AVAX
+  on the current public ticker); no difference is shown.
+
+Run it from the repository root:
+
+```bash
+node .scripts/check-desk-prices.mjs
+BASE_RPC_URL=https://base-rpc.example \
+POLYGON_RPC_URL=https://polygon-rpc.example \
+node .scripts/check-desk-prices.mjs
+```
+
+`--base-rpc`, `--polygon-rpc` and `--coinspot-url` override the endpoints
+without reading `.env`. Exit 0 means every RPC read and the CoinSpot feed
+answered; a price difference does not fail the check. Exit 1 names the failed
+read or feed, and exit 2 is a usage error. The mock-server tests run with
+`node --test .scripts/check-desk-prices.test.mjs`.
+
 #### Browser and PHP suites without root
 
 CI runs the Playwright specs and the PHP suites with root, so `npm run test:web`

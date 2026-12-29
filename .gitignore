@@ -26,6 +26,8 @@
 !/.scripts/apply-receiving-representations.cjs
 !/.scripts/check-deploy-secrets.cjs
 !/.scripts/check-deploy-secrets.test.cjs
+!/.scripts/check-desk-prices.mjs
+!/.scripts/check-desk-prices.test.mjs
 !/.scripts/readiness.test.cjs
 
 # CI.
