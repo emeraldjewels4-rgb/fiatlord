@@ -36,6 +36,18 @@ Optional real payout:
 
 - `NIGHTOWL_BTC_DESK_PAYOUT_KEY` or `--payout-key`: path to the NIGHTOWL
   wallet file. Without it the CLI sends a mock receipt and no real NIGHTOWL.
+- `NIGHTOWL_BTC_DESK_PRICE_SATS` or `--price-sats-per-nightowl`: signed
+  operator price in sats per whole NIGHTOWL. Required with real payout; mock
+  mode defaults to `100000`.
+- `NIGHTOWL_BTC_DESK_MAX_SATS` or `--max-sats-per-order`: maximum BTC sats per
+  order. Required with real payout; mock mode defaults to `1000000`.
+- `NIGHTOWL_BTC_DESK_PRICE_MAX_AGE_MS` or `--price-max-age-ms`: new quotes
+  pause with `price_stale` after this age. Real payout defaults to 5 minutes.
+  Update the price with the signed `POST /price` route (or `btc-desk-operator
+  price --sats-per-nightowl <sats>`).
+- Real payout requires a buyer BTC refund address on new quotes by default
+  (`NIGHTOWL_BTC_DESK_REQUIRE_REFUND_ADDRESS=0` disables it). Old orders
+  without a refund address cannot use a verified refund.
 - `NIGHTOWL_RPC_URL` or `--nightowl-rpc`: chain node RPC, default
   `http://127.0.0.1:8545`.
 - `NIGHTOWL_TREASURY_ADDRESS` or `--treasury-address`: address checked for the
@@ -57,12 +69,33 @@ Optional payout limits:
 
 Security settings:
 
-- Operator requests for payout, review, pause, resume and report require a
-  fresh signature with `x-operator-timestamp` and `x-operator-nonce` by
+- Operator requests for payout, review, pause, resume, price and report require
+  a fresh signature with `x-operator-timestamp` and `x-operator-nonce` by
   default. Legacy static payout signatures are rejected. Tests can opt out with
   `allowLegacyAuthForTests: true`.
 - `NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS`: comma-separated old secrets
   accepted during rotation.
+- Optional role keys, each at least 32 characters and different from the main
+  secret: `NIGHTOWL_BTC_DESK_READONLY_SECRET` (report/read actions only) and
+  `NIGHTOWL_BTC_DESK_PAYOUT_SECRET` (payout actions only). The main operator
+  secret keeps admin access for review, pause, resume and price.
+- Two-person approval: set `NIGHTOWL_BTC_DESK_APPROVER_SECRET` and a threshold
+  with `NIGHTOWL_BTC_DESK_DUAL_APPROVAL_UNITS` (payouts and confirm/retry) or
+  `NIGHTOWL_BTC_DESK_DUAL_APPROVAL_REFUND_SATS` (refunds). Requests over the
+  threshold need a second signature in `x-operator-approval-signature`,
+  `x-operator-approval-timestamp` and `x-operator-approval-nonce` for action
+  `approve` on the order ID. `btc-desk-operator` adds these headers when the
+  approver secret is set.
+- Order bounds: `NIGHTOWL_BTC_DESK_MAX_OPEN_ORDERS`,
+  `NIGHTOWL_BTC_DESK_MAX_OPEN_ORDER_SATS` and
+  `NIGHTOWL_BTC_DESK_MAX_OPEN_ORDERS_PER_CLIENT` reject excess quotes with
+  `order_limit_exceeded`. `Idempotency-Key` or `idempotencyKey` on `POST /quote`
+  returns the same order for a retry; different details fail with
+  `idempotency_conflict`.
+- Refund fee limit: `NIGHTOWL_BTC_DESK_MAX_REFUND_FEE_SATS` (default 10000).
+- Late payment grace: `NIGHTOWL_BTC_DESK_LATE_PAYMENT_GRACE_MS` (default 120000)
+  keeps a payment first seen before expiry eligible; `NIGHTOWL_BTC_DESK_LATE_PAYMENT_REVIEW=1`
+  sends any later exact payment to review.
 - `NIGHTOWL_BTC_DESK_RATE_LIMIT` and `NIGHTOWL_BTC_DESK_RATE_WINDOW_MS`:
   per-IP route limit, default 240 requests per 60 seconds.
 - `NIGHTOWL_BTC_DESK_AUDIT_PATH`: append-only JSONL audit file.
@@ -137,22 +170,49 @@ In real payout mode, the desk checks the transaction before changing an order:
   NIGHTOWL, pay the order address the exact order units and carry the expected
   payout memo.
 - `refund` reads the transaction from Electrum. The id must be 64 hex, the
-  transaction must have at least one confirmation and spend the order's
-  recorded BTC payment output. If the order stores `buyerBtcRefundAddress`, a
-  positive output must pay that exact address (`wrong_refund_destination`
-  otherwise). Without a stored address, at least one output must be outside
-  the order address. The check ties the refund to the buyer address recorded at
-  quote time.
+  transaction must have at least one confirmation and spend every recorded
+  payment txid and output to the order address for the full observed amount,
+  including split payments. If the order stores `buyerBtcRefundAddress`,
+  outputs may pay only that buyer address and order change (`wrong_refund_output`),
+  and the buyer output must be at least the payment minus the refund fee limit
+  (`wrong_refund_output`). Without a stored address, at least one output must
+  be outside the order address.
 - A mismatch fails with `transaction_verification_failed` (HTTP 409). A node or
   Electrum read failure fails with `transaction_lookup_failed` (HTTP 503). A
   failed check adds one `transaction_verification_failed` audit event and does
   not change the order. Mock desks without a lookup keep the old behavior.
+- Audit log write failures fail closed: the desk marks itself degraded, blocks
+  new quotes, review actions and payouts with `audit_failed` (HTTP 503), and
+  reports it on `GET /status`.
+
+## Reconciliation and automatic halt
+
+Run `POST /reconciliation/run` (signed report action) or wait for the monitor.
+The check compares:
+
+1. Watched BTC balances for paid and paid-out orders against the ledger.
+2. Treasury balance against non-closed orders and pending payout attempts.
+3. Confirmed NIGHTOWL payout transactions after `confirm_payout`.
+
+On any mismatch the desk writes `reconciliation_failed`, sets a persistent
+reconciliation hold, blocks quotes (`reconciliation_mismatch`), and pauses
+payouts, `confirm_payout` and `retry_payout`. A payout that dropped out of the
+chain moves back to `review_required` with its attempt pending so a retry
+cannot double pay. Clear the hold with `resume` only after checking the chain
+and reconciliation again. Treasury balance is cached at startup and each run;
+new quotes reserve against open orders and fail with `treasury_balance_low`
+when the cache cannot cover them.
 
 ## Routes
 
-- `POST /quote`: `{ nightowlAddress, nightowlUnits, buyerBtcRefundAddress? }`.
-  `buyerBtcRefundAddress` is an optional mainnet Bitcoin address that must
-  differ from the order address.
+- `GET /status`: safe health summary (`auditWriteFailed`, `reconciliationHold`,
+  `priceStale`, pause state). `GET /health` stays liveness only.
+- `GET /price` and `POST /price`: read price freshness or operator signed
+  update `{ satsPerNightowl }`.
+- `POST /quote`: `{ nightowlAddress, nightowlUnits, buyerBtcRefundAddress?,
+  idempotencyKey? }`. `buyerBtcRefundAddress` is an optional mainnet Bitcoin
+  address that must differ from the order address; real payout requires it.
+  `Idempotency-Key` header is also accepted.
 - `GET /orders/:orderId`: refresh payment status.
 - `POST /orders/:orderId/payout`: operator payout.
 - `POST /orders/:orderId/review`: operator action `{ action, reason, txid? }`.
@@ -161,6 +221,10 @@ In real payout mode, the desk checks the transaction before changing an order:
 - `POST /payouts/pause`: operator `{ reason }`; pauses all payouts.
 - `POST /payouts/resume`: operator; resumes payouts.
 - `GET /payouts/status`: current pause state.
+- `POST /reconciliation/run`: operator chain, treasury and payout reconciliation
+  with automatic halt on mismatch.
+- `POST /orders/archive`: operator archive of closed orders `{ before? }` to
+  `<state>.archive.jsonl` (or `NIGHTOWL_BTC_DESK_ARCHIVE_PATH`).
 - `GET /reconciliation`: operator report; optional `from` and `to` query values
   in milliseconds.
 - `GET /reconciliation/export?format=csv`: operator CSV export; optional `from`
@@ -190,6 +254,9 @@ node src/cli.ts btc-desk-operator holds
 node src/cli.ts btc-desk-operator recover <orderId> --action confirm_payout --reason "matched broadcast memo" --txid <nightowlTxid>
 node src/cli.ts btc-desk-operator recover <orderId> --action retry_payout --reason "not broadcast"
 node src/cli.ts btc-desk-operator verify-audit
+node src/cli.ts btc-desk-operator price --sats-per-nightowl 120000
+node src/cli.ts btc-desk-operator reconciliation-run
+node src/cli.ts btc-desk-operator archive --before-ms 1700000000000
 node src/cli.ts btc-desk-operator reconciliation
 node src/cli.ts btc-desk-operator reconciliation --from-ms 1700000000000 --to-ms 1700086400000
 node src/cli.ts btc-desk-operator reconciliation --format csv --out reconciliation.csv
@@ -219,9 +286,11 @@ x-operator-timestamp = unix milliseconds
 x-operator-nonce = unique value, 8-200 characters, no spaces
 ```
 
-Actions: `payout`, `review`, `pause`, `resume`, `report`. For pause, resume and
-report the target name is `payout-control`, `reconciliation`, `holds` or
-`audit-log` as used by the server. Fresh requests are valid for 5 minutes;
+Actions: `payout`, `review`, `pause`, `resume`, `report`, `price`. For pause and
+resume the target is `payout-control`; for report it is `reconciliation`,
+`holds`, `audit-log` or `order-archive`; for price it is `price-control`.
+Second approvals sign action `approve` on the order ID and are accepted only
+from the configured approver key. Fresh requests are valid for 5 minutes;
 nonces are kept for 10 minutes.
 Legacy static payout signatures are rejected unless a test explicitly sets
 `allowLegacyAuthForTests: true`.

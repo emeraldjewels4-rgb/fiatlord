@@ -12,7 +12,7 @@ import { acquireStateLock, writeJsonStateFile } from "./btc-desk-state.ts";
 import type { StateLockHandle } from "./btc-desk-state.ts";
 import { ChainError } from "./errors.ts";
 
-export type OperatorAction = "payout" | "review" | "pause" | "resume" | "report";
+export type OperatorAction = "payout" | "review" | "pause" | "resume" | "report" | "price" | "approve";
 
 const OPERATOR_DOMAIN = "nightowl-btc-desk/operator";
 const PAYOUT_DOMAIN = "nightowl-btc-desk/payout";
@@ -30,11 +30,19 @@ const OPERATOR_ACTIONS = new Set<OperatorAction>([
   "pause",
   "resume",
   "report",
+  "price",
+  "approve",
 ]);
 
 export interface OperatorAuthOptions {
   secret: string;
   previousSecrets?: string[];
+  /** Optional read-only role key: accepted only for report actions. */
+  readOnlySecret?: string;
+  /** Optional payout role key: accepted only for payout actions. */
+  payoutSecret?: string;
+  /** Optional second-person key: accepted only for approval signatures. */
+  approverSecret?: string;
   now?: () => number;
   maxSkewMs?: number;
   /** Test-only opt-out: allow legacy static payout signatures without timestamp and nonce. */
@@ -119,6 +127,9 @@ export function signPayoutAuthorization(secret: string, orderId: string): string
 
 export class OperatorAuth {
   private readonly secrets: string[];
+  private readonly readOnlySecrets: string[];
+  private readonly payoutSecrets: string[];
+  private readonly approverSecrets: string[];
   private readonly clock: () => number;
   private readonly maxSkewMs: number;
   private readonly allowLegacyAuthForTests: boolean;
@@ -134,6 +145,17 @@ export class OperatorAuth {
       validateSecret(secret, "previous operator secret"),
     );
     this.secrets = [current, ...previous];
+    const optionalRole = (raw: unknown, label: string): string[] => {
+      if (raw === undefined) return [];
+      const value = validateSecret(raw, label);
+      if (value === current) {
+        throw new ChainError(`${label} must differ from the main operator secret`, "bad_config");
+      }
+      return [value];
+    };
+    this.readOnlySecrets = optionalRole(options.readOnlySecret, "read-only operator secret");
+    this.payoutSecrets = optionalRole(options.payoutSecret, "payout operator secret");
+    this.approverSecrets = optionalRole(options.approverSecret, "approver secret");
 
     this.clock = options.now ?? (() => Date.now());
     if (typeof this.clock !== "function") {
@@ -176,6 +198,29 @@ export class OperatorAuth {
   }
 
   verify(action: OperatorAction, orderId: string, input: OperatorAuthInput): boolean {
+    if (action === "approve" || !OPERATOR_ACTIONS.has(action)) return false;
+    const secrets =
+      action === "report"
+        ? [...this.secrets, ...this.readOnlySecrets]
+        : action === "payout"
+          ? [...this.secrets, ...this.payoutSecrets]
+          : this.secrets;
+    return this.verifyWith(secrets, action, orderId, input, true);
+  }
+
+  /** Verify a second-person approval signature. */
+  verifyApproval(orderId: string, input: OperatorAuthInput): boolean {
+    if (this.approverSecrets.length === 0) return false;
+    return this.verifyWith(this.approverSecrets, "approve", orderId, input, false);
+  }
+
+  private verifyWith(
+    secrets: string[],
+    action: OperatorAction,
+    orderId: string,
+    input: OperatorAuthInput,
+    allowLegacy: boolean,
+  ): boolean {
     if (!OPERATOR_ACTIONS.has(action)) return false;
     if (typeof orderId !== "string" || orderId === "") return false;
     if (typeof input !== "object" || input === null) return false;
@@ -199,7 +244,7 @@ export class OperatorAuth {
     const hasNonce = nonce !== "";
 
     if (!hasTimestamp && !hasNonce) {
-      return this.verifyLegacy(action, orderId, signature);
+      return allowLegacy && this.verifyLegacy(secrets, action, orderId, signature);
     }
     if (!hasTimestamp || !hasNonce) return false;
     if (!TIMESTAMP_PATTERN.test(timestampText)) return false;
@@ -217,7 +262,7 @@ export class OperatorAuth {
       );
     }
 
-    const matches = this.secrets.some((secret) =>
+    const matches = secrets.some((secret) =>
       safeHexEqual(signOperatorRequest(secret, action, orderId, timestamp, nonce), signature),
     );
     if (!matches) return false;
@@ -235,9 +280,14 @@ export class OperatorAuth {
     return true;
   }
 
-  private verifyLegacy(action: OperatorAction, orderId: string, signature: string): boolean {
+  private verifyLegacy(
+    secrets: string[],
+    action: OperatorAction,
+    orderId: string,
+    signature: string,
+  ): boolean {
     if (!this.allowLegacyAuthForTests || action !== "payout") return false;
-    return this.secrets.some((secret) =>
+    return secrets.some((secret) =>
       safeHexEqual(signPayoutAuthorization(secret, orderId), signature),
     );
   }

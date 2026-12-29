@@ -19,6 +19,8 @@ const REVIEW_ACTION_LIST = [...REVIEW_ACTIONS].join(", ");
 export interface BtcDeskOperatorOptions {
   baseUrl: string;
   secret: string;
+  /** Optional second-person approval secret for large payouts and refunds. */
+  approverSecret?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
   nonce?: () => string;
@@ -48,6 +50,9 @@ export interface BtcDeskOperatorClient {
   refund(orderId: string, input: RefundInput): Promise<DeskResponse>;
   pause(reason: string): Promise<DeskResponse>;
   resume(): Promise<DeskResponse>;
+  updatePrice(satsPerNightowl: string | number): Promise<DeskResponse>;
+  runReconciliation(): Promise<DeskResponse>;
+  archiveOrders(before?: number): Promise<DeskResponse>;
   reconciliation(query?: ReconciliationQuery): Promise<DeskResponse>;
   verifyAudit(): Promise<DeskResponse>;
   holds(): Promise<DeskResponse>;
@@ -86,6 +91,8 @@ export function createBtcDeskOperatorClient(
     throw new ChainError("desk base URL must start with http:// or https://", "bad_config");
   }
   const secret = nonEmpty(options?.secret, "operator secret");
+  const approverSecret =
+    options.approverSecret === undefined ? undefined : nonEmpty(options.approverSecret, "approver secret");
   const fetchImpl = options.fetchImpl ?? fetch;
   const clock = options.now ?? (() => Date.now());
   const newNonce = options.nonce ?? (() => randomBytes(16).toString("hex"));
@@ -107,6 +114,18 @@ export function createBtcDeskOperatorClient(
       "x-operator-timestamp": String(timestamp),
       "x-operator-nonce": nonce,
     };
+    if (approverSecret !== undefined && (action === "payout" || action === "review")) {
+      const approvalNonce = `${nonce.slice(0, 180)}.approval`;
+      headers["x-operator-approval-signature"] = signOperatorRequest(
+        approverSecret,
+        "approve",
+        signedId,
+        timestamp,
+        approvalNonce,
+      );
+      headers["x-operator-approval-timestamp"] = String(timestamp);
+      headers["x-operator-approval-nonce"] = approvalNonce;
+    }
     if (body !== undefined) headers["content-type"] = "application/json";
 
     const params = new URLSearchParams();
@@ -228,6 +247,26 @@ export function createBtcDeskOperatorClient(
 
     async resume() {
       return await call("POST", "/payouts/resume", "resume", "payout-control");
+    },
+
+    async updatePrice(satsPerNightowl) {
+      const raw =
+        typeof satsPerNightowl === "number" ? String(satsPerNightowl) : satsPerNightowl?.trim();
+      if (typeof raw !== "string" || !/^[1-9]\d*$/.test(raw)) {
+        throw new ChainError("satsPerNightowl must be a positive whole number", "bad_request");
+      }
+      return await call("POST", "/price", "price", "price-control", { satsPerNightowl: raw });
+    },
+
+    async runReconciliation() {
+      return await call("POST", "/reconciliation/run", "report", "reconciliation");
+    },
+
+    async archiveOrders(before) {
+      const cutoff = wholeTime(before, "before");
+      return await call("POST", "/orders/archive", "report", "order-archive", {
+        ...(cutoff === undefined ? {} : { before: cutoff }),
+      });
     },
 
     async reconciliation(query = {}) {

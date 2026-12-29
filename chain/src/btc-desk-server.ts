@@ -112,6 +112,20 @@ export interface BtcDeskServerOptions {
   pauseOnReorg?: boolean;
   treasuryBalance?: () => Promise<bigint>;
   latePaymentReview?: boolean;
+  latePaymentGraceMs?: number;
+  priceUpdatedAt?: number;
+  priceMaxAgeMs?: number | null;
+  maxOpenOrders?: number | null;
+  maxOpenOrderSats?: number | null;
+  maxOpenOrdersPerClient?: number | null;
+  archivePath?: string;
+  readOnlySecret?: string;
+  payoutSecret?: string;
+  approverSecret?: string;
+  dualApprovalNightowlUnits?: bigint | null;
+  dualApprovalRefundSats?: number | null;
+  requireBuyerBtcRefundAddress?: boolean;
+  maxRefundFeeSats?: number;
   rateLimit?: { limit: number; windowMs: number } | false;
 }
 
@@ -148,9 +162,13 @@ function statusFor(error: unknown): number {
     case "over_limit":
     case "duplicate_order":
     case "duplicate_btc_address":
+    case "refund_address_required":
       return 400;
     case "invalid_operator_authorization":
       return 401;
+    case "second_approval_required":
+    case "invalid_second_approval":
+      return 403;
     case "order_not_found":
       return 404;
     case "order_not_paid":
@@ -163,6 +181,9 @@ function statusFor(error: unknown): number {
     case "payout_address_not_allowed":
     case "transaction_verification_failed":
     case "reconciliation_mismatch":
+    case "order_limit_exceeded":
+    case "idempotency_conflict":
+    case "price_stale":
       return 409;
     case "rate_limited":
       return 429;
@@ -176,6 +197,7 @@ function statusFor(error: unknown): number {
     case "payout_lookup_uncovered":
     case "payout_lookup_failed":
     case "transaction_lookup_failed":
+    case "audit_failed":
       return 503;
     default:
       return 500;
@@ -210,13 +232,45 @@ function headerValue(request: IncomingMessage, name: string): string {
   return value ?? "";
 }
 
-function operatorMeta(request: IncomingMessage): { timestamp?: string; nonce?: string } {
+function operatorMeta(request: IncomingMessage): {
+  timestamp?: string;
+  nonce?: string;
+  approvalSignature?: string;
+  approvalTimestamp?: string;
+  approvalNonce?: string;
+} {
   const timestamp = headerValue(request, "x-operator-timestamp").trim();
   const nonce = headerValue(request, "x-operator-nonce").trim();
+  const approvalSignature = headerValue(request, "x-operator-approval-signature").trim();
+  const approvalTimestamp = headerValue(request, "x-operator-approval-timestamp").trim();
+  const approvalNonce = headerValue(request, "x-operator-approval-nonce").trim();
   return {
     ...(timestamp === "" ? {} : { timestamp }),
     ...(nonce === "" ? {} : { nonce }),
+    ...(approvalSignature === "" ? {} : { approvalSignature }),
+    ...(approvalTimestamp === "" ? {} : { approvalTimestamp }),
+    ...(approvalNonce === "" ? {} : { approvalNonce }),
   };
+}
+
+function envOptionalWholeNumber(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  options: { positive?: boolean } = {},
+): number | undefined {
+  const raw = env[name]?.trim();
+  if (!raw) return undefined;
+  if (!/^\d+$/.test(raw)) {
+    throw new ChainError(`${name} must be a whole number`, "bad_config");
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new ChainError(`${name} is too large`, "bad_config");
+  }
+  if (options.positive === true && value <= 0) {
+    throw new ChainError(`${name} must be a positive whole number`, "bad_config");
+  }
+  return value;
 }
 
 function envWholeNumber(
@@ -417,6 +471,54 @@ export async function startBtcDeskServer(
     (env.NIGHTOWL_BTC_DESK_PAYOUT_WINDOW_MS?.trim()
       ? envWholeNumber(env, "NIGHTOWL_BTC_DESK_PAYOUT_WINDOW_MS", 1)
       : undefined);
+  const priceMaxAgeMs =
+    options.priceMaxAgeMs ??
+    envOptionalWholeNumber(env, "NIGHTOWL_BTC_DESK_PRICE_MAX_AGE_MS", { positive: true }) ??
+    (realPayout ? 5 * 60 * 1000 : undefined);
+  const maxOpenOrders =
+    options.maxOpenOrders ??
+    envOptionalWholeNumber(env, "NIGHTOWL_BTC_DESK_MAX_OPEN_ORDERS", { positive: true }) ??
+    null;
+  const maxOpenOrderSats =
+    options.maxOpenOrderSats ??
+    envOptionalWholeNumber(env, "NIGHTOWL_BTC_DESK_MAX_OPEN_ORDER_SATS", { positive: true }) ??
+    null;
+  const maxOpenOrdersPerClient =
+    options.maxOpenOrdersPerClient ??
+    envOptionalWholeNumber(env, "NIGHTOWL_BTC_DESK_MAX_OPEN_ORDERS_PER_CLIENT", {
+      positive: true,
+    }) ??
+    null;
+  const archivePath =
+    options.archivePath ?? (env.NIGHTOWL_BTC_DESK_ARCHIVE_PATH?.trim() || undefined);
+  const readOnlySecret =
+    options.readOnlySecret ?? (env.NIGHTOWL_BTC_DESK_READONLY_SECRET?.trim() || undefined);
+  const payoutSecret =
+    options.payoutSecret ?? (env.NIGHTOWL_BTC_DESK_PAYOUT_SECRET?.trim() || undefined);
+  const approverSecret =
+    options.approverSecret ?? (env.NIGHTOWL_BTC_DESK_APPROVER_SECRET?.trim() || undefined);
+  const dualApprovalNightowlUnits =
+    options.dualApprovalNightowlUnits ??
+    envPositiveBigInt(env, "NIGHTOWL_BTC_DESK_DUAL_APPROVAL_UNITS") ??
+    null;
+  const dualApprovalRefundSats =
+    options.dualApprovalRefundSats ??
+    envOptionalWholeNumber(env, "NIGHTOWL_BTC_DESK_DUAL_APPROVAL_REFUND_SATS", {
+      positive: true,
+    }) ??
+    null;
+  const requireBuyerBtcRefundAddress =
+    options.requireBuyerBtcRefundAddress ??
+    (realPayout
+      ? env.NIGHTOWL_BTC_DESK_REQUIRE_REFUND_ADDRESS !== "0"
+      : env.NIGHTOWL_BTC_DESK_REQUIRE_REFUND_ADDRESS === "1");
+  const maxRefundFeeSats =
+    options.maxRefundFeeSats ??
+    envOptionalWholeNumber(env, "NIGHTOWL_BTC_DESK_MAX_REFUND_FEE_SATS", { positive: true });
+  const latePaymentGraceMs =
+    options.latePaymentGraceMs ??
+    envOptionalWholeNumber(env, "NIGHTOWL_BTC_DESK_LATE_PAYMENT_GRACE_MS");
+  const openOrdersByClient = new Map<string, Set<string>>();
   const desk = new BtcDesk({
     operatorSecret,
     priceSatsPerNightowl: options.priceSatsPerNightowl,
@@ -445,6 +547,19 @@ export async function startBtcDeskServer(
     treasuryBalance: options.treasuryBalance,
     latePaymentReview:
       options.latePaymentReview ?? env.NIGHTOWL_BTC_DESK_LATE_PAYMENT_REVIEW === "1",
+    latePaymentGraceMs,
+    priceUpdatedAt: options.priceUpdatedAt,
+    priceMaxAgeMs,
+    maxOpenOrders,
+    maxOpenOrderSats,
+    archivePath,
+    readOnlySecret,
+    payoutSecret,
+    approverSecret,
+    dualApprovalNightowlUnits,
+    dualApprovalRefundSats,
+    requireBuyerBtcRefundAddress,
+    maxRefundFeeSats,
   });
   try {
     await desk.reconcileStartup();
@@ -458,7 +573,9 @@ export async function startBtcDeskServer(
         ? "monitor_status_changed"
         : event.type === "check_failed"
           ? "monitor_check_failed"
-          : "monitor_payout_pending_too_long";
+          : event.type === "reconciliation_failed"
+            ? "monitor_reconciliation_failed"
+            : "monitor_payout_pending_too_long";
     auditLog.record(auditType, event.orderId, {
       from: event.from,
       ...(event.to === undefined ? {} : { to: event.to }),
@@ -507,6 +624,37 @@ export async function startBtcDeskServer(
         return;
       }
 
+      if (path === "/status") {
+        if (method !== "GET") {
+          json(response, 405, { error: "method not allowed", code: "bad_request" });
+          return;
+        }
+        json(response, 200, desk.getHealth());
+        return;
+      }
+
+      if (path === "/price") {
+        if (method === "GET") {
+          json(response, 200, desk.getPrice());
+          return;
+        }
+        if (method !== "POST") {
+          json(response, 405, { error: "method not allowed", code: "bad_request" });
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!isRecord(body)) {
+          throw new ChainError("price body must be JSON { satsPerNightowl }", "bad_request");
+        }
+        const result = desk.updatePrice(
+          body.satsPerNightowl as bigint | string | number,
+          headerValue(request, "x-operator-signature"),
+          operatorMeta(request),
+        );
+        json(response, 200, result);
+        return;
+      }
+
       if (path === "/") {
         if (method !== "GET") {
           json(response, 405, { error: "method not allowed", code: "bad_request" });
@@ -516,16 +664,21 @@ export async function startBtcDeskServer(
           service: "nightowl-btc-desk",
           endpoints: {
             "GET /health": "Liveness.",
+            "GET /status": "Safe health summary: audit health, reconciliation hold and price freshness.",
+            "GET /price": "Current NIGHTOWL price in sats and freshness.",
+            "POST /price": "Operator-only signed price update; JSON { satsPerNightowl }.",
             "POST /quote":
-              "Create a NIGHTOWL quote and BTC order from JSON { nightowlAddress, nightowlUnits, buyerBtcRefundAddress? }.",
+              "Create a NIGHTOWL quote and BTC order from JSON { nightowlAddress, nightowlUnits, buyerBtcRefundAddress?, idempotencyKey? }.",
             "GET /orders/:orderId": "Read order status and refresh the read-only BTC payment check.",
             "POST /orders/:orderId/payout":
               "Operator-only payout. Send x-operator-signature: HMAC-SHA256 hex of nightowl-btc-desk/payout:<orderId>.",
             "POST /orders/:orderId/review":
               "Operator-only manual review action: approve_payment, reject, refund, confirm_payout or retry_payout.",
+            "POST /orders/archive": "Operator-only archive of closed orders; JSON { before? }.",
             "POST /payouts/pause": "Operator-only pause for all payouts; JSON { reason }.",
             "POST /payouts/resume": "Operator-only resume for payouts.",
             "GET /payouts/status": "Read whether payouts are paused.",
+            "POST /reconciliation/run": "Operator-only chain, treasury and payout reconciliation with automatic halt on mismatch.",
             "GET /reconciliation": "Operator-only reconciliation totals; supports from and to query times.",
             "GET /reconciliation/export":
               "Operator-only CSV reconciliation export; requires format=csv and supports from and to query times.",
@@ -545,13 +698,55 @@ export async function startBtcDeskServer(
         if (!isRecord(body)) {
           throw new ChainError("request body must be a JSON object", "bad_request");
         }
+        const idempotencyKeyHeader = headerValue(request, "idempotency-key").trim();
+        const idempotencyKeyRaw =
+          idempotencyKeyHeader !== ""
+            ? idempotencyKeyHeader
+            : typeof body.idempotencyKey === "string"
+              ? body.idempotencyKey
+              : undefined;
+        const clientKey = request.socket.remoteAddress ?? "unknown";
+        const existingIdempotent =
+          idempotencyKeyRaw === undefined
+            ? null
+            : desk.findOrderIdByIdempotencyKey(idempotencyKeyRaw);
+        if (maxOpenOrdersPerClient !== null && existingIdempotent === null) {
+          const statuses = new Map(
+            desk.listOrders().map((existing) => [existing.orderId, existing.status]),
+          );
+          const ids = openOrdersByClient.get(clientKey) ?? new Set<string>();
+          for (const id of [...ids]) {
+            const status = statuses.get(id);
+            if (status === undefined || status === "expired" || status === "paid_out") {
+              ids.delete(id);
+            }
+          }
+          if (ids.size >= maxOpenOrdersPerClient) {
+            throw new ChainError(
+              `client already has ${ids.size} open orders (limit ${maxOpenOrdersPerClient})`,
+              "order_limit_exceeded",
+            );
+          }
+          openOrdersByClient.set(clientKey, ids);
+        }
         const order = desk.createOrder({
           nightowlAddress: body.nightowlAddress as string,
           nightowlUnits: body.nightowlUnits as string | bigint,
           ...(body.buyerBtcRefundAddress === undefined
             ? {}
             : { buyerBtcRefundAddress: body.buyerBtcRefundAddress as string | null }),
+          ...(idempotencyKeyRaw === undefined ? {} : { idempotencyKey: idempotencyKeyRaw }),
         });
+        if (
+          maxOpenOrdersPerClient !== null &&
+          existingIdempotent === null &&
+          order.status !== "expired" &&
+          order.status !== "paid_out"
+        ) {
+          const ids = openOrdersByClient.get(clientKey) ?? new Set<string>();
+          ids.add(order.orderId);
+          openOrdersByClient.set(clientKey, ids);
+        }
         json(response, 200, order);
         return;
       }
@@ -686,6 +881,46 @@ export async function startBtcDeskServer(
             ...(to === undefined ? {} : { to }),
           }),
         );
+        return;
+      }
+
+      if (path === "/reconciliation/run") {
+        if (method !== "POST") {
+          json(response, 405, { error: "method not allowed", code: "bad_request" });
+          return;
+        }
+        desk.authorizeOperator(
+          "report",
+          "reconciliation",
+          headerValue(request, "x-operator-signature"),
+          operatorMeta(request),
+        );
+        const result = await desk.runReconciliation();
+        json(response, 200, result);
+        return;
+      }
+
+      if (path === "/orders/archive") {
+        if (method !== "POST") {
+          json(response, 405, { error: "method not allowed", code: "bad_request" });
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!isRecord(body)) {
+          throw new ChainError("archive body must be a JSON object", "bad_request");
+        }
+        if (
+          body.before !== undefined &&
+          (!Number.isSafeInteger(body.before) || (body.before as number) < 0)
+        ) {
+          throw new ChainError("archive before must be a non-negative whole number", "bad_request");
+        }
+        const result = desk.archiveClosedOrders(
+          headerValue(request, "x-operator-signature"),
+          body.before === undefined ? {} : { before: body.before as number },
+          operatorMeta(request),
+        );
+        json(response, 200, result);
         return;
       }
 

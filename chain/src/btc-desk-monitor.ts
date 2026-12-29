@@ -24,10 +24,11 @@ export interface MonitorOrder {
 export interface MonitorDesk {
   listOrders(): MonitorOrder[];
   checkPayment(orderId: string): Promise<{ orderId: string; status: string }>;
+  runReconciliation?(): Promise<{ ok: boolean; mismatches?: string[]; hold?: string | null }>;
 }
 
 export interface MonitorEvent {
-  type: "status_changed" | "check_failed" | "payout_attempt_pending_too_long";
+  type: "status_changed" | "check_failed" | "payout_attempt_pending_too_long" | "reconciliation_failed";
   orderId: string;
   from: string;
   to?: string;
@@ -161,6 +162,26 @@ export function startBtcDeskMonitor(options: BtcDeskMonitorOptions): BtcDeskMoni
       const workers = Math.min(concurrency, Math.max(1, orders.length));
       await Promise.all(Array.from({ length: workers }, () => worker()));
       await sweepPendingPayouts();
+      if (typeof desk.runReconciliation === "function") {
+        try {
+          const result = await desk.runReconciliation();
+          if (result !== null && typeof result === "object" && result.ok === false) {
+            await emit({
+              type: "reconciliation_failed",
+              orderId: "reconciliation",
+              from: "reconciliation",
+              error: (result.mismatches ?? []).join("; ").slice(0, 500),
+            });
+          }
+        } catch (error) {
+          await emit({
+            type: "reconciliation_failed",
+            orderId: "reconciliation",
+            from: "reconciliation",
+            error: errorMessage(error),
+          });
+        }
+      }
     })();
     try {
       await running;

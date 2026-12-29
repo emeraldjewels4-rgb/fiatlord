@@ -113,6 +113,7 @@ test("a crash after a real wallet-send broadcast can be confirmed from the memo 
       body: JSON.stringify({
         nightowlAddress: generateKeyPair().address,
         nightowlUnits: UNIT.toString(),
+        buyerBtcRefundAddress: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
       }),
     });
     assert.equal(quoteResponse.status, 200);

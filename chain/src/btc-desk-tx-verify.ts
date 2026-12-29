@@ -89,8 +89,10 @@ export interface ExpectedRefundTransaction {
   paymentAddress: string;
   paymentSats: bigint;
   orderBtcAddress: string;
-  /** When set, a positive output must pay this exact buyer refund address. */
+  /** When set, outputs may pay only this buyer address and order change. */
   buyerRefundAddress?: string | null;
+  /** Maximum BTC network fee allowed for a refund. Defaults to 10,000 sats. */
+  maxRefundFeeSats?: number | bigint;
 }
 
 export type TransactionCheckResult =
@@ -511,19 +513,36 @@ export function matchRefundTransaction(
   if (!Number.isInteger(facts.confirmations) || facts.confirmations < 1) {
     return { ok: false, reason: "unconfirmed", message: "BTC refund transaction is not confirmed yet" };
   }
-  const paymentTxid = expected.paymentTxid.trim().toLowerCase();
-  const spendsPayment = facts.inputs.some(
-    (input) =>
-      input.txid.toLowerCase() === paymentTxid &&
-      input.address === expected.paymentAddress &&
-      input.sats !== null &&
-      input.sats === expected.paymentSats,
+  const paymentTxids = new Set(
+    expected.paymentTxid
+      .split(",")
+      .map((part) => part.trim().toLowerCase())
+      .filter((part) => part !== ""),
   );
-  if (!spendsPayment) {
+  if (paymentTxids.size === 0) {
     return {
       ok: false,
       reason: "wrong_payment_input",
-      message: "BTC refund transaction does not spend this order's payment",
+      message: "BTC refund transaction has no recorded payment to match",
+    };
+  }
+  const matchingInputs = facts.inputs.filter(
+    (input) =>
+      paymentTxids.has(input.txid.toLowerCase()) &&
+      input.address === expected.paymentAddress &&
+      input.sats !== null,
+  );
+  const spentTxids = new Set(matchingInputs.map((input) => input.txid.toLowerCase()));
+  const spentSats = matchingInputs.reduce((sum, input) => sum + (input.sats ?? 0n), 0n);
+  if (
+    matchingInputs.length === 0 ||
+    spentTxids.size !== paymentTxids.size ||
+    spentSats !== expected.paymentSats
+  ) {
+    return {
+      ok: false,
+      reason: "wrong_payment_input",
+      message: "BTC refund transaction does not spend this order's full payment",
     };
   }
   const buyerRefundAddress =
@@ -538,18 +557,47 @@ export function matchRefundTransaction(
         message: "BTC refund address must differ from the order address",
       };
     }
-    const paysBuyer = facts.outputs.some(
-      (output) =>
-        output.sats > 0n &&
-        output.address !== null &&
-        output.address !== "" &&
-        sameBitcoinAddress(output.address, buyerRefundAddress),
-    );
-    if (!paysBuyer) {
+    let buyerOutputSats = 0n;
+    let disallowedOutput = false;
+    for (const output of facts.outputs) {
+      if (output.sats <= 0n) continue;
+      const address = output.address;
+      if (address === null || address === "") {
+        disallowedOutput = true;
+        continue;
+      }
+      if (sameBitcoinAddress(address, buyerRefundAddress)) {
+        buyerOutputSats += output.sats;
+        continue;
+      }
+      if (sameBitcoinAddress(address, expected.orderBtcAddress)) {
+        continue;
+      }
+      disallowedOutput = true;
+    }
+    if (buyerOutputSats <= 0n) {
       return {
         ok: false,
         reason: "wrong_refund_destination",
         message: "BTC refund transaction does not pay the buyer refund address",
+      };
+    }
+    if (disallowedOutput) {
+      return {
+        ok: false,
+        reason: "wrong_refund_output",
+        message: "BTC refund transaction pays an address other than the buyer or order change",
+      };
+    }
+    const rawMaxFee = expected.maxRefundFeeSats ?? 10_000;
+    const maxFee = typeof rawMaxFee === "bigint" ? rawMaxFee : BigInt(rawMaxFee);
+    const minimumBuyerSats =
+      expected.paymentSats > maxFee ? expected.paymentSats - maxFee : 1n;
+    if (buyerOutputSats < minimumBuyerSats) {
+      return {
+        ok: false,
+        reason: "wrong_refund_output",
+        message: `BTC refund pays the buyer less than the payment minus the ${maxFee} sat fee limit`,
       };
     }
     return { ok: true, confirmations: facts.confirmations };

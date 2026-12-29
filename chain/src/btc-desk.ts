@@ -10,7 +10,8 @@
  */
 
 import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { isValidAddress } from "./crypto.ts";
 import {
   normalizeMainnetBitcoinAddress,
@@ -52,6 +53,8 @@ const MIN_OPERATOR_SECRET_LENGTH = 32;
 const DEFAULT_CONFIRMATIONS = 3;
 const DEFAULT_QUOTE_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_PAYOUT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_LATE_PAYMENT_GRACE_MS = 2 * 60 * 1000;
+const DEFAULT_MAX_REFUND_FEE_SATS = 10_000;
 const SAT_PER_BTC = 100_000_000;
 const HEX64_PATTERN = /^[0-9a-f]{64}$/i;
 const PAYOUT_DOMAIN = "nightowl-btc-desk/payout";
@@ -115,6 +118,9 @@ export interface ReviewInput {
 export interface OperatorAuthMeta {
   timestamp?: string;
   nonce?: string;
+  approvalSignature?: string;
+  approvalTimestamp?: string;
+  approvalNonce?: string;
 }
 
 export type BtcAddressProvider = (usedAddresses: ReadonlySet<string>) => string;
@@ -170,6 +176,32 @@ export interface BtcDeskOptions {
   treasuryBalance?: () => Promise<bigint>;
   /** Put a late payment after expiry into manual review instead of ignoring it. */
   latePaymentReview?: boolean;
+  /** How long a payment first seen before expiry may still confirm. */
+  latePaymentGraceMs?: number;
+  /** Initial price timestamp. Defaults to the desk clock. */
+  priceUpdatedAt?: number;
+  /** Pause new quotes when the price is older than this. Null disables the check. */
+  priceMaxAgeMs?: number | null;
+  /** Global cap on non-closed orders. */
+  maxOpenOrders?: number | null;
+  /** Global cap on sats locked in non-closed orders. */
+  maxOpenOrderSats?: number | null;
+  /** JSON lines file for archived closed orders. Defaults to <statePath>.archive.jsonl. */
+  archivePath?: string;
+  /** Optional read-only role key. */
+  readOnlySecret?: string;
+  /** Optional payout role key. */
+  payoutSecret?: string;
+  /** Optional second-person approval key. */
+  approverSecret?: string;
+  /** Orders at or above this NIGHTOWL unit size need a second approval. */
+  dualApprovalNightowlUnits?: bigint | null;
+  /** Refunds at or above this BTC sat size need a second approval. */
+  dualApprovalRefundSats?: number | null;
+  /** Require a buyer BTC refund address on new orders and verified refunds. */
+  requireBuyerBtcRefundAddress?: boolean;
+  /** Maximum fee allowed in a buyer refund. Defaults to 10,000 sats. */
+  maxRefundFeeSats?: number;
 }
 
 export interface DeskOrderView {
@@ -210,6 +242,34 @@ export interface PayoutResult {
   status: "paid_out";
   txid: string;
   alreadyPaid: boolean;
+}
+
+export interface PriceView {
+  satsPerNightowl: string;
+  updatedAt: number;
+  maxAgeMs: number | null;
+  stale: boolean;
+}
+
+export interface DeskHealthView {
+  status: "ok" | "degraded";
+  auditWriteFailed: boolean;
+  reconciliationHold: string | null;
+  priceStale: boolean;
+  paused: boolean;
+  pausedReason: string | null;
+}
+
+export interface ReconciliationRunResult {
+  ok: boolean;
+  mismatches: string[];
+  checkedOrders: number;
+  btcExpectedSats: number | null;
+  btcObservedSats: number | null;
+  treasuryUnits: string | null;
+  treasuryNeededUnits: string | null;
+  payoutReorgs: Array<{ orderId: string; txid: string }>;
+  hold: string | null;
 }
 
 export interface DeskHoldView {
@@ -267,6 +327,8 @@ interface InternalOrder {
   reviewResolution: string | null;
   reviewReason: string | null;
   reviewResolvedAt: number | null;
+  paymentFirstSeenAt: number | null;
+  idempotencyKey: string | null;
 }
 
 export const REVIEW_ACTIONS = new Set<ReviewAction>([
@@ -482,6 +544,26 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
     }
     reviewResolvedAt = reviewResolvedAtRaw as number;
   }
+  let paymentFirstSeenAt: number | null = null;
+  const paymentFirstSeenAtRaw = raw.paymentFirstSeenAt;
+  if (paymentFirstSeenAtRaw !== undefined && paymentFirstSeenAtRaw !== null) {
+    if (!Number.isSafeInteger(paymentFirstSeenAtRaw) || (paymentFirstSeenAtRaw as number) < 0) {
+      throw corruptState(statePath);
+    }
+    paymentFirstSeenAt = paymentFirstSeenAtRaw as number;
+  }
+  let idempotencyKey: string | null = null;
+  const idempotencyKeyRaw = raw.idempotencyKey;
+  if (idempotencyKeyRaw !== undefined && idempotencyKeyRaw !== null) {
+    if (
+      typeof idempotencyKeyRaw !== "string" ||
+      idempotencyKeyRaw.trim() === "" ||
+      idempotencyKeyRaw.length > 200
+    ) {
+      throw corruptState(statePath);
+    }
+    idempotencyKey = idempotencyKeyRaw;
+  }
 
   return {
     orderId,
@@ -508,6 +590,8 @@ function parseStoredOrder(value: unknown, statePath: string): InternalOrder {
     reviewResolution,
     reviewReason,
     reviewResolvedAt,
+    paymentFirstSeenAt,
+    idempotencyKey,
   };
 }
 
@@ -589,8 +673,20 @@ function parseNightowlUnits(value: bigint | string): bigint {
 
 export class BtcDesk {
   private readonly operatorSecret: string;
-  private readonly priceSatsPerNightowl: bigint;
+  private priceSatsPerNightowl: bigint;
+  private priceUpdatedAt: number;
+  private readonly priceMaxAgeMs: number | null;
+  private priceOverridden = false;
   private readonly maxSatsPerOrder: number;
+  private readonly maxOpenOrders: number | null;
+  private readonly maxOpenOrderSats: number | null;
+  private readonly archivePath: string | null;
+  private readonly dualApprovalNightowlUnits: bigint | null;
+  private readonly dualApprovalRefundSats: number | null;
+  private readonly requireBuyerBtcRefundAddress: boolean;
+  private readonly maxRefundFeeSats: number;
+  private readonly latePaymentGraceMs: number;
+  private readonly hasApproverSecret: boolean;
   private readonly minConfirmations: number;
   private readonly quoteTtlMs: number;
   private readonly watcher: BtcWatcher;
@@ -606,6 +702,7 @@ export class BtcDesk {
   private readonly payoutDelayMs: number;
   private readonly pauseOnReorg: boolean;
   private readonly treasuryBalance: (() => Promise<bigint>) | null;
+  private treasuryCache: { units: bigint; at: number } | null = null;
   private readonly latePaymentReview: boolean;
   private readonly payoutBroadcastLookup: PayoutBroadcastLookup | null;
   private readonly payoutTransactionLookup: PayoutTransactionLookup | null;
@@ -623,6 +720,8 @@ export class BtcDesk {
   private readonly inFlightUnits = new Map<string, bigint>();
   private readonly reservedUnits = new Map<string, bigint>();
   private payoutPaused: PayoutPause | null = null;
+  private reconciliationHold: PayoutPause | null = null;
+  private auditWriteFailed = false;
   private startupReconciled = false;
 
   constructor(options: BtcDeskOptions) {
@@ -658,6 +757,19 @@ export class BtcDesk {
       throw new ChainError("priceSatsPerNightowl must be a positive whole number of sats", "bad_config");
     }
     this.priceSatsPerNightowl = options.priceSatsPerNightowl;
+    const priceUpdatedAt = options.priceUpdatedAt ?? this.clock();
+    if (!Number.isSafeInteger(priceUpdatedAt) || priceUpdatedAt < 0) {
+      throw new ChainError("priceUpdatedAt must be a non-negative whole number", "bad_config");
+    }
+    this.priceUpdatedAt = priceUpdatedAt;
+    if (options.priceMaxAgeMs !== undefined && options.priceMaxAgeMs !== null) {
+      if (!Number.isSafeInteger(options.priceMaxAgeMs) || options.priceMaxAgeMs <= 0) {
+        throw new ChainError("priceMaxAgeMs must be a positive whole number", "bad_config");
+      }
+      this.priceMaxAgeMs = options.priceMaxAgeMs;
+    } else {
+      this.priceMaxAgeMs = null;
+    }
 
     if (!Number.isSafeInteger(options.maxSatsPerOrder) || options.maxSatsPerOrder < DUST_FLOOR_SAT) {
       throw new ChainError(
@@ -666,6 +778,87 @@ export class BtcDesk {
       );
     }
     this.maxSatsPerOrder = options.maxSatsPerOrder;
+
+    if (options.maxOpenOrders !== undefined && options.maxOpenOrders !== null) {
+      if (!Number.isSafeInteger(options.maxOpenOrders) || options.maxOpenOrders <= 0) {
+        throw new ChainError("maxOpenOrders must be a positive whole number", "bad_config");
+      }
+      this.maxOpenOrders = options.maxOpenOrders;
+    } else {
+      this.maxOpenOrders = null;
+    }
+    if (options.maxOpenOrderSats !== undefined && options.maxOpenOrderSats !== null) {
+      if (!Number.isSafeInteger(options.maxOpenOrderSats) || options.maxOpenOrderSats <= 0) {
+        throw new ChainError("maxOpenOrderSats must be a positive whole number", "bad_config");
+      }
+      this.maxOpenOrderSats = options.maxOpenOrderSats;
+    } else {
+      this.maxOpenOrderSats = null;
+    }
+    if (options.archivePath !== undefined) {
+      if (typeof options.archivePath !== "string" || options.archivePath.trim() === "") {
+        throw new ChainError("archivePath must not be empty", "bad_config");
+      }
+      this.archivePath = options.archivePath.trim();
+    } else {
+      this.archivePath = null;
+    }
+    if (options.dualApprovalNightowlUnits !== undefined && options.dualApprovalNightowlUnits !== null) {
+      if (
+        typeof options.dualApprovalNightowlUnits !== "bigint" ||
+        options.dualApprovalNightowlUnits <= 0n
+      ) {
+        throw new ChainError(
+          "dualApprovalNightowlUnits must be a positive whole number of base units",
+          "bad_config",
+        );
+      }
+      this.dualApprovalNightowlUnits = options.dualApprovalNightowlUnits;
+    } else {
+      this.dualApprovalNightowlUnits = null;
+    }
+    if (options.dualApprovalRefundSats !== undefined && options.dualApprovalRefundSats !== null) {
+      if (!Number.isSafeInteger(options.dualApprovalRefundSats) || options.dualApprovalRefundSats <= 0) {
+        throw new ChainError("dualApprovalRefundSats must be a positive whole number", "bad_config");
+      }
+      this.dualApprovalRefundSats = options.dualApprovalRefundSats;
+    } else {
+      this.dualApprovalRefundSats = null;
+    }
+    if (
+      options.requireBuyerBtcRefundAddress !== undefined &&
+      typeof options.requireBuyerBtcRefundAddress !== "boolean"
+    ) {
+      throw new ChainError("requireBuyerBtcRefundAddress must be a boolean", "bad_config");
+    }
+    this.requireBuyerBtcRefundAddress = options.requireBuyerBtcRefundAddress === true;
+    const maxRefundFeeSats = options.maxRefundFeeSats ?? DEFAULT_MAX_REFUND_FEE_SATS;
+    if (!Number.isSafeInteger(maxRefundFeeSats) || maxRefundFeeSats <= 0) {
+      throw new ChainError("maxRefundFeeSats must be a positive whole number", "bad_config");
+    }
+    this.maxRefundFeeSats = maxRefundFeeSats;
+    const latePaymentGraceMs = options.latePaymentGraceMs ?? DEFAULT_LATE_PAYMENT_GRACE_MS;
+    if (!Number.isSafeInteger(latePaymentGraceMs) || latePaymentGraceMs < 0) {
+      throw new ChainError("latePaymentGraceMs must be a non-negative whole number", "bad_config");
+    }
+    this.latePaymentGraceMs = latePaymentGraceMs;
+    if (options.approverSecret !== undefined) {
+      if (typeof options.approverSecret !== "string" || options.approverSecret.trim() === "") {
+        throw new ChainError("approverSecret must not be empty", "bad_config");
+      }
+      this.hasApproverSecret = true;
+    } else {
+      this.hasApproverSecret = false;
+    }
+    if (
+      (this.dualApprovalNightowlUnits !== null || this.dualApprovalRefundSats !== null) &&
+      !this.hasApproverSecret
+    ) {
+      throw new ChainError(
+        "dual approval is configured but no second approver secret is set",
+        "bad_config",
+      );
+    }
 
     const minConfirmations = options.minConfirmations ?? DEFAULT_CONFIRMATIONS;
     if (!Number.isInteger(minConfirmations) || minConfirmations < 1) {
@@ -803,6 +996,9 @@ export class BtcDesk {
       this.operatorAuth = new OperatorAuth({
         secret: this.operatorSecret,
         previousSecrets: previousOperatorSecrets,
+        ...(options.readOnlySecret === undefined ? {} : { readOnlySecret: options.readOnlySecret }),
+        ...(options.payoutSecret === undefined ? {} : { payoutSecret: options.payoutSecret }),
+        ...(options.approverSecret === undefined ? {} : { approverSecret: options.approverSecret }),
         now: this.clock,
         allowLegacyAuthForTests: options.allowLegacyAuthForTests === true,
         nonceStatePath: options.nonceStatePath,
@@ -825,6 +1021,7 @@ export class BtcDesk {
     nightowlAddress: string;
     nightowlUnits: bigint | string;
     buyerBtcRefundAddress?: string | null;
+    idempotencyKey?: string | null;
   }): DeskOrderView {
     if (!isValidAddress(input.nightowlAddress)) {
       throw new ChainError("invalid NIGHTOWL address", "bad_address");
@@ -849,7 +1046,46 @@ export class BtcDesk {
         throw new ChainError("invalid buyer BTC refund address", "bad_address");
       }
     }
+    let idempotencyKey: string | null = null;
+    if (input.idempotencyKey !== undefined && input.idempotencyKey !== null) {
+      if (
+        typeof input.idempotencyKey !== "string" ||
+        input.idempotencyKey.trim() === "" ||
+        input.idempotencyKey.trim().length > 200 ||
+        /\s/.test(input.idempotencyKey.trim())
+      ) {
+        throw new ChainError("idempotencyKey must be 1-200 characters without spaces", "bad_request");
+      }
+      idempotencyKey = input.idempotencyKey.trim();
+    }
     const nightowlUnits = parseNightowlUnits(input.nightowlUnits);
+    if (idempotencyKey !== null) {
+      const existing = [...this.orders.values()].find(
+        (order) => order.idempotencyKey === idempotencyKey,
+      );
+      if (existing) {
+        if (
+          existing.nightowlAddress !== input.nightowlAddress ||
+          existing.nightowlUnits !== nightowlUnits ||
+          existing.buyerBtcRefundAddress !== buyerBtcRefundAddress
+        ) {
+          throw new ChainError(
+            "idempotencyKey was already used with different order details",
+            "idempotency_conflict",
+          );
+        }
+        return this.view(existing);
+      }
+    }
+    this.assertAuditWritable();
+    this.assertNoReconciliationHold();
+    this.assertPriceFresh();
+    if (this.requireBuyerBtcRefundAddress && buyerBtcRefundAddress === null) {
+      throw new ChainError(
+        "a buyer BTC refund address is required for this desk",
+        "refund_address_required",
+      );
+    }
     const satsBig =
       (nightowlUnits * this.priceSatsPerNightowl + UNIT - 1n) / UNIT;
     if (satsBig > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -867,6 +1103,39 @@ export class BtcDesk {
         `order of ${sats} sat exceeds the desk BTC limit of ${this.maxSatsPerOrder} sat`,
         "over_limit",
       );
+    }
+    const openOrders = [...this.orders.values()].filter(
+      (order) => order.status !== "expired" && order.status !== "paid_out",
+    );
+    if (this.maxOpenOrders !== null && openOrders.length >= this.maxOpenOrders) {
+      throw new ChainError(
+        `desk already has ${openOrders.length} open orders (limit ${this.maxOpenOrders})`,
+        "order_limit_exceeded",
+      );
+    }
+    if (this.maxOpenOrderSats !== null) {
+      const openSats = openOrders.reduce((sum, order) => sum + order.sats, 0);
+      if (openSats + sats > this.maxOpenOrderSats) {
+        throw new ChainError(
+          `open orders would lock ${openSats + sats} sats (limit ${this.maxOpenOrderSats})`,
+          "order_limit_exceeded",
+        );
+      }
+    }
+    if (this.treasuryCache !== null) {
+      let needed = nightowlUnits;
+      for (const order of openOrders) needed += order.nightowlUnits;
+      if (this.treasuryCache.units < needed) {
+        this.auditRecord("treasury_balance_low", null, {
+          balance: this.treasuryCache.units.toString(),
+          needed: needed.toString(),
+          source: "quote",
+        });
+        throw new ChainError(
+          `treasury has ${this.treasuryCache.units} NIGHTOWL base units; open orders need ${needed}`,
+          "treasury_balance_low",
+        );
+      }
     }
 
     const orderId = this.nextOrderId();
@@ -921,6 +1190,8 @@ export class BtcDesk {
       reviewResolution: null,
       reviewReason: null,
       reviewResolvedAt: null,
+      paymentFirstSeenAt: null,
+      idempotencyKey,
     };
     this.orders.set(orderId, order);
     try {
@@ -930,11 +1201,30 @@ export class BtcDesk {
       throw error;
     }
     this.auditRecord("order_created", orderId, { sats, btcAddress });
+    if (this.auditWriteFailed) {
+      this.orders.delete(orderId);
+      try {
+        this.saveState();
+      } catch {
+        // Keep the desk blocked by the audit failure flag.
+      }
+      throw new ChainError(
+        "audit log write failed; order was not created",
+        "audit_failed",
+      );
+    }
     return this.view(order);
   }
 
   getOrder(orderId: string): DeskOrderView {
     return this.view(this.requireOrder(orderId));
+  }
+
+  findOrderIdByIdempotencyKey(idempotencyKey: string): string | null {
+    if (typeof idempotencyKey !== "string" || idempotencyKey.trim() === "") return null;
+    const key = idempotencyKey.trim();
+    const order = [...this.orders.values()].find((entry) => entry.idempotencyKey === key);
+    return order?.orderId ?? null;
   }
 
   listOrders(): DeskOrderView[] {
@@ -975,10 +1265,280 @@ export class BtcDesk {
   }
 
   getPayoutControl(): PayoutControlView {
+    const pause = this.currentPayoutPause();
     return {
-      paused: this.payoutPaused !== null,
-      reason: this.payoutPaused?.reason ?? null,
-      pausedAt: this.payoutPaused?.at ?? null,
+      paused: pause !== null,
+      reason: pause?.reason ?? null,
+      pausedAt: pause?.at ?? null,
+    };
+  }
+
+  getPrice(): PriceView {
+    return {
+      satsPerNightowl: this.priceSatsPerNightowl.toString(),
+      updatedAt: this.priceUpdatedAt,
+      maxAgeMs: this.priceMaxAgeMs,
+      stale: this.isPriceStale(),
+    };
+  }
+
+  updatePrice(
+    satsPerNightowl: bigint | string | number,
+    authorization: string,
+    meta: OperatorAuthMeta = {},
+  ): PriceView {
+    this.authorizeOperator("price", "price-control", authorization, meta);
+    let next: bigint;
+    if (typeof satsPerNightowl === "bigint") {
+      next = satsPerNightowl;
+    } else if (typeof satsPerNightowl === "number" && Number.isSafeInteger(satsPerNightowl)) {
+      next = BigInt(satsPerNightowl);
+    } else if (typeof satsPerNightowl === "string" && WHOLE_UNITS_PATTERN.test(satsPerNightowl.trim())) {
+      next = BigInt(satsPerNightowl.trim());
+    } else {
+      throw new ChainError("satsPerNightowl must be a positive whole number of sats", "bad_amount");
+    }
+    if (next <= 0n) {
+      throw new ChainError("satsPerNightowl must be a positive whole number of sats", "bad_amount");
+    }
+    const previousPrice = this.priceSatsPerNightowl;
+    const previousUpdatedAt = this.priceUpdatedAt;
+    const previousOverridden = this.priceOverridden;
+    this.priceSatsPerNightowl = next;
+    this.priceUpdatedAt = this.clock();
+    this.priceOverridden = true;
+    try {
+      this.saveState();
+    } catch (error) {
+      this.priceSatsPerNightowl = previousPrice;
+      this.priceUpdatedAt = previousUpdatedAt;
+      this.priceOverridden = previousOverridden;
+      throw error;
+    }
+    this.auditRecord("price_updated", null, { satsPerNightowl: next.toString() });
+    return this.getPrice();
+  }
+
+  getHealth(): DeskHealthView {
+    const pause = this.currentPayoutPause();
+    const priceStale = this.isPriceStale();
+    const degraded = this.auditWriteFailed || this.reconciliationHold !== null || priceStale;
+    return {
+      status: degraded ? "degraded" : "ok",
+      auditWriteFailed: this.auditWriteFailed,
+      reconciliationHold: this.reconciliationHold?.reason ?? null,
+      priceStale,
+      paused: pause !== null,
+      pausedReason: pause?.reason ?? null,
+    };
+  }
+
+  archiveClosedOrders(
+    authorization: string,
+    options: { before?: number } = {},
+    meta: OperatorAuthMeta = {},
+  ): { archived: number } {
+    this.authorizeOperator("report", "order-archive", authorization, meta);
+    const before = options.before ?? this.clock();
+    if (!Number.isSafeInteger(before) || before < 0) {
+      throw new ChainError("archive before time must be a non-negative whole number", "bad_request");
+    }
+    const archivePath = this.archivePath ?? (this.statePath === null ? null : `${this.statePath}.archive.jsonl`);
+    if (archivePath === null) {
+      throw new ChainError("order archive needs a statePath or archivePath", "bad_config");
+    }
+    const selected = [...this.orders.values()].filter((order) => {
+      if (order.status === "expired") {
+        const closedAt = order.reviewResolvedAt ?? order.expiresAt;
+        return closedAt <= before;
+      }
+      if (order.status === "paid_out") {
+        const closedAt = order.reviewResolvedAt ?? order.paidAt ?? order.createdAt;
+        return closedAt <= before;
+      }
+      return false;
+    });
+    if (selected.length === 0) return { archived: 0 };
+    try {
+      mkdirSync(dirname(archivePath), { recursive: true });
+      const lines = selected
+        .map((order) =>
+          JSON.stringify({
+            archivedAt: this.clock(),
+            order: {
+              ...order,
+              nightowlUnits: order.nightowlUnits.toString(),
+            },
+          }),
+        )
+        .join("\n");
+      appendFileSync(archivePath, `${lines}\n`, "utf8");
+    } catch {
+      throw new ChainError("cannot write BTC desk order archive", "state_write_failed");
+    }
+    const snapshots = selected.map((order) => cloneOrder(order));
+    for (const order of selected) this.orders.delete(order.orderId);
+    try {
+      this.saveState();
+    } catch (error) {
+      for (const order of snapshots) this.orders.set(order.orderId, order);
+      throw error;
+    }
+    this.auditRecord("orders_archived", null, { count: selected.length, before });
+    return { archived: selected.length };
+  }
+
+  async runReconciliation(): Promise<ReconciliationRunResult> {
+    const mismatches: string[] = [];
+    const payoutReorgs: Array<{ orderId: string; txid: string }> = [];
+    let btcExpectedSats: number | null = null;
+    let btcObservedSats: number | null = null;
+    let treasuryUnits: string | null = null;
+    let treasuryNeededUnits: string | null = null;
+    const checkedOrders = this.orders.size;
+    const tracked = [...this.orders.values()].filter(
+      (order) => order.status === "paid" || order.status === "paid_out",
+    );
+    if (typeof this.watcher.observeAll === "function" && tracked.length > 0) {
+      btcExpectedSats = 0;
+      btcObservedSats = 0;
+      for (const order of tracked) {
+        const expectedSats = order.observedSats ?? order.sats;
+        btcExpectedSats += expectedSats;
+        let observations: BtcPaymentObservation[];
+        try {
+          observations = await this.watcher.observeAll(order.btcAddress);
+        } catch (error) {
+          mismatches.push(
+            `BTC watcher failed for order ${order.orderId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          continue;
+        }
+        const observedSats = (Array.isArray(observations) ? observations : [])
+          .filter(
+            (observation) =>
+              observation !== null &&
+              typeof observation === "object" &&
+              observation.address === order.btcAddress &&
+              Number.isSafeInteger(observation.sats) &&
+              observation.sats > 0,
+          )
+          .reduce((sum, observation) => sum + observation.sats, 0);
+        btcObservedSats += observedSats;
+        if (observedSats !== expectedSats) {
+          mismatches.push(
+            `order ${order.orderId} BTC expected ${expectedSats} sats, observed ${observedSats} sats`,
+          );
+        }
+      }
+    }
+    if (this.payoutTransactionLookup !== null) {
+      for (const order of this.orders.values()) {
+        if (order.status !== "paid_out" || order.payoutTxid === null) continue;
+        const txid = order.payoutTxid;
+        let facts: PayoutTxFacts | null;
+        try {
+          facts = await this.payoutTransactionLookup.getTransaction(txid);
+        } catch (error) {
+          mismatches.push(
+            `payout lookup failed for order ${order.orderId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          continue;
+        }
+        const confirmations = facts?.confirmations ?? 0;
+        if (
+          facts === null ||
+          facts.inChain !== true ||
+          !Number.isInteger(confirmations) ||
+          confirmations < 1
+        ) {
+          payoutReorgs.push({ orderId: order.orderId, txid });
+          mismatches.push(
+            `payout ${txid} for order ${order.orderId} is not confirmed (confirmations ${confirmations})`,
+          );
+        }
+      }
+    }
+    if (this.treasuryBalance !== null) {
+      try {
+        const balance = await this.treasuryBalance();
+        this.treasuryCache = { units: balance, at: this.clock() };
+        treasuryUnits = balance.toString();
+      } catch (error) {
+        mismatches.push(
+          `treasury balance check failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (this.treasuryCache !== null) {
+        let needed = 0n;
+        for (const order of this.orders.values()) {
+          const open =
+            order.status !== "expired" && order.status !== "paid_out";
+          const pending = order.payoutAttempt?.status === "pending";
+          if (open || pending) needed += order.nightowlUnits;
+        }
+        treasuryNeededUnits = needed.toString();
+        if (this.treasuryCache.units < needed) {
+          mismatches.push(
+            `treasury has ${this.treasuryCache.units} NIGHTOWL units; open orders and pending payouts need ${needed}`,
+          );
+        }
+      }
+    }
+    const snapshots = new Map<string, InternalOrder>();
+    for (const reorg of payoutReorgs) {
+      const order = this.orders.get(reorg.orderId);
+      if (!order || snapshots.has(order.orderId)) continue;
+      snapshots.set(order.orderId, cloneOrder(order));
+      this.auditRecord("payout_reorg_detected", order.orderId, { txid: reorg.txid });
+      order.status = "review_required";
+      order.payoutTxid = null;
+      order.reorgHold = false;
+      order.paidAt = null;
+      order.reviewResolution = null;
+      order.reviewReason = null;
+      order.reviewResolvedAt = null;
+      if (order.payoutAttempt !== null) {
+        order.payoutAttempt = { ...order.payoutAttempt, status: "pending", txid: null };
+      }
+    }
+    if (mismatches.length > 0) {
+      const reason = mismatches.join("; ").slice(0, 500);
+      const previousHold = this.reconciliationHold;
+      this.reconciliationHold = { reason, at: this.clock() };
+      try {
+        this.saveState();
+      } catch (error) {
+        this.reconciliationHold = previousHold;
+        for (const [orderId, snapshot] of snapshots) this.orders.set(orderId, snapshot);
+        throw error;
+      }
+      this.auditRecord("reconciliation_failed", null, {
+        reason,
+        mismatchCount: mismatches.length,
+      });
+      this.auditRecord("payouts_paused", null, {
+        reason: `reconciliation hold: ${reason}`,
+        automatic: true,
+      });
+    } else if (snapshots.size > 0) {
+      try {
+        this.saveState();
+      } catch (error) {
+        for (const [orderId, snapshot] of snapshots) this.orders.set(orderId, snapshot);
+        throw error;
+      }
+    }
+    return {
+      ok: mismatches.length === 0,
+      mismatches,
+      checkedOrders,
+      btcExpectedSats,
+      btcObservedSats,
+      treasuryUnits,
+      treasuryNeededUnits,
+      payoutReorgs,
+      hold: this.reconciliationHold?.reason ?? null,
     };
   }
 
@@ -1051,14 +1611,19 @@ export class BtcDesk {
   resumePayouts(authorization: string, meta: OperatorAuthMeta = {}): PayoutControlView {
     this.authorizeOperator("resume", "payout-control", authorization, meta);
     const previous = this.payoutPaused;
+    const previousHold = this.reconciliationHold;
     this.payoutPaused = null;
+    this.reconciliationHold = null;
     try {
       this.saveState();
     } catch (error) {
       this.payoutPaused = previous;
+      this.reconciliationHold = previousHold;
       throw error;
     }
-    this.auditRecord("payouts_resumed", null);
+    this.auditRecord("payouts_resumed", null, {
+      clearedReconciliationHold: previousHold !== null,
+    });
     return this.getPayoutControl();
   }
 
@@ -1205,6 +1770,7 @@ export class BtcDesk {
       paymentSats,
       orderBtcAddress: order.btcAddress,
       buyerRefundAddress: order.buyerBtcRefundAddress,
+      maxRefundFeeSats: this.maxRefundFeeSats,
     });
     if (!result.ok) {
       return this.failTransactionCheck(
@@ -1226,6 +1792,7 @@ export class BtcDesk {
     meta: OperatorAuthMeta = {},
   ): Promise<DeskOrderView> {
     this.authorizeOperator("review", orderId, authorization, meta);
+    this.assertAuditWritable();
     const order = this.requireOrder(orderId);
     if (typeof input !== "object" || input === null) {
       throw new ChainError("review input must be an object", "bad_request");
@@ -1235,6 +1802,23 @@ export class BtcDesk {
     }
     if (typeof input.reason !== "string" || input.reason.trim() === "" || input.reason.trim().length > 500) {
       throw new ChainError("a review reason of 1-500 characters is required", "bad_request");
+    }
+    if (input.action === "confirm_payout" || input.action === "retry_payout") {
+      this.assertNoReconciliationHold();
+    }
+    if (
+      input.action === "refund" &&
+      this.dualApprovalRefundSats !== null &&
+      (order.observedSats ?? order.sats) >= this.dualApprovalRefundSats
+    ) {
+      this.requireSecondApproval("refund", orderId, meta);
+    }
+    if (
+      (input.action === "confirm_payout" || input.action === "retry_payout") &&
+      this.dualApprovalNightowlUnits !== null &&
+      order.nightowlUnits >= this.dualApprovalNightowlUnits
+    ) {
+      this.requireSecondApproval(input.action, orderId, meta);
     }
     const reason = input.reason.trim();
     const txidRaw = typeof input.txid === "string" ? input.txid.trim() : "";
@@ -1264,6 +1848,18 @@ export class BtcDesk {
         ...(txidRaw === "" ? {} : { txid: txidRaw }),
         ...(verification === undefined ? {} : { verification }),
       });
+      if (this.auditWriteFailed) {
+        Object.assign(order, snapshot);
+        try {
+          this.saveState();
+        } catch {
+          // Keep the desk blocked by the audit failure flag.
+        }
+        throw new ChainError(
+          "audit log write failed; review was not applied",
+          "audit_failed",
+        );
+      }
       return this.view(order);
     };
     const cancelPendingPayout = (): void => {
@@ -1318,6 +1914,12 @@ export class BtcDesk {
         }
         if (txidRaw === "") {
           throw new ChainError("a refund needs a BTC refund transaction id", "bad_request");
+        }
+        if (this.requireBuyerBtcRefundAddress && order.buyerBtcRefundAddress === null) {
+          throw new ChainError(
+            "order has no buyer BTC refund address; verified refunds are blocked",
+            "refund_address_required",
+          );
         }
         const verified = await this.verifyRefundForReview(order, input.action, txidRaw);
         const refundTxid = verified === null ? txidRaw : verified.txid;
@@ -1435,6 +2037,7 @@ export class BtcDesk {
           "startup_treasury_failed",
         );
       }
+      this.treasuryCache = { units: balance, at: this.clock() };
       let needed = 0n;
       for (const order of pendingAttempts) needed += order.nightowlUnits;
       if (balance < needed) {
@@ -1455,12 +2058,22 @@ export class BtcDesk {
     const order = this.requireOrder(orderId);
     const wasExpired = order.status === "expired";
     const approved = order.reviewResolution === "approved";
+    const graceArrival =
+      order.paymentFirstSeenAt !== null &&
+      order.paymentFirstSeenAt <= order.expiresAt &&
+      this.clock() <= order.expiresAt + this.latePaymentGraceMs;
     if (order.status === "paid_out") return this.view(order);
     if (wasExpired) {
-      if (!this.latePaymentReview || order.reviewResolution !== null) return this.view(order);
+      if ((!this.latePaymentReview && !graceArrival) || order.reviewResolution !== null) {
+        return this.view(order);
+      }
     } else if (order.status === "review_required" && !order.reorgHold) {
       return this.view(order);
-    } else if (order.status === "awaiting_payment" && this.clock() > order.expiresAt) {
+    } else if (
+      order.status === "awaiting_payment" &&
+      this.clock() > order.expiresAt &&
+      !graceArrival
+    ) {
       order.status = "expired";
       order.reorgHold = false;
       this.auditRecord("order_status_changed", orderId, {
@@ -1509,6 +2122,9 @@ export class BtcDesk {
       typeof observation.txid === "string" ? observation.txid.trim() : "";
     const validObserved =
       Number.isSafeInteger(observation.sats) && observation.sats > 0 && observedTxid !== "";
+    if (validObserved && order.paymentFirstSeenAt === null) {
+      order.paymentFirstSeenAt = this.clock();
+    }
     if (
       !Number.isSafeInteger(observation.sats) ||
       (observation.sats !== order.sats && !approved) ||
@@ -1516,7 +2132,7 @@ export class BtcDesk {
       typeof observation.txid !== "string" ||
       observation.txid.trim() === ""
     ) {
-      if (wasExpired) return this.view(order);
+      if (wasExpired && !graceArrival) return this.view(order);
       if (validObserved) {
         order.observedBtcTxid = observedTxid;
         order.observedSats = observation.sats;
@@ -1551,7 +2167,7 @@ export class BtcDesk {
         (other.status === "paid" || other.status === "paid_out"),
     );
     if (reusedTxid) {
-      if (wasExpired) return this.view(order);
+      if (wasExpired && !graceArrival) return this.view(order);
       if (validObserved) {
         order.observedBtcTxid = observedTxid;
         order.observedSats = observation.sats;
@@ -1639,6 +2255,14 @@ export class BtcDesk {
         alreadyPaid: true,
       };
     }
+    this.assertAuditWritable();
+    this.assertNoReconciliationHold();
+    if (
+      this.dualApprovalNightowlUnits !== null &&
+      order.nightowlUnits >= this.dualApprovalNightowlUnits
+    ) {
+      this.requireSecondApproval("payout", orderId, meta);
+    }
     if (
       this.allowedNightowlAddresses !== null &&
       !this.allowedNightowlAddresses.has(order.nightowlAddress)
@@ -1725,6 +2349,7 @@ export class BtcDesk {
     let reserved = 0n;
     for (const units of this.reservedUnits.values()) reserved += units;
     const needed = reserved + order.nightowlUnits;
+    this.treasuryCache = { units: balance, at: this.clock() };
     if (balance < needed) {
       this.auditRecord("treasury_balance_low", order.orderId, {
         balance: balance.toString(),
@@ -1891,6 +2516,19 @@ export class BtcDesk {
       throw error;
     }
     this.auditRecord("payout_started", order.orderId, { attemptId: attempt.id });
+    if (this.auditWriteFailed) {
+      attempt.status = "failed";
+      attempt.txid = null;
+      order.payoutAttempt = attempt;
+      try {
+        this.saveState();
+      } catch {
+        order.payoutAttempt = { ...attempt, status: "pending", txid: null };
+        order.status = "review_required";
+        order.paidAt = null;
+      }
+      throw new ChainError("audit log write failed; payout was not sent", "audit_failed");
+    }
 
     let receipt: PayoutReceipt;
     try {
@@ -2007,6 +2645,38 @@ export class BtcDesk {
       payoutPaused = { reason: paused.reason, at: paused.at as number };
     }
 
+    let reconciliationHold: PayoutPause | null = null;
+    if (raw.reconciliationHold !== undefined && raw.reconciliationHold !== null) {
+      if (typeof raw.reconciliationHold !== "object" || Array.isArray(raw.reconciliationHold)) {
+        throw corruptState(statePath);
+      }
+      const hold = raw.reconciliationHold as Record<string, unknown>;
+      if (
+        typeof hold.reason !== "string" ||
+        hold.reason.trim() === "" ||
+        !Number.isSafeInteger(hold.at) ||
+        (hold.at as number) < 0
+      ) {
+        throw corruptState(statePath);
+      }
+      reconciliationHold = { reason: hold.reason, at: hold.at as number };
+    }
+    const hasStoredPrice = raw.priceSatsPerNightowl !== undefined || raw.priceUpdatedAt !== undefined;
+    if (hasStoredPrice) {
+      if (
+        typeof raw.priceSatsPerNightowl !== "string" ||
+        !WHOLE_UNITS_PATTERN.test(raw.priceSatsPerNightowl) ||
+        BigInt(raw.priceSatsPerNightowl) <= 0n ||
+        !Number.isSafeInteger(raw.priceUpdatedAt) ||
+        (raw.priceUpdatedAt as number) < 0
+      ) {
+        throw corruptState(statePath);
+      }
+      this.priceSatsPerNightowl = BigInt(raw.priceSatsPerNightowl);
+      this.priceUpdatedAt = raw.priceUpdatedAt as number;
+      this.priceOverridden = true;
+    }
+
     const loaded = new Map<string, InternalOrder>();
     const recoveredHolds: string[] = [];
     for (const entry of raw.orders) {
@@ -2022,6 +2692,7 @@ export class BtcDesk {
       loaded.set(order.orderId, order);
     }
     this.payoutPaused = payoutPaused;
+    this.reconciliationHold = reconciliationHold;
     this.orders.clear();
     for (const [orderId, order] of loaded) this.orders.set(orderId, order);
     for (const orderId of recoveredHolds) {
@@ -2037,6 +2708,13 @@ export class BtcDesk {
     const payload = {
       version: STATE_VERSION,
       ...(this.payoutPaused === null ? {} : { payoutPaused: this.payoutPaused }),
+      ...(this.reconciliationHold === null ? {} : { reconciliationHold: this.reconciliationHold }),
+      ...(this.priceOverridden
+        ? {
+            priceSatsPerNightowl: this.priceSatsPerNightowl.toString(),
+            priceUpdatedAt: this.priceUpdatedAt,
+          }
+        : {}),
       orders: [...this.orders.values()].map((order) => ({
         orderId: order.orderId,
         status: order.status,
@@ -2062,6 +2740,8 @@ export class BtcDesk {
         reviewResolution: order.reviewResolution,
         reviewReason: order.reviewReason,
         reviewResolvedAt: order.reviewResolvedAt,
+        paymentFirstSeenAt: order.paymentFirstSeenAt,
+        idempotencyKey: order.idempotencyKey,
       })),
     };
     this.stateWriter(statePath, payload, { backup: this.stateBackup });
@@ -2121,7 +2801,61 @@ export class BtcDesk {
   }
 
   private currentPayoutPause(): PayoutPause | null {
-    return this.payoutPaused;
+    return this.payoutPaused ?? this.reconciliationHold;
+  }
+
+  private isPriceStale(): boolean {
+    if (this.priceMaxAgeMs === null) return false;
+    const age = this.clock() - this.priceUpdatedAt;
+    return age > this.priceMaxAgeMs;
+  }
+
+  private assertPriceFresh(): void {
+    if (!this.isPriceStale()) return;
+    throw new ChainError(
+      `desk price is stale; last update was ${this.priceUpdatedAt}`,
+      "price_stale",
+    );
+  }
+
+  private assertNoReconciliationHold(): void {
+    if (this.reconciliationHold === null) return;
+    throw new ChainError(
+      `desk is halted by reconciliation: ${this.reconciliationHold.reason}`,
+      "reconciliation_mismatch",
+    );
+  }
+
+  private assertAuditWritable(): void {
+    if (!this.auditWriteFailed) return;
+    throw new ChainError(
+      "audit log write failed; desk actions are blocked until audit is repaired",
+      "audit_failed",
+    );
+  }
+
+  private requireSecondApproval(action: string, orderId: string, meta: OperatorAuthMeta): void {
+    if (!this.hasApproverSecret) {
+      throw new ChainError(
+        `second operator approval is required for ${action} on order ${orderId}, but no approver key is configured`,
+        "second_approval_required",
+      );
+    }
+    const signature = typeof meta?.approvalSignature === "string" ? meta.approvalSignature.trim() : "";
+    if (signature === "") {
+      throw new ChainError(
+        `second operator approval is required for ${action} on order ${orderId}`,
+        "second_approval_required",
+      );
+    }
+    const verified = this.operatorAuth.verifyApproval(orderId, {
+      signature,
+      ...(typeof meta?.approvalTimestamp === "string" ? { timestamp: meta.approvalTimestamp } : {}),
+      ...(typeof meta?.approvalNonce === "string" ? { nonce: meta.approvalNonce } : {}),
+    });
+    if (!verified) {
+      throw new ChainError("second operator approval is invalid", "invalid_second_approval");
+    }
   }
 
   private handleReorgPause(orderId: string): void {
@@ -2140,7 +2874,7 @@ export class BtcDesk {
     try {
       this.audit.record(type, orderId, details);
     } catch {
-      // Audit failures must not break order handling.
+      this.auditWriteFailed = true;
     }
   }
 

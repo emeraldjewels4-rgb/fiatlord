@@ -818,7 +818,7 @@ test("refund matching requires the buyer address when one is stored", () => {
     txid: REFUND_TXID,
     confirmations: 1,
     inputs: [{ txid: BTC_TXID, vout: 0, address: orderAddress, sats: 100_000n }],
-    outputs: [{ address: BTC_REFUND_ADDRESS, sats: 50_000n }],
+    outputs: [{ address: BTC_REFUND_ADDRESS, sats: 95_000n }],
   };
   const expected = {
     txid: REFUND_TXID,
@@ -849,7 +849,7 @@ test("refund matching requires the buyer address when one is stored", () => {
   );
   assert.equal(
     matchRefundTransaction(
-      { ...facts, outputs: [{ address: BTC_REFUND_ADDRESS.toUpperCase(), sats: 50_000n }] },
+      { ...facts, outputs: [{ address: BTC_REFUND_ADDRESS.toUpperCase(), sats: 95_000n }] },
       expected,
     ).ok,
     true,

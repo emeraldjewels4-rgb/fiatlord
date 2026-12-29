@@ -249,6 +249,12 @@ Options:
                        (or NIGHTOWL_BTC_DESK_PAYOUT_KEY); default is mock. Real
                        payouts also require --treasury-address and verify
                        payout and refund transaction ids on the node.
+  --price-sats-per-nightowl <sats>  Signed operator price in sats per NIGHTOWL
+                       (or NIGHTOWL_BTC_DESK_PRICE_SATS); required for real payouts.
+  --max-sats-per-order <sats>  Maximum BTC sats per order
+                       (or NIGHTOWL_BTC_DESK_MAX_SATS); required for real payouts.
+  --price-max-age-ms <ms>  Pause quotes when the price is older than this
+                       (or NIGHTOWL_BTC_DESK_PRICE_MAX_AGE_MS; default 5 min real).
   --nightowl-rpc <url> NIGHTOWL node RPC for real payout/balance
                        (or NIGHTOWL_RPC_URL; default http://127.0.0.1:8545).
   --treasury-address <a> Treasury address for the payout balance check; required
@@ -290,7 +296,11 @@ BTC desk operator (uses NIGHTOWL_BTC_DESK_OPERATOR_SECRET):
   btc-desk-operator holds
   btc-desk-operator recover <orderId> --action confirm_payout|retry_payout --reason <text> [--txid <txid>]
   btc-desk-operator verify-audit
+  btc-desk-operator price --sats-per-nightowl <sats>
+  btc-desk-operator reconciliation-run
+  btc-desk-operator archive [--before-ms <ms>]
   btc-desk-operator reconciliation [--from-ms <ms>] [--to-ms <ms>] [--format json|csv] [--out <file>]
+  (set NIGHTOWL_BTC_DESK_APPROVER_SECRET for second-person approval of large payouts/refunds)
 
 Environment:
   CHAIN_CONFIG, CHAIN_DATA_DIR, CHAIN_P2P_PORT, CHAIN_P2P_PEERS,
@@ -313,6 +323,9 @@ Environment:
   NIGHTOWL_BTC_DESK_OPERATOR_SECRET (required by btc-desk-server and btc-desk-operator, at least 32 characters),
   NIGHTOWL_BTC_DESK_URL (BTC desk base URL for btc-desk-operator; default http://127.0.0.1:8610),
   NIGHTOWL_BTC_DESK_OPERATOR_SECRET_PREVIOUS (comma-separated old secrets accepted during rotation),
+  NIGHTOWL_BTC_DESK_READONLY_SECRET, NIGHTOWL_BTC_DESK_PAYOUT_SECRET, NIGHTOWL_BTC_DESK_APPROVER_SECRET,
+  NIGHTOWL_BTC_DESK_PRICE_SATS, NIGHTOWL_BTC_DESK_MAX_SATS, NIGHTOWL_BTC_DESK_PRICE_MAX_AGE_MS,
+  NIGHTOWL_BTC_DESK_DUAL_APPROVAL_UNITS, NIGHTOWL_BTC_DESK_DUAL_APPROVAL_REFUND_SATS,
   NIGHTOWL_BTC_DESK_RATE_LIMIT, NIGHTOWL_BTC_DESK_RATE_WINDOW_MS,
   NIGHTOWL_BTC_DESK_AUDIT_PATH, NIGHTOWL_BTC_DESK_ALERT_WEBHOOK, NIGHTOWL_BTC_DESK_NONCE_STATE_PATH,
   NIGHTOWL_BTC_DESK_MONITOR_INTERVAL_MS, NIGHTOWL_BTC_DESK_PENDING_PAYOUT_ALERT_MS,
@@ -1409,6 +1422,59 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
       "missing_flag",
     );
   }
+  const realPayout = payoutKey !== "";
+  const rawPrice = (
+    optionalFlagValue(flags, "price-sats-per-nightowl") ??
+    process.env.NIGHTOWL_BTC_DESK_PRICE_SATS ??
+    ""
+  ).trim();
+  const rawMaxOrderSats = (
+    optionalFlagValue(flags, "max-sats-per-order") ??
+    process.env.NIGHTOWL_BTC_DESK_MAX_SATS ??
+    ""
+  ).trim();
+  let priceSatsPerNightowl = MOCK_DESK_PRICE_SATS;
+  let maxSatsPerOrder = MOCK_DESK_MAX_SATS;
+  if (rawPrice !== "") {
+    if (!/^[1-9]\d*$/.test(rawPrice)) {
+      throw new ChainError("--price-sats-per-nightowl must be a positive whole number", "bad_flag");
+    }
+    priceSatsPerNightowl = BigInt(rawPrice);
+  } else if (realPayout) {
+    throw new ChainError(
+      "--price-sats-per-nightowl or NIGHTOWL_BTC_DESK_PRICE_SATS is required with real payouts",
+      "missing_flag",
+    );
+  }
+  if (rawMaxOrderSats !== "") {
+    if (!/^[1-9]\d*$/.test(rawMaxOrderSats)) {
+      throw new ChainError("--max-sats-per-order must be a positive whole number", "bad_flag");
+    }
+    const parsed = Number(rawMaxOrderSats);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new ChainError("--max-sats-per-order is too large", "bad_flag");
+    }
+    maxSatsPerOrder = parsed;
+  } else if (realPayout) {
+    throw new ChainError(
+      "--max-sats-per-order or NIGHTOWL_BTC_DESK_MAX_SATS is required with real payouts",
+      "missing_flag",
+    );
+  }
+  const rawPriceMaxAge =
+    optionalFlagValue(flags, "price-max-age-ms") ??
+    process.env.NIGHTOWL_BTC_DESK_PRICE_MAX_AGE_MS?.trim();
+  let priceMaxAgeMs: number | undefined;
+  if (rawPriceMaxAge !== undefined && rawPriceMaxAge !== "") {
+    if (!/^\d+$/.test(rawPriceMaxAge)) {
+      throw new ChainError("--price-max-age-ms must be a positive whole number", "bad_flag");
+    }
+    const parsed = Number(rawPriceMaxAge);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+      throw new ChainError("--price-max-age-ms must be a positive whole number", "bad_flag");
+    }
+    priceMaxAgeMs = parsed;
+  }
   const treasuryBalance =
     payoutKey !== ""
       ? createRpcTreasuryBalance({ rpcUrl: nightowlRpc, address: treasuryAddress })
@@ -1472,8 +1538,9 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
     host,
     port,
     env: process.env,
-    priceSatsPerNightowl: MOCK_DESK_PRICE_SATS,
-    maxSatsPerOrder: MOCK_DESK_MAX_SATS,
+    priceSatsPerNightowl,
+    maxSatsPerOrder,
+    ...(priceMaxAgeMs === undefined ? {} : { priceMaxAgeMs }),
     watcher: createResilientBitcoinWatcher(process.env),
     ...addressConfig,
     smokeCheck,
@@ -1513,10 +1580,14 @@ async function runBtcDeskServer(flags: Map<string, string>): Promise<void> {
         : "payout           real NIGHTOWL via wallet send",
       ...addressLines,
       "endpoints        POST /quote, GET /orders/:orderId, POST /orders/:orderId/payout",
-      "                 POST /orders/:orderId/review, POST /payouts/pause|resume, GET /payouts/status",
-      "                 GET /reconciliation, GET /reconciliation/export, GET /audit/verify, GET /holds",
-      `price            ${MOCK_DESK_PRICE_SATS} sats per NIGHTOWL (mock)`,
-      `max order        ${MOCK_DESK_MAX_SATS} sats`,
+      "                 POST /orders/:orderId/review, POST /orders/archive, POST /payouts/pause|resume",
+      "                 GET /payouts/status, POST /reconciliation/run, GET /reconciliation",
+      "                 GET /reconciliation/export, GET /price, POST /price, GET /status",
+      `price            ${priceSatsPerNightowl} sats per NIGHTOWL${realPayout ? "" : " (mock)"}`,
+      `max order        ${maxSatsPerOrder} sats`,
+      ...(priceMaxAgeMs === undefined
+        ? []
+        : [`price max age    ${priceMaxAgeMs} ms`]),
       `state            ${statePath}`,
       "",
     ].join("\n"),
@@ -1557,21 +1628,29 @@ async function runBtcDeskOperator(
     "holds",
     "recover",
     "verify-audit",
+    "price",
     "reconciliation",
+    "reconciliation-run",
+    "archive",
   ]);
   if (action === undefined || !known.has(action)) {
     throw new ChainError(
-      "usage: btc-desk-operator payout|review|refund|pause|resume|holds|recover|verify-audit|reconciliation ...",
+      "usage: btc-desk-operator payout|review|refund|pause|resume|holds|recover|verify-audit|price|reconciliation|reconciliation-run|archive ...",
       "bad_command",
     );
   }
   const secret = readOperatorSecret(process.env);
+  const approverSecret = process.env.NIGHTOWL_BTC_DESK_APPROVER_SECRET?.trim() || undefined;
   const baseUrl = (
     optionalFlagValue(flags, "desk") ??
     process.env.NIGHTOWL_BTC_DESK_URL ??
     "http://127.0.0.1:8610"
   ).trim();
-  const client = createBtcDeskOperatorClient({ baseUrl, secret });
+  const client = createBtcDeskOperatorClient({
+    baseUrl,
+    secret,
+    ...(approverSecret === undefined ? {} : { approverSecret }),
+  });
   let result: unknown;
 
   switch (action) {
@@ -1613,6 +1692,19 @@ async function runBtcDeskOperator(
     case "verify-audit":
       result = await client.verifyAudit();
       break;
+    case "price": {
+      const sats = requireFlag(flags, "sats-per-nightowl");
+      result = await client.updatePrice(sats);
+      break;
+    }
+    case "reconciliation-run":
+      result = await client.runReconciliation();
+      break;
+    case "archive": {
+      const before = optionalMsFlag(flags, "before-ms");
+      result = await client.archiveOrders(before);
+      break;
+    }
     case "recover": {
       const orderId = requirePositional(positional[1], "order id");
       const recoverAction = requireFlag(flags, "action");
