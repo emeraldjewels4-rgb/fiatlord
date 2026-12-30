@@ -198,7 +198,7 @@ test("bootstrap-vps.sh installs and enables follower recovery units for Ember an
   ]) {
     assert.match(
       bootstrap,
-      new RegExp(`install -m 0644 "\\$\\{INSTALL_DIR\\}/chain/deploy/\\$\\{${variable}\\}" "/etc/systemd/system/\\$\\{${variable}\\}"`),
+      new RegExp(`install -m 0644 "\\$\\{INSTALL_DIR\\}/chain/deploy/\\$\\{${variable}\\}" "\\$\\{UNIT_DIR\\}/\\$\\{${variable}\\}"`),
     );
   }
   for (const variable of [
@@ -284,7 +284,7 @@ test("deploy-remote.sh accepts profiles and passes the selected profile to boots
   assert.match(bootstrap, /restore_previous_checkout\(\)/);
   assert.match(bootstrap, /node scripts\/snapshot\.mjs/);
   assert.match(bootstrap, /--config "\$\{INSTALL_DIR\}\/\$\{CONFIG_REL\}"/);
-  assert.match(bootstrap, /install -m 0644 "\$\{INSTALL_DIR\}\/chain\/deploy\/\$\{PROFILE_NODE_UNIT\}" "\/etc\/systemd\/system\/\$\{PROFILE_NODE_UNIT\}"/);
+  assert.match(bootstrap, /install -m 0644 "\$\{INSTALL_DIR\}\/chain\/deploy\/\$\{PROFILE_NODE_UNIT\}" "\$\{UNIT_DIR\}\/\$\{PROFILE_NODE_UNIT\}"/);
   assert.match(bootstrap, /systemctl restart "\$\{PROFILE_NODE_UNIT\}"/);
   assert.match(bootstrap, /systemctl enable --now "\$\{PROFILE_FEE_TIMER\}"/);
 });
@@ -358,6 +358,7 @@ test("Ember preflight checks keys, config, ports and genesis without starting th
     const fakeBin = join(dir, "bin");
     mkdirSync(fakeBin, { recursive: true });
     writeFileSync(join(fakeBin, "ss"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
     const env = {
       ...process.env,
       PATH: `${fakeBin}:${process.env.PATH ?? ""}`,

@@ -59,6 +59,11 @@
 # changing files or restarting services when they differ.
 # A failed update restores only that profile's checkout, units and service.
 #
+# BOOTSTRAP_TEST_ROOT is for the deploy tests only. It must be an absolute
+# existing directory other than /, is allowed only with UPDATE_ONLY=1, and
+# redirects every managed path under that directory so the adoption and
+# rollback paths can be exercised without touching the host.
+#
 # Ember and Tide require an existing miner key before a full install. The
 # script never creates a miner key for them. The other wallets are created by
 # the operator from the launch plan before genesis.
@@ -338,6 +343,32 @@ if [[ -n "${SNAPSHOT_DIR}" && "${UPDATE_ONLY}" == "1" ]]; then
   die "SNAPSHOT_DIR is only supported on a full install; restore an existing node with snapshot.mjs"
 fi
 
+# Test-only sandbox: redirect every managed path under one temporary root.
+# Refuse / and allow only the code-only update path, so the production install
+# and normal update paths are unchanged.
+TEST_ROOT=""
+UNIT_DIR="/etc/systemd/system"
+if [[ -n "${BOOTSTRAP_TEST_ROOT:-}" ]]; then
+  TEST_ROOT="${BOOTSTRAP_TEST_ROOT%/}"
+  [[ -n "${TEST_ROOT}" && "${TEST_ROOT}" == /* && -d "${TEST_ROOT}" ]] \
+    || die "BOOTSTRAP_TEST_ROOT must be an absolute existing directory other than /"
+  [[ "${UPDATE_ONLY}" == "1" ]] \
+    || die "BOOTSTRAP_TEST_ROOT is only supported with UPDATE_ONLY=1"
+  UNIT_DIR="${TEST_ROOT}${UNIT_DIR}"
+  INSTALL_DIR="${TEST_ROOT}${INSTALL_DIR}"
+  DATA_DIR="${TEST_ROOT}${DATA_DIR}"
+  FEE_DIR="${TEST_ROOT}${FEE_DIR}"
+  LEGACY_FEE_DIR="${TEST_ROOT}${LEGACY_FEE_DIR}"
+  CONF_DIR="${TEST_ROOT}${CONF_DIR}"
+  ENV_FILE="${TEST_ROOT}${ENV_FILE}"
+  FUSION_BIN="${TEST_ROOT}${FUSION_BIN}"
+  if [[ -n "${PROFILE_FOLLOWER_UNIT}" ]]; then
+    FOLLOWER_ENV_FILE="${TEST_ROOT}${FOLLOWER_ENV_FILE}"
+    FOLLOWER_DIR="${TEST_ROOT}${FOLLOWER_DIR}"
+    BACKUP_DIR="${TEST_ROOT}${BACKUP_DIR}"
+  fi
+fi
+
 if [[ "${DRY_RUN}" == "1" ]]; then
   if [[ "${PROFILE_MAY_GENERATE_MINER_KEY}" == "1" ]]; then
     WALLET_PLAN="generated if missing"
@@ -465,11 +496,11 @@ restore_recovery_units() {
   local unit
   for unit in "${PROFILE_RECOVERY_UNITS[@]}"; do
     if [[ -f "${INSTALL_DIR}/chain/deploy/${unit}" ]]; then
-      install -m 0644 "${INSTALL_DIR}/chain/deploy/${unit}" "/etc/systemd/system/${unit}"
+      install -m 0644 "${INSTALL_DIR}/chain/deploy/${unit}" "${UNIT_DIR}/${unit}"
     else
       systemctl stop "${unit}" >/dev/null 2>&1 || true
       systemctl disable "${unit}" >/dev/null 2>&1 || true
-      rm -f "/etc/systemd/system/${unit}"
+      rm -f "${UNIT_DIR}/${unit}"
     fi
   done
 }
@@ -478,7 +509,7 @@ restore_recovery_unit_state() {
   (( ${#PROFILE_RECOVERY_UNITS[@]} > 0 )) || return 0
   local unit was_enabled was_active
   for unit in "${PROFILE_FOLLOWER_UNIT}" "${PROFILE_RECOVERY_TIMERS[@]}"; do
-    [[ -f "/etc/systemd/system/${unit}" ]] || continue
+    [[ -f "${UNIT_DIR}/${unit}" ]] || continue
     was_enabled="${RECOVERY_UNIT_WAS_ENABLED[${unit}]:-}"
     was_active="${RECOVERY_UNIT_WAS_ACTIVE[${unit}]:-}"
     case "${was_enabled}" in
@@ -551,15 +582,15 @@ adopt_existing_checkout() {
 
 restore_checkout_services() {
   chown -R "${NODE_USER}:${NODE_USER}" "${INSTALL_DIR}"
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_NODE_UNIT}" "/etc/systemd/system/${PROFILE_NODE_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_NODE_UNIT}" "${UNIT_DIR}/${PROFILE_NODE_UNIT}"
   if [[ -f "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_UNIT}" \
     && -f "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_TIMER}" ]]; then
-    install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_UNIT}" "/etc/systemd/system/${PROFILE_FEE_UNIT}"
-    install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_TIMER}" "/etc/systemd/system/${PROFILE_FEE_TIMER}"
+    install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_UNIT}" "${UNIT_DIR}/${PROFILE_FEE_UNIT}"
+    install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_TIMER}" "${UNIT_DIR}/${PROFILE_FEE_TIMER}"
     systemctl enable "${PROFILE_FEE_TIMER}" >/dev/null 2>&1 || true
   else
     systemctl disable --now "${PROFILE_FEE_TIMER}" >/dev/null 2>&1 || true
-    rm -f "/etc/systemd/system/${PROFILE_FEE_UNIT}" "/etc/systemd/system/${PROFILE_FEE_TIMER}"
+    rm -f "${UNIT_DIR}/${PROFILE_FEE_UNIT}" "${UNIT_DIR}/${PROFILE_FEE_TIMER}"
   fi
   restore_recovery_units
   systemctl daemon-reload
@@ -630,7 +661,7 @@ rollback_on_exit() {
   exit "${status}"
 }
 
-[[ "${EUID}" -eq 0 ]] || die "run as root: sudo bash chain/deploy/bootstrap-vps.sh"
+[[ "${EUID}" -eq 0 || -n "${TEST_ROOT}" ]] || die "run as root: sudo bash chain/deploy/bootstrap-vps.sh"
 
 if [[ "${UPDATE_ONLY}" == "1" ]]; then
   trap rollback_on_exit EXIT
@@ -925,19 +956,19 @@ if [[ -n "${SNAPSHOT_DIR}" ]]; then
 fi
 
 log "installing ${PROFILE} systemd units"
-install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_NODE_UNIT}" "/etc/systemd/system/${PROFILE_NODE_UNIT}"
-install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_UNIT}" "/etc/systemd/system/${PROFILE_FEE_UNIT}"
-install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_TIMER}" "/etc/systemd/system/${PROFILE_FEE_TIMER}"
+install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_NODE_UNIT}" "${UNIT_DIR}/${PROFILE_NODE_UNIT}"
+install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_UNIT}" "${UNIT_DIR}/${PROFILE_FEE_UNIT}"
+install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_TIMER}" "${UNIT_DIR}/${PROFILE_FEE_TIMER}"
 if [[ -n "${PROFILE_FOLLOWER_UNIT}" ]]; then
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FOLLOWER_UNIT}" "/etc/systemd/system/${PROFILE_FOLLOWER_UNIT}"
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_MONITOR_UNIT}" "/etc/systemd/system/${PROFILE_MONITOR_UNIT}"
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_MONITOR_TIMER}" "/etc/systemd/system/${PROFILE_MONITOR_TIMER}"
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_BACKUP_UNIT}" "/etc/systemd/system/${PROFILE_BACKUP_UNIT}"
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_BACKUP_TIMER}" "/etc/systemd/system/${PROFILE_BACKUP_TIMER}"
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_RESTORE_UNIT}" "/etc/systemd/system/${PROFILE_RESTORE_UNIT}"
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_RESTORE_TIMER}" "/etc/systemd/system/${PROFILE_RESTORE_TIMER}"
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_HEAL_UNIT}" "/etc/systemd/system/${PROFILE_HEAL_UNIT}"
-  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_HEAL_TIMER}" "/etc/systemd/system/${PROFILE_HEAL_TIMER}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FOLLOWER_UNIT}" "${UNIT_DIR}/${PROFILE_FOLLOWER_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_MONITOR_UNIT}" "${UNIT_DIR}/${PROFILE_MONITOR_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_MONITOR_TIMER}" "${UNIT_DIR}/${PROFILE_MONITOR_TIMER}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_BACKUP_UNIT}" "${UNIT_DIR}/${PROFILE_BACKUP_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_BACKUP_TIMER}" "${UNIT_DIR}/${PROFILE_BACKUP_TIMER}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_RESTORE_UNIT}" "${UNIT_DIR}/${PROFILE_RESTORE_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_RESTORE_TIMER}" "${UNIT_DIR}/${PROFILE_RESTORE_TIMER}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_HEAL_UNIT}" "${UNIT_DIR}/${PROFILE_HEAL_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_HEAL_TIMER}" "${UNIT_DIR}/${PROFILE_HEAL_TIMER}"
 fi
 systemctl daemon-reload
 systemctl enable "${PROFILE_NODE_UNIT}" >/dev/null
