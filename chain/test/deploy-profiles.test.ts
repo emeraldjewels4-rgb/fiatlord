@@ -13,8 +13,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { blockRewardAt } from "../src/block.ts";
+import { blockHash, blockRewardAt, createGenesisBlock } from "../src/block.ts";
 import { loadConfig } from "../src/config.ts";
+import { State } from "../src/state.ts";
 import { chainProfile, resolveChainProfile } from "../src/chain-profiles.ts";
 import { isValidAddress } from "../src/crypto.ts";
 
@@ -367,6 +368,105 @@ test("smoke-test.sh accepts profile flags and unknown profiles fail closed", () 
   assert.match(unknown.stderr, /unknown profile/);
 });
 
+test("update genesis check refuses Ember and Tide config drift before any deploy step", () => {
+  const dir = mkdtempSync(join(tmpdir(), "loveriver-genesis-check-"));
+  try {
+    const checker = join(DEPLOY_DIR, "check-config-genesis.mjs");
+    for (const profile of ["ember", "tide"] as const) {
+      const repoConfig = join(CHAIN_DIR, `${profile}.config.json`);
+      const ok = spawnSync(
+        process.execPath,
+        [checker, "--profile", profile, "--live", repoConfig, "--repo", repoConfig],
+        { encoding: "utf8" },
+      );
+      assert.equal(ok.status, 0, ok.stderr);
+      assert.match(ok.stdout, new RegExp(`repo and live ${profile} genesis match`));
+
+      const config = JSON.parse(readFileSync(repoConfig, "utf8"));
+      config.genesis.timestamp += 86_400_000;
+      const drifted = join(dir, `${profile}.config.json`);
+      writeFileSync(drifted, `${JSON.stringify(config, null, 2)}\n`);
+      const bad = spawnSync(
+        process.execPath,
+        [checker, "--profile", profile, "--live", repoConfig, "--repo", drifted],
+        { encoding: "utf8" },
+      );
+      assert.equal(bad.status, 1);
+      assert.match(bad.stderr, /does not match live genesis/);
+      assert.match(bad.stderr, /refusing to overwrite/);
+    }
+
+    const emberConfigPath = join(CHAIN_DIR, "ember.config.json");
+    const config = loadConfig(emberConfigPath, {});
+    const state = State.fromAllocations(
+      config.genesis.allocations,
+      config.genesis.coins ?? [],
+      config.genesis.bridgeAuthority ?? null,
+    );
+    const genesis = createGenesisBlock(config, state);
+    const dataDir = join(dir, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const blocksPath = join(dataDir, "blocks.jsonl");
+    writeFileSync(blocksPath, `${JSON.stringify(genesis)}\n`);
+    const dataOk = spawnSync(
+      process.execPath,
+      [
+        checker,
+        "--profile",
+        "ember",
+        "--live",
+        emberConfigPath,
+        "--repo",
+        emberConfigPath,
+        "--data-dir",
+        dataDir,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(dataOk.status, 0, dataOk.stderr);
+
+    const wrongGenesis = { ...genesis, header: { ...genesis.header, timestamp: genesis.header.timestamp + 1 } };
+    assert.equal(blockHash(wrongGenesis.header).length, 64);
+    writeFileSync(blocksPath, `${JSON.stringify(wrongGenesis)}\n`);
+    const dataBad = spawnSync(
+      process.execPath,
+      [
+        checker,
+        "--profile",
+        "ember",
+        "--live",
+        emberConfigPath,
+        "--repo",
+        emberConfigPath,
+        "--data-dir",
+        dataDir,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(dataBad.status, 1);
+    assert.match(dataBad.stderr, /live config genesis .* does not match live chain genesis/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const bootstrap = readFileSync(join(DEPLOY_DIR, "bootstrap-vps.sh"), "utf8");
+  assert.doesNotMatch(bootstrap, /supports only the Entangle profile/);
+  assert.match(bootstrap, /--profile "\$\{PROFILE\}" \\\n\s+--live "\$\{live_config\}"/);
+  const callAt = bootstrap.indexOf("\n    verify_update_config_genesis\n");
+  assert.ok(callAt > 0, "the update path must call verify_update_config_genesis");
+  for (const step of [
+    'UPDATE_APPLIED=1',
+    'git -C "${INSTALL_DIR}" checkout "${BRANCH}"',
+    'git -C "${INSTALL_DIR}" reset --hard "${FETCHED_COMMIT}"',
+    'npm ci --omit=dev',
+    'install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_NODE_UNIT}"',
+    'systemctl restart "${PROFILE_NODE_UNIT}"',
+  ]) {
+    const stepAt = bootstrap.indexOf(step, callAt);
+    assert.ok(stepAt > callAt, `genesis check must run before ${step}`);
+  }
+});
+
 test("Windows installer, watchdog, backup and README refuse non-Entangle profiles", () => {
   for (const file of ["install-service.ps1", "watchdog.ps1", "backup.ps1"]) {
     const script = readFileSync(join(DEPLOY_DIR, "windows", file), "utf8");
@@ -463,7 +563,7 @@ test("Ember and Tide configs match their profiles and Compose config mounts exis
     profileFeeWallets.add(feeWallet);
 
     const service = composeServiceBlock(compose, `${key}-node`);
-    const mount = service.match(/-\s+(\.\.\/[\w.-]+):(\/app\/[\w.-]+\.config\.json):ro/);
+    const mount = service.match(/-\s+(\.\.[\w.-]+):(\/app\/[\w.-]+\.config\.json):ro/);
     assert.ok(mount, `${key}-node must mount a profile config`);
     assert.equal(mount[2], `/app/${key}.config.json`, `${key} Compose config target`);
     const mountPath = resolve(DEPLOY_DIR, mount[1]!);
