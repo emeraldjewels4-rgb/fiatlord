@@ -34,7 +34,9 @@ const MAX_SYNC_ROUNDS = 500;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const PING_INTERVAL_MS = 30_000;
-const RECONNECT_MS = 15_000;
+const RECONNECT_TICK_MS = 5_000;
+const RECONNECT_MIN_MS = 15_000;
+const RECONNECT_MAX_MS = 5 * 60_000;
 /**
  * Minimum gap between block requests to one peer. Status messages are tiny and
  * can claim any height, so without this a peer could open a sync per message.
@@ -87,6 +89,10 @@ interface Peer {
   host: string;
   port: number;
   direction: "in" | "out";
+  /** original host:port for an outbound seed, for reconnect backoff */
+  dialKey?: string;
+  /** set when this outbound dial failed before the socket closed */
+  dialFailed?: boolean;
   height: number;
   work: bigint;
   connectedAt: number;
@@ -108,12 +114,27 @@ interface Peer {
   getBlocksTimer: NodeJS.Timeout | null;
 }
 
+export interface P2PStats {
+  configuredPeers: number;
+  connected: number;
+  dialAttempts: number;
+  dialFailures: number;
+  reconnects: number;
+  connects: number;
+  disconnects: number;
+  backoffPeers: number;
+}
+
 export interface P2POptions {
   chain: Chain;
   mempool: Mempool;
   config: ChainConfig;
   nodeId?: string;
   log?: Logger;
+  /** tests can shorten peer reconnect backoff; production uses 15s to 5min */
+  reconnectMinMs?: number;
+  reconnectMaxMs?: number;
+  reconnectTickMs?: number;
 }
 
 export class P2P {
@@ -133,6 +154,15 @@ export class P2P {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private listeningPort = 0;
   private stopped = false;
+  private readonly reconnectMinMs: number;
+  private readonly reconnectMaxMs: number;
+  private readonly reconnectTickMs: number;
+  private readonly peerBackoff = new Map<string, { failures: number; nextAt: number }>();
+  private dialAttempts = 0;
+  private dialFailures = 0;
+  private reconnects = 0;
+  private connects = 0;
+  private disconnects = 0;
 
   constructor(options: P2POptions) {
     this.chain = options.chain;
@@ -140,6 +170,28 @@ export class P2P {
     this.config = options.config;
     this.log = options.log ?? loggerFor("p2p");
     this.nodeId = options.nodeId ?? randomId(8);
+    this.reconnectMinMs = Math.max(1, options.reconnectMinMs ?? RECONNECT_MIN_MS);
+    this.reconnectMaxMs = Math.max(this.reconnectMinMs, options.reconnectMaxMs ?? RECONNECT_MAX_MS);
+    this.reconnectTickMs = Math.max(1, options.reconnectTickMs ?? RECONNECT_TICK_MS);
+  }
+
+  /** Outbound connection health and peer churn counters for monitoring. */
+  stats(): P2PStats {
+    const now = Date.now();
+    let backoffPeers = 0;
+    for (const entry of this.peerBackoff.values()) {
+      if (entry.nextAt > now) backoffPeers += 1;
+    }
+    return {
+      configuredPeers: this.config.p2p.peers.length,
+      connected: this.peerCount,
+      dialAttempts: this.dialAttempts,
+      dialFailures: this.dialFailures,
+      reconnects: this.reconnects,
+      connects: this.connects,
+      disconnects: this.disconnects,
+      backoffPeers,
+    };
   }
 
   get port(): number {
@@ -188,11 +240,11 @@ export class P2P {
     this.listeningPort = typeof address === "object" && address ? address.port : this.config.p2p.port;
     this.log.info("p2p listening", { host: this.config.p2p.host, port: this.listeningPort, nodeId: this.nodeId });
 
-    for (const seed of this.config.p2p.peers) this.dial(seed);
+    for (const seed of this.config.p2p.peers) this.dial(seed, false);
 
     this.pingTimer = setInterval(() => this.pingAll(), PING_INTERVAL_MS);
     this.pingTimer.unref();
-    this.reconnectTimer = setInterval(() => this.reconnectSeeds(), RECONNECT_MS);
+    this.reconnectTimer = setInterval(() => this.reconnectSeeds(), this.reconnectTickMs);
     this.reconnectTimer.unref();
 
     return this.listeningPort;
@@ -278,7 +330,7 @@ export class P2P {
     this.attach(peer);
   }
 
-  private dial(seed: string): void {
+  private dial(seed: string, reconnect: boolean): void {
     if (this.stopped) return;
     if (this.connections.size >= this.config.p2p.maxPeers) return;
 
@@ -293,24 +345,47 @@ export class P2P {
     }
     const key = `${parsed.host}:${parsed.port}`;
     if (this.dialing.has(key) || this.isConnected(key)) return;
+    const backoff = this.peerBackoff.get(key);
+    if (backoff && backoff.nextAt > Date.now()) return;
 
     this.dialing.add(key);
+    this.dialAttempts += 1;
+    if (reconnect) this.reconnects += 1;
     const socket = connect({ host: parsed.host, port: parsed.port });
     const peer = this.createPeer(socket, parsed.host, parsed.port, "out");
+    peer.dialKey = key;
     this.attach(peer);
     socket.once("close", () => this.dialing.delete(key));
-    socket.once("error", () => this.dialing.delete(key));
+    socket.once("error", () => {
+      this.dialing.delete(key);
+      if (!peer.dialFailed) {
+        peer.dialFailed = true;
+        this.recordDialFailure(key);
+      }
+    });
+  }
+
+  private recordDialFailure(key: string): void {
+    const previous = this.peerBackoff.get(key);
+    const failures = (previous?.failures ?? 0) + 1;
+    const delay = Math.min(
+      this.reconnectMaxMs,
+      this.reconnectMinMs * 2 ** Math.min(failures - 1, 10),
+    );
+    this.dialFailures += 1;
+    this.peerBackoff.set(key, { failures, nextAt: Date.now() + delay });
+    this.log.debug("peer dial failed; backing off", { peer: key, failures, retryInMs: delay });
   }
 
   private isConnected(key: string): boolean {
     for (const peer of this.connections) {
-      if (peer.handshakeDone && `${peer.host}:${peer.port}` === key) return true;
+      if (peer.handshakeDone && (peer.dialKey === key || `${peer.host}:${peer.port}` === key)) return true;
     }
     return false;
   }
 
   private reconnectSeeds(): void {
-    for (const seed of this.config.p2p.peers) this.dial(seed);
+    for (const seed of this.config.p2p.peers) this.dial(seed, true);
   }
 
   private createPeer(socket: Socket, host: string, port: number, direction: "in" | "out"): Peer {
@@ -324,6 +399,7 @@ export class P2P {
       host,
       port,
       direction,
+      ...(direction === "out" ? { dialKey: `${host}:${port}` } : {}),
       height: 0,
       work: 0n,
       connectedAt: Date.now(),
@@ -362,6 +438,14 @@ export class P2P {
 
   private drop(peer: Peer): void {
     this.connections.delete(peer);
+    if (peer.direction === "out" && !peer.handshakeDone && !peer.dialFailed) {
+      peer.dialFailed = true;
+      this.recordDialFailure(peer.dialKey ?? `${peer.host}:${peer.port}`);
+    }
+    if (peer.handshakeDone) {
+      this.disconnects += 1;
+      if (peer.dialKey) this.peerBackoff.delete(peer.dialKey);
+    }
     if (peer.nodeId && this.byNodeId.get(peer.nodeId) === peer) {
       this.byNodeId.delete(peer.nodeId);
       this.log.info("peer disconnected", { id: peer.nodeId, host: peer.host });
@@ -523,6 +607,8 @@ export class P2P {
     peer.work = typeof hello.work === "string" ? safeBigInt(hello.work) : 0n;
     peer.port = typeof hello.listenPort === "number" && hello.listenPort > 0 ? hello.listenPort : peer.port;
     peer.handshakeDone = true;
+    this.connects += 1;
+    if (peer.dialKey) this.peerBackoff.delete(peer.dialKey);
     this.byNodeId.set(peer.nodeId, peer);
     if (peer.handshakeTimer) clearTimeout(peer.handshakeTimer);
     peer.handshakeTimer = null;

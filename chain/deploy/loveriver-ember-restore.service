@@ -1,5 +1,5 @@
 [Unit]
-Description=Loveriver Ember restore check
+Description=Loveriver Ember restore and follower sync drill
 Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
 After=network-online.target
 Wants=network-online.target
@@ -9,10 +9,15 @@ Type=oneshot
 User=loveriver-ember
 Group=loveriver-ember
 WorkingDirectory=/opt/loveriver-ember/chain
-ExecStart=/opt/loveriver-ember/chain/scripts/chain-restore.sh --chain ember --latest --verify-only
+# Restores the newest backup into a temporary directory, starts a temporary
+# follower, and proves it reaches the seed tip with matching hashes and balances.
+EnvironmentFile=-/etc/default/loveriver-monitor
+EnvironmentFile=-/etc/default/loveriver-ember-restore
+ExecStart=/usr/bin/node /opt/loveriver-ember/chain/scripts/recovery-drill.mjs --chain ember
 TimeoutStartSec=10min
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+ReadWritePaths=/var/lib/loveriver-ember

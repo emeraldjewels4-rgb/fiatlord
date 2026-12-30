@@ -6,6 +6,9 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# CHAIN_BACKUP_PASSPHRASE and CHAIN_OFFSITE_BACKUP_DIR can be set here (root-owned, 0600).
+EnvironmentFile=-/etc/default/loveriver-backup
+EnvironmentFile=-/etc/default/loveriver-ember-backup
 User=loveriver-ember
 Group=loveriver-ember
 WorkingDirectory=/opt/loveriver-ember/chain
@@ -17,4 +20,4 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/backups/loveriver-ember
+ReadWritePaths=/var/backups/loveriver-ember -/mnt/loveriver-offsite

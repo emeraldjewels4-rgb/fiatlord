@@ -1,5 +1,5 @@
 [Unit]
-Description=Run the Loveriver Ember restore check once a week
+Description=Run the Loveriver Ember restore and sync drill once a week
 Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
 
 [Timer]

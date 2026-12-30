@@ -139,7 +139,49 @@ process.
   in the config). Denied addresses are never dialled, and denied node ids are
   dropped during the handshake. Node ids are self-claimed, so an IP entry is
   the stronger ban.
+- Each peer is dialled and retried independently. Failed dials back off from
+  15 seconds up to 5 minutes; a successful handshake resets that peer's backoff.
+  `GET /api/peers` lists connected peers, and the follower monitor reports
+  peer churn when `/api/peers` changes between checks.
 - Check connections with `GET /api/peers` and peer count in `GET /api/status`.
+
+## Follower stability and recovery
+
+Ember and Tide followers have scheduled monitor, self-heal, encrypted backup and
+weekly restore drill units. Full operator steps, unit install commands and
+escalation rules are in [`RECOVERY.md`](RECOVERY.md). Quick checks:
+
+```bash
+# Health, sync lag, peers, restarts, peer churn, backup age and disk:
+bash /opt/loveriver-ember/chain/scripts/follower-status.sh --chain ember
+
+# Preview the self-heal watchdog without restarting anything:
+node /opt/loveriver-ember/chain/scripts/follower-heal.mjs --chain ember --dry-run
+
+# Restore the newest verified backup with one command (keeps the old data dir
+# as follower.pre-restore-<stamp> and rolls back if the follower does not start):
+sudo bash /opt/loveriver-ember/chain/scripts/follower-recover.sh --chain ember --latest
+
+# Run the restore-and-sync drill now:
+node /opt/loveriver-ember/chain/scripts/recovery-drill.mjs --chain ember
+```
+
+The heal watchdog restarts a down, peerless or badly lagging follower with
+exponential backoff, then stops after repeated failures and writes
+`/var/lib/loveriver-<chain>/HEAL_STOPPED` instead of crash-looping. The weekly
+restore timer now runs `recovery-drill.mjs`: it restores the newest backup into
+a temporary directory, syncs a temporary follower to the seed and compares the
+head hash, total work, supply, account count and top balances. It never touches
+live data. For encrypted offsite copies, configure
+`CHAIN_BACKUP_PASSPHRASE` and `CHAIN_OFFSITE_BACKUP_DIR` in the root-only
+`/etc/default/loveriver-<chain>-backup` file as described in `RECOVERY.md`.
+
+Update followers in batches with a pause on bad health or restart jumps:
+
+```bash
+bash chain/deploy/rollout-followers.sh --profile ember \
+  --hosts-file followers.txt --batch-size 1 --pause-seconds 30
+```
 
 ## Fast sync with a snapshot
 
@@ -266,7 +308,7 @@ curl -s -X POST http://127.0.0.1:8546 \
 
 The follower is synced when its height matches the seed within one block time
 (15 seconds, or the configured `genesis.blockTimeMs`) and `peers` is at least 1.
-Alert when the height stops advancing; `chain/scripts/monitor.mjs` checks the
+Alert when the height stops advancing; `chain/scripts/chain-monitor.mjs` checks the
 local node health.
 
 ## Limits

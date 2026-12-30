@@ -1,5 +1,5 @@
 [Unit]
-Description=Loveriver Tide restore check
+Description=Loveriver Tide restore and follower sync drill
 Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
 After=network-online.target
 Wants=network-online.target
@@ -9,10 +9,15 @@ Type=oneshot
 User=loveriver-tide
 Group=loveriver-tide
 WorkingDirectory=/opt/loveriver-tide/chain
-ExecStart=/opt/loveriver-tide/chain/scripts/chain-restore.sh --chain tide --latest --verify-only
+# Restores the newest backup into a temporary directory, starts a temporary
+# follower, and proves it reaches the seed tip with matching hashes and balances.
+EnvironmentFile=-/etc/default/loveriver-monitor
+EnvironmentFile=-/etc/default/loveriver-tide-restore
+ExecStart=/usr/bin/node /opt/loveriver-tide/chain/scripts/recovery-drill.mjs --chain tide
 TimeoutStartSec=10min
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+ReadWritePaths=/var/lib/loveriver-tide

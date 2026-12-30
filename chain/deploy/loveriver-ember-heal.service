@@ -1,0 +1,19 @@
+[Unit]
+Description=Loveriver Ember follower self-heal watchdog
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/loveriver-ember/chain
+# ALERT_WEBHOOK_URL and heal overrides can be set in these root-owned files.
+EnvironmentFile=-/etc/default/loveriver-monitor
+EnvironmentFile=-/etc/default/loveriver-ember-heal
+ExecStart=/usr/bin/node /opt/loveriver-ember/chain/scripts/follower-heal.mjs --chain ember
+TimeoutStartSec=300
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/loveriver-ember

@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the Loveriver Ember follower self-heal watchdog every 2 minutes
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
+
+[Timer]
+OnCalendar=*:0/2
+RandomizedDelaySec=30
+Persistent=true
+Unit=loveriver-ember-heal.service
+
+[Install]
+WantedBy=timers.target

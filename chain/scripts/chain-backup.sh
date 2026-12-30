@@ -10,7 +10,14 @@
 #   --keys-dir DIR          chain key dir (default /etc/loveriver-<chain>)
 #   --fee-wallet-file FILE  native fee-wallet key file (default per chain)
 #   --backup-dir DIR        archive dir (default /var/backups/loveriver-<chain>)
+#   --config FILE           chain config for genesis verification
+#                           (default /opt/loveriver-<chain>/chain/<chain>.config.json)
+#   --offsite-dir DIR       directory or mount for an encrypted offsite copy
+#                           (env CHAIN_OFFSITE_BACKUP_DIR)
 #   --keep N                newest archives kept (default 7, BACKUP_KEEP overrides)
+#
+# Offsite copies are encrypted with backup.mjs using the passphrase in
+# CHAIN_BACKUP_PASSPHRASE. The passphrase is never printed or put in argv.
 #
 # The archive holds:
 #   chain/                              verified snapshot (blocks.jsonl, meta/, manifest.json)
@@ -33,6 +40,9 @@ DATA_DIR=""
 KEYS_DIR=""
 FEE_WALLET_FILE=""
 BACKUP_DIR=""
+CONFIG=""
+OFFSITE_DIR="${CHAIN_OFFSITE_BACKUP_DIR:-}"
+PASSPHRASE="${CHAIN_BACKUP_PASSPHRASE:-}"
 KEEP="${BACKUP_KEEP:-7}"
 
 usage() {
@@ -46,6 +56,8 @@ while [[ $# -gt 0 ]]; do
     --keys-dir) KEYS_DIR="${2:?--keys-dir needs a value}"; shift 2 ;;
     --fee-wallet-file) FEE_WALLET_FILE="${2:?--fee-wallet-file needs a value}"; shift 2 ;;
     --backup-dir) BACKUP_DIR="${2:?--backup-dir needs a value}"; shift 2 ;;
+    --config) CONFIG="${2:?--config needs a value}"; shift 2 ;;
+    --offsite-dir) OFFSITE_DIR="${2:?--offsite-dir needs a value}"; shift 2 ;;
     --keep) KEEP="${2:?--keep needs a value}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown argument $1" >&2; exit 2 ;;
@@ -62,10 +74,19 @@ DATA_DIR="${DATA_DIR:-/var/lib/loveriver-${CHAIN}}"
 KEYS_DIR="${KEYS_DIR:-/etc/loveriver-${CHAIN}}"
 FEE_WALLET_FILE="${FEE_WALLET_FILE:-/var/lib/loveriver-${CHAIN}/fee-wallets/${ASSET}.json}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/loveriver-${CHAIN}}"
+CONFIG="${CONFIG:-/opt/loveriver-${CHAIN}/chain/${CHAIN}.config.json}"
 
 if ! [[ "$KEEP" =~ ^[1-9][0-9]*$ ]]; then
   echo "error: --keep must be a positive integer" >&2
   exit 2
+fi
+if [[ ! -f "$CONFIG" ]]; then
+  echo "error: chain config not found: ${CONFIG} (pass --config to verify genesis)" >&2
+  exit 1
+fi
+if [[ -n "$OFFSITE_DIR" && -z "$PASSPHRASE" ]]; then
+  echo "error: --offsite-dir requires CHAIN_BACKUP_PASSPHRASE for encryption" >&2
+  exit 1
 fi
 if [[ ! -f "${DATA_DIR}/blocks.jsonl" ]]; then
   echo "error: no blocks.jsonl in ${DATA_DIR}" >&2
@@ -84,7 +105,8 @@ done
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/loveriver-${CHAIN}-backup.XXXXXX")"
-cleanup() { rm -rf "$STAGE"; }
+OFF_STAGE=""
+cleanup() { rm -rf "$STAGE"; [[ -z "$OFF_STAGE" ]] || rm -rf "$OFF_STAGE"; }
 trap cleanup EXIT
 
 mkdir -p "$BACKUP_DIR"
@@ -95,7 +117,7 @@ flock 9
 # Verified chain snapshot. snapshot.mjs drops an unfinished trailing block line
 # from a live node, so this is safe while the node runs.
 "$NODE_BIN" "${SCRIPT_DIR}/snapshot.mjs" create "$DATA_DIR" "$STAGE/chain" >/dev/null
-"$NODE_BIN" "${SCRIPT_DIR}/snapshot.mjs" verify "$STAGE/chain" >/dev/null
+"$NODE_BIN" "${SCRIPT_DIR}/snapshot.mjs" verify "$STAGE/chain" --config "$CONFIG" >/dev/null
 
 # Faucet state and audit log, when present.
 for name in faucet-state.json faucet-audit.log; do
@@ -172,10 +194,37 @@ fi
 sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
 chmod 600 "${ARCHIVE}.sha256"
 
+if [[ -n "$OFFSITE_DIR" ]]; then
+  install -d -m 0700 "$OFFSITE_DIR"
+  OFF_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/loveriver-${CHAIN}-offsite.XXXXXX")"
+  ARCHIVE_NAME="$(basename "$ARCHIVE")"
+  install -m 0600 "$ARCHIVE" "${OFF_STAGE}/${ARCHIVE_NAME}"
+  ( cd "$OFF_STAGE" && sha256sum "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256" )
+  chmod 600 "${OFF_STAGE}/${ARCHIVE_NAME}.sha256"
+  ENC_NAME="${ARCHIVE_NAME}.bak"
+  ENC_TARGET="${OFFSITE_DIR}/${ENC_NAME}"
+  ENC_TMP="${ENC_TARGET}.tmp"
+  rm -f -- "$ENC_TMP"
+  if ! printf '%s\n' "$PASSPHRASE" | "$NODE_BIN" "${SCRIPT_DIR}/backup.mjs" create \
+    --source "$OFF_STAGE" --out "$ENC_TMP" --passphrase-stdin >/dev/null; then
+    rm -f -- "$ENC_TMP"
+    echo "error: could not encrypt the offsite backup copy (check CHAIN_BACKUP_PASSPHRASE)" >&2
+    exit 1
+  fi
+  chmod 600 "$ENC_TMP"
+  mv -f -- "$ENC_TMP" "$ENC_TARGET"
+  ( cd "$OFFSITE_DIR" && sha256sum "$ENC_NAME" > "${ENC_NAME}.sha256" )
+  chmod 600 "${ENC_TARGET}.sha256"
+  ( cd "$OFFSITE_DIR" && sha256sum -c "${ENC_NAME}.sha256" >/dev/null )
+fi
+
 HEIGHT="$("$NODE_BIN" -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(m.height));' "$STAGE/chain/manifest.json")"
 echo "backup written ${ARCHIVE}"
 echo "chain ${CHAIN_ID} height ${HEIGHT} keys 4 (own chain only)"
 echo "size $(wc -c < "$ARCHIVE") bytes (mode 0600)"
+if [[ -n "$OFFSITE_DIR" ]]; then
+  echo "offsite encrypted backup written ${OFFSITE_DIR}/$(basename "$ARCHIVE").bak"
+fi
 
 mapfile -t ARCHIVES < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name "loveriver-${CHAIN}-backup-*.tar.gz" -printf '%f\n' | sort -r)
 if (( ${#ARCHIVES[@]} > KEEP )); then
@@ -183,4 +232,14 @@ if (( ${#ARCHIVES[@]} > KEEP )); then
     rm -f -- "${BACKUP_DIR}/${old}" "${BACKUP_DIR}/${old}.sha256"
     echo "removed old backup ${old}"
   done
+fi
+
+if [[ -n "$OFFSITE_DIR" ]]; then
+  mapfile -t OFF_ARCHIVES < <(find "$OFFSITE_DIR" -maxdepth 1 -type f -name "loveriver-${CHAIN}-backup-*.tar.gz.bak" -printf '%f\n' | sort -r)
+  if (( ${#OFF_ARCHIVES[@]} > KEEP )); then
+    for old in "${OFF_ARCHIVES[@]:KEEP}"; do
+      rm -f -- "${OFFSITE_DIR}/${old}" "${OFFSITE_DIR}/${old}.sha256"
+      echo "removed old offsite backup ${old}"
+    done
+  fi
 fi

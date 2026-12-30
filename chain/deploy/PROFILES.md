@@ -78,3 +78,10 @@ timestamp `1798531200000` (2026-12-29T08:00:00Z), difficulty `1000`, Ember hash
 `00363c77…` and Tide hash `0028fa61…`. A different config fails the check as
 drift. Override `EXPECTED_GENESIS`, `EXPECTED_TIMESTAMP` or
 `EXPECTED_DIFFICULTY` only for a deliberate new-genesis check.
+
+## Follower recovery units
+
+Ember and Tide ship monitor, self-heal, encrypted backup and weekly restore
+drill units. See [`RECOVERY.md`](RECOVERY.md) for install commands, the
+one-command `follower-recover.sh` restore, the `recovery-drill.mjs` check and
+the batched `rollout-followers.sh` procedure.
