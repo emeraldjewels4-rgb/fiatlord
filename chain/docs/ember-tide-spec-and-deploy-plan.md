@@ -132,7 +132,7 @@ Platform trading rules stay in their own specs. Do not add a market or price fee
 
 ## 4. Config examples
 
-The values below are the target shape. Addresses, timestamp, difficulty, and keys are fixed during launch prep.
+The values below match the live Ember config. Addresses, timestamp, difficulty, genesis hash, and allocations are fixed at launch and must not change on the running chain.
 
 ### 4.1 Ember
 
@@ -148,8 +148,8 @@ The values below are the target shape. Addresses, timestamp, difficulty, and key
   },
   "dataDir": "./data",
   "genesis": {
-    "timestamp": 0,
-    "difficulty": 0,
+    "timestamp": 1798531200000,
+    "difficulty": 1000,
     "blockReward": "100000000",
     "blockTimeMs": 15000,
     "retargetInterval": 20,
@@ -157,8 +157,8 @@ The values below are the target shape. Addresses, timestamp, difficulty, and key
     "halvingInterval": 10000000,
     "maxSupply": "2100000000000000",
     "allocations": [
-      { "address": "<EMBER_TREASURY_ADDRESS>", "amount": "95000000000000" },
-      { "address": "<EMBER_DEPLOYMENT_ADDRESS>", "amount": "5000000000000" }
+      { "address": "flVTUfSW7t4BzAb2kWx4urxY3ocQwRzXZRqT", "amount": "95000000000000" },
+      { "address": "flVK4JNzxLvfafXHapYztvPDUHEaggMmnxcb", "amount": "5000000000000" }
     ]
   },
   "p2p": { "host": "0.0.0.0", "port": 20110 },
@@ -175,8 +175,8 @@ The values below are the target shape. Addresses, timestamp, difficulty, and key
   "fees": {
     "enabled": true,
     "dir": "./fee-wallets",
-    "wallets": { "embr": "<EMBER_FEE_WALLET_ADDRESS>" },
-    "burnAddresses": { "embr": "<EMBER_BURN_ADDRESS>" }
+    "wallets": { "embr": "flVFBxvAVxrn3z8iU9jAQ8FBFQB6TrpXZeej" },
+    "burnAddresses": { "embr": "flVW9zQFQr241iiRRHFLxzrJr5nwfGr1deJz" }
   },
   "fiat": {
     "enabled": false,
@@ -190,7 +190,7 @@ The values below are the target shape. Addresses, timestamp, difficulty, and key
 
 Notes:
 
-- Replace the zero timestamp and difficulty during launch prep. Never change them after genesis is published.
+- These are the live Ember genesis values (timestamp `1798531200000`, difficulty `1000`, hash `00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c`). Never change them on the running chain.
 - `fees.wallets.embr` and `fees.burnAddresses.embr` are public addresses only.
 - The fee-wallet private key is not in this file.
 - EVM values are reserved only. Leave `evm.enabled` false.
@@ -203,13 +203,15 @@ Use the same structure in `chain/tide.config.json`, with these changes:
 
 - `chainId`: `loveriver-tide-1`
 - Native coin: `Tide`, symbol `TIDE`, 8 decimals.
+- Genesis timestamp: `1798531200000`; difficulty: `1000`; hash: `0028fa617ee3a06c2bcbbef43263a417a275b1f0637181ead02eeddb4a50b271`.
+- Genesis allocations: `flVQF3Ff2L7QSvqswQRVKtNZgM92uKmNQ95j` (950,000 TIDE) and `flVT7tB9buyypd9y1cWbX76T2yJ2nXo4u62E` (50,000 TIDE).
 - P2P port: 20120
 - API port: 8565
 - Reserved EVM port: 8566
 - EVM numeric chain ID: 7714
-- Fee key: `fees.wallets.tide`
-- Burn key: `fees.burnAddresses.tide`
-- Its own timestamp, difficulty, treasury address, deployment address, fee wallet, and burn address.
+- Fee key: `fees.wallets.tide` (`flVE3mtXDQtChgYydEyGyhLYbQ3eaj84ghnG`)
+- Burn key: `fees.burnAddresses.tide` (`flVJE1Pb8BJVbHbs9oYjw7DaLHJRbjNQB6rK`)
+- Maximum supply: 21,000,000 TIDE; genesis allocation: 1,000,000 TIDE; mining allocation: 20,000,000 TIDE.
 
 Do not copy Ember addresses or keys into Tide.
 
