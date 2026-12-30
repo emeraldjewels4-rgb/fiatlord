@@ -11,6 +11,10 @@ import { silentLogger } from "../src/log.ts";
 const REPO_ROOT = join(import.meta.dirname, "..", "..");
 const CONFIG_PATH = join(REPO_ROOT, "chain", "chain.config.json");
 const ZERO_HASH = "0".repeat(64);
+// seed-preflight.sh also pins the live Ember genesis. The local Ember draft
+// config has a different genesis, so this hash is not the shipped config's
+// genesis hash. deploy-profiles.test.ts checks that the Ember pin is enforced.
+const LIVE_EMBER_GENESIS_HASH = "00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c";
 // The fused stack bundle leaves out files such as .github/workflows. When the
 // bundle check sets this root, pinned files missing from the bundle are read
 // from that checkout instead.
@@ -84,7 +88,7 @@ test("shipped chain config has no duplicate fee wallet or burn-address keys", ()
 test("deploy files pin the shipped config SHA-256 and genesis hash", async (t) => {
   const configSha = createHash("sha256").update(readFileSync(CONFIG_PATH)).digest("hex");
   const genesisHash = await shippedGenesisHash();
-  const allowed = new Set([configSha, genesisHash]);
+  const allowed = new Set([configSha, genesisHash, LIVE_EMBER_GENESIS_HASH]);
   const skipped: string[] = [];
 
   for (const { path, needs } of PINNED) {
