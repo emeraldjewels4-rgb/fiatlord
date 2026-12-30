@@ -1,7 +1,7 @@
 # Custodian inquiry and onboarding pack: NIGHTOWL, EMBR and TIDE
 
-**Status:** draft for owner approval. Do not send until the owner completes the
-legal-entity fields in section 6 and approves the send.
+**Status:** sent on 2026-12-30 after owner approval. Section 6 records the
+approved details, the official recipient addresses and the Gmail message IDs.
 
 This file covers all three native Loveriver coins:
 
@@ -15,7 +15,9 @@ or **Hex Trust** as the fallback. **BitGo Mint** can be asked for a quote, but
 its custom-chain work is not the first choice.
 
 This is an inquiry and preparation pack. No custodian has agreed to support any
-Loveriver chain. No bridge, wrapped token, listing or market exists today.
+Loveriver chain. No trustless bridge, wrapped token, listing or market exists
+today. The inquiry asks one custodian to hold the native reserve for all three
+coins, with a separate reserve account, contract and ledger for each coin.
 
 ## 1. Live asset and chain facts
 
@@ -41,7 +43,7 @@ truth.
 | Address format | `fl...`; EVM form uses the same 20-byte body | `fl...` | `fl...` |
 | Explorer | https://loveriver.93-127-143-110.sslip.io/explorer/ | https://loveriver.93-127-143-110.sslip.io/ember/ | https://loveriver.93-127-143-110.sslip.io/tide/ |
 | Status API | https://loveriver.93-127-143-110.sslip.io/api/status | https://loveriver.93-127-143-110.sslip.io/ember/api/status | https://loveriver.93-127-143-110.sslip.io/tide/api/status |
-| Live supply at check | About 99,989,999,920,880 NIGHTOWL | About 1,003,967 EMBR | About 1,004,057 TIDE |
+| Live supply at check | About 99,989,999,921,183 NIGHTOWL | About 1,004,290 EMBR | About 1,004,358 TIDE |
 | Public P2P seed | `93.127.143.110:20100` | `93.127.143.110:20110` | `93.127.143.110:20120` |
 | Node API port on loopback | 8545 | 8555 | 8565 |
 
@@ -63,8 +65,8 @@ live chains and the repo configs.
   native NIGHTOWL and must not be described as wrapped NIGHTOWL.
 - The existing `AssetToken` build and `contracts/launch-quickswap.cjs` are not
   bridge tokens. The wrapped tokens must be new contracts, audited separately.
-- There is no wNIGHTOWL, wEMBR or wTIDE token yet. No bridge exists for any
-  Loveriver chain.
+- There is no wNIGHTOWL, wEMBR or wTIDE token yet. No wrapped token or
+  trustless bridge exists for any Loveriver chain.
 
 ## 2. What we are asking custodians to support
 
@@ -77,19 +79,19 @@ live chains and the repo configs.
 Conversion rule for each asset: **1 wrapped coin = 1 native coin** in whole
 coins. In base units, `1e18` wrapped units equal `1e8` native units.
 
-Ask the custodian to onboard one asset first, then the next. We are open to the
-order the custodian prefers. We propose NIGHTOWL first because it has the
-longest live history, then EMBR, then TIDE. Each asset needs its own reserve
-account, mint/burn ledger, wrapped token contract, audits, and public
-reconciliation report. A yes for one asset does not cover another.
+Ask one custodian to onboard all three native coins. We are open to the order
+the custodian prefers. We propose NIGHTOWL first because it has the longest live
+history, then EMBR, then TIDE. Each coin needs its own reserve account,
+mint/burn ledger, wrapped token contract, audits, and public reconciliation
+report. A yes for one coin does not cover another.
 
 ### Proposed control model
 
 - The custodian holds native NIGHTOWL, EMBR or TIDE 1:1 in segregated custody.
-- A separate bridge operator may mint and burn the matching wrapped ERC-20.
+- A separate wrapping operator may mint and burn the matching wrapped ERC-20.
 - No public mint. No hidden owner mint. No mint without matching native reserve.
 - Admin controls use a named multisig, for example a 5-of-9 Safe{Wallet}, with
-  a timelock. The bridge operator role is separate from the admin multisig.
+  a timelock. The wrapping operator role is separate from the admin multisig.
 - Daily reserve check: wrapped supply equals native custody minus pending
   redemptions. Publish the ledger and periodic independent attestations.
 - Per-transaction and daily limits start small and rise after live
@@ -125,7 +127,7 @@ reconciliation report. A yes for one asset does not cover another.
 - Fixed genesis hashes, chain IDs, supply rules, fee rules and launch records.
 - Node source, CLI wallet, RPC API, backup and restore jobs, and monitoring.
 - Disclosure that the chains are experimental and unaudited.
-- Bridge and listing plans for NIGHTOWL and for EMBR/TIDE.
+- Custodial wrapped-token and listing plans for NIGHTOWL and for EMBR/TIDE.
 - Custodial wrapped-token design and reserve/reconciliation model.
 
 ### What is still missing before a custodian can accept
@@ -158,7 +160,7 @@ and which ones must close before onboarding, is the purpose of this inquiry.
 
 ### Inquiry A: Wrapped.com and Tokensoft with Anchorage Digital
 
-**To:** Wrapped.com / Tokensoft business development and Anchorage Digital
+**To:** Wrapped.com / Tokensoft business development `<sales@wrapped.com>` and Anchorage Digital `<contact@anchorage.com>`
 **Subject:** Custody and wrapping inquiry: native NIGHTOWL, EMBR and TIDE on Loveriver chains
 
 Hello Tokensoft and Wrapped.com team,
@@ -183,7 +185,8 @@ Shared facts:
   ERC-20 on Polygon, Base, Arbitrum One and Ethereum, 1:1 backed in whole coins.
 - A separate fixed-supply ERC-20 NIGHTOWL exists. It is not native NIGHTOWL and
   is not the proposed wrapped token.
-- No bridge exists today, and no custodian has agreed to support Loveriver.
+- No wrapped token or trustless bridge exists today, and no custodian has
+  agreed to support Loveriver.
 
 Questions:
 1. Do you still onboard new wrapped layer-1 assets?
@@ -201,16 +204,17 @@ acceptance. A short written list of blockers would help us decide whether to
 continue.
 
 Regards,
-emeraldjewels4-rgb
-Project owner
+Aaron Gaughan
+Individual project owner (no company registration)
+Jurisdiction and address: Tasmania, Australia; 4 Drew Street, East Devonport, Tasmania, Australia
+Beneficial owner: Aaron Gaughan
+Website: none yet
 Reply address: emeraldjewels4@gmail.com
-Legal entity: [TO COMPLETE BEFORE SENDING]
-Registered jurisdiction and address: [TO COMPLETE BEFORE SENDING]
-Website: [TO COMPLETE BEFORE SENDING]
 Project: https://github.com/emeraldjewels4-rgb/fiatlord
 
 ### Inquiry B: Hex Trust
 
+**To:** Hex Trust `<clients@hextrust.com>`
 **Subject:** Native NIGHTOWL, EMBR and TIDE custody and canonical wrapping inquiry
 
 Hello Hex Trust team,
@@ -233,7 +237,8 @@ Shared facts:
 - Plain native transfers only. EVM contract calls are off.
 - Proposed wrapped tokens are separate 18-decimal ERC-20s, each backed 1:1 by
   its native coin in custody.
-- No bridge exists today, and no custodian has agreed to support Loveriver.
+- No wrapped token or trustless bridge exists today, and no custodian has
+  agreed to support Loveriver.
 
 Questions:
 1. Can Hex Trust add Loveriver Entangle, Loveriver Ember and Loveriver Tide and
@@ -253,16 +258,17 @@ acceptance. A short written list of blockers would help us decide whether to
 continue.
 
 Regards,
-emeraldjewels4-rgb
-Project owner
+Aaron Gaughan
+Individual project owner (no company registration)
+Jurisdiction and address: Tasmania, Australia; 4 Drew Street, East Devonport, Tasmania, Australia
+Beneficial owner: Aaron Gaughan
+Website: none yet
 Reply address: emeraldjewels4@gmail.com
-Legal entity: [TO COMPLETE BEFORE SENDING]
-Registered jurisdiction and address: [TO COMPLETE BEFORE SENDING]
-Website: [TO COMPLETE BEFORE SENDING]
 Project: https://github.com/emeraldjewels4-rgb/fiatlord
 
 ### Inquiry C: BitGo Mint quote (optional)
 
+**To:** BitGo `<support@bitgo.com>`
 **Subject:** BitGo Mint quote for native NIGHTOWL, EMBR and TIDE on Loveriver chains
 
 Hello BitGo team,
@@ -290,38 +296,61 @@ This is a request for a quote only. We are also asking other custodians and are
 not assuming acceptance.
 
 Regards,
-emeraldjewels4-rgb
-Project owner
+Aaron Gaughan
+Individual project owner (no company registration)
+Jurisdiction and address: Tasmania, Australia; 4 Drew Street, East Devonport, Tasmania, Australia
+Beneficial owner: Aaron Gaughan
+Website: none yet
 Reply address: emeraldjewels4@gmail.com
-Legal entity: [TO COMPLETE BEFORE SENDING]
-Registered jurisdiction and address: [TO COMPLETE BEFORE SENDING]
-Website: [TO COMPLETE BEFORE SENDING]
 Project: https://github.com/emeraldjewels4-rgb/fiatlord
 
-## 6. Required before sending
+## 6. Approved details and send record
 
-Only the project owner can complete these items. Do not invent them.
+The project owner approved these details before sending. Do not add legal-entity
+details beyond them.
 
-- [ ] Legal entity name and registration number
-- [ ] Registered jurisdiction and address
-- [ ] Website and official domain email
-- [ ] Beneficial owners and ownership chart
-- [ ] Approved contact name, role and reply address
-- [ ] Decision on which asset to ask for first
-- [ ] Confirmation that the live facts in section 1 are current
-- [ ] Owner approval to send
+- [x] Legal entity: no company registration; Aaron Gaughan is an individual
+  project owner.
+- [x] Registered jurisdiction and address: Tasmania, Australia; 4 Drew Street,
+  East Devonport, Tasmania, Australia.
+- [x] Website and official domain email: website none yet; no domain email.
+  The reply address is emeraldjewels4@gmail.com.
+- [x] Beneficial owner: Aaron Gaughan. There is no company ownership chart.
+- [x] Approved contact name, role and reply address: Aaron Gaughan, individual
+  project owner, emeraldjewels4@gmail.com.
+- [x] Asset request: ask one custodian for all three native coins. Proposed
+  order is NIGHTOWL first, then EMBR, then TIDE; the custodian may choose a
+  different order.
+- [x] Live facts in section 1 confirmed current on 2026-12-30.
+- [x] Owner approval to send given. All three emails were sent on 2026-12-30
+  from emeraldjewels4@gmail.com; Gmail shows each message in `SENT`.
+
+### Sent emails
+
+Timestamps are UTC. The message IDs are Gmail message IDs, not the RFC
+Message-Id header.
+
+| Inquiry | Official recipients | Sent (UTC) | Gmail message ID |
+| --- | --- | --- | --- |
+| Wrapped.com / Tokensoft and Anchorage Digital | `sales@wrapped.com`, `contact@anchorage.com` | 2026-12-30 09:20:50 | `1a2c64094c84cc52` |
+| Hex Trust | `clients@hextrust.com` | 2026-12-30 09:20:51 | `1a2c6409444efa0d` |
+| BitGo Mint quote | `support@bitgo.com` | 2026-12-30 09:20:51 | `1a2c6409524be396` |
 
 ## 7. Contacts
 
-- Project contact: emeraldjewels4-rgb, project owner
+- Project contact: Aaron Gaughan, individual project owner
 - Reply address: emeraldjewels4@gmail.com
-- Legal contact: emeraldjewels4-rgb, emeraldjewels4@gmail.com
+- Jurisdiction and address: Tasmania, Australia; 4 Drew Street, East Devonport,
+  Tasmania, Australia
+- Beneficial owner: Aaron Gaughan
+- Legal contact: Aaron Gaughan, emeraldjewels4@gmail.com
+- Website: none yet
 - Project: https://github.com/emeraldjewels4-rgb/fiatlord
 
 ## Sources
 
-- NIGHTOWL bridge plan: [`bridge-and-listing-plan.md`](bridge-and-listing-plan.md)
-- Ember and Tide bridge plan: [`ember-tide-bridge-and-listing-plan.md`](ember-tide-bridge-and-listing-plan.md)
+- NIGHTOWL wrapped-token plan: [`bridge-and-listing-plan.md`](bridge-and-listing-plan.md)
+- Ember and Tide wrapped-token plan: [`ember-tide-bridge-and-listing-plan.md`](ember-tide-bridge-and-listing-plan.md)
 - Live launch record: [`../records/ember-tide-launch-20261229.md`](../records/ember-tide-launch-20261229.md)
 - Ember and Tide launch spec: [`ember-tide-launch-spec.md`](ember-tide-launch-spec.md)
 - Wrapped.com model: <https://tokensoft.gitbook.io/wrapped-com>
