@@ -18,6 +18,9 @@ It does not change the live Loveriver Entangle chain.
 | Native coin | Ember (`EMBR`), 8 decimals |
 | Maximum supply | 21,000,000 EMBR |
 | Genesis allocation | 1,000,000 EMBR: 950,000 treasury, 50,000 deployment |
+| Genesis timestamp | `1798531200000` (2026-12-29T08:00:00Z) |
+| Genesis difficulty | `1000` |
+| Genesis hash | `00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c` |
 | Mining rewards | 20,000,000 EMBR from block rewards |
 | Block time | 15 seconds |
 | Difficulty retarget | Every 20 blocks, minimum 1,000 |
@@ -42,13 +45,13 @@ It does not change the live Loveriver Entangle chain.
 Block 1 uses block version 2 with the Ember fee-policy hash. Version 3 and EVM
 transfers stay disabled.
 
-Use new Ember treasury, deployment, fee, burn, and miner addresses. Do not reuse
-Entangle keys or addresses. Fix the timestamp and difficulty before genesis.
+Ember uses its own live treasury, deployment, fee, burn, and miner addresses.
+Do not reuse Entangle keys or addresses. The live genesis timestamp, difficulty,
+allocations, and hash are fixed in `chain/ember.config.json`; never change them
+on the running chain.
 
-Before launch, fill the public addresses in `chain/ember.config.json`, run the
-chain tests, and record the Ember genesis hash. Keep private keys off git and out
-of logs. Rehearse the fee burn on a test copy; do not run a public burn outside
-the monthly window.
+Keep private keys off git and out of logs. Rehearse the fee burn on a test copy;
+do not run a public burn outside the monthly window.
 
 ## Launch stages
 
@@ -87,6 +90,15 @@ Reuse the same node and profile code. Do not fork the node or copy Ember values.
 | --- | --- |
 | Chain ID | `loveriver-tide-1` |
 | Native coin | Tide (`TIDE`), 8 decimals |
+| Maximum supply | 21,000,000 TIDE |
+| Genesis allocation | 1,000,000 TIDE: 950,000 treasury, 50,000 deployment |
+| Mining rewards | 20,000,000 TIDE from block rewards |
+| Genesis timestamp | `1798531200000` (2026-12-29T08:00:00Z) |
+| Genesis difficulty | `1000` |
+| Genesis hash | `0028fa617ee3a06c2bcbbef43263a417a275b1f0637181ead02eeddb4a50b271` |
+| Block time | 15 seconds |
+| Block reward | 1 TIDE; halves every 10,000,000 blocks |
+| Transfer fee | Minimum 0.66 TIDE from block 1, paid to the Tide fee wallet |
 | P2P port | 20120 |
 | API port | 8565, loopback only |
 | EVM chain ID | 7714, reserved only; EVM stays off |
@@ -101,10 +113,9 @@ Reuse the same node and profile code. Do not fork the node or copy Ember values.
 | Burn key | `fees.burnAddresses.tide` |
 | Redis prefix | `loveriver:ratelimit:tide` |
 
-Tide uses its own treasury, deployment, fee, burn, and miner addresses,
-timestamp, difficulty, genesis hash, and fee-burn directory. The Tide burn job
-must not read Ember keys. Repeat the Ember launch checks, then open TCP 20120
-and publish `/tide/`.
+Tide uses its own live treasury, deployment, fee, burn, and miner addresses and
+its own fee-burn directory. The Tide burn job must not read Ember keys. Keep
+TCP 20120 open for peers and publish `/tide/` through TLS.
 
 Enabling EVM, adding bridges or listings, adding a genesis coin, or changing a
 fee or consensus rule needs a separate spec and approval. Never change a live
