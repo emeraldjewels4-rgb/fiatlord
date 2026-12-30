@@ -563,7 +563,7 @@ test("Ember and Tide configs match their profiles and Compose config mounts exis
     profileFeeWallets.add(feeWallet);
 
     const service = composeServiceBlock(compose, `${key}-node`);
-    const mount = service.match(/-\s+(\.\.[\w.-]+):(\/app\/[\w.-]+\.config\.json):ro/);
+    const mount = service.match(/-\s+(\.\.\/[\w.-]+):(\/app\/[\w.-]+\.config\.json):ro/);
     assert.ok(mount, `${key}-node must mount a profile config`);
     assert.equal(mount[2], `/app/${key}.config.json`, `${key} Compose config target`);
     const mountPath = resolve(DEPLOY_DIR, mount[1]!);
