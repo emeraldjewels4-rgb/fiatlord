@@ -87,6 +87,7 @@ function renderProfile(profile) {
     CHAIN_MINER_KEY: profile.minerKey,
     CHAIN_FEES_DIR: profile.feeDir,
     CHAIN_RATE_LIMIT_REDIS_PREFIX: profile.redisPrefix,
+    CHAIN_FIAT_ENABLED: "1",
   };
 
   return {

@@ -547,7 +547,8 @@ CHAIN_MINER_KEY=${CONF_DIR}/miner.json
 CHAIN_LOG_LEVEL=info
 CHAIN_FEES_DIR=${FEE_DIR}
 CHAIN_FEE_BURN_EVM_RPC=https://robinhood-mainnet.gateway.tatum.io
-CHAIN_FIAT_ENABLED=0
+# Keep the AUD reference quote endpoint enabled for Ember and Tide.
+CHAIN_FIAT_ENABLED=1
 CHAIN_EVM_RPC_ENABLED=0
 CHAIN_EVM_RPC_HOST=127.0.0.1
 CHAIN_EVM_RPC_PORT=${PROFILE_EVM_PORT}
