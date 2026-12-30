@@ -7,9 +7,10 @@
 # selected profile for its chain ID, ports, config path, data path and unit
 # names from deploy/profile-render.mjs. The default preflight checks the
 # checkout, profile files, genesis config, dependencies, keys, listeners and
-# firewall visibility. It never checks a running node. For Ember it also checks
-# the fee-wallet key against the config, the pinned genesis values and hash,
-# EVM disabled, and all three profile ports (p2p, API, reserved EVM).
+# firewall visibility. It never checks a running node. For Ember and Tide it
+# also checks the fee-wallet key against the config, the pinned live genesis
+# values and hash, EVM disabled, and all three profile ports (p2p, API,
+# reserved EVM).
 #
 # Usage:
 #   MINER_KEY=/etc/loveriver-entangle/miner.json bash chain/deploy/seed-preflight.sh
@@ -18,10 +19,10 @@
 #
 # Optional overrides: MINER_KEY, FEE_DIR, ENV_FILE, PROFILE_CONFIG_PATH, and
 # EXPECTED_GENESIS, EXPECTED_TIMESTAMP, EXPECTED_DIFFICULTY.
-# For Ember the default expected genesis is the live chain: timestamp
-# 1798531200000 (2026-12-29T08:00:00Z), difficulty 1000, hash 00363c77….
-# The check verifies config and genesis rules, keys, env file and free ports
-# 20110, 8555 and 8556 without starting the chain.
+# For Ember and Tide the default expected genesis is the live chain: timestamp
+# 1798531200000 (2026-12-29T08:00:00Z), difficulty 1000, Ember hash 00363c77…
+# and Tide hash 0028fa61…. The check verifies config and genesis rules, keys,
+# env file and free profile ports without starting the chain.
 #
 # Run the default preflight before start. Run --post-start only after the node
 # from this checkout is running. The API and mining checks run only in that mode.
@@ -101,7 +102,17 @@ elif [[ "$PROFILE" == "ember" ]]; then
   EXPECTED_GENESIS="${EXPECTED_GENESIS:-00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c}"
   EXPECTED_TIMESTAMP="${EXPECTED_TIMESTAMP:-1798531200000}"
   EXPECTED_DIFFICULTY="${EXPECTED_DIFFICULTY:-1000}"
+elif [[ "$PROFILE" == "tide" ]]; then
+  EXPECTED_GENESIS="${EXPECTED_GENESIS:-0028fa617ee3a06c2bcbbef43263a417a275b1f0637181ead02eeddb4a50b271}"
+  EXPECTED_TIMESTAMP="${EXPECTED_TIMESTAMP:-1798531200000}"
+  EXPECTED_DIFFICULTY="${EXPECTED_DIFFICULTY:-1000}"
 fi
+
+case "$PROFILE" in
+  ember) PROFILE_DISPLAY_NAME="Ember"; PROFILE_NATIVE_KEY="embr" ;;
+  tide) PROFILE_DISPLAY_NAME="Tide"; PROFILE_NATIVE_KEY="tide" ;;
+  *) PROFILE_DISPLAY_NAME="$PROFILE"; PROFILE_NATIVE_KEY="${PROFILE_NATIVE_SYMBOL,,}" ;;
+esac
 
 MINER_KEY="${MINER_KEY:-$PROFILE_MINER_KEY}"
 FEE_KEY=""
@@ -176,7 +187,7 @@ if [[ -f "$ENV_FILE" ]]; then
     if [[ -n "$env_rpc" && "$env_rpc" != "$PROFILE_RPC_PORT" ]]; then
       fail "${ENV_FILE} sets CHAIN_RPC_PORT=${env_rpc}, expected ${PROFILE_RPC_PORT}"
     fi
-    if [[ "$PROFILE" == "ember" ]]; then
+    if [[ "$PROFILE" == "ember" || "$PROFILE" == "tide" ]]; then
       [[ -n "$env_config" ]] || fail "${ENV_FILE} does not set CHAIN_CONFIG"
       [[ -n "$env_data" ]] || fail "${ENV_FILE} does not set CHAIN_DATA_DIR"
       [[ -n "$env_p2p" ]] || fail "${ENV_FILE} does not set CHAIN_P2P_PORT"
@@ -187,12 +198,12 @@ if [[ -f "$ENV_FILE" ]]; then
       [[ -n "$env_miner_key" && "$env_miner_key" == "$MINER_KEY" ]] || fail "${ENV_FILE} sets CHAIN_MINER_KEY=${env_miner_key:-unset}, expected ${MINER_KEY}"
       [[ -n "$env_fees_dir" && "$env_fees_dir" == "$FEE_DIR" ]] || fail "${ENV_FILE} sets CHAIN_FEES_DIR=${env_fees_dir:-unset}, expected ${FEE_DIR}"
       if [[ "$env_fees_enabled" == "0" || "$env_fees_enabled" == "false" ]]; then
-        fail "${ENV_FILE} disables CHAIN_FEES_ENABLED; Ember fees must stay on"
+        fail "${ENV_FILE} disables CHAIN_FEES_ENABLED; ${PROFILE_DISPLAY_NAME} fees must stay on"
       fi
-      [[ "$env_evm_enabled" == "0" || "$env_evm_enabled" == "false" ]] || fail "${ENV_FILE} sets CHAIN_EVM_RPC_ENABLED=${env_evm_enabled:-unset}; EVM must stay off for Ember"
+      [[ "$env_evm_enabled" == "0" || "$env_evm_enabled" == "false" ]] || fail "${ENV_FILE} sets CHAIN_EVM_RPC_ENABLED=${env_evm_enabled:-unset}; EVM must stay off for ${PROFILE_DISPLAY_NAME}"
       [[ "$env_evm_port" == "$PROFILE_EVM_PORT" ]] || fail "${ENV_FILE} sets CHAIN_EVM_RPC_PORT=${env_evm_port:-unset}, expected ${PROFILE_EVM_PORT}"
       [[ "$env_evm_chain" == "$PROFILE_EVM_CHAIN_ID" ]] || fail "${ENV_FILE} sets CHAIN_EVM_CHAIN_ID=${env_evm_chain:-unset}, expected ${PROFILE_EVM_CHAIN_ID}"
-      pass "${ENV_FILE} matches the Ember config, keys, paths, ports and EVM-off settings"
+      pass "${ENV_FILE} matches the ${PROFILE_DISPLAY_NAME} config, keys, paths, ports and EVM-off settings"
     elif [[ -z "$env_data" || -z "$env_p2p" || -z "$env_rpc" ]]; then
       warn "${ENV_FILE} does not set every profile path and port"
     else
@@ -326,7 +337,7 @@ if [[ -n "$GENESIS_JSON" ]]; then
     fail "genesis hash is ${hash}"
   fi
 
-  if [[ "$PROFILE" == "ember" ]]; then
+  if [[ "$PROFILE" == "ember" || "$PROFILE" == "tide" ]]; then
     json_value() {
       node -e '
         const data = JSON.parse(process.argv[1]);
@@ -353,16 +364,16 @@ if [[ -n "$GENESIS_JSON" ]]; then
     mining_miner_key_set="$(json_value miningMinerKeySet)"
     faucet_key_set="$(json_value faucetKeySet)"
     fees_enabled="$(json_value feesEnabled)"
-    fee_wallet_address="$(node -e 'const v = JSON.parse(process.argv[1]); process.stdout.write(v.feeWallets?.embr ?? v.feeWallets?.EMBR ?? "")' "$GENESIS_JSON")"
-    burn_address="$(node -e 'const v = JSON.parse(process.argv[1]); process.stdout.write(v.burnAddresses?.embr ?? v.burnAddresses?.EMBR ?? "")' "$GENESIS_JSON")"
+    fee_wallet_address="$(node -e 'const v = JSON.parse(process.argv[1]); const k = process.argv[2]; process.stdout.write(v.feeWallets?.[k] ?? v.feeWallets?.[k.toUpperCase()] ?? "")' "$GENESIS_JSON" "$PROFILE_NATIVE_KEY")"
+    burn_address="$(node -e 'const v = JSON.parse(process.argv[1]); const k = process.argv[2]; process.stdout.write(v.burnAddresses?.[k] ?? v.burnAddresses?.[k.toUpperCase()] ?? "")' "$GENESIS_JSON" "$PROFILE_NATIVE_KEY")"
 
-    [[ "$native_name" == "Ember" ]] && pass "native coin name is Ember" || fail "native coin name is ${native_name}, expected Ember"
+    [[ "$native_name" == "$PROFILE_DISPLAY_NAME" ]] && pass "native coin name is ${PROFILE_DISPLAY_NAME}" || fail "native coin name is ${native_name}, expected ${PROFILE_DISPLAY_NAME}"
     [[ "$decimals" == "8" ]] && pass "native coin decimals are 8" || fail "native coin decimals are ${decimals}, expected 8"
-    [[ "$max_supply" == "2100000000000000" ]] && pass "max supply is 21,000,000 EMBR" || fail "max supply is ${max_supply}, expected 2100000000000000"
-    [[ "$allocation_total" == "100000000000000" ]] && pass "genesis allocations total 1,000,000 EMBR" || fail "genesis allocations total ${allocation_total}, expected 100000000000000"
-    [[ "$allocation_amounts" == '["5000000000000","95000000000000"]' ]] && pass "genesis allocations are 950,000 and 50,000 EMBR" || fail "genesis allocation amounts are ${allocation_amounts}, expected 95000000000000 and 5000000000000"
-    [[ "$extra_coins" == "0" ]] && pass "no extra genesis coins" || fail "Ember must have no extra genesis coins, found ${extra_coins}"
-    [[ "$(json_value blockReward)" == "100000000" ]] && pass "block reward is 1 EMBR" || fail "block reward is $(json_value blockReward), expected 100000000"
+    [[ "$max_supply" == "2100000000000000" ]] && pass "max supply is 21,000,000 ${PROFILE_NATIVE_SYMBOL}" || fail "max supply is ${max_supply}, expected 2100000000000000"
+    [[ "$allocation_total" == "100000000000000" ]] && pass "genesis allocations total 1,000,000 ${PROFILE_NATIVE_SYMBOL}" || fail "genesis allocations total ${allocation_total}, expected 100000000000000"
+    [[ "$allocation_amounts" == '["5000000000000","95000000000000"]' ]] && pass "genesis allocations are 950,000 and 50,000 ${PROFILE_NATIVE_SYMBOL}" || fail "genesis allocation amounts are ${allocation_amounts}, expected 95000000000000 and 5000000000000"
+    [[ "$extra_coins" == "0" ]] && pass "no extra genesis coins" || fail "${PROFILE_DISPLAY_NAME} must have no extra genesis coins, found ${extra_coins}"
+    [[ "$(json_value blockReward)" == "100000000" ]] && pass "block reward is 1 ${PROFILE_NATIVE_SYMBOL}" || fail "block reward is $(json_value blockReward), expected 100000000"
     [[ "$(json_value blockTimeMs)" == "15000" ]] && pass "block time target is 15 seconds" || fail "block time is $(json_value blockTimeMs), expected 15000 ms"
     [[ "$(json_value retargetInterval)" == "20" ]] && pass "difficulty retarget interval is 20 blocks" || fail "retarget interval is $(json_value retargetInterval), expected 20"
     [[ "$(json_value minDifficulty)" == "1000" ]] && pass "minimum difficulty is 1000" || fail "minimum difficulty is $(json_value minDifficulty), expected 1000"
@@ -370,7 +381,7 @@ if [[ -n "$GENESIS_JSON" ]]; then
     [[ "$local_p2p_host" == "0.0.0.0" ]] && pass "config p2p host is 0.0.0.0" || fail "config p2p host is ${local_p2p_host}, expected 0.0.0.0"
     [[ "$local_rpc_host" == "127.0.0.1" ]] && pass "config API host is loopback 127.0.0.1" || fail "config API host is ${local_rpc_host}, expected 127.0.0.1"
     [[ "$rpc_mine" == "false" ]] && pass "config RPC mining is off" || fail "config rpc.mineEnabled is ${rpc_mine}, expected false"
-    [[ "$evm_enabled" == "false" ]] && pass "config EVM endpoint is off" || fail "config EVM endpoint is enabled; it must stay off for Ember"
+    [[ "$evm_enabled" == "false" ]] && pass "config EVM endpoint is off" || fail "config EVM endpoint is enabled; it must stay off for ${PROFILE_DISPLAY_NAME}"
     [[ "$evm_host" == "127.0.0.1" ]] && pass "config EVM host is loopback 127.0.0.1" || fail "config EVM host is ${evm_host}, expected 127.0.0.1"
     [[ "$evm_port" == "$PROFILE_EVM_PORT" ]] && pass "config EVM port is reserved at ${PROFILE_EVM_PORT}" || fail "config EVM port is ${evm_port}, expected ${PROFILE_EVM_PORT}"
     [[ "$evm_chain" == "$PROFILE_EVM_CHAIN_ID" ]] && pass "config EVM chain id is reserved at ${PROFILE_EVM_CHAIN_ID}" || fail "config EVM chain id is ${evm_chain}, expected ${PROFILE_EVM_CHAIN_ID}"
@@ -379,27 +390,27 @@ if [[ -n "$GENESIS_JSON" ]]; then
     [[ "$faucet_key_set" == "false" ]] && pass "config holds no faucet private key" || fail "config rpc.faucetPrivateKey must be empty"
     [[ "$fees_enabled" == "true" ]] && pass "fees are enabled from block 1" || fail "config fees.enabled is ${fees_enabled}, expected true"
     if [[ "$fee_wallet_address" =~ ^fl[1-9A-HJ-NP-Za-km-z]{28,40}$ ]]; then
-      pass "Ember fee wallet address is ${fee_wallet_address}"
+      pass "${PROFILE_DISPLAY_NAME} fee wallet address is ${fee_wallet_address}"
     else
-      fail "Ember fee wallet address is missing or invalid: ${fee_wallet_address:-unset}"
+      fail "${PROFILE_DISPLAY_NAME} fee wallet address is missing or invalid: ${fee_wallet_address:-unset}"
     fi
     if [[ "$burn_address" =~ ^fl[1-9A-HJ-NP-Za-km-z]{28,40}$ ]]; then
-      pass "Ember burn address is ${burn_address}"
+      pass "${PROFILE_DISPLAY_NAME} burn address is ${burn_address}"
     else
-      fail "Ember burn address is missing or invalid: ${burn_address:-unset}"
+      fail "${PROFILE_DISPLAY_NAME} burn address is missing or invalid: ${burn_address:-unset}"
     fi
     if [[ -n "$fee_wallet_address" && "$fee_wallet_address" == "$burn_address" ]]; then
-      fail "Ember fee wallet and burn address must be different"
+      fail "${PROFILE_DISPLAY_NAME} fee wallet and burn address must be different"
     fi
     if node -e 'const [v, a] = [JSON.parse(process.argv[1]), process.argv[2]]; process.exit(v.allocations.some((x) => x.address === a) ? 1 : 0)' "$GENESIS_JSON" "$fee_wallet_address"; then
-      pass "Ember fee wallet is separate from the genesis allocations"
+      pass "${PROFILE_DISPLAY_NAME} fee wallet is separate from the genesis allocations"
     else
-      fail "Ember fee wallet must not be a genesis allocation address"
+      fail "${PROFILE_DISPLAY_NAME} fee wallet must not be a genesis allocation address"
     fi
     if node -e 'const [v, a] = [JSON.parse(process.argv[1]), process.argv[2]]; process.exit(v.allocations.some((x) => x.address === a) ? 1 : 0)' "$GENESIS_JSON" "$burn_address"; then
-      pass "Ember burn address is separate from the genesis allocations"
+      pass "${PROFILE_DISPLAY_NAME} burn address is separate from the genesis allocations"
     else
-      fail "Ember burn address must not be a genesis allocation address"
+      fail "${PROFILE_DISPLAY_NAME} burn address must not be a genesis allocation address"
     fi
     FEE_WALLET_ADDRESS="$fee_wallet_address"
     BURN_ADDRESS="$burn_address"
@@ -449,10 +460,10 @@ else
   fi
 fi
 
-if [[ "$PROFILE" == "ember" ]]; then
-  section "Ember fee wallet key"
+if [[ "$PROFILE" == "ember" || "$PROFILE" == "tide" ]]; then
+  section "${PROFILE_DISPLAY_NAME} fee wallet key"
   if [[ -z "$FEE_WALLET_ADDRESS" ]]; then
-    fail "cannot check the Ember fee wallet key because the config fee wallet address is invalid"
+    fail "cannot check the ${PROFILE_DISPLAY_NAME} fee wallet key because the config fee wallet address is invalid"
   else
     fee_key=""
     fee_asset_key="${PROFILE_NATIVE_SYMBOL,,}.json"
@@ -489,7 +500,7 @@ if [[ "$PROFILE" == "ember" ]]; then
       if [[ "$MINER_ADDRESS" != "$FEE_WALLET_ADDRESS" && "$MINER_ADDRESS" != "$BURN_ADDRESS" ]]; then
         pass "miner address is separate from the fee wallet and burn address"
       else
-        fail "miner key must be separate from the Ember fee wallet and burn address"
+        fail "miner key must be separate from the ${PROFILE_DISPLAY_NAME} fee wallet and burn address"
       fi
     fi
   fi
