@@ -19,7 +19,7 @@ import { P2P } from "./p2p.ts";
 import type { QuoteMetrics } from "./quote-metrics.ts";
 import type { QuoteService } from "./quote-service.ts";
 import { RpcServer } from "./rpc.ts";
-import { BlockStore } from "./store.ts";
+import { BlockStore, logStoreRepair } from "./store.ts";
 import { resolveMinerKey } from "./wallet.ts";
 
 export interface NodeOptions {
@@ -78,13 +78,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
 
   const log = options.log ?? loggerFor("node");
   const chainLog = log.child("chain");
-  const store = new BlockStore(config.dataDir, (repair) =>
-    chainLog.warn("repaired the block store", {
-      bytes: repair.bytes,
-      duplicateBlocks: repair.duplicateBlocks,
-      tornFinalLine: repair.tornFinalLine,
-    }),
-  );
+  const store = new BlockStore(config.dataDir, (repair) => logStoreRepair(chainLog, repair));
   await store.init();
 
   const chain = await Chain.open(config, { store, log: chainLog });
@@ -121,7 +115,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
   };
 
   // A key is enough to build a miner (so POST /api/mine works); `mining.enabled`
-  // decides if it mines continuously.
+  // decides whether it mines continuously.
   if (miningEnabled || config.mining.minerKey !== null) {
     miner = buildMiner(config.mining.minerKey ?? "");
   }

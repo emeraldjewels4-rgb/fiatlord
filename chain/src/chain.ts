@@ -34,7 +34,7 @@ import { burnAddressFor, configuredFeeWalletFor, feeUnits } from "./fees.ts";
 import { resolveChainProfile } from "./chain-profiles.ts";
 import type { ChainProfile } from "./chain-profiles.ts";
 import { feePolicyForProfile, minimumFeeForProfile, splitStartHeight } from "./fee-policy.ts";
-import { BlockStore } from "./store.ts";
+import { BlockStore, logStoreRepair } from "./store.ts";
 import { txHash } from "./tx.ts";
 import type { Block, SignedTx, TxLocation } from "./types.ts";
 
@@ -65,31 +65,6 @@ export interface BlockSummary {
   transactions: number;
   stateRoot: string;
   reward: string;
-}
-
-/**
- * Drops a tail of duplicated block heights. A concurrent append can repeat a
- * contiguous run of blocks at the end of the file; the valid prefix before the
- * first repeated height is kept and the follower re-syncs the tail from peers.
- * Any other height gap is left for loadBlocks to reject.
- */
-function trimDuplicateHeightTail(blocks: Block[]): { blocks: Block[]; dropped: number } {
-  for (let height = 1; height < blocks.length; height += 1) {
-    const found = blocks[height]!.header.height;
-    if (found === height) continue;
-    if (!Number.isInteger(found) || found < 0 || found >= height) break;
-    let duplicateTail = true;
-    for (let index = height; index < blocks.length; index += 1) {
-      const tailHeight = blocks[index]!.header.height;
-      if (!Number.isInteger(tailHeight) || tailHeight < 0 || tailHeight >= index) {
-        duplicateTail = false;
-        break;
-      }
-    }
-    if (duplicateTail) return { blocks: blocks.slice(0, height), dropped: blocks.length - height };
-    break;
-  }
-  return { blocks, dropped: 0 };
 }
 
 export class Chain {
@@ -126,13 +101,7 @@ export class Chain {
     const log = options.log ?? loggerFor("chain");
     const store =
       options.store ??
-      new BlockStore(config.dataDir, (repair) =>
-        log.warn("repaired the block store", {
-          bytes: repair.bytes,
-          duplicateBlocks: repair.duplicateBlocks,
-          tornFinalLine: repair.tornFinalLine,
-        }),
-      );
+      new BlockStore(config.dataDir, (repair) => logStoreRepair(log, repair));
     const chain = new Chain(config, store, log);
     await store.init();
 
@@ -141,12 +110,7 @@ export class Chain {
       await chain.bootstrapGenesis();
       return chain;
     }
-    const recovered = trimDuplicateHeightTail(loaded);
-    chain.loadBlocks(recovered.blocks);
-    if (recovered.dropped > 0) {
-      await store.rewrite(recovered.blocks);
-      log.warn("repaired duplicate-height block tail", { dropped: recovered.dropped, height: chain.height });
-    }
+    chain.loadBlocks(loaded);
     chain.log.info("chain loaded", {
       height: chain.height,
       hash: chain.bestHash,

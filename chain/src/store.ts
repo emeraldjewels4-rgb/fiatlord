@@ -11,18 +11,49 @@ import { join } from "node:path";
 import { canonicalJson } from "./encoding.ts";
 import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
+import type { Logger } from "./log.ts";
 import type { Block } from "./types.ts";
 
 const BLOCKS_FILE = "blocks.jsonl";
 const META_DIRECTORY = "meta";
 
 export interface StoreRepair {
-  /** Bytes dropped from torn or duplicate lines. */
+  /** Bytes dropped from torn, duplicate or non-contiguous lines. */
   bytes: number;
-  /** Duplicate block lines removed. */
+  /** Identical duplicate block lines removed. */
   duplicateBlocks: number;
   /** True when an incomplete final line was dropped. */
   tornFinalLine: boolean;
+  /** True when a duplicate or gap in heights cut the file to its good prefix. */
+  heightMismatch: boolean;
+  /** Blocks dropped from the first bad height onward. */
+  droppedBlocks: number;
+  /** Height the next block should have had when the file was cut. */
+  expectedHeight?: number;
+  /** Height found instead. */
+  foundHeight?: number;
+  /** One-based line number of the first bad block. */
+  line?: number;
+}
+
+export function logStoreRepair(log: Logger, repair: StoreRepair): void {
+  if (repair.heightMismatch) {
+    log.warn("block store cut to the last contiguous block after a height mismatch", {
+      line: repair.line,
+      expectedHeight: repair.expectedHeight,
+      foundHeight: repair.foundHeight,
+      droppedBlocks: repair.droppedBlocks,
+      duplicateBlocks: repair.duplicateBlocks,
+      tornFinalLine: repair.tornFinalLine,
+      bytes: repair.bytes,
+    });
+    return;
+  }
+  log.warn("repaired the block store", {
+    bytes: repair.bytes,
+    duplicateBlocks: repair.duplicateBlocks,
+    tornFinalLine: repair.tornFinalLine,
+  });
 }
 
 export class BlockStore {
@@ -60,6 +91,11 @@ export class BlockStore {
     let droppedBytes = 0;
     let duplicateBlocks = 0;
     let tornFinalLine = false;
+    let heightMismatch = false;
+    let droppedBlocks = 0;
+    let expectedHeight: number | undefined;
+    let foundHeight: number | undefined;
+    let mismatchLine: number | undefined;
     for (let index = 0; index < lines.length; index += 1) {
       const rawLine = lines[index]!;
       const line = rawLine.trim();
@@ -83,27 +119,45 @@ export class BlockStore {
         throw new ChainError(`block store: line ${index + 1} is not a block`, "corrupt_store");
       }
       const height = parsed.header.height;
+      const expected = blocks.length;
+      if (height === expected) {
+        byHeight.set(height, parsed);
+        blocks.push(parsed);
+        continue;
+      }
       const existing = byHeight.get(height);
-      if (existing) {
+      if (height < expected && existing && sameBlock(existing, parsed)) {
         // Older builds could append the same block twice when a relay and a
-        // sync batch overlapped. Drop only an identical repeat; a different
-        // block at the same height is still corruption and must stop the node.
-        if (!sameBlock(existing, parsed)) {
-          throw new ChainError(
-            `block store: line ${index + 1} repeats height ${height} with different content`,
-            "corrupt_store",
-          );
-        }
+        // sync batch overlapped. Drop only an identical repeat and keep going.
         droppedBytes += Buffer.byteLength(rawLine, "utf8") + (index < lines.length - 1 ? 1 : 0);
         duplicateBlocks += 1;
         continue;
       }
-      byHeight.set(height, parsed);
-      blocks.push(parsed);
+      // A duplicate height with different content, or a missing height, makes
+      // every later block unreachable and would crash-loop the node on every
+      // restart. Keep the contiguous prefix so it starts at the last good block
+      // and syncs the rest from its seed instead.
+      heightMismatch = true;
+      expectedHeight = expected;
+      foundHeight = height;
+      mismatchLine = index + 1;
+      const tail = lines.slice(index);
+      droppedBlocks = tail.filter((entry) => entry.trim().length > 0).length;
+      droppedBytes += Buffer.byteLength(tail.join("\n"), "utf8");
+      break;
     }
-    if (droppedBytes > 0 || duplicateBlocks > 0) {
+    if (droppedBytes > 0 || duplicateBlocks > 0 || tornFinalLine || heightMismatch) {
       await this.rewrite(blocks);
-      this.onRepair?.({ bytes: droppedBytes, duplicateBlocks, tornFinalLine });
+      this.onRepair?.({
+        bytes: droppedBytes,
+        duplicateBlocks,
+        tornFinalLine,
+        heightMismatch,
+        droppedBlocks,
+        ...(expectedHeight === undefined ? {} : { expectedHeight }),
+        ...(foundHeight === undefined ? {} : { foundHeight }),
+        ...(mismatchLine === undefined ? {} : { line: mismatchLine }),
+      });
     }
     return blocks;
   }
