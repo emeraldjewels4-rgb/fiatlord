@@ -1,0 +1,20 @@
+[Unit]
+Description=Loveriver Docker stack (chain, follower, Bitcoin, Postgres, Kafka, Redis)
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
+Requires=docker.service
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/home/administrator/fiatlord/database/deploy/single-server
+# Recreate missing or stopped containers and wait for every health check.
+ExecStart=/bin/sh /home/administrator/fiatlord/database/deploy/single-server/stack-up.sh
+ExecStop=/home/administrator/fiatlord/database/deploy/single-server/stack stop
+TimeoutStartSec=600
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

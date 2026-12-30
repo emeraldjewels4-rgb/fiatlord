@@ -1,0 +1,25 @@
+[Unit]
+Description=Bridge Relayer (Polygon <-> Lover River)
+After=network-online.target docker.service loveriver-stack.service
+Wants=network-online.target docker.service loveriver-stack.service
+
+[Service]
+Type=simple
+User=administrator
+WorkingDirectory=/home/administrator/fiatlord
+Environment=CONFIRM_BRIDGE=1
+Environment=BRIDGE_CONTRACT=0xB296306Fa0609bCE057B34D0ffC367ca2c1423C5
+Environment=TOKEN_ADDRESS=0x28E1ee6eeC3dD327c3C05799b377F78C2Ed5916e
+Environment=BRIDGE_KEY_FILE=/home/administrator/fiatlord/chain/keys/bridge.json
+# Wait for the Docker seed node API before starting the pollers. The relayer
+# also retries in code, so a slow chain boot does not become a crash loop.
+ExecStartPre=/bin/sh -c 'until /usr/bin/curl -fsS --max-time 5 http://127.0.0.1:8545/health >/dev/null 2>&1; do sleep 2; done'
+ExecStart=/usr/bin/node /home/administrator/fiatlord/scripts/bridge-relayer.js run
+Restart=always
+RestartSec=10
+TimeoutStartSec=300
+StandardOutput=append:/home/administrator/fiatlord/bridge-relayer.log
+StandardError=append:/home/administrator/fiatlord/bridge-relayer.log
+
+[Install]
+WantedBy=multi-user.target

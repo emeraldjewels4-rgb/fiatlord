@@ -23,6 +23,9 @@ Group=loveriver-entangle
 WorkingDirectory=/opt/loveriver-entangle/current
 EnvironmentFile=/etc/loveriver-entangle.env
 ExecStart=/usr/bin/node /opt/loveriver-entangle/current/server.mjs
+# A start only succeeds if the dashboard answers its release health endpoint.
+ExecStartPost=/usr/bin/curl --silent --show-error --fail --retry 30 --retry-delay 1 --retry-connrefused --retry-all-errors --max-time 2 http://127.0.0.1:8787/api/version
+TimeoutStartSec=120
 Restart=always
 RestartSec=2
 TimeoutStopSec=15

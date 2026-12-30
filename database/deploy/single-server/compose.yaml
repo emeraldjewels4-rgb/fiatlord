@@ -63,6 +63,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      loveriver:
+        condition: service_healthy
     volumes:
       - loveriver-follower-data:/data
   redis:

@@ -1,6 +1,7 @@
 [Unit]
 Description=Save the current Bitcoin tip to PostgreSQL
-After=network.target docker.service
+After=network-online.target docker.service loveriver-stack.service
+Wants=network-online.target docker.service loveriver-stack.service
 
 [Service]
 Type=oneshot

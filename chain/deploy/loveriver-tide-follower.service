@@ -2,7 +2,7 @@
 Description=Loveriver tide follower node
 Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
 After=network-online.target loveriver-tide.service
-Wants=network-online.target
+Wants=network-online.target loveriver-tide.service
 
 [Service]
 Type=simple
@@ -13,7 +13,10 @@ Environment=NODE_ENV=production
 Environment=CHAIN_CONFIG=/opt/loveriver-tide/chain/tide.config.json
 Environment=CHAIN_DATA_DIR=/var/lib/loveriver-tide/follower
 EnvironmentFile=-/etc/loveriver-tide-follower.env
+ExecStartPre=/bin/sh -c 'until /usr/bin/curl -fsS --max-time 5 http://127.0.0.1:8565/health >/dev/null 2>&1; do sleep 1; done'
 ExecStart=/usr/bin/node src/cli.ts node
+ExecStartPost=/bin/sh -c 'until /usr/bin/curl -fsS --max-time 5 http://127.0.0.1:8567/health >/dev/null 2>&1; do sleep 1; done'
+TimeoutStartSec=300
 Restart=always
 RestartSec=5
 TimeoutStopSec=30
