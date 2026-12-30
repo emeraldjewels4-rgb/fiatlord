@@ -37,6 +37,7 @@ import { ethers } from "ethers";
 
 import { kladaToPolygonUnits, polygonToKladaUnits } from "./lib/bridge-convert.js";
 import { BridgeRecovery } from "./lib/bridge-recovery.js";
+import { waitForLoveriverApi } from "./lib/loveriver-api.js";
 import { parseHeadLag, polygonPollRange, queryRangeWithRetry } from "./lib/polygon-logs.js";
 import { chainAddressOfEthAddress, ethAddressOfChainAddress } from "../chain/src/evm-address.ts";
 import { createTransaction, txHash as transactionHashOf } from "../chain/src/tx.ts";
@@ -265,6 +266,9 @@ async function run() {
     process.exit(2);
   }
   console.log("Starting relayer (polling both directions)...");
+  // The chain node can still be loading its store after boot. Wait for its
+  // status endpoint before the first fetch or poll loop so startup is clean.
+  await waitForLoveriverApi({ url: LOVERIVER_RPC });
 
   const recovery = new BridgeRecovery({
     file: STATE_FILE,

@@ -36,8 +36,11 @@ ports, require a miner key before a full install, and never change the live
 Entangle install. A new follower can set `SNAPSHOT_DIR` on a full bootstrap to
 restore a snapshot before first start; the script verifies it against the
 profile config and refuses a different chain or genesis. `deploy-remote.sh
---profile <name>` updates only that profile. If an update fails, it restores
-only that profile's checkout, units and service. The Windows installer,
+--profile <name>` updates only that profile. For Ember and Tide updates,
+`bootstrap-vps.sh` compares the fetched config genesis with the live config and
+live chain genesis before checkout. A mismatch exits before any file change or
+service restart. If an update fails, it restores only that profile's checkout,
+units and service. The Windows installer,
 watchdog and backup task still refuse non-Entangle profiles. Windows support
 remains Entangle-only until a profile-aware release lands.
 

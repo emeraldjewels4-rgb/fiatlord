@@ -40,6 +40,9 @@
 # It still refreshes the selected profile's units and chain dependencies, and
 # moves legacy checkout-local fee wallets into the data directory before the
 # timer runs. EXPECTED_COMMIT makes the checkout fail closed if origin moved.
+# For Ember and Tide, an update checks that the repo config has the same
+# genesis as the live config and live chain before checkout, and refuses before
+# changing files or restarting services when they differ.
 # A failed update restores only that profile's checkout, units and service.
 #
 # Ember and Tide require an existing miner key before a full install. The
@@ -277,11 +280,6 @@ EOF
   exit 0
 fi
 
-PROFILE="${PROFILE:-entangle}"
-if [[ "${PROFILE}" != "entangle" ]]; then
-  die "bootstrap-vps.sh supports only the Entangle profile; Ember and Tide must be deployed separately"
-fi
-
 PREVIOUS_COMMIT=""
 PREVIOUS_BRANCH=""
 UPDATE_APPLIED=0
@@ -314,6 +312,37 @@ health_ok() {
     sleep 1
   done
   return 1
+}
+
+# Refuse an Ember or Tide update that would replace the live config with a
+# config for a different genesis. Runs before checkout, dependency install,
+# unit changes or service restart, so a mismatch leaves every live file and
+# service untouched.
+verify_update_config_genesis() {
+  local live_config tmp_dir
+  live_config="${INSTALL_DIR}/${CONFIG_REL}"
+  if [[ ! -f "${live_config}" ]]; then
+    die "cannot verify ${PROFILE} config genesis: live config ${live_config} is missing; refusing to update"
+  fi
+  tmp_dir="$(mktemp -d)"
+  if ! git -C "${INSTALL_DIR}" show "${FETCHED_COMMIT}:${CONFIG_REL}" > "${tmp_dir}/repo.config.json"; then
+    rm -rf "${tmp_dir}"
+    die "cannot verify ${PROFILE} config genesis: fetched commit has no ${CONFIG_REL}; refusing to update"
+  fi
+  if ! git -C "${INSTALL_DIR}" show "${FETCHED_COMMIT}:chain/deploy/check-config-genesis.mjs" > "${tmp_dir}/check-config-genesis.mjs"; then
+    rm -rf "${tmp_dir}"
+    die "cannot verify ${PROFILE} config genesis: fetched commit has no genesis checker; refusing to update"
+  fi
+  log "checking ${PROFILE} config genesis against the live genesis"
+  if ! node "${tmp_dir}/check-config-genesis.mjs" \
+    --profile "${PROFILE}" \
+    --live "${live_config}" \
+    --repo "${tmp_dir}/repo.config.json" \
+    --data-dir "${DATA_DIR}"; then
+    rm -rf "${tmp_dir}"
+    die "refusing to overwrite ${PROFILE} config: repo genesis does not match live genesis"
+  fi
+  rm -rf "${tmp_dir}"
 }
 
 restore_previous_checkout() {
@@ -426,6 +455,9 @@ if [[ -d "${INSTALL_DIR}/.git" ]]; then
   FETCHED_COMMIT="$(git -C "${INSTALL_DIR}" rev-parse --verify 'FETCH_HEAD^{commit}')"
   if [[ -n "${EXPECTED_COMMIT}" && "${FETCHED_COMMIT}" != "${EXPECTED_COMMIT}" ]]; then
     die "origin/${BRANCH} is ${FETCHED_COMMIT}, expected ${EXPECTED_COMMIT}; nothing was checked out"
+  fi
+  if [[ "${UPDATE_ONLY}" == "1" && ( "${PROFILE}" == "ember" || "${PROFILE}" == "tide" ) ]]; then
+    verify_update_config_genesis
   fi
   if [[ "${UPDATE_ONLY}" == "1" ]]; then
     UPDATE_APPLIED=1

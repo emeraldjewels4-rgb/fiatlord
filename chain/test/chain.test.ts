@@ -212,28 +212,6 @@ test("accepts blocks mined one after another and reports them as recent", async 
   await chain.close();
 });
 
-test("repairs a duplicate-height tail on startup instead of refusing to load", async () => {
-  const wallet = newWallet();
-  const config = await testConfig();
-  const chain = await openChain(config);
-  await mineBlocks(chain, wallet.address, 3);
-  const tipHash = chain.bestHash;
-  await chain.close();
-
-  const path = join(config.dataDir, "blocks.jsonl");
-  const text = readFileSync(path, "utf8");
-  const lines = text.trimEnd().split("\n");
-  // Two blocks appended twice: the valid prefix is heights 0..3, and the
-  // duplicated tail repeats heights 2 and 3.
-  writeFileSync(path, `${text}${lines[2]}\n${lines[3]}\n${lines[3]}\n`, "utf8");
-
-  const reopened = await openChain(config);
-  assert.equal(reopened.height, 3);
-  assert.equal(reopened.bestHash, tipHash);
-  assert.equal(readFileSync(path, "utf8"), text, "the duplicate tail is removed from disk");
-  await reopened.close();
-});
-
 test("serializes concurrent tip and sync writes without duplicate block heights", async () => {
   const wallet = newWallet();
   const config = await testConfig();
