@@ -223,6 +223,7 @@ export function renderExplorer(options: ExplorerOptions): string {
   .truncate { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
   #detail { margin-bottom: 24px; }
   #detail .panel { padding: 18px; }
+  #detail .panel h2 { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
   #detail pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-family: var(--mono); font-size: 13px; color: var(--text); }
   #detail .error { color: var(--red); }
   #wallet-panel .body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }

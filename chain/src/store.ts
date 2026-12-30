@@ -8,6 +8,8 @@
 
 import { appendFile, mkdir, open, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
+import { canonicalJson } from "./encoding.ts";
+import type { JsonValue } from "./encoding.ts";
 import { ChainError } from "./errors.ts";
 import type { Block } from "./types.ts";
 
@@ -15,8 +17,12 @@ const BLOCKS_FILE = "blocks.jsonl";
 const META_DIRECTORY = "meta";
 
 export interface StoreRepair {
-  /** Bytes dropped from the torn final line. */
+  /** Bytes dropped from torn or duplicate lines. */
   bytes: number;
+  /** Duplicate block lines removed. */
+  duplicateBlocks: number;
+  /** True when an incomplete final line was dropped. */
+  tornFinalLine: boolean;
 }
 
 export class BlockStore {
@@ -49,9 +55,14 @@ export class BlockStore {
     }
 
     const blocks: Block[] = [];
+    const byHeight = new Map<number, Block>();
     const lines = text.split("\n");
+    let droppedBytes = 0;
+    let duplicateBlocks = 0;
+    let tornFinalLine = false;
     for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index]!.trim();
+      const rawLine = lines[index]!;
+      const line = rawLine.trim();
       if (line.length === 0) continue;
       let parsed: unknown;
       try {
@@ -62,16 +73,37 @@ export class BlockStore {
         // the fragment would put it in the middle of the next append and make
         // every later load fail. Corruption anywhere else still refuses to load.
         if (index === lines.length - 1) {
-          this.onRepair?.({ bytes: Buffer.byteLength(line, "utf8") });
-          await this.rewrite(blocks);
-          return blocks;
+          droppedBytes += Buffer.byteLength(rawLine, "utf8");
+          tornFinalLine = true;
+          break;
         }
         throw new ChainError(`block store: line ${index + 1} is not valid JSON`, "corrupt_store");
       }
       if (!isBlockShape(parsed)) {
         throw new ChainError(`block store: line ${index + 1} is not a block`, "corrupt_store");
       }
+      const height = parsed.header.height;
+      const existing = byHeight.get(height);
+      if (existing) {
+        // Older builds could append the same block twice when a relay and a
+        // sync batch overlapped. Drop only an identical repeat; a different
+        // block at the same height is still corruption and must stop the node.
+        if (!sameBlock(existing, parsed)) {
+          throw new ChainError(
+            `block store: line ${index + 1} repeats height ${height} with different content`,
+            "corrupt_store",
+          );
+        }
+        droppedBytes += Buffer.byteLength(rawLine, "utf8") + (index < lines.length - 1 ? 1 : 0);
+        duplicateBlocks += 1;
+        continue;
+      }
+      byHeight.set(height, parsed);
       blocks.push(parsed);
+    }
+    if (droppedBytes > 0 || duplicateBlocks > 0) {
+      await this.rewrite(blocks);
+      this.onRepair?.({ bytes: droppedBytes, duplicateBlocks, tornFinalLine });
     }
     return blocks;
   }
@@ -138,4 +170,14 @@ function isBlockShape(value: unknown): value is Block {
     typeof block.header.prevHash === "string" &&
     Array.isArray(block.transactions)
   );
+}
+
+function sameBlock(left: Block, right: Block): boolean {
+  try {
+    return (
+      canonicalJson(left as unknown as JsonValue) === canonicalJson(right as unknown as JsonValue)
+    );
+  } catch {
+    return false;
+  }
 }

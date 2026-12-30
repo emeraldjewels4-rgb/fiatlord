@@ -67,6 +67,31 @@ export interface BlockSummary {
   reward: string;
 }
 
+/**
+ * Drops a tail of duplicated block heights. A concurrent append can repeat a
+ * contiguous run of blocks at the end of the file; the valid prefix before the
+ * first repeated height is kept and the follower re-syncs the tail from peers.
+ * Any other height gap is left for loadBlocks to reject.
+ */
+function trimDuplicateHeightTail(blocks: Block[]): { blocks: Block[]; dropped: number } {
+  for (let height = 1; height < blocks.length; height += 1) {
+    const found = blocks[height]!.header.height;
+    if (found === height) continue;
+    if (!Number.isInteger(found) || found < 0 || found >= height) break;
+    let duplicateTail = true;
+    for (let index = height; index < blocks.length; index += 1) {
+      const tailHeight = blocks[index]!.header.height;
+      if (!Number.isInteger(tailHeight) || tailHeight < 0 || tailHeight >= index) {
+        duplicateTail = false;
+        break;
+      }
+    }
+    if (duplicateTail) return { blocks: blocks.slice(0, height), dropped: blocks.length - height };
+    break;
+  }
+  return { blocks, dropped: 0 };
+}
+
 export class Chain {
   readonly config: ChainConfig;
   readonly profile: ChainProfile;
@@ -82,6 +107,8 @@ export class Chain {
   private state: State = new State();
   private genesisHashValue = ZERO_HASH;
   private closed = false;
+  /** Serializes chain mutations so a tip write and a sync batch cannot both append. */
+  private writeQueue: Promise<void> = Promise.resolve();
 
   private constructor(config: ChainConfig, store: BlockStore, log: Logger) {
     this.config = config;
@@ -100,7 +127,11 @@ export class Chain {
     const store =
       options.store ??
       new BlockStore(config.dataDir, (repair) =>
-        log.warn("dropped a torn final block append", { bytes: repair.bytes }),
+        log.warn("repaired the block store", {
+          bytes: repair.bytes,
+          duplicateBlocks: repair.duplicateBlocks,
+          tornFinalLine: repair.tornFinalLine,
+        }),
       );
     const chain = new Chain(config, store, log);
     await store.init();
@@ -110,7 +141,12 @@ export class Chain {
       await chain.bootstrapGenesis();
       return chain;
     }
-    chain.loadBlocks(loaded);
+    const recovered = trimDuplicateHeightTail(loaded);
+    chain.loadBlocks(recovered.blocks);
+    if (recovered.dropped > 0) {
+      await store.rewrite(recovered.blocks);
+      log.warn("repaired duplicate-height block tail", { dropped: recovered.dropped, height: chain.height });
+    }
     chain.log.info("chain loaded", {
       height: chain.height,
       hash: chain.bestHash,
@@ -435,8 +471,21 @@ export class Chain {
   // -------------------------------------------------------------------------
   // writes
 
+  private withWriteLock<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.writeQueue.then(task, task);
+    this.writeQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
   /** Accepts a block from the network or the local miner. */
   async addBlock(block: Block): Promise<AddBlockResult> {
+    return this.withWriteLock(() => this.addBlockLocked(block));
+  }
+
+  private async addBlockLocked(block: Block): Promise<AddBlockResult> {
     if (this.closed) throw new ChainError("chain is closed", "closed");
 
     const hash = blockHash(block.header);
@@ -450,7 +499,7 @@ export class Chain {
     if (parentHeight === this.height) return this.appendTip(block);
 
     try {
-      const result = await this.adoptCandidate(block.header.prevHash, [block]);
+      const result = await this.adoptCandidateLocked(block.header.prevHash, [block]);
       return { accepted: result.adopted, height: result.height, reason: result.reason };
     } catch (error) {
       return { accepted: false, reason: errorMessage(error) };
@@ -462,6 +511,10 @@ export class Chain {
    * before anything is written, so a bad branch leaves the node untouched.
    */
   async adoptCandidate(prevHash: string, candidate: readonly Block[]): Promise<AdoptResult> {
+    return this.withWriteLock(() => this.adoptCandidateLocked(prevHash, candidate));
+  }
+
+  private async adoptCandidateLocked(prevHash: string, candidate: readonly Block[]): Promise<AdoptResult> {
     if (this.closed) throw new ChainError("chain is closed", "closed");
     if (candidate.length === 0) {
       return { adopted: false, height: this.height, added: 0, removed: 0, reason: "empty candidate" };
@@ -553,6 +606,7 @@ export class Chain {
 
   async close(): Promise<void> {
     this.closed = true;
+    await this.writeQueue;
   }
 
   // -------------------------------------------------------------------------

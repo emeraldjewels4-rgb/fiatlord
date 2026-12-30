@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   blockHash,
@@ -208,4 +210,80 @@ test("accepts blocks mined one after another and reports them as recent", async 
   assert.equal(recent[0]!.height, 3);
   assert.equal(recent[3]!.height, 0);
   await chain.close();
+});
+
+test("repairs a duplicate-height tail on startup instead of refusing to load", async () => {
+  const wallet = newWallet();
+  const config = await testConfig();
+  const chain = await openChain(config);
+  await mineBlocks(chain, wallet.address, 3);
+  const tipHash = chain.bestHash;
+  await chain.close();
+
+  const path = join(config.dataDir, "blocks.jsonl");
+  const text = readFileSync(path, "utf8");
+  const lines = text.trimEnd().split("\n");
+  // Two blocks appended twice: the valid prefix is heights 0..3, and the
+  // duplicated tail repeats heights 2 and 3.
+  writeFileSync(path, `${text}${lines[2]}\n${lines[3]}\n${lines[3]}\n`, "utf8");
+
+  const reopened = await openChain(config);
+  assert.equal(reopened.height, 3);
+  assert.equal(reopened.bestHash, tipHash);
+  assert.equal(readFileSync(path, "utf8"), text, "the duplicate tail is removed from disk");
+  await reopened.close();
+});
+
+test("serializes concurrent tip and sync writes without duplicate block heights", async () => {
+  const wallet = newWallet();
+  const config = await testConfig();
+  const donorConfig = await testConfig({ genesis: config.genesis });
+  const chain = await openChain(config);
+  const donor = await openChain(donorConfig);
+  await mineBlocks(donor, wallet.address, 3);
+
+  const block1 = donor.blockAt(1)!;
+  const block2 = donor.blockAt(2)!;
+  const block3 = donor.blockAt(3)!;
+  assert.equal((await chain.addBlock(block1)).accepted, true);
+
+  await Promise.all([
+    chain.addBlock(block2),
+    chain.adoptCandidate(blockHash(block1.header), [block2, block3]),
+    chain.addBlock(block2),
+  ]);
+
+  assert.equal(chain.height, 3);
+  const lines = readFileSync(join(config.dataDir, "blocks.jsonl"), "utf8").trimEnd().split("\n");
+  assert.equal(lines.length, 4, "the block file has one line per height");
+  lines.forEach((line, index) => {
+    assert.equal(JSON.parse(line).header.height, index, `line ${index + 1} height`);
+  });
+  await chain.close();
+
+  const reopened = await openChain(config);
+  assert.equal(reopened.height, 3);
+  assert.equal(reopened.bestHash, donor.bestHash);
+  await reopened.close();
+  await donor.close();
+});
+
+test("repairs duplicate block lines on restart instead of crash-looping", async () => {
+  const wallet = newWallet();
+  const config = await testConfig();
+  const chain = await openChain(config);
+  await mineBlocks(chain, wallet.address, 2);
+  const tipHash = chain.bestHash;
+  await chain.close();
+
+  const path = join(config.dataDir, "blocks.jsonl");
+  const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+  writeFileSync(path, `${lines[0]}\n${lines[1]}\n${lines[1]}\n${lines[2]}\n`, "utf8");
+
+  const reopened = await openChain(config);
+  assert.equal(reopened.height, 2, "the follower restarts at the saved height");
+  assert.equal(reopened.bestHash, tipHash);
+  const repaired = readFileSync(path, "utf8").trimEnd().split("\n");
+  assert.equal(repaired.length, 3, "the duplicate line is removed from disk");
+  await reopened.close();
 });

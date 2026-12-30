@@ -25,7 +25,11 @@ const FALLBACK_ROOT = process.env.CONFIG_PINS_FALLBACK_ROOT ?? null;
  * Windows scripts, the Windows install workflow and the deploy docs must all
  * agree with chain/chain.config.json; a stale pin fails this test in CI.
  */
-const PINNED: Array<{ path: string; needs: { configSha?: boolean; genesisHash?: boolean } }> = [
+const PINNED: Array<{
+  path: string;
+  needs: { configSha?: boolean; genesisHash?: boolean };
+  extraGenesisHashes?: string[];
+}> = [
   { path: ".github/workflows/windows-install.yml", needs: { configSha: true, genesisHash: true } },
   { path: "chain/deploy/windows/watchdog.ps1", needs: { configSha: true, genesisHash: true } },
   { path: "chain/deploy/windows/install-service.ps1", needs: { configSha: true, genesisHash: true } },
@@ -33,7 +37,12 @@ const PINNED: Array<{ path: string; needs: { configSha?: boolean; genesisHash?: 
   { path: "chain/deploy/windows/README.md", needs: { configSha: true, genesisHash: true } },
   { path: "chain/deploy/windows/build-installer.sh", needs: { configSha: true, genesisHash: true } },
   { path: "chain/deploy/LAUNCH.md", needs: { genesisHash: true } },
-  { path: "chain/deploy/seed-preflight.sh", needs: { genesisHash: true } },
+  {
+    path: "chain/deploy/seed-preflight.sh",
+    needs: { genesisHash: true },
+    // The Ember profile preflight pins the live Ember chain by default.
+    extraGenesisHashes: [LIVE_EMBER_GENESIS_HASH],
+  },
   { path: "chain/deploy/check-node-version.mjs", needs: { genesisHash: true } },
 ];
 
@@ -88,10 +97,10 @@ test("shipped chain config has no duplicate fee wallet or burn-address keys", ()
 test("deploy files pin the shipped config SHA-256 and genesis hash", async (t) => {
   const configSha = createHash("sha256").update(readFileSync(CONFIG_PATH)).digest("hex");
   const genesisHash = await shippedGenesisHash();
-  const allowed = new Set([configSha, genesisHash, LIVE_EMBER_GENESIS_HASH]);
   const skipped: string[] = [];
 
-  for (const { path, needs } of PINNED) {
+  for (const { path, needs, extraGenesisHashes } of PINNED) {
+    const allowed = new Set([configSha, genesisHash, ...(extraGenesisHashes ?? [])]);
     let text = readPinned(REPO_ROOT, path);
     if (text === null && FALLBACK_ROOT) text = readPinned(FALLBACK_ROOT, path);
     if (text === null) {
