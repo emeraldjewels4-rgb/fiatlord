@@ -42,6 +42,13 @@ After a normal deploy, confirm the timers are active:
 systemctl list-timers 'loveriver-ember-*'
 ```
 
+A live Ember or Tide install copied without `.git` has no update checkout. Run
+`deploy-remote.sh --profile <chain> --adopt-existing <host>` once, or set
+`UPDATE_ONLY=1 ADOPT_EXISTING=1` on `bootstrap-vps.sh`. The migration verifies
+the live config and chain genesis, keeps operator files, saves the old checkout
+as `/opt/loveriver-<chain>.pre-adopt-<stamp>`, and restores it if the update
+fails.
+
 Manual refresh is only needed if the code was pulled without the deploy script
 (replace `ember` with `tide` for Tide):
 

@@ -15,6 +15,8 @@
 # health. Ember and Tide also get the follower, monitor, backup, restore and
 # heal units refreshed and their timers enabled automatically.
 # The wallet, existing env values, data, users and firewall are left untouched.
+# Pass --adopt-existing on Ember or Tide hosts that were copied manually and
+# have no .git directory; the old checkout is kept as a sibling backup first.
 # A failed install, restart or health check restores the previous checkout and
 # units.
 #
@@ -34,6 +36,7 @@ Usage:
 Options:
   --branch NAME       Branch to deploy (default: the checked-out branch)
   --profile NAME      Chain profile: entangle, ember or tide (default: entangle)
+  --adopt-existing    Migrate an Ember/Tide install without .git before update
   --identity FILE     SSH private key (or use ssh-agent/ssh config)
   --port PORT         SSH port
   --ssh-option OPT    Extra ssh -o option; repeat for more than one
@@ -48,6 +51,9 @@ script only updates an existing install; commit your changes first. The update
 reinstalls and re-enables the selected profile's monthly fee-wallet burn timer.
 On Ember and Tide it also refreshes the follower, monitor, backup, restore
 and heal units and enables their timers, so the scheduled recovery jobs run.
+For an Ember or Tide host that was copied manually and has no .git directory,
+pass --adopt-existing. The old checkout is saved as a sibling backup first and
+is restored if the update fails.
 A failed update restores only that profile's checkout, units and service.
 EOF
 }
@@ -70,6 +76,7 @@ SSH_OPTIONS=()
 PUSH=1
 NO_SUDO=0
 DRY_RUN=0
+ADOPT_EXISTING=0
 
 while (($#)); do
   case "$1" in
@@ -110,6 +117,10 @@ while (($#)); do
       NO_SUDO=1
       shift
       ;;
+    --adopt-existing)
+      ADOPT_EXISTING=1
+      shift
+      ;;
     --dry-run)
       DRY_RUN=1
       shift
@@ -138,6 +149,9 @@ case "${PROFILE}" in
   entangle|ember|tide) ;;
   *) die "unknown profile ${PROFILE} (expected entangle, ember or tide)" ;;
 esac
+if [[ "${ADOPT_EXISTING}" == "1" && "${PROFILE}" == "entangle" ]]; then
+  die "--adopt-existing is only supported for ember and tide profiles"
+fi
 
 git -C "${ROOT}" remote get-url origin >/dev/null 2>&1 \
   || die "no git remote named origin"
@@ -194,6 +208,9 @@ fi
 
 quote() { printf '%q' "$1"; }
 REMOTE_ENV="UPDATE_ONLY=1 PROFILE=$(quote "${PROFILE}") BRANCH=$(quote "${BRANCH}") EXPECTED_COMMIT=$(quote "${COMMIT}")"
+if [[ "${ADOPT_EXISTING}" == "1" ]]; then
+  REMOTE_ENV+=" ADOPT_EXISTING=1"
+fi
 REMOTE_COMMAND="env ${REMOTE_ENV} bash -s"
 if [[ "${NO_SUDO}" == "0" ]]; then
   REMOTE_COMMAND="sudo ${REMOTE_COMMAND}"

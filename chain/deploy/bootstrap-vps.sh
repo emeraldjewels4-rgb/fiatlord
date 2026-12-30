@@ -35,6 +35,16 @@
 #   UPDATE_ONLY=1 PROFILE=ember BRANCH=... EXPECTED_COMMIT=... \
 #     sudo bash chain/deploy/bootstrap-vps.sh
 #
+# To migrate a live Ember or Tide install that has no .git directory:
+#
+#   UPDATE_ONLY=1 ADOPT_EXISTING=1 PROFILE=ember BRANCH=... EXPECTED_COMMIT=... \
+#     sudo bash chain/deploy/bootstrap-vps.sh
+#
+# ADOPT_EXISTING keeps the old checkout as a sibling backup named
+# ${INSTALL_DIR}.pre-adopt-<stamp>, verifies the fetched config genesis against
+# the live config and chain, and replaces the install with a normal git checkout
+# before the update runs. It is refused for Entangle and for incomplete installs.
+#
 # UPDATE_ONLY skips OS package installation, user/data/wallet setup, firewall
 # changes and rewriting existing env values, so custom ports and peers survive.
 # It still refreshes the selected profile's units and chain dependencies. On
@@ -75,6 +85,7 @@ Environment options:
   REPO_URL         git remote to clone
   BRANCH           branch to run (default: main)
   UPDATE_ONLY      1 for a code-only update of an existing install
+  ADOPT_EXISTING   1 to migrate an existing Ember/Tide checkout without .git
   EXPECTED_COMMIT  required commit for an update
   PEERS            comma-separated host:port list
   MINER            1 to mine, 0 to follow only
@@ -94,6 +105,10 @@ while (($#)); do
       ;;
     --profile=*)
       PROFILE="${1#*=}"
+      shift
+      ;;
+    --adopt-existing)
+      ADOPT_EXISTING=1
       shift
       ;;
     --dry-run)
@@ -242,6 +257,7 @@ PEERS="${PEERS:-}"
 EXPOSE_RPC="${EXPOSE_RPC:-0}"
 FUSION_BIN="${FUSION_BIN:-${PROFILE_FUSION_BIN}}"
 UPDATE_ONLY="${UPDATE_ONLY:-0}"
+ADOPT_EXISTING="${ADOPT_EXISTING:-0}"
 EXPECTED_COMMIT="${EXPECTED_COMMIT:-}"
 SNAPSHOT_DIR="${SNAPSHOT_DIR:-}"
 SNAPSHOT_FORCE="${SNAPSHOT_FORCE:-0}"
@@ -309,8 +325,15 @@ if [[ -n "${PROFILE_FOLLOWER_UNIT}" ]]; then
 fi
 
 case "${UPDATE_ONLY}" in 0|1) ;; *) die "UPDATE_ONLY must be 0 or 1" ;; esac
+case "${ADOPT_EXISTING}" in 0|1) ;; *) die "ADOPT_EXISTING must be 0 or 1" ;; esac
 case "${MINER}" in 0|1) ;; *) die "MINER must be 0 or 1" ;; esac
 case "${SNAPSHOT_FORCE}" in 0|1) ;; *) die "SNAPSHOT_FORCE must be 0 or 1" ;; esac
+if [[ "${ADOPT_EXISTING}" == "1" && "${UPDATE_ONLY}" != "1" ]]; then
+  die "ADOPT_EXISTING is only supported with UPDATE_ONLY=1"
+fi
+if [[ "${ADOPT_EXISTING}" == "1" && "${PROFILE}" == "entangle" ]]; then
+  die "ADOPT_EXISTING is only supported for ember and tide profiles"
+fi
 if [[ -n "${SNAPSHOT_DIR}" && "${UPDATE_ONLY}" == "1" ]]; then
   die "SNAPSHOT_DIR is only supported on a full install; restore an existing node with snapshot.mjs"
 fi
@@ -360,6 +383,7 @@ fi
 
 PREVIOUS_COMMIT=""
 PREVIOUS_BRANCH=""
+ADOPTED_BACKUP_DIR=""
 UPDATE_APPLIED=0
 FEE_TIMER_WAS_ENABLED=""
 FEE_TIMER_WAS_ACTIVE=""
@@ -399,17 +423,19 @@ health_ok() {
 # unit changes or service restart, so a mismatch leaves every live file and
 # service untouched.
 verify_update_config_genesis() {
-  local live_config tmp_dir
+  local repo_dir commit live_config tmp_dir
+  repo_dir="${1:-${INSTALL_DIR}}"
+  commit="${2:-${FETCHED_COMMIT}}"
   live_config="${INSTALL_DIR}/${CONFIG_REL}"
   if [[ ! -f "${live_config}" ]]; then
     die "cannot verify ${PROFILE} config genesis: live config ${live_config} is missing; refusing to update"
   fi
   tmp_dir="$(mktemp -d)"
-  if ! git -C "${INSTALL_DIR}" show "${FETCHED_COMMIT}:${CONFIG_REL}" > "${tmp_dir}/repo.config.json"; then
+  if ! git -C "${repo_dir}" show "${commit}:${CONFIG_REL}" > "${tmp_dir}/repo.config.json"; then
     rm -rf "${tmp_dir}"
     die "cannot verify ${PROFILE} config genesis: fetched commit has no ${CONFIG_REL}; refusing to update"
   fi
-  if ! git -C "${INSTALL_DIR}" show "${FETCHED_COMMIT}:chain/deploy/check-config-genesis.mjs" > "${tmp_dir}/check-config-genesis.mjs"; then
+  if ! git -C "${repo_dir}" show "${commit}:chain/deploy/check-config-genesis.mjs" > "${tmp_dir}/check-config-genesis.mjs"; then
     rm -rf "${tmp_dir}"
     die "cannot verify ${PROFILE} config genesis: fetched commit has no genesis checker; refusing to update"
   fi
@@ -467,23 +493,63 @@ restore_recovery_unit_state() {
   done
 }
 
-restore_previous_checkout() {
-  [[ "${UPDATE_ONLY}" == "1" && -n "${PREVIOUS_COMMIT}" ]] || return 0
-  set +e
-  printf '\n==> update failed; restoring %s for profile %s\n' "${PREVIOUS_COMMIT}" "${PROFILE}"
-  local restored=1
-  if [[ -n "${PREVIOUS_BRANCH}" ]] \
-    && git -C "${INSTALL_DIR}" checkout --force "${PREVIOUS_BRANCH}" \
-    && git -C "${INSTALL_DIR}" reset --hard "${PREVIOUS_COMMIT}"; then
-    restored=0
+# Turn a live Ember/Tide install without git metadata into a normal checkout.
+# The old directory is kept as a sibling backup and restored on any failure.
+# Live env, wallet and chain data stay outside this directory and are untouched.
+adopt_existing_checkout() {
+  local parent stamp backup_dir new_dir fetched old_file rel
+  parent="$(dirname "${INSTALL_DIR}")"
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  backup_dir="${INSTALL_DIR}.pre-adopt-${stamp}"
+  if [[ -e "${backup_dir}" ]]; then
+    die "adoption backup path already exists: ${backup_dir}; nothing was changed"
   fi
-  if (( restored != 0 )); then
-    git -C "${INSTALL_DIR}" checkout --force "${PREVIOUS_COMMIT}" && restored=0
+  log "migrating ${PROFILE} install at ${INSTALL_DIR} to a git checkout"
+  new_dir="$(mktemp -d "${parent}/.loveriver-${PROFILE}-adopt.XXXXXX")"
+  if ! git clone --depth 1 --branch "${BRANCH}" "${REPO_URL}" "${new_dir}" >/dev/null; then
+    rm -rf "${new_dir}"
+    die "cannot clone ${REPO_URL} to migrate ${INSTALL_DIR}; nothing was changed"
   fi
-  if (( restored != 0 )); then
-    printf 'could not restore %s; leaving the checkout for inspection\n' "${PREVIOUS_COMMIT}" >&2
-    return 1
+  fetched="$(git -C "${new_dir}" rev-parse --verify 'HEAD^{commit}')"
+  if [[ -n "${EXPECTED_COMMIT}" && "${fetched}" != "${EXPECTED_COMMIT}" ]]; then
+    rm -rf "${new_dir}"
+    die "origin/${BRANCH} is ${fetched}, expected ${EXPECTED_COMMIT}; nothing was changed"
   fi
+  if ! ( verify_update_config_genesis "${new_dir}" "${fetched}" ); then
+    rm -rf "${new_dir}"
+    die "cannot migrate ${INSTALL_DIR}: fetched config genesis check failed; nothing was changed"
+  fi
+  # Capture service state before any directory move so a failed update after
+  # migration can restore the original units and timers too.
+  capture_recovery_unit_states
+  if [[ -z "${FEE_TIMER_WAS_ENABLED}" ]]; then
+    FEE_TIMER_WAS_ENABLED="$(systemctl is-enabled "${PROFILE_FEE_TIMER}" 2>/dev/null || true)"
+    FEE_TIMER_WAS_ACTIVE="$(systemctl is-active "${PROFILE_FEE_TIMER}" 2>/dev/null || true)"
+  fi
+  # Preserve operator files that are not part of the new checkout. node_modules
+  # is rebuilt from the lockfile by npm ci after migration.
+  while IFS= read -r -d '' old_file; do
+    rel="${old_file#"${INSTALL_DIR}/"}"
+    if [[ ! -e "${new_dir}/${rel}" ]]; then
+      mkdir -p "$(dirname "${new_dir}/${rel}")"
+      cp -a "${old_file}" "${new_dir}/${rel}"
+    fi
+  done < <(find "${INSTALL_DIR}" -path "${INSTALL_DIR}/chain/node_modules" -prune -o -type f -print0)
+  if ! mv "${INSTALL_DIR}" "${backup_dir}"; then
+    rm -rf "${new_dir}"
+    die "cannot move ${INSTALL_DIR} to ${backup_dir}; nothing was changed"
+  fi
+  if ! mv "${new_dir}" "${INSTALL_DIR}"; then
+    mv "${backup_dir}" "${INSTALL_DIR}" || true
+    rm -rf "${new_dir}"
+    die "cannot install migrated checkout at ${INSTALL_DIR}; previous checkout restored"
+  fi
+  ADOPTED_BACKUP_DIR="${backup_dir}"
+  UPDATE_APPLIED=1
+  log "migrated ${INSTALL_DIR} to a git checkout; previous checkout saved at ${backup_dir}"
+}
+
+restore_checkout_services() {
   chown -R "${NODE_USER}:${NODE_USER}" "${INSTALL_DIR}"
   install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_NODE_UNIT}" "/etc/systemd/system/${PROFILE_NODE_UNIT}"
   if [[ -f "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_UNIT}" \
@@ -512,6 +578,49 @@ restore_previous_checkout() {
   fi
 }
 
+restore_adopted_checkout() {
+  set +e
+  printf '\n==> update failed; restoring original pre-migration checkout from %s for profile %s\n' "${ADOPTED_BACKUP_DIR}" "${PROFILE}"
+  local failed_dir="${INSTALL_DIR}.failed-adopt-$(date -u +%Y%m%dT%H%M%SZ)"
+  if [[ -e "${failed_dir}" ]]; then failed_dir="${failed_dir}-$$"; fi
+  if ! mv "${INSTALL_DIR}" "${failed_dir}"; then
+    printf 'could not move failed checkout aside; original remains at %s\n' "${ADOPTED_BACKUP_DIR}" >&2
+    return 1
+  fi
+  if ! mv "${ADOPTED_BACKUP_DIR}" "${INSTALL_DIR}"; then
+    printf 'could not restore %s; moving failed checkout back\n' "${ADOPTED_BACKUP_DIR}" >&2
+    mv "${failed_dir}" "${INSTALL_DIR}" || true
+    return 1
+  fi
+  rm -rf "${failed_dir}"
+  ADOPTED_BACKUP_DIR=""
+  restore_checkout_services
+}
+
+restore_previous_checkout() {
+  if [[ "${UPDATE_ONLY}" == "1" && -n "${ADOPTED_BACKUP_DIR}" ]]; then
+    restore_adopted_checkout
+    return $?
+  fi
+  [[ "${UPDATE_ONLY}" == "1" && -n "${PREVIOUS_COMMIT}" ]] || return 0
+  set +e
+  printf '\n==> update failed; restoring %s for profile %s\n' "${PREVIOUS_COMMIT}" "${PROFILE}"
+  local restored=1
+  if [[ -n "${PREVIOUS_BRANCH}" ]] \
+    && git -C "${INSTALL_DIR}" checkout --force "${PREVIOUS_BRANCH}" \
+    && git -C "${INSTALL_DIR}" reset --hard "${PREVIOUS_COMMIT}"; then
+    restored=0
+  fi
+  if (( restored != 0 )); then
+    git -C "${INSTALL_DIR}" checkout --force "${PREVIOUS_COMMIT}" && restored=0
+  fi
+  if (( restored != 0 )); then
+    printf 'could not restore %s; leaving the checkout for inspection\n' "${PREVIOUS_COMMIT}" >&2
+    return 1
+  fi
+  restore_checkout_services
+}
+
 rollback_on_exit() {
   local status=$?
   if [[ "${UPDATE_APPLIED}" == "1" ]]; then
@@ -528,7 +637,19 @@ if [[ "${UPDATE_ONLY}" == "1" ]]; then
   for tool in git node npm systemctl curl; do
     command -v "${tool}" >/dev/null 2>&1 || die "UPDATE_ONLY needs ${tool} on the server"
   done
-  [[ -d "${INSTALL_DIR}/.git" ]] || die "no git checkout at ${INSTALL_DIR}; run the full bootstrap first"
+  if [[ ! -d "${INSTALL_DIR}/.git" ]]; then
+    if [[ "${ADOPT_EXISTING}" != "1" ]]; then
+      die "no git checkout at ${INSTALL_DIR}; run the full bootstrap first, or set ADOPT_EXISTING=1 for an Ember/Tide migration"
+    fi
+    [[ "${PROFILE}" == "ember" || "${PROFILE}" == "tide" ]] \
+      || die "ADOPT_EXISTING is only supported for ember and tide profiles"
+    [[ -d "${INSTALL_DIR}/chain" ]] \
+      || die "no existing checkout at ${INSTALL_DIR}/chain; nothing to migrate"
+    [[ -f "${INSTALL_DIR}/chain/package.json" && -f "${INSTALL_DIR}/chain/src/cli.ts" ]] \
+      || die "existing install at ${INSTALL_DIR} does not look like a chain checkout; refusing to migrate"
+    [[ -f "${INSTALL_DIR}/${CONFIG_REL}" ]] \
+      || die "existing install is missing ${INSTALL_DIR}/${CONFIG_REL}; refusing to migrate"
+  fi
   [[ -f "${ENV_FILE}" ]] || die "no ${ENV_FILE}; run the full bootstrap first"
   [[ -f "${CONF_DIR}/miner.json" ]] || die "no ${CONF_DIR}/miner.json; run the full bootstrap first"
   [[ "$(node -p 'Number(process.versions.node.split(".")[0])')" -ge 22 ]] || die "UPDATE_ONLY needs Node.js 22 or newer"
@@ -564,6 +685,9 @@ fi
 log "fetching origin/${BRANCH}"
 if [[ "${UPDATE_ONLY}" == "0" ]]; then
   mkdir -p "$(dirname "${INSTALL_DIR}")"
+fi
+if [[ "${UPDATE_ONLY}" == "1" && "${ADOPT_EXISTING}" == "1" && ! -d "${INSTALL_DIR}/.git" ]]; then
+  adopt_existing_checkout
 fi
 if [[ -d "${INSTALL_DIR}/.git" ]]; then
   if [[ "${UPDATE_ONLY}" == "1" ]]; then

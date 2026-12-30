@@ -40,7 +40,13 @@ profile config and refuses a different chain or genesis. `deploy-remote.sh
 `bootstrap-vps.sh` compares the fetched config genesis with the live config and
 live chain genesis before checkout. A mismatch exits before any file change or
 service restart. If an update fails, it restores only that profile's checkout,
-units and service. The Windows installer,
+units and service. A live Ember or Tide install copied without a `.git`
+directory must be migrated explicitly with `deploy-remote.sh --profile <name>
+--adopt-existing <host>`, or with `UPDATE_ONLY=1 ADOPT_EXISTING=1` on
+`bootstrap-vps.sh`. Migration clones the exact commit, verifies the live config
+and chain genesis, keeps operator files, saves the old checkout as
+`/opt/loveriver-<name>.pre-adopt-<stamp>`, and restores it if the update fails.
+It refuses Entangle and incomplete installs. The Windows installer,
 watchdog and backup task still refuse non-Entangle profiles. Windows support
 remains Entangle-only until a profile-aware release lands.
 
