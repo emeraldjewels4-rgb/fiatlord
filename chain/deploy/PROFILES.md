@@ -55,25 +55,26 @@ hash, peer count and a transfer.
 No profile render or preflight step deploys a chain, installs a service or
 generates a key.
 
-## Ember preflight
+## Ember and Tide preflight
 
-Run this on the Ember host before start. It does not start the chain or change
-the firewall:
+Run this on the Ember or Tide host before start. It does not start the chain or
+change the firewall:
 
 ```bash
 sudo bash chain/deploy/seed-preflight.sh --profile ember
+sudo bash chain/deploy/seed-preflight.sh --profile tide
 ```
 
-It checks the checkout and profile, the Ember config and genesis rules (fixed
-timestamp, difficulty at least 1000, 1,000,000 EMBR allocations, 21,000,000 EMBR
-cap, no extra coins), EVM off on reserved port 8556, the env file, the miner key
-and the fee-wallet key against the configured Ember fee wallet, and that ports
-20110, 8555 and 8556 are free. It reads key files only to derive and compare
+It checks the checkout and profile, the selected config and genesis rules (fixed
+timestamp, difficulty 1000, 1,000,000 native-coin allocations, 21,000,000 native
+coin cap, no extra coins), EVM off on the reserved EVM port, the env file, the
+miner key and the fee-wallet key against the configured native fee wallet, and
+that the profile ports are free. It reads key files only to derive and compare
 public addresses; it never prints private keys. Use `MINER_KEY`, `FEE_DIR`,
 `ENV_FILE` or `PROFILE_CONFIG_PATH` to check non-default paths.
 
-The default expected Ember genesis is pinned to the live chain: timestamp
-`1798531200000` (2026-12-29T08:00:00Z), difficulty `1000`, and hash
-`00363c77…`. A different config fails the check as drift. Override
-`EXPECTED_GENESIS`, `EXPECTED_TIMESTAMP` or `EXPECTED_DIFFICULTY` only for a
-deliberate new-genesis check.
+The default expected Ember and Tide genesis is pinned to the live chains:
+timestamp `1798531200000` (2026-12-29T08:00:00Z), difficulty `1000`, Ember hash
+`00363c77…` and Tide hash `0028fa61…`. A different config fails the check as
+drift. Override `EXPECTED_GENESIS`, `EXPECTED_TIMESTAMP` or
+`EXPECTED_DIFFICULTY` only for a deliberate new-genesis check.

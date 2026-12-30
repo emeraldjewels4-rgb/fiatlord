@@ -62,6 +62,9 @@ live chain facts are in
 [`chain/records/ember-tide-launch-20261229.md`](chain/records/ember-tide-launch-20261229.md).
 
 - 8 decimals: 1 EMBR or 1 TIDE = 100,000,000 units.
+- Live genesis: timestamp `1798531200000` (2026-12-29 08:00 UTC), difficulty
+  `1000`, Ember hash `00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c`,
+  Tide hash `0028fa617ee3a06c2bcbbef43263a417a275b1f0637181ead02eeddb4a50b271`.
 - Supply cap: 21,000,000 EMBR and 21,000,000 TIDE.
 - Genesis allocation: 1,000,000 coins per chain (950,000 treasury and 50,000
   deployment). Mining allocation: 20,000,000 coins. Block reward is 1 coin at
