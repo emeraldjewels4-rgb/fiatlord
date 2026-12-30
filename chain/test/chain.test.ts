@@ -267,3 +267,23 @@ test("serializes concurrent tip and sync writes without duplicate block heights"
   await reopened.close();
   await donor.close();
 });
+
+test("repairs duplicate block lines on restart instead of crash-looping", async () => {
+  const wallet = newWallet();
+  const config = await testConfig();
+  const chain = await openChain(config);
+  await mineBlocks(chain, wallet.address, 2);
+  const tipHash = chain.bestHash;
+  await chain.close();
+
+  const path = join(config.dataDir, "blocks.jsonl");
+  const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+  writeFileSync(path, `${lines[0]}\n${lines[1]}\n${lines[1]}\n${lines[2]}\n`, "utf8");
+
+  const reopened = await openChain(config);
+  assert.equal(reopened.height, 2, "the follower restarts at the saved height");
+  assert.equal(reopened.bestHash, tipHash);
+  const repaired = readFileSync(path, "utf8").trimEnd().split("\n");
+  assert.equal(repaired.length, 3, "the duplicate line is removed from disk");
+  await reopened.close();
+});

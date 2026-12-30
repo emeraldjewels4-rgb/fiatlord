@@ -77,10 +77,17 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
   if (options.minerKey) config.mining.minerKey = options.minerKey;
 
   const log = options.log ?? loggerFor("node");
-  const store = new BlockStore(config.dataDir);
+  const chainLog = log.child("chain");
+  const store = new BlockStore(config.dataDir, (repair) =>
+    chainLog.warn("repaired the block store", {
+      bytes: repair.bytes,
+      duplicateBlocks: repair.duplicateBlocks,
+      tornFinalLine: repair.tornFinalLine,
+    }),
+  );
   await store.init();
 
-  const chain = await Chain.open(config, { store, log: log.child("chain") });
+  const chain = await Chain.open(config, { store, log: chainLog });
 
   const nodeId = await resolveNodeId(store, options.nodeId);
   const mempool = new Mempool(config.mempool.maxTransactions);
@@ -114,7 +121,7 @@ export async function startNode(options: NodeOptions = {}): Promise<RunningNode>
   };
 
   // A key is enough to build a miner (so POST /api/mine works); `mining.enabled`
-  // decides whether it mines continuously.
+  // decides if it mines continuously.
   if (miningEnabled || config.mining.minerKey !== null) {
     miner = buildMiner(config.mining.minerKey ?? "");
   }
