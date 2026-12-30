@@ -527,26 +527,27 @@ test("Ember and Tide configs match their profiles and Compose config mounts exis
     assert.deepEqual(profile.nativeCoin, expectedCoin, `${key} profile native coin`);
     assert.deepEqual(resolved.nativeCoin, expectedCoin, `${key} resolved native coin`);
     assert.equal(config.genesis.blockReward, "100000000", `${key} block reward is 1 coin`);
-    assert.equal(config.genesis.halvingInterval, 0, `${key} block reward never halves`);
-    assert.equal(config.genesis.maxSupply, undefined, `${key} has unlimited max supply`);
-    assert.equal(config.genesis.allocations.length, 1023, `${key} has 999 user and 24 role genesis wallets`);
+    assert.equal(config.genesis.halvingInterval, 10_000_000, `${key} halving interval`);
+    assert.equal(config.genesis.maxSupply, "2100000000000000", `${key} 21,000,000 cap`);
+    assert.equal(config.genesis.allocations.length, 2, `${key} has two genesis allocations`);
     assert.equal(
-      config.genesis.allocations.filter((allocation) => allocation.amount === "999999900000000").length,
-      999,
-      `${key} has 999 user wallets with 9,999,999 coins each`,
+      config.genesis.allocations.filter((allocation) => allocation.amount === "95000000000000").length,
+      1,
+      `${key} has one 950,000-coin treasury allocation`,
     );
     assert.equal(
-      config.genesis.allocations.filter((allocation) => allocation.amount === "99999999900000000").length,
-      24,
-      `${key} has 24 role wallets with 999,999,999 coins each`,
+      config.genesis.allocations.filter((allocation) => allocation.amount === "5000000000000").length,
+      1,
+      `${key} has one 50,000-coin deployment allocation`,
     );
     assert.equal(
       config.genesis.allocations.reduce((sum, allocation) => sum + BigInt(allocation.amount), 0n),
-      3_398_999_897_700_000_000n,
-      `${key} genesis allocation total`,
+      100_000_000_000_000n,
+      `${key} genesis allocation total is 1,000,000 coins`,
     );
     assert.equal(blockRewardAt(config, 1, 0n), 100_000_000n, `${key} first block pays 1 coin`);
-    assert.equal(blockRewardAt(config, 1, 10n ** 30n), 100_000_000n, `${key} unlimited supply keeps paying 1 coin`);
+    assert.equal(blockRewardAt(config, 10_000_001, 0n), 50_000_000n, `${key} reward halves at the halving interval`);
+    assert.equal(blockRewardAt(config, 1, 2_100_000_000_000_000n), 0n, `${key} reward stops at the cap`);
     assert.equal(config.p2p.port, profile.p2pPort, `${key} p2p port`);
     assert.equal(config.rpc.port, profile.rpcPort, `${key} API port`);
     assert.equal(config.evm.enabled, false, `${key} EVM disabled`);

@@ -4,6 +4,12 @@
 Loveriver Entangle. Do not call native NIGHTOWL bridged, wrapped or multichain
 until every gate in this plan passes. For the funded trading and market-making
 steps after the bridge, see [`market-making-plan.md`](market-making-plan.md).
+For a smaller one-way BTC to native NIGHTOWL purchase desk, see
+[`nightowl-btc-route-plan.md`](nightowl-btc-route-plan.md). That desk is not a
+wrapped token and does not replace this bridge plan. For the Ember and Tide
+bridge plan, see [`ember-tide-bridge-and-listing-plan.md`](ember-tide-bridge-and-listing-plan.md).
+Custodian inquiry drafts covering NIGHTOWL, EMBR and TIDE are in
+[`custodian-inquiry.md`](custodian-inquiry.md).
 
 ## Current facts
 

@@ -358,13 +358,13 @@ test("an invalid burn-address override fails the burn and keeps the key", async 
   assert.equal((await listFeeWallets(config)).length, 1, "the key is not deleted");
 });
 
-test("monthly Ember and Tide fee-wallet burns credit the burn address, keep supply unchanged, and work with unlimited max supply", async () => {
+test("monthly Ember and Tide fee-wallet burns credit the burn address, keep supply unchanged, and respect the 21,000,000 cap", async () => {
   for (const { configName, nativeKey, symbol } of [
     { configName: "ember", nativeKey: "embr", symbol: "EMBR" },
     { configName: "tide", nativeKey: "tide", symbol: "TIDE" },
   ] as const) {
     const config = loadConfig(join(import.meta.dirname, "..", `${configName}.config.json`), {});
-    assert.equal(config.genesis.maxSupply, undefined, `${symbol} has unlimited max supply`);
+    assert.equal(config.genesis.maxSupply, "2100000000000000", `${symbol} has the 21,000,000 coin cap`);
     const burnAddress = config.fees.burnAddresses[nativeKey];
     assert.ok(
       burnAddress !== undefined && isValidAddress(burnAddress),
@@ -383,8 +383,8 @@ test("monthly Ember and Tide fee-wallet burns credit the burn address, keep supp
     );
 
     // Use a zero block reward so this test isolates the fee transfer. Start
-    // above the old 9,999,999,999 cap to prove the chain is uncapped.
-    const startSupply = 10_000_000_000n * 100_000_000n;
+    // below the live 21,000,000 cap.
+    const startSupply = 20_000_000n * 100_000_000n;
     config.dataDir = dataDir;
     config.p2p.host = "127.0.0.1";
     config.p2p.port = 0;
@@ -410,7 +410,7 @@ test("monthly Ember and Tide fee-wallet burns credit the burn address, keep supp
     });
     const base = `http://127.0.0.1:${node.ports.rpc}`;
     try {
-      assert.equal(node.chain.stateView.totalSupply(), startSupply, `${symbol} starts above the old cap`);
+      assert.equal(node.chain.stateView.totalSupply(), startSupply, `${symbol} starts below the live cap`);
       let results: Awaited<ReturnType<typeof burnAllFeeWallets>> | undefined;
       const burn = burnAllFeeWallets(config, {
         rpcUrl: base,
@@ -457,7 +457,10 @@ test("monthly Ember and Tide fee-wallet burns credit the burn address, keep supp
       );
       assert.equal(node.chain.stateView.balance(miner.address), 0n, "the block reward is zero in this burn test");
       assert.equal(node.chain.stateView.totalSupply(), startSupply, "the burn leaves total supply unchanged");
-      assert.ok(node.chain.stateView.totalSupply() > 9_999_999_999n * 100_000_000n, "supply is above the old cap");
+      assert.ok(
+        node.chain.stateView.totalSupply() <= 21_000_000n * 100_000_000n,
+        "supply stays within the 21,000,000 cap",
+      );
       assert.equal((await listFeeWallets(config)).length, 0, "the burned fee-wallet key is removed");
 
       const account = await fetch(`${base}/api/account/${encodeURIComponent(burnAddress)}`);

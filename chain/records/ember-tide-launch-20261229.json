@@ -1,0 +1,85 @@
+{
+  "schema": "fiatlord.chain-launch.record.v1",
+  "recordedAt": "2026-12-29T09:07:41Z",
+  "status": "live",
+  "explorerBaseUrl": "https://loveriver.93-127-143-110.sslip.io",
+  "containsPrivateKeys": false,
+  "chains": [
+    {
+      "chainId": "loveriver-ember-1",
+      "nativeCoin": {
+        "name": "Ember",
+        "symbol": "EMBR",
+        "decimals": 8
+      },
+      "genesis": {
+        "hash": "00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c",
+        "timestamp": 1798531200000,
+        "timeUtc": "2026-12-29T08:00:00Z",
+        "difficulty": 1000
+      },
+      "maxSupply": "2100000000000000",
+      "blockTimeMs": 15000,
+      "blockReward": "100000000",
+      "config": "chain/ember.config.json",
+      "explorerPath": "/ember/",
+      "explorerUrl": "https://loveriver.93-127-143-110.sslip.io/ember/",
+      "statusApiUrl": "https://loveriver.93-127-143-110.sslip.io/ember/api/status",
+      "seedPeer": "93.127.143.110:20110",
+      "p2pPort": 20110,
+      "rpcPort": 8555,
+      "followerP2pPort": 20111,
+      "followerRpcPort": 8557,
+      "fee": {
+        "asset": "EMBR",
+        "minimum": "0.66",
+        "startBlock": 1
+      },
+      "addresses": {
+        "treasury": "flVTUfSW7t4BzAb2kWx4urxY3ocQwRzXZRqT",
+        "deployment": "flVK4JNzxLvfafXHapYztvPDUHEaggMmnxcb",
+        "feeWallet": "flVFBxvAVxrn3z8iU9jAQ8FBFQB6TrpXZeej",
+        "miner": "flVNe9aFGieBCQqDkgJeZjYQ1LPtX8yXZ98d",
+        "burn": "flVW9zQFQr241iiRRHFLxzrJr5nwfGr1deJz"
+      }
+    },
+    {
+      "chainId": "loveriver-tide-1",
+      "nativeCoin": {
+        "name": "Tide",
+        "symbol": "TIDE",
+        "decimals": 8
+      },
+      "genesis": {
+        "hash": "0028fa617ee3a06c2bcbbef43263a417a275b1f0637181ead02eeddb4a50b271",
+        "timestamp": 1798531200000,
+        "timeUtc": "2026-12-29T08:00:00Z",
+        "difficulty": 1000
+      },
+      "maxSupply": "2100000000000000",
+      "blockTimeMs": 15000,
+      "blockReward": "100000000",
+      "config": "chain/tide.config.json",
+      "explorerPath": "/tide/",
+      "explorerUrl": "https://loveriver.93-127-143-110.sslip.io/tide/",
+      "statusApiUrl": "https://loveriver.93-127-143-110.sslip.io/tide/api/status",
+      "seedPeer": "93.127.143.110:20120",
+      "p2pPort": 20120,
+      "rpcPort": 8565,
+      "followerP2pPort": 20121,
+      "followerRpcPort": 8567,
+      "fee": {
+        "asset": "TIDE",
+        "minimum": "0.66",
+        "startBlock": 1
+      },
+      "addresses": {
+        "treasury": "flVQF3Ff2L7QSvqswQRVKtNZgM92uKmNQ95j",
+        "deployment": "flVT7tB9buyypd9y1cWbX76T2yJ2nXo4u62E",
+        "feeWallet": "flVE3mtXDQtChgYydEyGyhLYbQ3eaj84ghnG",
+        "miner": "flVBi2Pfe5hWSkozELqb1THeGCpuZKNcmu4t",
+        "burn": "flVJE1Pb8BJVbHbs9oYjw7DaLHJRbjNQB6rK"
+      }
+    }
+  ]
+}

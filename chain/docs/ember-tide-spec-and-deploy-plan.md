@@ -1,6 +1,6 @@
 # Loveriver Ember and Loveriver Tide: chain spec and staged deploy plan
 
-Status: draft for approval. Nothing in this plan is deployed. No chain, coin, VPS service, contract, or bridge exists yet. The 999 Ember and 999 Tide user wallet keys exist locally in `.archives/ember-tide-wallets-2026-12-29.json`, and the 24 Ember and 24 Tide role wallet keys exist locally in `.archives/ember-tide-role-wallets-2026-12-29.json` (both ignored by git, mode 600, separate from the NIGHTOWL wallet set).
+Status: live. Ember and Tide launched on 2026-12-29. See `chain/records/ember-tide-launch-20261229.json` and `chain/records/ember-tide-launch-20261229.md` for the live chain IDs, genesis hashes, public addresses, seed peers and explorer paths. The plan sections below are kept as written.
 
 ## 1. Scope
 
@@ -9,7 +9,7 @@ Add two new proof-of-work chains and one native coin per chain:
 - Loveriver Ember, native coin Ember (EMBR).
 - Loveriver Tide, native coin Tide (TIDE).
 
-Both chains use the NIGHTOWL emission rules: 8 decimals, a 1 coin block reward that never halves, and no maximum supply. The EVM wallet endpoint is off at launch.
+Both chains use the live launch rules: 8 decimals, a maximum supply of 21,000,000 coins, and an EVM wallet endpoint that is off at launch.
 
 This plan also covers the code needed to remove NIGHTOWL hardcoding from the node. The live `loveriver-entangle-1` chain, its NIGHTOWL coin, its genesis block, its fee fork at block 172,800, and its existing fee wallets must not change.
 
@@ -28,7 +28,7 @@ Out of scope for launch:
 | Chain ID | `loveriver-entangle-1` | `loveriver-ember-1` | `loveriver-tide-1` |
 | Native coin | NIGHTOWL | Ember (EMBR) | Tide (TIDE) |
 | Decimals | 8 | 8 | 8 |
-| Maximum supply | No cap | No cap | No cap |
+| Maximum supply | No cap | 21,000,000 EMBR | 21,000,000 TIDE |
 | EVM numeric chain ID | 7712 | 7713, reserved | 7714, reserved |
 | EVM endpoint at launch | Off | Off | Off |
 | P2P port | 20100 | 20110 | 20120 |
@@ -46,18 +46,18 @@ The EVM numeric chain IDs are reserved now so that a future wallet setup cannot 
 
 ### 3.1 Consensus and block production
 
-Both new chains use the existing NIGHTOWL emission rules (8 decimals, 1 coin per
-block, no halving) with no maximum supply and these proof-of-work settings:
+Both new chains use the existing proof-of-work rules with these settings:
 
 | Rule | Value |
 | --- | --- |
 | Block time target | 15 seconds |
 | Difficulty retarget interval | 20 blocks |
 | Minimum difficulty | 1,000 |
-| Block reward | 1 coin per block |
-| Halving interval | Never (0) |
-| Maximum supply | No cap (`genesis.maxSupply` is null) |
-| Genesis allocation | 33,989,998,977 coins (999 user wallets × 9,999,999 each; 24 role wallets × 999,999,999 each; set in current configs) |
+| Block reward | 1 coin at launch |
+| Halving interval | Every 10,000,000 blocks |
+| Maximum supply | 21,000,000 coins |
+| Genesis allocation | 1,000,000 coins |
+| Mining allocation | 20,000,000 coins from block rewards |
 | Extra genesis coins | None. ZPC is not issued on either new chain. |
 | Mempool limit | 5,000 transactions |
 | Block transaction limit | 500 transactions |
@@ -68,40 +68,19 @@ Genesis block format stays version 1. Block 1 and later blocks use the final fee
 
 ### 3.2 Supply and allocations
 
-Both chains use the same amounts. The current `chain/ember.config.json` and
-`chain/tide.config.json` allocate 33,989,998,977 coins to 1,023 generated wallets:
-999 user wallets get 9,999,999 coins each, and 24 role wallets (6 operator,
-6 admin, 6 deployer, 6 treasury) get 999,999,999 coins each. The user keys are
-local only in `.archives/ember-tide-wallets-2026-12-29.json`. The role keys are
-local only in `.archives/ember-tide-role-wallets-2026-12-29.json`, separate from
-the NIGHTOWL wallet set. Both files are ignored by git and mode 600. There is no
-maximum supply, so there is no remaining-under-cap calculation.
-
-The role wallet sets are reproducible with
-`chain/scripts/generate-ember-tide-role-wallets.mjs`. From `chain/`, run
-`node scripts/generate-ember-tide-role-wallets.mjs --seed-file <secret-file>`.
-The `--seed-file` option is required unless `EMBER_TIDE_ROLE_SEED_FILE` is set.
-The same seed file and input configs produce the same wallets, archive bytes and
-config allocations. The script keeps the role archive separate from the
-NIGHTOWL wallet set and the user wallet archive. It refuses to overwrite an
-existing role archive or replace role allocations unless you add `--replace`.
-Keep the seed file private, mode 600, and out of git.
+Both chains use the same amounts.
 
 | Allocation | Coins | Base units (8 decimals) |
 | --- | ---: | ---: |
-| 999 user wallets (current configs) | 9,989,999,001 | 998,999,900,100,000,000 |
-| 24 role wallets (current configs) | 23,999,999,976 | 2,399,999,997,600,000,000 |
-| Genesis allocation total (current configs) | 33,989,998,977 | 3,398,999,897,700,000,000 |
-| Maximum total supply | No cap | No cap |
+| Treasury | 950,000 | 95,000,000,000,000 |
+| Deployment wallet | 50,000 | 5,000,000,000,000 |
+| Genesis total | 1,000,000 | 100,000,000,000,000 |
+| Mining rewards | 20,000,000 | 2,000,000,000,000,000 |
+| Maximum total supply | 21,000,000 | 2,100,000,000,000,000 |
 
-There is no maximum supply. Mining adds 1 coin per block forever. A burn moves
-coins to an address with no known key, so those coins stay in total supply but
-cannot be spent.
+The 21,000,000 cap applies to total supply: genesis coins plus block rewards. A burn moves coins to an address with no known key, so those coins stay in total supply but cannot be spent. The existing `totalSupply()` cap check is sufficient.
 
-Use separate user, role, fee, burn, and miner addresses for each chain. Do not
-reuse a live Entangle key or address. The 999 user wallet keys and the 24 role
-wallet keys are also separate for Ember and separate for Tide; they are not shared
-with each other or with the fee, burn, or miner keys.
+Use separate treasury, deployment, fee, burn, and miner addresses for each chain. Do not reuse a live Entangle key or address.
 
 ### 3.3 Fees and burn
 
@@ -131,7 +110,7 @@ Burn behavior comparison:
 
 - Before NIGHTOWL block 172,800, the legacy rule does not credit a transfer to the configured burn address and charges no surcharge. A pre-fork burn can reduce total supply. The shipped live config leaves `fees.burnAddresses` empty.
 - From NIGHTOWL block 172,800, every transfer is credited, including a transfer to the burn address. The burn address becomes an ordinary account with no known key. The fee goes to the fee wallet, the remaining coins go to the burn address, and total supply does not fall.
-- Ember and Tide start with the final fee rule at block 1. Use the simpler post-fork NIGHTOWL rule: the burn address is an ordinary account whose private key is discarded. The monthly burn credits it, deletes the fee-wallet key after confirmation, and leaves total supply unchanged. There is no maximum supply check.
+- Ember and Tide start with the final fee rule at block 1. Use the simpler post-fork NIGHTOWL rule: the burn address is an ordinary account whose private key is discarded. The monthly burn credits it, deletes the fee-wallet key after confirmation, and leaves total supply unchanged. The 21,000,000 cap stays in force through the existing supply check.
 
 The burn job needs a balance above 0.66 plus at least one base unit to make a useful transfer. An empty or too-small wallet leaves the key in place and reports that it cannot burn. Never keep the burn address private key.
 
@@ -175,11 +154,11 @@ The values below are the target shape. Addresses, timestamp, difficulty, and key
     "blockTimeMs": 15000,
     "retargetInterval": 20,
     "minDifficulty": 1000,
-    "halvingInterval": 0,
-    "maxSupply": null,
+    "halvingInterval": 10000000,
+    "maxSupply": "2100000000000000",
     "allocations": [
-      { "address": "<EMBER_USER_ADDRESS_1>", "amount": "999999900000000" },
-      { "address": "<EMBER_OPERATOR_ADDRESS_1>", "amount": "99999999900000000" }
+      { "address": "<EMBER_TREASURY_ADDRESS>", "amount": "95000000000000" },
+      { "address": "<EMBER_DEPLOYMENT_ADDRESS>", "amount": "5000000000000" }
     ]
   },
   "p2p": { "host": "0.0.0.0", "port": 20110 },
@@ -212,7 +191,6 @@ The values below are the target shape. Addresses, timestamp, difficulty, and key
 Notes:
 
 - Replace the zero timestamp and difficulty during launch prep. Never change them after genesis is published.
-- The snippet is an abbreviated example. The actual configs allocate 33,989,998,977 coins to 1,023 wallets: 999 user wallets at 9,999,999 coins each and 24 role wallets at 999,999,999 coins each.
 - `fees.wallets.embr` and `fees.burnAddresses.embr` are public addresses only.
 - The fee-wallet private key is not in this file.
 - EVM values are reserved only. Leave `evm.enabled` false.
@@ -231,7 +209,7 @@ Use the same structure in `chain/tide.config.json`, with these changes:
 - EVM numeric chain ID: 7714
 - Fee key: `fees.wallets.tide`
 - Burn key: `fees.burnAddresses.tide`
-- Its own timestamp, difficulty, user wallets, role wallets, fee wallet, and burn address.
+- Its own timestamp, difficulty, treasury address, deployment address, fee wallet, and burn address.
 
 Do not copy Ember addresses or keys into Tide.
 
@@ -280,7 +258,7 @@ For new chains the policy hash must include the chain identity and native symbol
 | `src/cli.ts` | Ensure `fee-wallet burn-all` uses the chain profile and its burn address. It must fail closed when the burn address or fee-wallet key is missing. |
 | `src/fill-wallets.ts`, `src/liquidity-wallets.ts` | Remove hardcoded NIGHTOWL labels and selection. Either make them profile-aware or fail with a clear message when run against a chain they do not support. Do not let them touch new-chain keys. |
 
-No issued-supply counter is needed. `totalSupply()` already equals total coins, and the credited burn leaves the balance in state. Add a test that performs a monthly burn and checks that the burn address is credited, total supply is unchanged, and unlimited max supply works.
+No issued-supply counter is needed. `totalSupply()` already equals total coins and stays at or below `maxSupply`, because the credited burn leaves the balance in state. Add a test that performs a monthly burn and checks that the burn address is credited, total supply is unchanged, and the cap check still works.
 
 ### 5.4 EVM code while EVM is off
 
@@ -402,7 +380,7 @@ Work:
    - Ember and Tide configs load and validate;
    - fee minimum 0.66 applies at block 1 and rejects 0.65;
    - fees go to the correct native fee wallet and the miner gets no fee share;
-   - genesis supply, halving, unlimited max supply, and credited monthly burn behavior stay correct;
+   - genesis supply, halving, max-supply cap, and credited monthly burn behavior stay correct;
    - unknown chain IDs, wrong native symbols, duplicate genesis coins, and missing native fee wallets fail closed;
    - EVM cannot be enabled for Ember or Tide;
    - Entangle and new-chain peers do not sync across chain IDs;
@@ -426,7 +404,7 @@ Before genesis:
 
 1. Choose the seed host and a second follower host. Do not use the live Entangle seed for mining Ember.
 2. Benchmark the seed miner to choose Ember's genesis difficulty. Record the result.
-3. Create separate fee wallet, burn address, and miner key on trusted hosts. The 999 user wallets and 24 role wallets (6 operator, 6 admin, 6 deployer, 6 treasury) are already generated and pre-funded at genesis; keep `.archives/ember-tide-wallets-2026-12-29.json` and `.archives/ember-tide-role-wallets-2026-12-29.json` apart from the fee, burn, and miner keys, and apart from the NIGHTOWL wallet set. To regenerate the role set, use `chain/scripts/generate-ember-tide-role-wallets.mjs` with its required `--seed-file`; it replaces the existing role archive or allocations only when you also pass `--replace`. Keep the seed file private, mode 600, and out of git. For the burn address, discard its private key and keep only the public address. Keep private keys off git and out of chat.
+3. Create five separate Ember wallets on trusted hosts: treasury, deployment, fee wallet, burn address, and miner key. For the burn address, discard its private key and keep only the public address. Keep private keys off git and out of chat.
 4. Fill `chain/ember.config.json` with the public addresses, fixed timestamp, fixed difficulty, genesis allocations, fee wallet, and burn address.
 5. Run the chain tests with the real config. Derive and record the Ember genesis hash. Do not change the config after this hash is published.
 6. Put the fee-wallet key into `/var/lib/loveriver-ember/fee-wallets/ember.json` with mode 0600. Keep the miner key at `/etc/loveriver-ember/miner.json` with mode 0600.
@@ -439,12 +417,12 @@ Launch checks:
 - The genesis hash matches on seed and follower.
 - Block height advances and the follower stays in sync.
 - The chain ID is `loveriver-ember-1`; `/api/coins` shows Ember, EMBR, 8 decimals.
-- The 999 user wallets each hold 9,999,999 EMBR, and the 24 role wallets each hold 999,999,999 EMBR. No other genesis coin exists.
+- The treasury and deployment balances match 950,000 and 50,000 EMBR. No other genesis coin exists.
 - A 0.65 EMBR fee is rejected. A 0.66 EMBR native transfer is accepted and credits the Ember fee wallet. The miner receives the block reward only.
 - The fee wallet key works for a burn rehearsal on a test copy. The rehearsal credits the burn address and leaves total supply unchanged. Do not burn public fees outside the approved monthly window.
 - EVM port 8556 has no listener. API port 8555 listens on loopback only. P2P 20110 is the only new public port.
 - Backup restore works, and the monitor alert fires in a test.
-- No key, role-wallet seed file, or seed phrase appears in git, logs, output, or manifests.
+- No key or seed phrase appears in git, logs, output, or manifests.
 
 Then open public peer access and publish the explorer. Start the stability window.
 

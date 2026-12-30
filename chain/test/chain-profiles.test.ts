@@ -106,204 +106,42 @@ test("compiled chain profiles have distinct identities and local chain IDs use t
   }
 });
 
-test("Ember and Tide genesis funds 999 user wallets and 24 role wallets per chain with unlimited max supply", () => {
-  const archive = existsSync(EMBER_TIDE_ARCHIVE)
-    ? (JSON.parse(readFileSync(EMBER_TIDE_ARCHIVE, "utf8")) as WalletArchive)
-    : null;
-  const roleArchive = existsSync(EMBER_TIDE_ROLE_ARCHIVE)
-    ? (JSON.parse(readFileSync(EMBER_TIDE_ROLE_ARCHIVE, "utf8")) as RoleWalletArchive)
-    : null;
-  for (const file of [EMBER_TIDE_ARCHIVE, EMBER_TIDE_ROLE_ARCHIVE]) {
-    if (existsSync(file)) {
-      assert.equal(statSync(file).mode & 0o777, 0o600, `${file} stays mode 600`);
-    }
-  }
-  if (archive) {
-    assert.equal(archive.funded, true, "the local user wallet archive records the genesis funding");
-  }
-  if (roleArchive) {
-    assert.equal(roleArchive.funded, true, "the local role wallet archive records the genesis funding");
-    assert.equal(roleArchive.separateFromNightowlSet, true, "role keys are in a file separate from NIGHTOWL");
-    assert.equal(roleArchive.walletsPerChain, ROLE_WALLETS_PER_CHAIN, "24 role wallets per chain");
-    assert.equal(roleArchive.totalWallets, ROLE_WALLETS_PER_CHAIN * 2, "48 role wallets in total");
-    assert.deepEqual(
-      roleArchive.rolesPerChain,
-      { operator: ROLE_WALLETS_PER_ROLE, admin: ROLE_WALLETS_PER_ROLE, deployer: ROLE_WALLETS_PER_ROLE, treasury: ROLE_WALLETS_PER_ROLE },
-      "six role wallets per role on each chain",
-    );
-    assert.equal(roleArchive.funding.walletsPerChain, ROLE_WALLETS_PER_CHAIN);
-    assert.equal(roleArchive.funding.coinsPerWallet, ROLE_COINS_PER_WALLET.toString());
-    assert.equal(roleArchive.funding.unitsPerWallet, ROLE_UNITS);
-    assert.equal(roleArchive.funding.maxSupplyCoinsPerChain, null);
-    assert.equal(roleArchive.funding.maxSupplyUnitsPerChain, null);
-    assert.equal(roleArchive.funding.unlimitedMaxSupply, true);
-  }
-
-  const addressesAcrossChains = new Set<string>();
-  const keysAcrossChains = new Set<string>();
+test("Ember and Tide configs match the live 21,000,000-cap launch allocation", async () => {
   for (const key of ["ember", "tide"] as const) {
     const config = loadConfig(join(CHAIN_DIR, `${key}.config.json`), {});
-    assert.equal(config.genesis.maxSupply, undefined, `${key} has unlimited max supply`);
-    assert.equal(
-      blockRewardAt(config, 1, 10n ** 30n),
-      100_000_000n,
-      `${key} pays 1 coin per block with unlimited supply`,
+    assert.equal(config.genesis.maxSupply, "2100000000000000", `${key} has the 21,000,000 coin cap`);
+    assert.equal(config.genesis.halvingInterval, 10_000_000, `${key} halves every 10,000,000 blocks`);
+    assert.equal(config.genesis.blockReward, "100000000", `${key} starts at 1 coin per block`);
+    assert.equal(config.genesis.allocations.length, 2, `${key} has two genesis allocations`);
+    assert.deepEqual(
+      config.genesis.allocations.map((allocation) => allocation.amount).sort(),
+      ["5000000000000", "95000000000000"],
+      `${key} has the deployment and treasury allocations`,
     );
-    assert.equal(
-      config.genesis.allocations.length,
-      TOTAL_WALLETS_PER_CHAIN,
-      `${key} has 999 user and 24 role genesis wallets`,
-    );
-
-    const addresses = new Set<string>();
-    const userAddresses = new Set<string>();
-    const roleAddresses = new Set<string>();
-    let userAllocated = 0n;
-    let roleAllocated = 0n;
     for (const allocation of config.genesis.allocations) {
       assert.equal(isValidAddress(allocation.address), true, `${key} allocation address is valid`);
-      assert.equal(addresses.has(allocation.address), false, `${key} allocation addresses are unique`);
-      assert.equal(
-        addressesAcrossChains.has(allocation.address),
-        false,
-        `${key} does not reuse an Ember or Tide wallet address`,
-      );
-      addresses.add(allocation.address);
-      addressesAcrossChains.add(allocation.address);
-      if (allocation.amount === USER_UNITS) {
-        userAddresses.add(allocation.address);
-        userAllocated += BigInt(allocation.amount);
-      } else if (allocation.amount === ROLE_UNITS) {
-        roleAddresses.add(allocation.address);
-        roleAllocated += BigInt(allocation.amount);
-      } else {
-        assert.fail(`${key} has an unexpected genesis allocation amount ${allocation.amount}`);
-      }
     }
-    assert.equal(userAddresses.size, USER_WALLETS_PER_CHAIN, `${key} has 999 user wallets`);
-    assert.equal(roleAddresses.size, ROLE_WALLETS_PER_CHAIN, `${key} has 24 role wallets`);
-    assert.equal(userAllocated, USER_ALLOCATED_COINS_PER_CHAIN * UNIT, `${key} user allocation total`);
-    assert.equal(roleAllocated, ROLE_ALLOCATED_COINS_PER_CHAIN * UNIT, `${key} role allocation total`);
-
-    const state = State.fromAllocations(config.genesis.allocations, config.genesis.coins ?? []);
-    assert.equal(state.totalSupply(), TOTAL_ALLOCATED_COINS_PER_CHAIN * UNIT, `${key} genesis total supply`);
-    for (const address of userAddresses) {
-      assert.equal(state.balance(address), USER_COINS_PER_WALLET * UNIT, `${key} user wallet balance`);
-    }
-    for (const address of roleAddresses) {
-      assert.equal(state.balance(address), ROLE_COINS_PER_WALLET * UNIT, `${key} role wallet balance`);
-    }
-
-    if (archive) {
-      const chain = archive.chains[key];
-      assert.equal(chain.chainId, config.chainId, `${key} user archive chain ID`);
-      assert.equal(chain.wallets.length, USER_WALLETS_PER_CHAIN, `${key} user archive wallet count`);
-      const archivedAddresses = new Set<string>();
-      for (const wallet of chain.wallets) {
-        assert.equal(publicKeyFromPrivate(wallet.privateKey), wallet.publicKey, `${key} user private key derives public key`);
-        assert.equal(addressFromPublicKey(wallet.publicKey), wallet.address, `${key} user public key derives address`);
-        assert.equal(userAddresses.has(wallet.address), true, `${key} archived user wallet is funded at genesis`);
-        assert.equal(keysAcrossChains.has(wallet.privateKey), false, `${key} private keys are unique`);
-        archivedAddresses.add(wallet.address);
-        keysAcrossChains.add(wallet.privateKey);
-      }
-      assert.equal(archivedAddresses.size, USER_WALLETS_PER_CHAIN, `${key} archived user addresses are unique`);
-    }
-
-    if (roleArchive) {
-      const chain = roleArchive.chains[key];
-      assert.equal(chain.chainId, config.chainId, `${key} role archive chain ID`);
-      assert.equal(chain.wallets.length, ROLE_WALLETS_PER_CHAIN, `${key} role archive wallet count`);
-      const roleCounts: Record<string, number> = {};
-      const archivedRoleAddresses = new Set<string>();
-      for (const wallet of chain.wallets) {
-        assert.ok(ROLE_NAMES.includes(wallet.role as (typeof ROLE_NAMES)[number]), `${key} role name`);
-        assert.match(wallet.label, new RegExp(`^${key}-${wallet.role}-0[1-6]$`), `${key} role label`);
-        assert.equal(publicKeyFromPrivate(wallet.privateKey), wallet.publicKey, `${key} role private key derives public key`);
-        assert.equal(addressFromPublicKey(wallet.publicKey), wallet.address, `${key} role public key derives address`);
-        assert.equal(roleAddresses.has(wallet.address), true, `${key} archived role wallet is funded at genesis`);
-        assert.equal(addresses.has(wallet.address), true, `${key} archived role wallet uses a genesis address`);
-        assert.equal(keysAcrossChains.has(wallet.privateKey), false, `${key} role private keys are unique`);
-        roleCounts[wallet.role] = (roleCounts[wallet.role] ?? 0) + 1;
-        archivedRoleAddresses.add(wallet.address);
-        keysAcrossChains.add(wallet.privateKey);
-      }
-      assert.deepEqual(
-        roleCounts,
-        { operator: ROLE_WALLETS_PER_ROLE, admin: ROLE_WALLETS_PER_ROLE, deployer: ROLE_WALLETS_PER_ROLE, treasury: ROLE_WALLETS_PER_ROLE },
-        `${key} role archive has 6 wallets per role`,
-      );
-      assert.equal(archivedRoleAddresses.size, ROLE_WALLETS_PER_CHAIN, `${key} archived role addresses are unique`);
-    }
-  }
-  assert.equal(
-    addressesAcrossChains.size,
-    TOTAL_WALLETS_PER_CHAIN * 2,
-    "all 2,046 Ember and Tide addresses are unique",
-  );
-  if (archive && roleArchive) {
     assert.equal(
-      keysAcrossChains.size,
-      TOTAL_WALLETS_PER_CHAIN * 2,
-      "all 2,046 Ember and Tide private keys are unique",
+      config.genesis.allocations.reduce((sum, allocation) => sum + BigInt(allocation.amount), 0n),
+      1_000_000n * UNIT,
+      `${key} genesis allocation is 1,000,000 coins`,
+    );
+    const state = State.fromAllocations(config.genesis.allocations, config.genesis.coins ?? []);
+    assert.equal(state.totalSupply(), 1_000_000n * UNIT, `${key} genesis total supply`);
+    assert.equal(blockRewardAt(config, 1, 0n), 100_000_000n, `${key} first block reward is 1 coin`);
+    assert.equal(blockRewardAt(config, 10_000_001, 0n), 50_000_000n, `${key} reward halves at 10,000,000 blocks`);
+    assert.equal(
+      blockRewardAt(config, 1, 2_100_000_000_000_000n),
+      0n,
+      `${key} block reward stops at the 21,000,000 cap`,
     );
   }
-});
-
-test("Ember and Tide role wallets are separate from the NIGHTOWL wallet set", () => {
-  const nightowlIndex = join(CHAIN_DIR, "keys", "generated", "drughub", "index.csv");
-  if (!existsSync(EMBER_TIDE_ROLE_ARCHIVE) || !existsSync(nightowlIndex)) return;
-  const roleArchive = JSON.parse(readFileSync(EMBER_TIDE_ROLE_ARCHIVE, "utf8")) as RoleWalletArchive;
-  const [header, ...rows] = readFileSync(nightowlIndex, "utf8").trim().split("\n");
-  const columns = header!.split(",");
-  const nightowlAddresses = new Set<string>();
-  const nightowlPrivateKeys = new Set<string>();
-  for (const row of rows) {
-    const values = row.split(",");
-    for (const column of ["nightowl_address", "evm_chain_address"]) {
-      const address = values[columns.indexOf(column)];
-      if (address) nightowlAddresses.add(address);
-    }
-    for (const column of ["nightowl_file", "evm_file"]) {
-      const file = values[columns.indexOf(column)];
-      if (!file) continue;
-      const wallet = JSON.parse(readFileSync(join(CHAIN_DIR, "..", file), "utf8")) as {
-        address?: string;
-        privateKey?: string;
-      };
-      if (wallet.address) nightowlAddresses.add(wallet.address);
-      if (wallet.privateKey) nightowlPrivateKeys.add(wallet.privateKey);
-    }
-  }
-  assert.ok(nightowlAddresses.size > 0, "the NIGHTOWL wallet set has public addresses");
-  assert.ok(nightowlPrivateKeys.size > 0, "the NIGHTOWL wallet set has private keys");
-
-  const roleAddresses = new Set<string>();
-  const rolePrivateKeys = new Set<string>();
-  for (const key of ["ember", "tide"] as const) {
-    for (const wallet of roleArchive.chains[key].wallets) {
-      assert.equal(
-        nightowlAddresses.has(wallet.address),
-        false,
-        `${key} role address is not reused from the NIGHTOWL set`,
-      );
-      assert.equal(
-        nightowlPrivateKeys.has(wallet.privateKey),
-        false,
-        `${key} role private key is not reused from the NIGHTOWL set`,
-      );
-      roleAddresses.add(wallet.address);
-      rolePrivateKeys.add(wallet.privateKey);
-    }
-  }
-  assert.equal(roleAddresses.size, ROLE_WALLETS_PER_CHAIN * 2, "all 48 role addresses are unique");
-  assert.equal(rolePrivateKeys.size, ROLE_WALLETS_PER_CHAIN * 2, "all 48 role private keys are unique");
 });
 
 test("Ember and Tide configs have pinned genesis hashes", async () => {
   for (const [key, expectedHash] of [
-    ["ember", "0000051f53ffb83ddd8b1edf70f5928715fd9ce690a97eb171a78c25a94663d0"],
-    ["tide", "00000be4aa91b40cf66cbf9bdb91528b98b1fcb2a24201f8e8293d952786fae4"],
+    ["ember", "00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c"],
+    ["tide", "0028fa617ee3a06c2bcbbef43263a417a275b1f0637181ead02eeddb4a50b271"],
   ] as const) {
     const config = loadConfig(join(CHAIN_DIR, `${key}.config.json`), {});
     config.dataDir = await mkdtemp(join(tmpdir(), `chain-genesis-${key}-`));
