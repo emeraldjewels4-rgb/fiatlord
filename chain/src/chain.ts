@@ -82,6 +82,8 @@ export class Chain {
   private state: State = new State();
   private genesisHashValue = ZERO_HASH;
   private closed = false;
+  /** Serializes chain mutations so a tip write and a sync batch cannot both append. */
+  private writeQueue: Promise<void> = Promise.resolve();
 
   private constructor(config: ChainConfig, store: BlockStore, log: Logger) {
     this.config = config;
@@ -435,8 +437,21 @@ export class Chain {
   // -------------------------------------------------------------------------
   // writes
 
+  private withWriteLock<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.writeQueue.then(task, task);
+    this.writeQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
   /** Accepts a block from the network or the local miner. */
   async addBlock(block: Block): Promise<AddBlockResult> {
+    return this.withWriteLock(() => this.addBlockLocked(block));
+  }
+
+  private async addBlockLocked(block: Block): Promise<AddBlockResult> {
     if (this.closed) throw new ChainError("chain is closed", "closed");
 
     const hash = blockHash(block.header);
@@ -450,7 +465,7 @@ export class Chain {
     if (parentHeight === this.height) return this.appendTip(block);
 
     try {
-      const result = await this.adoptCandidate(block.header.prevHash, [block]);
+      const result = await this.adoptCandidateLocked(block.header.prevHash, [block]);
       return { accepted: result.adopted, height: result.height, reason: result.reason };
     } catch (error) {
       return { accepted: false, reason: errorMessage(error) };
@@ -462,6 +477,10 @@ export class Chain {
    * before anything is written, so a bad branch leaves the node untouched.
    */
   async adoptCandidate(prevHash: string, candidate: readonly Block[]): Promise<AdoptResult> {
+    return this.withWriteLock(() => this.adoptCandidateLocked(prevHash, candidate));
+  }
+
+  private async adoptCandidateLocked(prevHash: string, candidate: readonly Block[]): Promise<AdoptResult> {
     if (this.closed) throw new ChainError("chain is closed", "closed");
     if (candidate.length === 0) {
       return { adopted: false, height: this.height, added: 0, removed: 0, reason: "empty candidate" };
