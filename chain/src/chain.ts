@@ -102,7 +102,11 @@ export class Chain {
     const store =
       options.store ??
       new BlockStore(config.dataDir, (repair) =>
-        log.warn("dropped a torn final block append", { bytes: repair.bytes }),
+        log.warn("repaired the block store", {
+          bytes: repair.bytes,
+          duplicateBlocks: repair.duplicateBlocks,
+          tornFinalLine: repair.tornFinalLine,
+        }),
       );
     const chain = new Chain(config, store, log);
     await store.init();
@@ -572,6 +576,7 @@ export class Chain {
 
   async close(): Promise<void> {
     this.closed = true;
+    await this.writeQueue;
   }
 
   // -------------------------------------------------------------------------
