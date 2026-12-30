@@ -352,6 +352,94 @@ test("Ember preflight checks keys, config, ports and genesis without starting th
   }
 });
 
+test("Tide preflight pins live genesis and checks keys, config, ports and supply rules", async () => {
+  const { createWallet } = await import("../src/wallet.ts");
+  const dir = mkdtempSync(join(tmpdir(), "loveriver-tide-preflight-"));
+  try {
+    const miner = createWallet("seed");
+    const minerKey = join(dir, "miner.json");
+    writeFileSync(minerKey, JSON.stringify(miner), { mode: 0o600 });
+    const fee = createWallet();
+    const feeDir = join(dir, "fee-wallets");
+    mkdirSync(feeDir, { recursive: true });
+    const feeKey = join(feeDir, "tide.json");
+    writeFileSync(
+      feeKey,
+      JSON.stringify({ ...fee, version: 1, asset: "tide", kind: "coin", coin: "TIDE", createdAt: new Date().toISOString() }),
+      { mode: 0o600 },
+    );
+    chmodSync(minerKey, 0o600);
+    chmodSync(feeKey, 0o600);
+
+    const config = JSON.parse(readFileSync(join(CHAIN_DIR, "tide.config.json"), "utf8"));
+    config.fees.wallets.tide = fee.address;
+    const configPath = join(dir, "tide.config.json");
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const envPath = join(dir, "loveriver-tide.env");
+    writeFileSync(
+      envPath,
+      [
+        `CHAIN_CONFIG=${configPath}`,
+        "CHAIN_DATA_DIR=/var/lib/loveriver-tide",
+        "CHAIN_P2P_HOST=0.0.0.0",
+        "CHAIN_P2P_PORT=20120",
+        "CHAIN_P2P_PEERS=",
+        "CHAIN_RPC_HOST=127.0.0.1",
+        "CHAIN_RPC_PORT=8565",
+        "CHAIN_RPC_MINE=0",
+        "CHAIN_MINE=1",
+        `CHAIN_MINER_KEY=${minerKey}`,
+        `CHAIN_FEES_DIR=${feeDir}`,
+        "CHAIN_EVM_RPC_ENABLED=0",
+        "CHAIN_EVM_RPC_HOST=127.0.0.1",
+        "CHAIN_EVM_RPC_PORT=8566",
+        "CHAIN_EVM_CHAIN_ID=7714",
+        "CHAIN_RATE_LIMIT_REDIS_PREFIX=loveriver:ratelimit:tide",
+      ].join("\n") + "\n",
+    );
+    const fakeBin = join(dir, "bin");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, "ss"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const env = {
+      ...process.env,
+      PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+      MINER_KEY: minerKey,
+      FEE_DIR: feeDir,
+      PROFILE_CONFIG_PATH: configPath,
+      ENV_FILE: envPath,
+    };
+    const ok = spawnSync("bash", ["deploy/seed-preflight.sh", "--profile", "tide"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /genesis time is 2026-12-29T08:00:00\.000Z/);
+    assert.match(ok.stdout, /genesis difficulty is 1000/);
+    assert.match(ok.stdout, /genesis hash is 0028fa61…/);
+    assert.match(ok.stdout, /max supply is 21,000,000 TIDE/);
+    assert.match(ok.stdout, /genesis allocations total 1,000,000 TIDE/);
+    assert.match(ok.stdout, /halving interval is 10,000,000 blocks/);
+    assert.match(ok.stdout, /fee wallet key at .* matches the configured address/);
+    assert.match(ok.stdout, /ports 20120, 8565 and reserved EVM 8566 are free/);
+    assert.match(ok.stdout, /HOST PREFLIGHT PASSED/);
+    assert.doesNotMatch(ok.stdout, /FAIL/);
+
+    config.genesis.timestamp = 1798761600000;
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const drifted = spawnSync("bash", ["deploy/seed-preflight.sh", "--profile", "tide"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(drifted.status, 1);
+    assert.match(drifted.stderr, /genesis timestamp is 1798761600000, expected 1798531200000/);
+    assert.match(drifted.stderr, /genesis hash is .* expected 0028fa617ee3a06c2bcbbef43263a417a275b1f0637181ead02eeddb4a50b271/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("smoke-test.sh accepts profile flags and unknown profiles fail closed", () => {
   const help = spawnSync("bash", ["deploy/smoke-test.sh", "--help"], {
     cwd: CHAIN_DIR,
@@ -396,55 +484,37 @@ test("update genesis check refuses Ember and Tide config drift before any deploy
       assert.match(bad.stderr, /refusing to overwrite/);
     }
 
-    const emberConfigPath = join(CHAIN_DIR, "ember.config.json");
-    const config = loadConfig(emberConfigPath, {});
-    const state = State.fromAllocations(
-      config.genesis.allocations,
-      config.genesis.coins ?? [],
-      config.genesis.bridgeAuthority ?? null,
-    );
-    const genesis = createGenesisBlock(config, state);
-    const dataDir = join(dir, "data");
-    mkdirSync(dataDir, { recursive: true });
-    const blocksPath = join(dataDir, "blocks.jsonl");
-    writeFileSync(blocksPath, `${JSON.stringify(genesis)}\n`);
-    const dataOk = spawnSync(
-      process.execPath,
-      [
-        checker,
-        "--profile",
-        "ember",
-        "--live",
-        emberConfigPath,
-        "--repo",
-        emberConfigPath,
-        "--data-dir",
-        dataDir,
-      ],
-      { encoding: "utf8" },
-    );
-    assert.equal(dataOk.status, 0, dataOk.stderr);
+    for (const profile of ["ember", "tide"] as const) {
+      const configPath = join(CHAIN_DIR, `${profile}.config.json`);
+      const config = loadConfig(configPath, {});
+      const state = State.fromAllocations(
+        config.genesis.allocations,
+        config.genesis.coins ?? [],
+        config.genesis.bridgeAuthority ?? null,
+      );
+      const genesis = createGenesisBlock(config, state);
+      const dataDir = join(dir, `data-${profile}`);
+      mkdirSync(dataDir, { recursive: true });
+      const blocksPath = join(dataDir, "blocks.jsonl");
+      writeFileSync(blocksPath, `${JSON.stringify(genesis)}\n`);
+      const dataOk = spawnSync(
+        process.execPath,
+        [checker, "--profile", profile, "--live", configPath, "--repo", configPath, "--data-dir", dataDir],
+        { encoding: "utf8" },
+      );
+      assert.equal(dataOk.status, 0, dataOk.stderr);
 
-    const wrongGenesis = { ...genesis, header: { ...genesis.header, timestamp: genesis.header.timestamp + 1 } };
-    assert.equal(blockHash(wrongGenesis.header).length, 64);
-    writeFileSync(blocksPath, `${JSON.stringify(wrongGenesis)}\n`);
-    const dataBad = spawnSync(
-      process.execPath,
-      [
-        checker,
-        "--profile",
-        "ember",
-        "--live",
-        emberConfigPath,
-        "--repo",
-        emberConfigPath,
-        "--data-dir",
-        dataDir,
-      ],
-      { encoding: "utf8" },
-    );
-    assert.equal(dataBad.status, 1);
-    assert.match(dataBad.stderr, /live config genesis .* does not match live chain genesis/);
+      const wrongGenesis = { ...genesis, header: { ...genesis.header, timestamp: genesis.header.timestamp + 1 } };
+      assert.equal(blockHash(wrongGenesis.header).length, 64);
+      writeFileSync(blocksPath, `${JSON.stringify(wrongGenesis)}\n`);
+      const dataBad = spawnSync(
+        process.execPath,
+        [checker, "--profile", profile, "--live", configPath, "--repo", configPath, "--data-dir", dataDir],
+        { encoding: "utf8" },
+      );
+      assert.equal(dataBad.status, 1);
+      assert.match(dataBad.stderr, /live config genesis .* does not match live chain genesis/);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
