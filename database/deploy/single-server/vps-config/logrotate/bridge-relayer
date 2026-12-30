@@ -1,0 +1,10 @@
+/home/administrator/fiatlord/bridge-relayer.log {
+    daily
+    rotate 7
+    maxsize 10M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}

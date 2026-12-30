@@ -1,0 +1,11 @@
+[Unit]
+Description=Loveriver disk space and log size alert check
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
+After=docker.service mariadb.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /home/administrator/fiatlord/database/deploy/single-server/check-disk.sh
+StandardOutput=journal
+StandardError=journal

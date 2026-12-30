@@ -1,0 +1,10 @@
+/var/log/loveriver-scan-ingest.log {
+    daily
+    rotate 7
+    maxsize 10M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}
