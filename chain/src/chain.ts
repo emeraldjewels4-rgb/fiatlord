@@ -67,6 +67,31 @@ export interface BlockSummary {
   reward: string;
 }
 
+/**
+ * Drops a tail of duplicated block heights. A concurrent append can repeat a
+ * contiguous run of blocks at the end of the file; the valid prefix before the
+ * first repeated height is kept and the follower re-syncs the tail from peers.
+ * Any other height gap is left for loadBlocks to reject.
+ */
+function trimDuplicateHeightTail(blocks: Block[]): { blocks: Block[]; dropped: number } {
+  for (let height = 1; height < blocks.length; height += 1) {
+    const found = blocks[height]!.header.height;
+    if (found === height) continue;
+    if (!Number.isInteger(found) || found < 0 || found >= height) break;
+    let duplicateTail = true;
+    for (let index = height; index < blocks.length; index += 1) {
+      const tailHeight = blocks[index]!.header.height;
+      if (!Number.isInteger(tailHeight) || tailHeight < 0 || tailHeight >= index) {
+        duplicateTail = false;
+        break;
+      }
+    }
+    if (duplicateTail) return { blocks: blocks.slice(0, height), dropped: blocks.length - height };
+    break;
+  }
+  return { blocks, dropped: 0 };
+}
+
 export class Chain {
   readonly config: ChainConfig;
   readonly profile: ChainProfile;
@@ -112,7 +137,12 @@ export class Chain {
       await chain.bootstrapGenesis();
       return chain;
     }
-    chain.loadBlocks(loaded);
+    const recovered = trimDuplicateHeightTail(loaded);
+    chain.loadBlocks(recovered.blocks);
+    if (recovered.dropped > 0) {
+      await store.rewrite(recovered.blocks);
+      log.warn("repaired duplicate-height block tail", { dropped: recovered.dropped, height: chain.height });
+    }
     chain.log.info("chain loaded", {
       height: chain.height,
       hash: chain.bestHash,
