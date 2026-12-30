@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,12 +7,7 @@ import { CHAIN_PROFILES, chainProfile, resolveChainProfile } from "../src/chain-
 import { blockRewardAt } from "../src/block.ts";
 import { loadConfig } from "../src/config.ts";
 import type { ChainConfig } from "../src/config.ts";
-import {
-  addressFromPublicKey,
-  generateKeyPair,
-  isValidAddress,
-  publicKeyFromPrivate,
-} from "../src/crypto.ts";
+import { generateKeyPair, isValidAddress } from "../src/crypto.ts";
 import { Mempool } from "../src/mempool.ts";
 import { minerFor, openChain } from "./helpers.ts";
 import {
@@ -35,55 +29,27 @@ import {
 import { State, minimumFeeForTransaction } from "../src/state.ts";
 
 const CHAIN_DIR = join(import.meta.dirname, "..");
-const EMBER_TIDE_ARCHIVE = join(CHAIN_DIR, "..", ".archives", "ember-tide-wallets-2026-12-29.json");
-const EMBER_TIDE_ROLE_ARCHIVE = join(CHAIN_DIR, "..", ".archives", "ember-tide-role-wallets-2026-12-29.json");
 const UNIT = 100_000_000n;
-const USER_WALLETS_PER_CHAIN = 999;
-const USER_COINS_PER_WALLET = 9_999_999n;
-const USER_ALLOCATED_COINS_PER_CHAIN = 9_989_999_001n;
-const ROLE_WALLETS_PER_CHAIN = 24;
-const ROLE_WALLETS_PER_ROLE = 6;
-const ROLE_COINS_PER_WALLET = 999_999_999n;
-const ROLE_ALLOCATED_COINS_PER_CHAIN = 23_999_999_976n;
-const TOTAL_WALLETS_PER_CHAIN = 1_023;
-const TOTAL_ALLOCATED_COINS_PER_CHAIN = 33_989_998_977n;
-const USER_UNITS = (USER_COINS_PER_WALLET * UNIT).toString();
-const ROLE_UNITS = (ROLE_COINS_PER_WALLET * UNIT).toString();
-const ROLE_NAMES = ["operator", "admin", "deployer", "treasury"] as const;
-
-interface ArchivedWallet {
-  address: string;
-  publicKey: string;
-  privateKey: string;
-}
-
-interface WalletArchive {
-  funded: boolean;
-  chains: Record<"ember" | "tide", { chainId: string; wallets: ArchivedWallet[] }>;
-}
-
-interface ArchivedRoleWallet extends ArchivedWallet {
-  label: string;
-  role: string;
-}
-
-interface RoleWalletArchive {
-  funded: boolean;
-  walletsPerChain: number;
-  totalWallets: number;
-  rolesPerChain: Record<string, number>;
-  separateFromNightowlSet: boolean;
-  chains: Record<"ember" | "tide", { chainId: string; wallets: ArchivedRoleWallet[] }>;
-  funding: {
-    walletsPerChain: number;
-    rolesPerChain: Record<string, number>;
-    coinsPerWallet: string;
-    unitsPerWallet: string;
-    maxSupplyCoinsPerChain: string | null;
-    maxSupplyUnitsPerChain: string | null;
-    unlimitedMaxSupply: boolean;
-  };
-}
+const LIVE_GENESIS = {
+  ember: {
+    timestamp: 1798531200000,
+    difficulty: 1000,
+    hash: "00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c",
+    allocations: [
+      { address: "flVTUfSW7t4BzAb2kWx4urxY3ocQwRzXZRqT", amount: "95000000000000" },
+      { address: "flVK4JNzxLvfafXHapYztvPDUHEaggMmnxcb", amount: "5000000000000" },
+    ],
+  },
+  tide: {
+    timestamp: 1798531200000,
+    difficulty: 1000,
+    hash: "0028fa617ee3a06c2bcbbef43263a417a275b1f0637181ead02eeddb4a50b271",
+    allocations: [
+      { address: "flVQF3Ff2L7QSvqswQRVKtNZgM92uKmNQ95j", amount: "95000000000000" },
+      { address: "flVT7tB9buyypd9y1cWbX76T2yJ2nXo4u62E", amount: "5000000000000" },
+    ],
+  },
+} as const;
 
 test("compiled chain profiles have distinct identities and local chain IDs use the Entangle fallback", () => {
   assert.deepEqual(
@@ -106,18 +72,20 @@ test("compiled chain profiles have distinct identities and local chain IDs use t
   }
 });
 
-test("Ember and Tide configs match the live 21,000,000-cap launch allocation", async () => {
+test("Ember and Tide configs match the live genesis and 21,000,000-cap launch allocation", async () => {
   for (const key of ["ember", "tide"] as const) {
+    const live = LIVE_GENESIS[key];
     const config = loadConfig(join(CHAIN_DIR, `${key}.config.json`), {});
+    assert.equal(config.genesis.timestamp, live.timestamp, `${key} has the live genesis timestamp`);
+    assert.equal(config.genesis.difficulty, live.difficulty, `${key} has the live genesis difficulty`);
+    assert.equal(config.genesis.minDifficulty, 1000, `${key} minimum difficulty is 1000`);
+    assert.equal(config.genesis.blockTimeMs, 15000, `${key} block time is 15 seconds`);
+    assert.equal(config.genesis.retargetInterval, 20, `${key} retarget interval is 20 blocks`);
     assert.equal(config.genesis.maxSupply, "2100000000000000", `${key} has the 21,000,000 coin cap`);
     assert.equal(config.genesis.halvingInterval, 10_000_000, `${key} halves every 10,000,000 blocks`);
     assert.equal(config.genesis.blockReward, "100000000", `${key} starts at 1 coin per block`);
     assert.equal(config.genesis.allocations.length, 2, `${key} has two genesis allocations`);
-    assert.deepEqual(
-      config.genesis.allocations.map((allocation) => allocation.amount).sort(),
-      ["5000000000000", "95000000000000"],
-      `${key} has the deployment and treasury allocations`,
-    );
+    assert.deepEqual(config.genesis.allocations, live.allocations, `${key} has the live treasury and deployment allocations`);
     for (const allocation of config.genesis.allocations) {
       assert.equal(isValidAddress(allocation.address), true, `${key} allocation address is valid`);
     }
@@ -138,11 +106,9 @@ test("Ember and Tide configs match the live 21,000,000-cap launch allocation", a
   }
 });
 
-test("Ember and Tide configs have pinned genesis hashes", async () => {
-  for (const [key, expectedHash] of [
-    ["ember", "00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c"],
-    ["tide", "0028fa617ee3a06c2bcbbef43263a417a275b1f0637181ead02eeddb4a50b271"],
-  ] as const) {
+test("Ember and Tide configs have pinned live genesis hashes", async () => {
+  for (const key of ["ember", "tide"] as const) {
+    const expectedHash = LIVE_GENESIS[key].hash;
     const config = loadConfig(join(CHAIN_DIR, `${key}.config.json`), {});
     config.dataDir = await mkdtemp(join(tmpdir(), `chain-genesis-${key}-`));
     config.p2p.port = 0;

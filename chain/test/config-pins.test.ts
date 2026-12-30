@@ -11,10 +11,11 @@ import { silentLogger } from "../src/log.ts";
 const REPO_ROOT = join(import.meta.dirname, "..", "..");
 const CONFIG_PATH = join(REPO_ROOT, "chain", "chain.config.json");
 const ZERO_HASH = "0".repeat(64);
-// seed-preflight.sh also pins the live Ember genesis. The local Ember draft
-// config has a different genesis, so this hash is not the shipped config's
-// genesis hash. deploy-profiles.test.ts checks that the Ember pin is enforced.
+// seed-preflight.sh also pins the live Ember and Tide genesis hashes. These
+// are not the shipped Entangle config's genesis hash. deploy-profiles.test.ts
+// checks that both pins are enforced.
 const LIVE_EMBER_GENESIS_HASH = "00363c77d5cc400d254fbc02f0efddda0c27aaf8b57b8332578f52400eec032c";
+const LIVE_TIDE_GENESIS_HASH = "0028fa617ee3a06c2bcbbef43263a417a275b1f0637181ead02eeddb4a50b271";
 // The fused stack bundle leaves out files such as .github/workflows. When the
 // bundle check sets this root, pinned files missing from the bundle are read
 // from that checkout instead.
@@ -40,8 +41,8 @@ const PINNED: Array<{
   {
     path: "chain/deploy/seed-preflight.sh",
     needs: { genesisHash: true },
-    // The Ember profile preflight pins the live Ember chain by default.
-    extraGenesisHashes: [LIVE_EMBER_GENESIS_HASH],
+    // The Ember and Tide profile preflight pins each live chain by default.
+    extraGenesisHashes: [LIVE_EMBER_GENESIS_HASH, LIVE_TIDE_GENESIS_HASH],
   },
   { path: "chain/deploy/check-node-version.mjs", needs: { genesisHash: true } },
 ];
@@ -68,6 +69,13 @@ async function shippedGenesisHash(): Promise<string> {
     rmSync(config.dataDir, { recursive: true, force: true });
   }
 }
+
+test("seed-preflight pins both live Ember and Tide genesis hashes", () => {
+  const text = readPinned(REPO_ROOT, "chain/deploy/seed-preflight.sh") ?? (FALLBACK_ROOT ? readPinned(FALLBACK_ROOT, "chain/deploy/seed-preflight.sh") : null);
+  assert.ok(text, "seed-preflight.sh must be present");
+  assert.ok(text.includes(LIVE_EMBER_GENESIS_HASH), "seed-preflight.sh must pin the live Ember genesis hash");
+  assert.ok(text.includes(LIVE_TIDE_GENESIS_HASH), "seed-preflight.sh must pin the live Tide genesis hash");
+});
 
 function feeObjectBody(text: string, field: string): string {
   const match = new RegExp(`"${field}"\\s*:\\s*\\{`).exec(text);
