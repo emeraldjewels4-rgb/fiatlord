@@ -167,3 +167,38 @@ The test resets the database before each case: it drops and recreates the
 `TEST_PG_DSN` must end in `_test`. If it does not, the test raises an error
 before any test runs. This protects the live `fiatgodx_scan` database and
 other real databases from a wrong connection string.
+
+## Deploy, drift checks, and disk limits
+
+The repository is the source for live files. Do not hand edit `compose.yaml`
+or the scripts on the VPS. Use `./deploy-single-server.sh` from a clean commit:
+it takes a remote lock, refuses to overwrite a differing live file unless you
+pass `--force` (which backs up the live files first), uploads the tracked files,
+pins the commit in `.deploy-commit`, and checks the required env names.
+
+```sh
+./check-live-drift.sh            # compare live files with this commit
+./check-live-drift.sh --diff     # show the differences
+./deploy-single-server.sh        # deploy from a clean commit
+./deploy-single-server.sh --force  # back up differing live files, then deploy
+```
+
+`env.example` lists the Compose variable names. `sh check-env.sh [file]` checks
+that `PGUSER`, `PGPASSWORD`, and `POSTGRES_PASSWORD` are non-empty without
+printing values.
+
+VPS system configs are tracked under `vps-config/`. On the VPS as root:
+
+```sh
+sudo sh apply-vps-limits.sh   # back up and install MariaDB, journald, logrotate configs
+sudo sh check-vps-limits.sh   # verify configs, MariaDB vars, journald, logrotate, Docker logging
+sudo sh check-disk.sh         # check root disk, binlog, Docker log, journal, btmp sizes
+sudo sh install-systemd-units.sh  # install units and enable the check timers
+```
+
+The timers `loveriver-limits-check.timer` (hourly) and
+`loveriver-disk-check.timer` (every 15 minutes) run those checks as root.
+`check-disk.sh` reads optional thresholds and `DISK_ALERT_WEBHOOK_URL` from
+`/etc/default/loveriver-disk-check`. Both checks log to the journal and the
+service fails on a failed check or threshold. Backups, rollback, and emergency
+steps are in [ROLLBACK.md](ROLLBACK.md).

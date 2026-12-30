@@ -1,0 +1,9 @@
+[Unit]
+Description=Loveriver disk limit check (MariaDB binlogs, journald, logrotate, Docker logging)
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord
+After=docker.service mariadb.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /home/administrator/fiatlord/database/deploy/single-server/check-vps-limits.sh

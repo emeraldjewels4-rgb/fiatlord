@@ -63,7 +63,8 @@ if ! ssh -M -S "$SOCK" -o ControlMaster=yes -o ControlPersist=60 \
 fi
 
 ssh_s() {
-  ssh -S "$SOCK" -o BatchMode=yes -p "$SSH_PORT" -i "$SSH_KEY" "$SSH_HOST" "$@"
+  # -n keeps remote commands from reading the upload list on stdin.
+  ssh -S "$SOCK" -n -o BatchMode=yes -p "$SSH_PORT" -i "$SSH_KEY" "$SSH_HOST" "$@"
 }
 scp_s() {
   scp -q -o ControlPath="$SOCK" -o BatchMode=yes -P "$SSH_PORT" -i "$SSH_KEY" "$@"
