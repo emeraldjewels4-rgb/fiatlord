@@ -81,7 +81,9 @@ drift. Override `EXPECTED_GENESIS`, `EXPECTED_TIMESTAMP` or
 
 ## Follower recovery units
 
-Ember and Tide ship monitor, self-heal, encrypted backup and weekly restore
-drill units. See [`RECOVERY.md`](RECOVERY.md) for install commands, the
-one-command `follower-recover.sh` restore, the `recovery-drill.mjs` check and
-the batched `rollout-followers.sh` procedure.
+Ember and Tide ship follower, monitor, self-heal, encrypted backup and weekly
+restore drill units. A full `bootstrap-vps.sh` install and every
+`deploy-remote.sh` update install or refresh those units and enable the timers
+automatically; no manual unit copy is needed. See [`RECOVERY.md`](RECOVERY.md)
+for manual recovery, the one-command `follower-recover.sh` restore, the
+`recovery-drill.mjs` check and the batched `rollout-followers.sh` procedure.

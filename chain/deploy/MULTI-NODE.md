@@ -148,8 +148,10 @@ process.
 ## Follower stability and recovery
 
 Ember and Tide followers have scheduled monitor, self-heal, encrypted backup and
-weekly restore drill units. Full operator steps, unit install commands and
-escalation rules are in [`RECOVERY.md`](RECOVERY.md). Quick checks:
+weekly restore drill units. A full `bootstrap-vps.sh` install and every
+`deploy-remote.sh` update install or refresh the follower and those units and
+enable their timers automatically. Full operator steps and escalation rules are
+in [`RECOVERY.md`](RECOVERY.md). Quick checks:
 
 ```bash
 # Health, sync lag, peers, restarts, peer churn, backup age and disk:

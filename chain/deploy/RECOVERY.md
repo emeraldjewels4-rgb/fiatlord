@@ -29,11 +29,25 @@ the repeat window ends (60 minutes by default). A recovery sends one notice.
 | Encrypted backup | `loveriver-<chain>-backup.timer` (daily at 00:15) | Makes a verified snapshot archive and, when configured, an encrypted offsite copy. Keeps 7 copies by default. |
 | Restore and sync drill | `loveriver-<chain>-restore.timer` (weekly, Sunday 02:15) | Restores the newest backup into a temporary directory, starts a temporary follower and proves it reaches the seed tip with matching hashes and balances. |
 
-Install or refresh the units on an Ember or Tide host after pulling the new
-code (replace `ember` with `tide` for Tide):
+A full `bootstrap-vps.sh` install and every `deploy-remote.sh` update install
+or refresh these units for Ember and Tide. The deploy also refreshes and
+restarts `loveriver-<chain>-follower.service` and enables all four timers, so
+the scheduled jobs start without manual steps. It creates missing follower,
+fee-wallet and backup directories and writes a missing follower env file from
+the checked-in profile template. Existing follower env values are kept.
+
+After a normal deploy, confirm the timers are active:
+
+```bash
+systemctl list-timers 'loveriver-ember-*'
+```
+
+Manual refresh is only needed if the code was pulled without the deploy script
+(replace `ember` with `tide` for Tide):
 
 ```bash
 cd /opt/loveriver-ember/chain
+sudo install -m 0644 deploy/loveriver-ember-follower.service /etc/systemd/system/
 sudo install -m 0644 deploy/loveriver-ember-monitor.service /etc/systemd/system/
 sudo install -m 0644 deploy/loveriver-ember-monitor.timer /etc/systemd/system/
 sudo install -m 0644 deploy/loveriver-ember-backup.service /etc/systemd/system/
@@ -43,6 +57,7 @@ sudo install -m 0644 deploy/loveriver-ember-restore.timer /etc/systemd/system/
 sudo install -m 0644 deploy/loveriver-ember-heal.service /etc/systemd/system/
 sudo install -m 0644 deploy/loveriver-ember-heal.timer /etc/systemd/system/
 sudo systemctl daemon-reload
+sudo systemctl enable --now loveriver-ember-follower.service
 sudo systemctl enable --now loveriver-ember-monitor.timer
 sudo systemctl enable --now loveriver-ember-backup.timer
 sudo systemctl enable --now loveriver-ember-restore.timer

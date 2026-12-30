@@ -11,8 +11,9 @@
 #
 # The branch is pushed to origin first, so the server can pull it. Then the
 # local bootstrap is streamed over SSH in update-only mode: it fetches the
-# exact commit, reinstalls the node and fee-burn units, restarts the node and
-# waits for health.
+# exact commit, reinstalls the profile's units, restarts the node and waits for
+# health. Ember and Tide also get the follower, monitor, backup, restore and
+# heal units refreshed and their timers enabled automatically.
 # The wallet, existing env values, data, users and firewall are left untouched.
 # A failed install, restart or health check restores the previous checkout and
 # units.
@@ -45,6 +46,8 @@ The server must already have been installed with bootstrap-vps.sh using the
 selected profile's standard paths (or custom units that match those paths). This
 script only updates an existing install; commit your changes first. The update
 reinstalls and re-enables the selected profile's monthly fee-wallet burn timer.
+On Ember and Tide it also refreshes the follower, monitor, backup, restore
+and heal units and enables their timers, so the scheduled recovery jobs run.
 A failed update restores only that profile's checkout, units and service.
 EOF
 }

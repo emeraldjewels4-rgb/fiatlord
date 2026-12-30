@@ -151,6 +151,71 @@ test("bootstrap-vps.sh dry-run plans every profile without touching Entangle", (
   }
 });
 
+test("bootstrap-vps.sh installs and enables follower recovery units for Ember and Tide only", () => {
+  for (const profile of ["ember", "tide"] as const) {
+    const result = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", profile, "--dry-run"], {
+      cwd: CHAIN_DIR,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    for (const suffix of [
+      "follower.service",
+      "monitor.service",
+      "monitor.timer",
+      "backup.service",
+      "backup.timer",
+      "restore.service",
+      "restore.timer",
+      "heal.service",
+      "heal.timer",
+    ]) {
+      assert.match(result.stdout, new RegExp(`loveriver-${profile}-${suffix.replace(".", "\\.")}`));
+    }
+    assert.match(result.stdout, new RegExp(`follower env /etc/loveriver-${profile}-follower\\.env`));
+    assert.match(result.stdout, new RegExp(`backup dir /var/backups/loveriver-${profile}`));
+  }
+
+  const entangle = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", "entangle", "--dry-run"], {
+    cwd: CHAIN_DIR,
+    encoding: "utf8",
+  });
+  assert.equal(entangle.status, 0, entangle.stderr);
+  for (const suffix of ["follower.service", "monitor.timer", "backup.timer", "restore.timer", "heal.timer"]) {
+    assert.equal(entangle.stdout.includes(`loveriver-entangle-${suffix}`), false);
+  }
+
+  const bootstrap = readFileSync(join(DEPLOY_DIR, "bootstrap-vps.sh"), "utf8");
+  for (const variable of [
+    "PROFILE_FOLLOWER_UNIT",
+    "PROFILE_MONITOR_UNIT",
+    "PROFILE_MONITOR_TIMER",
+    "PROFILE_BACKUP_UNIT",
+    "PROFILE_BACKUP_TIMER",
+    "PROFILE_RESTORE_UNIT",
+    "PROFILE_RESTORE_TIMER",
+    "PROFILE_HEAL_UNIT",
+    "PROFILE_HEAL_TIMER",
+  ]) {
+    assert.match(
+      bootstrap,
+      new RegExp(`install -m 0644 "\\$\\{INSTALL_DIR\\}/chain/deploy/\\$\\{${variable}\\}" "/etc/systemd/system/\\$\\{${variable}\\}"`),
+    );
+  }
+  for (const variable of [
+    "PROFILE_MONITOR_TIMER",
+    "PROFILE_BACKUP_TIMER",
+    "PROFILE_RESTORE_TIMER",
+    "PROFILE_HEAL_TIMER",
+  ]) {
+    assert.match(bootstrap, new RegExp(`systemctl enable --now "\\$\\{${variable}\\}"`));
+  }
+  assert.match(bootstrap, /systemctl enable "\$\{PROFILE_FOLLOWER_UNIT\}"/);
+  assert.match(bootstrap, /systemctl restart "\$\{PROFILE_FOLLOWER_UNIT\}"/);
+  assert.match(bootstrap, /capture_recovery_unit_states/);
+  assert.match(bootstrap, /restore_recovery_units/);
+  assert.match(bootstrap, /FOLLOWER_ENV_TEMPLATE=/);
+});
+
 test("bootstrap-vps.sh rejects unknown profiles and Entangle path collisions", () => {
   const unknown = spawnSync("bash", ["deploy/bootstrap-vps.sh", "--profile", "other", "--dry-run"], {
     cwd: CHAIN_DIR,

@@ -37,7 +37,11 @@
 #
 # UPDATE_ONLY skips OS package installation, user/data/wallet setup, firewall
 # changes and rewriting existing env values, so custom ports and peers survive.
-# It still refreshes the selected profile's units and chain dependencies, and
+# It still refreshes the selected profile's units and chain dependencies. On
+# Ember and Tide, both a full install and an update also install/refresh the
+# local follower and the monitor, backup, restore and heal services and timers,
+# then enable the timers. A missing follower env file is created from the
+# profile template; an existing follower env file is kept. The update also
 # moves legacy checkout-local fee wallets into the data directory before the
 # timer runs. EXPECTED_COMMIT makes the checkout fail closed if origin moved.
 # For Ember and Tide, an update checks that the repo config has the same
@@ -130,6 +134,15 @@ load_profile() {
       PROFILE_NODE_UNIT="loveriver-entangle.service"
       PROFILE_FEE_UNIT="loveriver-entangle-fee-burn.service"
       PROFILE_FEE_TIMER="loveriver-entangle-fee-burn.timer"
+      PROFILE_FOLLOWER_UNIT=""
+      PROFILE_MONITOR_UNIT=""
+      PROFILE_MONITOR_TIMER=""
+      PROFILE_BACKUP_UNIT=""
+      PROFILE_BACKUP_TIMER=""
+      PROFILE_RESTORE_UNIT=""
+      PROFILE_RESTORE_TIMER=""
+      PROFILE_HEAL_UNIT=""
+      PROFILE_HEAL_TIMER=""
       PROFILE_FUSION_BIN="/usr/local/bin/loveriver-fusion"
       PROFILE_MAY_GENERATE_MINER_KEY=1
       ;;
@@ -153,6 +166,15 @@ load_profile() {
       PROFILE_NODE_UNIT="loveriver-ember.service"
       PROFILE_FEE_UNIT="loveriver-ember-fee-burn.service"
       PROFILE_FEE_TIMER="loveriver-ember-fee-burn.timer"
+      PROFILE_FOLLOWER_UNIT="loveriver-ember-follower.service"
+      PROFILE_MONITOR_UNIT="loveriver-ember-monitor.service"
+      PROFILE_MONITOR_TIMER="loveriver-ember-monitor.timer"
+      PROFILE_BACKUP_UNIT="loveriver-ember-backup.service"
+      PROFILE_BACKUP_TIMER="loveriver-ember-backup.timer"
+      PROFILE_RESTORE_UNIT="loveriver-ember-restore.service"
+      PROFILE_RESTORE_TIMER="loveriver-ember-restore.timer"
+      PROFILE_HEAL_UNIT="loveriver-ember-heal.service"
+      PROFILE_HEAL_TIMER="loveriver-ember-heal.timer"
       PROFILE_FUSION_BIN="/usr/local/bin/loveriver-ember-fusion"
       PROFILE_MAY_GENERATE_MINER_KEY=0
       ;;
@@ -176,6 +198,15 @@ load_profile() {
       PROFILE_NODE_UNIT="loveriver-tide.service"
       PROFILE_FEE_UNIT="loveriver-tide-fee-burn.service"
       PROFILE_FEE_TIMER="loveriver-tide-fee-burn.timer"
+      PROFILE_FOLLOWER_UNIT="loveriver-tide-follower.service"
+      PROFILE_MONITOR_UNIT="loveriver-tide-monitor.service"
+      PROFILE_MONITOR_TIMER="loveriver-tide-monitor.timer"
+      PROFILE_BACKUP_UNIT="loveriver-tide-backup.service"
+      PROFILE_BACKUP_TIMER="loveriver-tide-backup.timer"
+      PROFILE_RESTORE_UNIT="loveriver-tide-restore.service"
+      PROFILE_RESTORE_TIMER="loveriver-tide-restore.timer"
+      PROFILE_HEAL_UNIT="loveriver-tide-heal.service"
+      PROFILE_HEAL_TIMER="loveriver-tide-heal.timer"
       PROFILE_FUSION_BIN="/usr/local/bin/loveriver-tide-fusion"
       PROFILE_MAY_GENERATE_MINER_KEY=0
       ;;
@@ -215,6 +246,11 @@ EXPECTED_COMMIT="${EXPECTED_COMMIT:-}"
 SNAPSHOT_DIR="${SNAPSHOT_DIR:-}"
 SNAPSHOT_FORCE="${SNAPSHOT_FORCE:-0}"
 CONFIG_REL="chain/${PROFILE_CONFIG_NAME}"
+FOLLOWER_ENV_FILE=""
+FOLLOWER_DIR=""
+BACKUP_DIR=""
+PROFILE_RECOVERY_UNITS=()
+PROFILE_RECOVERY_TIMERS=()
 # deploy-remote.sh checks this marker before streaming an update. Keep it in
 # sync with the remote interface: an older bootstrap must not be run with flags
 # it would ignore and then perform a full reinstall.
@@ -247,6 +283,31 @@ if [[ "${PROFILE}" != "entangle" ]]; then
   esac
 fi
 
+# Ember and Tide also run the local follower and its recovery units. Entangle
+# keeps only its node and fee-burn units; these variables stay empty for it.
+if [[ -n "${PROFILE_FOLLOWER_UNIT}" ]]; then
+  FOLLOWER_ENV_FILE="/etc/loveriver-${PROFILE}-follower.env"
+  FOLLOWER_DIR="${DATA_DIR}/follower"
+  BACKUP_DIR="/var/backups/loveriver-${PROFILE}"
+  PROFILE_RECOVERY_UNITS=(
+    "${PROFILE_FOLLOWER_UNIT}"
+    "${PROFILE_MONITOR_UNIT}"
+    "${PROFILE_MONITOR_TIMER}"
+    "${PROFILE_BACKUP_UNIT}"
+    "${PROFILE_BACKUP_TIMER}"
+    "${PROFILE_RESTORE_UNIT}"
+    "${PROFILE_RESTORE_TIMER}"
+    "${PROFILE_HEAL_UNIT}"
+    "${PROFILE_HEAL_TIMER}"
+  )
+  PROFILE_RECOVERY_TIMERS=(
+    "${PROFILE_MONITOR_TIMER}"
+    "${PROFILE_BACKUP_TIMER}"
+    "${PROFILE_RESTORE_TIMER}"
+    "${PROFILE_HEAL_TIMER}"
+  )
+fi
+
 case "${UPDATE_ONLY}" in 0|1) ;; *) die "UPDATE_ONLY must be 0 or 1" ;; esac
 case "${MINER}" in 0|1) ;; *) die "MINER must be 0 or 1" ;; esac
 case "${SNAPSHOT_FORCE}" in 0|1) ;; *) die "SNAPSHOT_FORCE must be 0 or 1" ;; esac
@@ -271,6 +332,23 @@ ports p2p ${P2P_PORT}, api ${RPC_PORT}
 unit ${PROFILE_NODE_UNIT}
 fee unit ${PROFILE_FEE_UNIT}
 fee timer ${PROFILE_FEE_TIMER}
+EOF
+  if [[ -n "${PROFILE_FOLLOWER_UNIT}" ]]; then
+    cat <<EOF
+follower unit ${PROFILE_FOLLOWER_UNIT}
+monitor unit ${PROFILE_MONITOR_UNIT}
+monitor timer ${PROFILE_MONITOR_TIMER}
+backup unit ${PROFILE_BACKUP_UNIT}
+backup timer ${PROFILE_BACKUP_TIMER}
+restore unit ${PROFILE_RESTORE_UNIT}
+restore timer ${PROFILE_RESTORE_TIMER}
+heal unit ${PROFILE_HEAL_UNIT}
+heal timer ${PROFILE_HEAL_TIMER}
+follower env ${FOLLOWER_ENV_FILE}
+backup dir ${BACKUP_DIR}
+EOF
+  fi
+  cat <<EOF
 wallet ${CONF_DIR}/miner.json (${WALLET_PLAN})
 fusion ${FUSION_BIN}
 snapshot ${SNAPSHOT_DIR:-none}
@@ -285,6 +363,8 @@ PREVIOUS_BRANCH=""
 UPDATE_APPLIED=0
 FEE_TIMER_WAS_ENABLED=""
 FEE_TIMER_WAS_ACTIVE=""
+declare -A RECOVERY_UNIT_WAS_ENABLED=()
+declare -A RECOVERY_UNIT_WAS_ACTIVE=()
 
 env_value() {
   sed -n "s/^$1=//p" "${ENV_FILE}" | tail -n 1
@@ -345,6 +425,48 @@ verify_update_config_genesis() {
   rm -rf "${tmp_dir}"
 }
 
+capture_recovery_unit_states() {
+  (( ${#PROFILE_RECOVERY_UNITS[@]} > 0 )) || return 0
+  local unit
+  for unit in "${PROFILE_FOLLOWER_UNIT}" "${PROFILE_RECOVERY_TIMERS[@]}"; do
+    RECOVERY_UNIT_WAS_ENABLED["${unit}"]="$(systemctl is-enabled "${unit}" 2>/dev/null || true)"
+    RECOVERY_UNIT_WAS_ACTIVE["${unit}"]="$(systemctl is-active "${unit}" 2>/dev/null || true)"
+  done
+}
+
+restore_recovery_units() {
+  (( ${#PROFILE_RECOVERY_UNITS[@]} > 0 )) || return 0
+  local unit
+  for unit in "${PROFILE_RECOVERY_UNITS[@]}"; do
+    if [[ -f "${INSTALL_DIR}/chain/deploy/${unit}" ]]; then
+      install -m 0644 "${INSTALL_DIR}/chain/deploy/${unit}" "/etc/systemd/system/${unit}"
+    else
+      systemctl stop "${unit}" >/dev/null 2>&1 || true
+      systemctl disable "${unit}" >/dev/null 2>&1 || true
+      rm -f "/etc/systemd/system/${unit}"
+    fi
+  done
+}
+
+restore_recovery_unit_state() {
+  (( ${#PROFILE_RECOVERY_UNITS[@]} > 0 )) || return 0
+  local unit was_enabled was_active
+  for unit in "${PROFILE_FOLLOWER_UNIT}" "${PROFILE_RECOVERY_TIMERS[@]}"; do
+    [[ -f "/etc/systemd/system/${unit}" ]] || continue
+    was_enabled="${RECOVERY_UNIT_WAS_ENABLED[${unit}]:-}"
+    was_active="${RECOVERY_UNIT_WAS_ACTIVE[${unit}]:-}"
+    case "${was_enabled}" in
+      enabled|enabled-runtime) systemctl enable "${unit}" >/dev/null 2>&1 || true ;;
+      *) systemctl disable "${unit}" >/dev/null 2>&1 || true ;;
+    esac
+    if [[ "${was_active}" == "active" ]]; then
+      systemctl restart "${unit}" >/dev/null 2>&1 || true
+    else
+      systemctl stop "${unit}" >/dev/null 2>&1 || true
+    fi
+  done
+}
+
 restore_previous_checkout() {
   [[ "${UPDATE_ONLY}" == "1" && -n "${PREVIOUS_COMMIT}" ]] || return 0
   set +e
@@ -373,6 +495,7 @@ restore_previous_checkout() {
     systemctl disable --now "${PROFILE_FEE_TIMER}" >/dev/null 2>&1 || true
     rm -f "/etc/systemd/system/${PROFILE_FEE_UNIT}" "/etc/systemd/system/${PROFILE_FEE_TIMER}"
   fi
+  restore_recovery_units
   systemctl daemon-reload
   if [[ "${FEE_TIMER_WAS_ENABLED}" == "enabled" || "${FEE_TIMER_WAS_ENABLED}" == "enabled-runtime" ]]; then
     systemctl enable "${PROFILE_FEE_TIMER}" >/dev/null 2>&1 || true
@@ -381,6 +504,7 @@ restore_previous_checkout() {
     systemctl start "${PROFILE_FEE_TIMER}" >/dev/null 2>&1 || true
   fi
   systemctl restart "${PROFILE_NODE_UNIT}"
+  restore_recovery_unit_state
   if health_ok; then
     printf 'Previous checkout restored; the node is healthy again.\n'
   else
@@ -460,6 +584,7 @@ if [[ -d "${INSTALL_DIR}/.git" ]]; then
     verify_update_config_genesis
   fi
   if [[ "${UPDATE_ONLY}" == "1" ]]; then
+    capture_recovery_unit_states
     UPDATE_APPLIED=1
   fi
   git -C "${INSTALL_DIR}" checkout "${BRANCH}"
@@ -631,6 +756,23 @@ mkdir -p "${FEE_DIR}"
 chown -R "${NODE_USER}:${NODE_USER}" "${FEE_DIR}"
 chmod 700 "${FEE_DIR}"
 
+# The local follower and its recovery timers must be able to start after a full
+# install or an update. Keep an existing follower env file; create it from the
+# checked-in profile template only when it is missing.
+if [[ -n "${PROFILE_FOLLOWER_UNIT}" ]]; then
+  log "preparing ${PROFILE} follower and recovery paths"
+  mkdir -p "${FOLLOWER_DIR}" "${FOLLOWER_DIR}/fee-wallets" "${BACKUP_DIR}"
+  chown "${NODE_USER}:${NODE_USER}" "${FOLLOWER_DIR}" "${FOLLOWER_DIR}/fee-wallets" "${BACKUP_DIR}"
+  chmod 700 "${FOLLOWER_DIR}" "${FOLLOWER_DIR}/fee-wallets" "${BACKUP_DIR}"
+  if [[ ! -f "${FOLLOWER_ENV_FILE}" ]]; then
+    FOLLOWER_ENV_TEMPLATE="${INSTALL_DIR}/chain/deploy/loveriver-${PROFILE}-follower.env"
+    [[ -f "${FOLLOWER_ENV_TEMPLATE}" ]] || die "missing follower env template: ${FOLLOWER_ENV_TEMPLATE}"
+    install -m 0600 "${FOLLOWER_ENV_TEMPLATE}" "${FOLLOWER_ENV_FILE}"
+  fi
+  chown root:root "${FOLLOWER_ENV_FILE}"
+  chmod 600 "${FOLLOWER_ENV_FILE}"
+fi
+
 # The service reads these from the env file, so use the file rather than the
 # bootstrap defaults for the health check and summary (important on updates).
 ENV_RPC_PORT="$(env_value CHAIN_RPC_PORT)"
@@ -662,6 +804,17 @@ log "installing ${PROFILE} systemd units"
 install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_NODE_UNIT}" "/etc/systemd/system/${PROFILE_NODE_UNIT}"
 install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_UNIT}" "/etc/systemd/system/${PROFILE_FEE_UNIT}"
 install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FEE_TIMER}" "/etc/systemd/system/${PROFILE_FEE_TIMER}"
+if [[ -n "${PROFILE_FOLLOWER_UNIT}" ]]; then
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_FOLLOWER_UNIT}" "/etc/systemd/system/${PROFILE_FOLLOWER_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_MONITOR_UNIT}" "/etc/systemd/system/${PROFILE_MONITOR_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_MONITOR_TIMER}" "/etc/systemd/system/${PROFILE_MONITOR_TIMER}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_BACKUP_UNIT}" "/etc/systemd/system/${PROFILE_BACKUP_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_BACKUP_TIMER}" "/etc/systemd/system/${PROFILE_BACKUP_TIMER}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_RESTORE_UNIT}" "/etc/systemd/system/${PROFILE_RESTORE_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_RESTORE_TIMER}" "/etc/systemd/system/${PROFILE_RESTORE_TIMER}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_HEAL_UNIT}" "/etc/systemd/system/${PROFILE_HEAL_UNIT}"
+  install -m 0644 "${INSTALL_DIR}/chain/deploy/${PROFILE_HEAL_TIMER}" "/etc/systemd/system/${PROFILE_HEAL_TIMER}"
+fi
 systemctl daemon-reload
 systemctl enable "${PROFILE_NODE_UNIT}" >/dev/null
 systemctl restart "${PROFILE_NODE_UNIT}"
@@ -681,6 +834,19 @@ log "waiting for the node"
 if ! health_ok; then
   printf '\nThe service did not answer yet. Check:\n  journalctl -u %s -n 80 --no-pager\n' "${PROFILE_NODE_UNIT}"
   exit 1
+fi
+
+# Start the local follower only after its seed is healthy. On an update the
+# restart makes the follower load the new checkout, then the timers are enabled
+# so monitor, backup, drill and self-heal jobs run without manual steps.
+if [[ -n "${PROFILE_FOLLOWER_UNIT}" ]]; then
+  log "starting ${PROFILE} follower and recovery timers"
+  systemctl enable "${PROFILE_FOLLOWER_UNIT}" >/dev/null
+  systemctl restart "${PROFILE_FOLLOWER_UNIT}"
+  systemctl enable --now "${PROFILE_MONITOR_TIMER}" >/dev/null
+  systemctl enable --now "${PROFILE_BACKUP_TIMER}" >/dev/null
+  systemctl enable --now "${PROFILE_RESTORE_TIMER}" >/dev/null
+  systemctl enable --now "${PROFILE_HEAL_TIMER}" >/dev/null
 fi
 if [[ "${UPDATE_ONLY}" == "1" ]]; then
   UPDATE_APPLIED=0
