@@ -1,6 +1,13 @@
 name: loveriver-local
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 services:
   bitcoin:
+    logging: *default-logging
     image: bitcoin/bitcoin:29.2
     restart: unless-stopped
     command: ["bitcoind", "-datadir=/home/bitcoin/.bitcoin", "-printtoconsole", "-disablewallet", "-prune=550"]
@@ -12,6 +19,7 @@ services:
       timeout: 5s
       retries: 30
   loveriver:
+    logging: *default-logging
     build: ../../../chain
     restart: unless-stopped
     ports:
@@ -29,6 +37,8 @@ services:
       FAUCET_PRIVATE_KEY: ${FAUCET_PRIVATE_KEY:-}
       CHAIN_EVM_RPC_ENABLED: ${CHAIN_EVM_RPC_ENABLED:-1}
       CHAIN_EVM_RPC_HOST: ${CHAIN_EVM_RPC_HOST:-0.0.0.0}
+      # Keep the AUD reference quote endpoint enabled for this node.
+      CHAIN_FIAT_ENABLED: ${CHAIN_FIAT_ENABLED:-1}
       # Host-published ports (nginx) reach the container from the Docker gateway.
       CHAIN_TRUSTED_PROXIES: ${CHAIN_TRUSTED_PROXIES:-172.18.0.1}
       # Shared rate-limit counters so extra chain nodes enforce one total limit.
@@ -42,6 +52,7 @@ services:
     volumes:
       - loveriver-data:/data
   loveriver-follower:
+    logging: *default-logging
     build: ../../../chain
     restart: unless-stopped
     ports:
@@ -54,6 +65,8 @@ services:
       FAUCET_PRIVATE_KEY: ""
       CHAIN_EVM_RPC_ENABLED: ${CHAIN_EVM_RPC_ENABLED:-1}
       CHAIN_EVM_RPC_HOST: ${CHAIN_EVM_RPC_HOST:-0.0.0.0}
+      # Keep the AUD reference quote endpoint enabled for this node.
+      CHAIN_FIAT_ENABLED: ${CHAIN_FIAT_ENABLED:-1}
       CHAIN_TRUSTED_PROXIES: ${CHAIN_TRUSTED_PROXIES:-172.18.0.1}
       CHAIN_P2P_PEERS: loveriver:20100
       CHAIN_RATE_LIMIT_REDIS_URL: ${CHAIN_RATE_LIMIT_REDIS_URL:-redis://redis:6379/0}
@@ -63,9 +76,12 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      loveriver:
+        condition: service_healthy
     volumes:
       - loveriver-follower-data:/data
   redis:
+    logging: *default-logging
     image: redis:7-bookworm
     restart: unless-stopped
     # Rate-limit counters are fixed windows; they do not need disk persistence.
@@ -76,6 +92,7 @@ services:
       timeout: 3s
       retries: 10
   importer:
+    logging: *default-logging
     profiles: ["tools"]
     build:
       context: ../../
@@ -87,6 +104,7 @@ services:
       X10_USER: ${PGUSER:?set PGUSER}
       X10_PASSWORD: ${PGPASSWORD:?set PGPASSWORD}
   db:
+    logging: *default-logging
     image: postgres:17-bookworm
     restart: unless-stopped
     environment:
@@ -105,6 +123,7 @@ services:
       - ./init-postgres.sh:/docker-entrypoint-initdb.d/10-app.sh:ro
       - ./schema.sql:/opt/loveriver/schema.sql:ro
   kafka:
+    logging: *default-logging
     image: apache/kafka:3.9.1
     restart: unless-stopped
     environment:
