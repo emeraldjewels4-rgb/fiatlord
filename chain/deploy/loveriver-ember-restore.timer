@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the Loveriver Ember restore check once a week
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
+
+[Timer]
+OnCalendar=Sun *-*-* 02:15:00
+AccuracySec=1min
+Persistent=true
+Unit=loveriver-ember-restore.service
+
+[Install]
+WantedBy=timers.target

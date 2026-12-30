@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the Loveriver Ember backup once a day
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
+
+[Timer]
+OnCalendar=*-*-* 00:15:00
+AccuracySec=1min
+Persistent=true
+Unit=loveriver-ember-backup.service
+
+[Install]
+WantedBy=timers.target

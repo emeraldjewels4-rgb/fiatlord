@@ -1,0 +1,18 @@
+[Unit]
+Description=Loveriver Ember restore check
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=loveriver-ember
+Group=loveriver-ember
+WorkingDirectory=/opt/loveriver-ember/chain
+ExecStart=/opt/loveriver-ember/chain/scripts/chain-restore.sh --chain ember --latest --verify-only
+TimeoutStartSec=10min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

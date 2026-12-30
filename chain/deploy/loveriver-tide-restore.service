@@ -1,0 +1,18 @@
+[Unit]
+Description=Loveriver Tide restore check
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=loveriver-tide
+Group=loveriver-tide
+WorkingDirectory=/opt/loveriver-tide/chain
+ExecStart=/opt/loveriver-tide/chain/scripts/chain-restore.sh --chain tide --latest --verify-only
+TimeoutStartSec=10min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

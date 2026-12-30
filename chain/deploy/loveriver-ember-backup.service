@@ -1,0 +1,20 @@
+[Unit]
+Description=Loveriver Ember daily backup
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=loveriver-ember
+Group=loveriver-ember
+WorkingDirectory=/opt/loveriver-ember/chain
+ExecStart=/opt/loveriver-ember/chain/scripts/chain-backup.sh --chain ember
+TimeoutStartSec=10min
+# Archives hold this chain's keys, so keep new files private to the service user.
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/backups/loveriver-ember

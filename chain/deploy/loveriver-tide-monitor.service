@@ -1,0 +1,23 @@
+[Unit]
+Description=Loveriver Tide health monitor
+Documentation=https://github.com/emeraldjewels4-rgb/fiatlord/tree/main/chain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=loveriver-tide
+Group=loveriver-tide
+WorkingDirectory=/opt/loveriver-tide/chain
+# ALERT_WEBHOOK_URL (Slack-compatible) can be set in the shared monitor file
+# or in /etc/default/loveriver-tide-monitor.
+EnvironmentFile=-/etc/default/loveriver-monitor
+EnvironmentFile=-/etc/default/loveriver-tide-monitor
+ExecStart=/usr/bin/node /opt/loveriver-tide/chain/scripts/chain-monitor.mjs --chain tide
+TimeoutStartSec=60
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/loveriver-tide
